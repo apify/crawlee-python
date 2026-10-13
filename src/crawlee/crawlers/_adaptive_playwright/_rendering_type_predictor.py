@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, PlainValidator
+from pydantic.alias_generators import to_camel
 from rapidfuzz.distance import JaroWinkler
 from sklearn.linear_model import LogisticRegression
 from typing_extensions import override
@@ -31,7 +32,7 @@ FeatureVector = tuple[float, float]
 
 
 class RenderingTypePredictorState(BaseModel):
-    model_config = ConfigDict(validate_by_name=True, validate_by_alias=True)
+    model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, validate_by_alias=True)
 
     model: Annotated[
         LogisticRegression,
@@ -40,9 +41,7 @@ class RenderingTypePredictorState(BaseModel):
         PlainSerializer(sklearn_model_serializer),
     ]
 
-    detection_results: Annotated[
-        dict[RenderingType, dict[str, list[UrlComponents]]], Field(alias='detectionResults', default_factory=dict)
-    ]
+    detection_results: Annotated[dict[RenderingType, dict[str, list[UrlComponents]]], Field(default_factory=dict)]
     """URL components of the detected requests by rendering type and label, which the model is trained on."""
 
 
