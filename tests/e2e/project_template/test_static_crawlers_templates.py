@@ -142,7 +142,7 @@ async def test_static_crawler_actor_at_apify(
         assert push_result['ok'], f'`apify push` failed: {push_result.get("error")}'
 
         started_run_data = await actor.start(memory_mbytes=8192, build=push_result['build']['number'])
-        actor_run = client.run(started_run_data['id'])
+        actor_run = client.run(started_run_data.id)
 
         finished_run_data = await actor_run.wait_for_finish()
         actor_run_log = await actor_run.log().get()
@@ -154,7 +154,7 @@ async def test_static_crawler_actor_at_apify(
     additional_run_info = f'Full actor run log: {actor_run_log}'
     assert actor_run_log
     assert finished_run_data
-    assert finished_run_data['status'] == 'SUCCEEDED', additional_run_info
+    assert finished_run_data.status == 'SUCCEEDED', additional_run_info
     assert (
         'Crawler.stop() was called with following reason: The crawler has reached its limit of 10 requests per crawl.'
     ) in actor_run_log, additional_run_info
