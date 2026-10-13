@@ -60,7 +60,7 @@ async def test_send_request_zero_timeout_expires_immediately(http_client: HttpCl
     await warm_up(http_client, server_url)
     start = time.monotonic()
 
-    with pytest.raises(asyncio.TimeoutError):
+    with pytest.raises(TimeoutError):
         await http_client.send_request(slow_url, timeout=timedelta(0))
 
     assert time.monotonic() - start < 1
@@ -72,7 +72,7 @@ async def test_crawl_zero_timeout_expires_immediately(http_client: HttpClient, s
     await warm_up(http_client, server_url)
     start = time.monotonic()
 
-    with pytest.raises(asyncio.TimeoutError):
+    with pytest.raises(TimeoutError):
         await http_client.crawl(Request.from_url(slow_url), timeout=timedelta(0))
 
     assert time.monotonic() - start < 1
@@ -84,7 +84,7 @@ async def test_stream_zero_timeout_expires_immediately(http_client: HttpClient, 
     await warm_up(http_client, server_url)
     start = time.monotonic()
 
-    with pytest.raises(asyncio.TimeoutError):
+    with pytest.raises(TimeoutError):
         async with http_client.stream(slow_url, timeout=timedelta(0)):
             pass
 

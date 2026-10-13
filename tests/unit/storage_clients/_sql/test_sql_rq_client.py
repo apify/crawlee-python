@@ -343,7 +343,7 @@ async def test_get_metadata_does_not_retry_on_unexpected_exception(rq_client: Sq
     [
         pytest.param(SQLAlchemyError('db error'), id='sqlalchemy-error'),
         pytest.param(ConnectionRefusedError(), id='connection-error'),
-        pytest.param(asyncio.TimeoutError(), id='timeout'),
+        pytest.param(TimeoutError(), id='timeout'),
     ],
 )
 async def test_add_read_failure_unprocessed(
@@ -369,7 +369,7 @@ async def test_add_read_failure_unprocessed(
     [
         pytest.param(SQLAlchemyError('db error'), id='sqlalchemy-error'),
         pytest.param(ConnectionResetError(), id='connection-error'),
-        pytest.param(asyncio.TimeoutError(), id='timeout'),
+        pytest.param(TimeoutError(), id='timeout'),
     ],
 )
 async def test_add_write_failure_unprocessed(
