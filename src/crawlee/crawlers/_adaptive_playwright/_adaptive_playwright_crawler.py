@@ -8,11 +8,11 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from logging import getLogger
 from random import random
-from typing import TYPE_CHECKING, Any, Generic, NotRequired, Self, TypedDict, get_args
+from typing import TYPE_CHECKING, Any, Generic, NotRequired, Self, TypedDict, TypeVar, get_args
 
 from bs4 import BeautifulSoup, Tag
 from parsel import Selector
-from typing_extensions import TypeVar, override
+from typing_extensions import override
 
 from crawlee._types import BasicCrawlingContext, ConcurrencySettings, JsonSerializable, RequestHandlerRunResult
 from crawlee._utils.docs import docs_group
@@ -56,8 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, MutableMapping
     from datetime import timedelta
     from types import TracebackType
-
-    from typing_extensions import Unpack
+    from typing import Unpack
 
     from crawlee._types import SkippedReason, UseStateFunction
     from crawlee.crawlers._abstract_http._abstract_http_crawler import HttpCrawlerOptions
