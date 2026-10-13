@@ -319,7 +319,7 @@ class RedisRequestQueueClient(RequestQueueClient, RedisClientMixin):
             request = requests_by_unique_key[unique_key]
 
             new_unique_keys.append(unique_key)
-            new_request_data[unique_key] = request.model_dump_json()
+            new_request_data[unique_key] = request.model_dump_json(by_alias=True)
 
         # The added Bloom filter keeps handled requests too, so only the set strategy checks the handled set.
         if self._dedup_strategy == 'bloom':
@@ -401,7 +401,7 @@ class RedisRequestQueueClient(RequestQueueClient, RedisClientMixin):
 
         now = datetime.now(UTC)
         handled_at = request.handled_at or now
-        request_data = request.model_copy(update={'handled_at': handled_at}).model_dump_json()
+        request_data = request.model_copy(update={'handled_at': handled_at}).model_dump_json(by_alias=True)
 
         if self._dedup_strategy == 'bloom':
             dedup_keys = [self._handled_filter_key]
@@ -445,7 +445,7 @@ class RedisRequestQueueClient(RequestQueueClient, RedisClientMixin):
             keys=[self._in_progress_key, self._queue_key, self._data_key, self.metadata_key],
             args=[
                 request.unique_key,
-                request.model_dump_json(),
+                request.model_dump_json(by_alias=True),
                 json.dumps(now.isoformat()),
                 int(forefront),
                 self.client_key,
