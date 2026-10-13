@@ -1,17 +1,16 @@
 from __future__ import annotations
 
-import asyncio
 from collections import deque
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NotRequired, Self, cast
 
 from sqlalchemy import CursorResult, exists, func, or_, select, update
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.orm import load_only
-from typing_extensions import NotRequired, Self, override
+from typing_extensions import override
 
 from crawlee import Request
 from crawlee._utils.crypto import crypto_random_object_id
@@ -192,7 +191,7 @@ class SqlRequestQueueClient(
         Resets pending_request_count and handled_request_count to 0 and deletes all records from request_queue_records
         table.
         """
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await self._purge(
             metadata_kwargs=_QueueMetadataUpdateParams(
                 accessed_at=now,
@@ -253,7 +252,7 @@ class SqlRequestQueueClient(
             except ProgrammingError:
                 # A `ProgrammingError`, such as a missing table or permission on PostgreSQL, doesn't go away on a retry.
                 raise
-            except (SQLAlchemyError, OSError, asyncio.TimeoutError) as e:
+            except (TimeoutError, SQLAlchemyError, OSError) as e:
                 logger.debug(f'Failed to add requests to DB with error: {e}')
                 # asyncpg raises connection errors as a plain `OSError` and a connect timeout as `asyncio.TimeoutError`,
                 # which isn't an `OSError` on Python 3.10. Nothing has been written yet, so the caller can retry the
@@ -391,7 +390,7 @@ class SqlRequestQueueClient(
             except ProgrammingError:
                 # A `ProgrammingError`, such as a missing table or permission on PostgreSQL, doesn't go away on a retry.
                 raise
-            except (SQLAlchemyError, OSError, asyncio.TimeoutError) as e:
+            except (TimeoutError, SQLAlchemyError, OSError) as e:
                 logger.debug(f'Failed add requests to DB with error: {e}')
                 # The rollback and recount are best effort, so the requests come back unprocessed even when the database
                 # is unreachable.
@@ -403,7 +402,7 @@ class SqlRequestQueueClient(
                         recalculate=True,
                     )
                     await session.commit()
-                except (SQLAlchemyError, OSError, asyncio.TimeoutError) as recount_error:
+                except (TimeoutError, SQLAlchemyError, OSError) as recount_error:
                     logger.debug(f'Failed to recount requests after a failed add: {recount_error}')
                 transaction_processed_requests.clear()
                 unprocessed_requests.extend(
@@ -449,7 +448,7 @@ class SqlRequestQueueClient(
         if self._pending_fetch_cache:
             return self._pending_fetch_cache.popleft()
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         block_until = now + timedelta(seconds=self._BLOCK_REQUEST_TIME)
         dialect = self._storage_client.get_dialect_name()
 
@@ -538,7 +537,7 @@ class SqlRequestQueueClient(
 
         # Update the request's handled_at timestamp.
         if request.handled_at is None:
-            request.handled_at = datetime.now(timezone.utc)
+            request.handled_at = datetime.now(UTC)
 
         # Update request in Db
         stmt = (
@@ -585,7 +584,7 @@ class SqlRequestQueueClient(
 
             # Update sequence number if changing priority
             if forefront:
-                now = datetime.now(timezone.utc)
+                now = datetime.now(UTC)
                 block_until = now + timedelta(seconds=self._BLOCK_REQUEST_TIME)
                 # Extend blocking for forefront request, it is considered blocked by the current client.
                 stmt = stmt.values(
@@ -627,7 +626,7 @@ class SqlRequestQueueClient(
         if self._pending_fetch_cache:
             return False
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         # Check if there are any unhandled requests that are not blocked.
         async with self.get_session(with_simple_commit=True) as session:
