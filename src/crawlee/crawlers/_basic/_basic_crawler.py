@@ -18,11 +18,11 @@ from functools import partial
 from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, cast
+from typing import TYPE_CHECKING, Any, Generic, Literal, NotRequired, ParamSpec, cast
 from weakref import WeakKeyDictionary
 
 from cachetools import LRUCache
-from typing_extensions import NotRequired, TypedDict, TypeVar, Unpack
+from typing_extensions import TypedDict, TypeVar, Unpack
 from yarl import URL
 
 from crawlee import Glob, RequestTransformAction, service_locator
@@ -1543,7 +1543,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             try:
                 self._check_request_collision(request, session)
                 await self._run_request_handler(context=context)
-            except asyncio.TimeoutError as e:
+            except TimeoutError as e:
                 raise RequestHandlerError(e, context) from e
 
             await self._commit_request_handler_result(context)
@@ -1650,7 +1650,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             for cleanup in deferred_cleanup:
                 try:
                     await cleanup()
-                except Exception:  # noqa: PERF203
+                except Exception:
                     self._logger.exception('Error in deferred cleanup')
 
     def _is_held_back(self, request: Request) -> bool:
@@ -1842,7 +1842,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     self._find_txt_file_for_url(url), timeout=self._ROBOTS_TXT_TIMEOUT.total_seconds()
                 )
             except Exception as exc:
-                reason = 'timed out' if isinstance(exc, asyncio.TimeoutError) else f'failed with {exc!r}'
+                reason = 'timed out' if isinstance(exc, TimeoutError) else f'failed with {exc!r}'
                 self._logger.warning(
                     f'Fetching the robots.txt file of {origin_url} {reason}, so all its URLs are allowed.'
                 )
@@ -1866,7 +1866,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 proxy_info = await self._get_proxy_info(Request.from_url(url), None)
 
                 return await RobotsTxtFile.find(url, self._robots_txt_http_client, proxy_info=proxy_info)
-            except Exception:  # noqa: PERF203
+            except Exception:
                 if attempt == self._ROBOTS_TXT_MAX_ATTEMPTS:
                     raise
 
