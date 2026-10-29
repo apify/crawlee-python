@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import deque
 from datetime import UTC, datetime, timedelta
@@ -375,6 +376,9 @@ class RedisRequestQueueClient(RequestQueueClient, RedisClientMixin):
             await self._update_metadata(pipe, **_QueueMetadataUpdateParams(update_accessed_at=True))
 
         if not requests_json:
+            # Yield to the event loop like the other clients do, so a caller polling an empty queue can't starve the
+            # tasks that would fill it. A Redis client doesn't always yield on its own.
+            await asyncio.sleep(0)
             return None
 
         requests = [Request.model_validate_json(req_json) for req_json in requests_json]
