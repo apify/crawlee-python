@@ -32,7 +32,7 @@ async def test_first_periodic_log_of_fresh_run_reports_zero_runtime(caplog: pyte
 
     periodic_records = [record for record in caplog.records if record.message == log_message]
     assert periodic_records
-    assert periodic_records[0].crawler_runtime == 0  # ty: ignore[unresolved-attribute]
+    assert periodic_records[0].crawler_runtime == 0  # ty: ignore[missing-attribute]
 
 
 async def test_periodic_log_after_resume_excludes_downtime(caplog: pytest.LogCaptureFixture) -> None:
@@ -63,7 +63,7 @@ async def test_periodic_log_after_resume_excludes_downtime(caplog: pytest.LogCap
 
     periodic_records = [record for record in caplog.records if record.message == log_message]
     assert periodic_records
-    first_logged_runtime = timedelta(seconds=periodic_records[0].crawler_runtime)  # ty: ignore[unresolved-attribute]
+    first_logged_runtime = timedelta(seconds=periodic_records[0].crawler_runtime)  # ty: ignore[missing-attribute]
     previous_runtime = timedelta(milliseconds=stored_state['crawlerRuntimeMillis'])
     assert abs(first_logged_runtime - previous_runtime) < timedelta(milliseconds=1)
 

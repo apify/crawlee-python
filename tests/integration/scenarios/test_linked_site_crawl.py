@@ -15,7 +15,7 @@ from crawlee.crawlers import (
     PlaywrightCrawler,
     PlaywrightCrawlingContext,
 )
-from crawlee.storage_clients import FileSystemStorageClient, MemoryStorageClient, SqlStorageClient
+from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend, SqlStorageBackend
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Mapping
@@ -25,10 +25,10 @@ if TYPE_CHECKING:
 
     from crawlee._types import EnqueueLinksFunction
     from crawlee.crawlers import BasicCrawlingContext
-    from crawlee.storage_clients import StorageClient
+    from crawlee.storage_backends import StorageBackend
 
 CrawlerType = Literal['parsel', 'beautifulsoup', 'playwright']
-StorageClientType = Literal['file-system', 'memory', 'sql']
+StorageBackendType = Literal['file-system', 'memory', 'sql']
 
 PAGE_TITLES = {
     '': 'Home',
@@ -92,17 +92,17 @@ def create_site_crawler(
 
 
 @asynccontextmanager
-async def open_storage_client(
-    storage_client_type: StorageClientType, tmp_path: Path
-) -> AsyncGenerator[StorageClient, None]:
-    """Open a storage client of the given type. The SQL client keeps its database in `tmp_path`."""
-    if storage_client_type == 'sql':
-        async with SqlStorageClient(connection_string=f'sqlite+aiosqlite:///{tmp_path / "crawlee.db"}') as client:
-            yield client
-    elif storage_client_type == 'memory':
-        yield MemoryStorageClient()
+async def open_storage_backend(
+    storage_backend_type: StorageBackendType, tmp_path: Path
+) -> AsyncGenerator[StorageBackend, None]:
+    """Open a storage backend of the given type. The SQL backend keeps its database in `tmp_path`."""
+    if storage_backend_type == 'sql':
+        async with SqlStorageBackend(connection_string=f'sqlite+aiosqlite:///{tmp_path / "crawlee.db"}') as backend:
+            yield backend
+    elif storage_backend_type == 'memory':
+        yield MemoryStorageBackend()
     else:
-        yield FileSystemStorageClient()
+        yield FileSystemStorageBackend()
 
 
 async def get_sorted_items(crawler: BasicCrawler[Any, Any]) -> list[Mapping[str, Any]]:
@@ -132,19 +132,19 @@ async def test_crawl_linked_site(crawler_type: CrawlerType, site_url: URL) -> No
 
 
 @pytest.mark.parametrize(
-    'storage_client_type',
+    'storage_backend_type',
     [
         pytest.param('file-system', id='file-system'),
         pytest.param('memory', id='memory'),
         pytest.param('sql', id='sql'),
     ],
 )
-async def test_crawl_linked_site_with_storage_client(
-    storage_client_type: StorageClientType, site_url: URL, tmp_path: Path
+async def test_crawl_linked_site_with_storage_backend(
+    storage_backend_type: StorageBackendType, site_url: URL, tmp_path: Path
 ) -> None:
-    """A crawl of the site gives the same dataset and statistics with each local storage client."""
-    async with open_storage_client(storage_client_type, tmp_path) as storage_client:
-        crawler = create_site_crawler('parsel', storage_client=storage_client)
+    """A crawl of the site gives the same dataset and statistics with each local storage backend."""
+    async with open_storage_backend(storage_backend_type, tmp_path) as storage_backend:
+        crawler = create_site_crawler('parsel', storage_backend=storage_backend)
 
         stats = await crawler.run([str(site_url)])
 
@@ -164,13 +164,13 @@ async def test_crawl_resumes_after_restart(
     first_run_pages = Mock(side_effect=lambda url: first_crawler.stop() if url == stop_url else None)
     second_run_pages = Mock()
 
-    first_crawler = create_site_crawler('parsel', on_page=first_run_pages, storage_client=FileSystemStorageClient())
+    first_crawler = create_site_crawler('parsel', on_page=first_run_pages, storage_backend=FileSystemStorageBackend())
     await first_crawler.run([str(site_url)])
 
     # Reset the global state as a new process would, keeping the storage directory.
     prepare_test_env()
 
-    second_crawler = create_site_crawler('parsel', on_page=second_run_pages, storage_client=FileSystemStorageClient())
+    second_crawler = create_site_crawler('parsel', on_page=second_run_pages, storage_backend=FileSystemStorageBackend())
     stats = await second_crawler.run([str(site_url)])
 
     assert await get_sorted_items(second_crawler) == expected_items(site_url)
