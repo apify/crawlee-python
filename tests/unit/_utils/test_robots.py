@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
 from crawlee._utils.robots import RobotsTxtFile
+from crawlee.http_clients import HttpClient, HttpResponse
 
 
 async def test_extract_same_host_sitemaps_urls() -> None:
@@ -116,10 +117,31 @@ async def test_bind_robots_txt_url() -> None:
 )
 async def test_load_robots_txt_with_non_utf8_bytes(content: bytes, disallowed_path: str, allowed_path: str) -> None:
     """A byte that is not UTF-8 keeps the rules of the file and the path of the rule it is in."""
-    response = Mock(status_code=200, read=AsyncMock(return_value=content))
+    response = MagicMock(status_code=200, read=AsyncMock(return_value=content))
     http_client = Mock(send_request=AsyncMock(return_value=response))
 
     robots = await RobotsTxtFile.load('https://example.com/robots.txt', http_client)
 
     assert not robots.is_allowed(f'https://example.com{disallowed_path}')
     assert robots.is_allowed(f'https://example.com{allowed_path}')
+
+
+@pytest.mark.parametrize(
+    'status_code',
+    [
+        pytest.param(200, id='success'),
+        pytest.param(404, id='client-error'),
+        pytest.param(500, id='server-error'),
+    ],
+)
+async def test_load_closes_response(status_code: int) -> None:
+    """Test that `RobotsTxtFile.load` closes the response, also when the status code leaves the body unread."""
+    response = MagicMock(spec=HttpResponse)
+    response.status_code = status_code
+    response.read = AsyncMock(return_value=b'User-agent: *\nAllow: /')
+    http_client = AsyncMock(spec=HttpClient)
+    http_client.send_request.return_value = response
+
+    await RobotsTxtFile.load('http://example.com/robots.txt', http_client)
+
+    response.__aexit__.assert_awaited_once()

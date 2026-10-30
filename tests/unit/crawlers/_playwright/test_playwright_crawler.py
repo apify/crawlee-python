@@ -51,7 +51,7 @@ def test_import_error_handled() -> None:
 async def test_robots_txt_fetched_through_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     """The robots.txt file is fetched through the configured proxy."""
     proxy_url = 'http://proxy.placeholder.com:8000'
-    response = mock.Mock(status_code=200, read=mock.AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
+    response = mock.MagicMock(status_code=200, read=mock.AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
     send_request = mock.AsyncMock(return_value=response)
     monkeypatch.setattr(ImpitHttpClient, 'send_request', send_request)
     crawler = PlaywrightCrawler(

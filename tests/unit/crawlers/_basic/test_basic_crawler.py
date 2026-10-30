@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import product
 from multiprocessing import get_context
 from typing import TYPE_CHECKING, Any, Literal, cast
-from unittest.mock import ANY, AsyncMock, Mock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
 
@@ -38,7 +38,7 @@ from crawlee.errors import (
     UserDefinedErrorHandlerError,
 )
 from crawlee.events import Event, EventCrawlerStatusData, LocalEventManager
-from crawlee.http_clients import HttpClient
+from crawlee.http_clients import HttpClient, HttpResponse
 from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.request_loaders import (
     RequestList,
@@ -612,7 +612,7 @@ async def test_handles_error_in_failed_request_handler() -> None:
 
 async def test_send_request_forwards_timeout_to_http_client() -> None:
     http_client = AsyncMock(spec=HttpClient)
-    response = Mock()
+    response = Mock(spec=HttpResponse)
     http_client.send_request.return_value = response
     crawler = BasicCrawler(http_client=http_client, use_session_pool=False, max_requests_per_crawl=1)
     timeout = timedelta(seconds=12)
@@ -641,6 +641,34 @@ async def test_send_request_forwards_timeout_to_http_client() -> None:
         proxy_info=None,
         timeout=timeout,
     )
+
+
+@pytest.mark.parametrize(
+    'handler_fails',
+    [
+        pytest.param(False, id='handled'),
+        pytest.param(True, id='failed'),
+    ],
+)
+async def test_send_request_response_closed_after_request(*, handler_fails: bool) -> None:
+    """Test that a response of `context.send_request` stays open in the handler and is closed after the request."""
+    http_client = AsyncMock(spec=HttpClient)
+    response = Mock(spec=HttpResponse)
+    http_client.send_request.return_value = response
+    crawler = BasicCrawler(http_client=http_client, max_request_retries=0, max_requests_per_crawl=1)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.send_request('https://example.com')
+        handler_call(closed=response.aclose.called)
+        if handler_fails:
+            raise RuntimeError('Arbitrary crash for testing purposes')
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    handler_call.assert_called_once_with(closed=False)
+    response.aclose.assert_awaited_once()
 
 
 @dataclass
@@ -3255,7 +3283,7 @@ async def test_sigint_without_loop_signal_handlers(caplog: pytest.LogCaptureFixt
 def _create_robots_txt_http_client() -> Mock:
     """Create an HTTP client double that serves a robots.txt file disallowing `/private`."""
     http_client = Mock(spec=HttpClient)
-    response = Mock(status_code=200, read=AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
+    response = MagicMock(status_code=200, read=AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
     http_client.send_request = AsyncMock(return_value=response)
     return http_client
 
