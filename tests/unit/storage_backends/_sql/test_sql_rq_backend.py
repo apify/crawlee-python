@@ -1,0 +1,426 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from sqlalchemy import inspect, select
+from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from crawlee import Request
+from crawlee.configuration import Configuration
+from crawlee.storage_backends import SqlStorageBackend
+from crawlee.storage_backends._sql._db_models import RequestDb, RequestQueueMetadataDb
+from crawlee.storage_backends.models import RequestQueueMetadata
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+    from pathlib import Path
+
+    from sqlalchemy import Connection
+
+    from crawlee.storage_backends._sql import SqlRequestQueueBackend
+
+
+@pytest.fixture
+def configuration(tmp_path: Path) -> Configuration:
+    """Temporary configuration for tests."""
+    return Configuration(
+        storage_dir=str(tmp_path),
+    )
+
+
+@pytest.fixture
+async def rq_backend(
+    configuration: Configuration,
+) -> AsyncGenerator[SqlRequestQueueBackend, None]:
+    """A fixture for a SQL request queue backend."""
+    async with SqlStorageBackend() as storage_backend:
+        backend = await storage_backend.create_rq_backend(
+            name='test-request-queue',
+            configuration=configuration,
+        )
+        yield backend
+        await backend.drop()
+
+
+# Helper function that allows you to use inspect with an asynchronous engine
+def get_tables(sync_conn: Connection) -> list[str]:
+    inspector = inspect(sync_conn)
+    return inspector.get_table_names()
+
+
+async def test_create_tables_with_connection_string(configuration: Configuration, tmp_path: Path) -> None:
+    """Test that SQL request queue backend creates tables with a connection string."""
+    storage_dir = tmp_path / 'test_table.db'
+
+    async with SqlStorageBackend(connection_string=f'sqlite+aiosqlite:///{storage_dir}') as storage_backend:
+        await storage_backend.create_rq_backend(
+            name='test-request-queue',
+            configuration=configuration,
+        )
+
+        async with storage_backend.engine.begin() as conn:
+            tables = await conn.run_sync(get_tables)
+            assert 'request_queues' in tables
+            assert 'request_queue_records' in tables
+            assert 'request_queue_state' in tables
+
+
+async def test_create_tables_with_engine(configuration: Configuration, tmp_path: Path) -> None:
+    """Test that SQL request queue backend creates tables with a pre-configured engine."""
+    storage_dir = tmp_path / 'test_table.db'
+
+    engine = create_async_engine(f'sqlite+aiosqlite:///{storage_dir}', future=True, echo=False)
+
+    async with SqlStorageBackend(engine=engine) as storage_backend:
+        await storage_backend.create_rq_backend(
+            name='test-request-queue',
+            configuration=configuration,
+        )
+
+        async with engine.begin() as conn:
+            tables = await conn.run_sync(get_tables)
+            assert 'request_queues' in tables
+            assert 'request_queue_records' in tables
+            assert 'request_queue_state' in tables
+
+
+async def test_tables_and_metadata_record(configuration: Configuration) -> None:
+    """Test that SQL request queue creates proper tables and metadata records."""
+    async with SqlStorageBackend() as storage_backend:
+        backend = await storage_backend.create_rq_backend(
+            name='test-request-queue',
+            configuration=configuration,
+        )
+
+        backend_metadata = await backend.get_metadata()
+
+        async with storage_backend.engine.begin() as conn:
+            tables = await conn.run_sync(get_tables)
+            assert 'request_queues' in tables
+            assert 'request_queue_records' in tables
+            assert 'request_queue_state' in tables
+
+        async with backend.get_session() as session:
+            stmt = select(RequestQueueMetadataDb).where(RequestQueueMetadataDb.name == 'test-request-queue')
+            result = await session.execute(stmt)
+            orm_metadata = result.scalar_one_or_none()
+            metadata = RequestQueueMetadata.model_validate(orm_metadata)
+            assert metadata.id == backend_metadata.id
+            assert metadata.name == 'test-request-queue'
+
+        await backend.drop()
+
+
+async def test_request_records_persistence(rq_backend: SqlRequestQueueBackend) -> None:
+    """Test that all added requests are persisted and can be retrieved from the database."""
+    requests = [
+        Request.from_url('https://example.com/1'),
+        Request.from_url('https://example.com/2'),
+        Request.from_url('https://example.com/3'),
+    ]
+
+    await rq_backend.add_batch_of_requests(requests)
+
+    metadata = await rq_backend.get_metadata()
+
+    async with rq_backend.get_session() as session:
+        stmt = select(RequestDb).where(RequestDb.request_queue_id == metadata.id)
+        result = await session.execute(stmt)
+        db_requests = result.scalars().all()
+        assert len(db_requests) == 3
+    for db_request in db_requests:
+        request = json.loads(db_request.data)
+        assert request['url'] in ['https://example.com/1', 'https://example.com/2', 'https://example.com/3']
+
+
+@pytest.mark.parametrize(
+    ('forefront', 'expected_sequence_numbers'),
+    [
+        pytest.param(False, list(range(1, 101)), id='regular'),
+        pytest.param(True, list(range(-100, 0)), id='forefront'),
+    ],
+)
+async def test_concurrent_adds_get_unique_sequence_numbers(
+    rq_backend: SqlRequestQueueBackend,
+    *,
+    forefront: bool,
+    expected_sequence_numbers: list[int],
+) -> None:
+    """Test that concurrent `add_batch_of_requests` calls give every request its own sequence number."""
+    batches = [[Request.from_url(f'https://example.com/{batch}/{i}') for i in range(5)] for batch in range(20)]
+
+    await asyncio.gather(*(rq_backend.add_batch_of_requests(batch, forefront=forefront) for batch in batches))
+
+    metadata = await rq_backend.get_metadata()
+
+    async with rq_backend.get_session() as session:
+        stmt = select(RequestDb.sequence_number).where(RequestDb.request_queue_id == metadata.id)
+        result = await session.execute(stmt)
+        sequence_numbers = result.scalars().all()
+
+    assert sorted(sequence_numbers) == expected_sequence_numbers
+
+
+@pytest.mark.parametrize(
+    ('forefront', 'expected_sequence_numbers'),
+    [
+        pytest.param(False, list(range(21, 41)), id='regular'),
+        pytest.param(True, list(range(-20, 0)), id='forefront'),
+    ],
+)
+async def test_concurrent_reclaims_get_unique_sequence_numbers(
+    rq_backend: SqlRequestQueueBackend,
+    *,
+    forefront: bool,
+    expected_sequence_numbers: list[int],
+) -> None:
+    """Test that concurrent `reclaim_request` calls give every request its own sequence number."""
+    await rq_backend.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(20)])
+
+    fetched = []
+    while (request := await rq_backend.fetch_next_request()) is not None:
+        fetched.append(request)
+
+    await asyncio.gather(*(rq_backend.reclaim_request(request, forefront=forefront) for request in fetched))
+
+    metadata = await rq_backend.get_metadata()
+
+    async with rq_backend.get_session() as session:
+        stmt = select(RequestDb.sequence_number).where(RequestDb.request_queue_id == metadata.id)
+        result = await session.execute(stmt)
+        sequence_numbers = result.scalars().all()
+
+    assert sorted(sequence_numbers) == expected_sequence_numbers
+
+
+async def test_drop_removes_records(rq_backend: SqlRequestQueueBackend) -> None:
+    """Test that drop removes all records from the database."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+    metadata = await rq_backend.get_metadata()
+    async with rq_backend.get_session() as session:
+        stmt = select(RequestDb).where(RequestDb.request_queue_id == metadata.id)
+        result = await session.execute(stmt)
+        records = result.scalars().all()
+        assert len(records) == 1
+
+    await rq_backend.drop()
+
+    async with rq_backend.get_session() as session:
+        stmt = select(RequestDb).where(RequestDb.request_queue_id == metadata.id)
+        result = await session.execute(stmt)
+        records = result.scalars().all()
+        assert len(records) == 0
+        db_metadata = await session.get(RequestQueueMetadataDb, metadata.id)
+        assert db_metadata is None
+
+
+async def test_metadata_record_updates(rq_backend: SqlRequestQueueBackend) -> None:
+    """Test that metadata record updates correctly after operations."""
+    # Record initial timestamps
+    metadata = await rq_backend.get_metadata()
+    initial_created = metadata.created_at
+    initial_accessed = metadata.accessed_at
+    initial_modified = metadata.modified_at
+
+    # Wait a moment to ensure timestamps can change
+    await asyncio.sleep(0.01)
+
+    # Perform a read operation
+    await rq_backend.is_empty()
+
+    # Verify accessed timestamp was updated
+    metadata = await rq_backend.get_metadata()
+    assert metadata.created_at == initial_created
+    assert metadata.accessed_at > initial_accessed
+    assert metadata.modified_at == initial_modified
+
+    accessed_after_read = metadata.accessed_at
+
+    # Wait a moment to ensure timestamps can change
+    await asyncio.sleep(0.01)
+
+    # Perform a write operation
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+
+    # Verify modified timestamp was updated
+    metadata = await rq_backend.get_metadata()
+    assert metadata.created_at == initial_created
+    assert metadata.modified_at > initial_modified
+    assert metadata.accessed_at > accessed_after_read
+
+    async with rq_backend.get_session() as session:
+        orm_metadata = await session.get(RequestQueueMetadataDb, metadata.id)
+        assert orm_metadata is not None
+        assert orm_metadata.created_at == metadata.created_at
+        assert orm_metadata.accessed_at == metadata.accessed_at
+        assert orm_metadata.modified_at == metadata.modified_at
+
+
+async def test_data_persistence_across_reopens(configuration: Configuration) -> None:
+    """Test that data persists correctly when reopening the same request queue."""
+    async with SqlStorageBackend() as storage_backend:
+        original_backend = await storage_backend.create_rq_backend(
+            name='persistence-test',
+            configuration=configuration,
+        )
+
+        test_requests = [
+            Request.from_url('https://example.com/1'),
+            Request.from_url('https://example.com/2'),
+        ]
+        await original_backend.add_batch_of_requests(test_requests)
+
+        rq_id = (await original_backend.get_metadata()).id
+
+        # Reopen by ID and verify data persists
+        reopened_backend = await storage_backend.create_rq_backend(
+            id=rq_id,
+            configuration=configuration,
+        )
+
+        metadata = await reopened_backend.get_metadata()
+        assert metadata.total_request_count == 2
+
+        # Fetch requests to verify they're still there
+        request1 = await reopened_backend.fetch_next_request()
+        request2 = await reopened_backend.fetch_next_request()
+
+        assert request1 is not None
+        assert request2 is not None
+        assert {request1.url, request2.url} == {'https://example.com/1', 'https://example.com/2'}
+
+        await reopened_backend.drop()
+
+
+async def test_error_handling_on_get_metadata_failure(rq_backend: SqlRequestQueueBackend) -> None:
+    """Test that get_metadata properly handles SQL errors and retries."""
+    with patch(
+        'crawlee.storage_backends._sql._request_queue_backend.SqlRequestQueueBackend.get_session',
+    ) as mock_get_session:
+        mock_session = AsyncMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=None)
+        mock_session.execute = AsyncMock(side_effect=SQLAlchemyError('db error'))
+        mock_get_session.return_value = mock_session
+
+        with (
+            patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
+            pytest.raises(SQLAlchemyError),
+        ):
+            await rq_backend.get_metadata()
+
+    # Verify that retry logic was attempted
+    assert mock_sleep.call_count == 2  # Assuming default max_attempts=3
+
+
+async def test_get_metadata_does_not_retry_on_unexpected_exception(rq_backend: SqlRequestQueueBackend) -> None:
+    """Test that get_metadata does not retry on unexpected exceptions."""
+    with patch(
+        'crawlee.storage_backends._sql._request_queue_backend.SqlRequestQueueBackend.get_session',
+    ) as mock_get_session:
+        mock_session = AsyncMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=None)
+        mock_session.execute = AsyncMock(side_effect=ValueError('unexpected error'))
+        mock_get_session.return_value = mock_session
+
+        with (
+            patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
+            pytest.raises(ValueError, match='unexpected error'),
+        ):
+            await rq_backend.get_metadata()
+
+    # Verify that retry logic was not attempted
+    assert mock_sleep.call_count == 0
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(SQLAlchemyError('db error'), id='sqlalchemy-error'),
+        pytest.param(ConnectionRefusedError(), id='connection-error'),
+        pytest.param(TimeoutError(), id='timeout'),
+    ],
+)
+async def test_add_read_failure_unprocessed(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """Test that a failed read of existing requests returns the whole batch as unprocessed."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, 'execute', AsyncMock(side_effect=error))
+        response = await rq_backend.add_batch_of_requests(requests)
+
+    assert response.processed_requests == []
+    assert [request.unique_key for request in response.unprocessed_requests] == [
+        request.unique_key for request in requests
+    ]
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(SQLAlchemyError('db error'), id='sqlalchemy-error'),
+        pytest.param(ConnectionResetError(), id='connection-error'),
+        pytest.param(TimeoutError(), id='timeout'),
+    ],
+)
+async def test_add_write_failure_unprocessed(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """Test that new requests come back unprocessed once when every commit and rollback fails."""
+    existing = Request.from_url('https://example.com/existing')
+    new = Request.from_url('https://example.com/new')
+    await rq_backend.add_batch_of_requests([existing])
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=error))
+        mp.setattr(AsyncSession, 'rollback', AsyncMock(side_effect=error))
+        response = await rq_backend.add_batch_of_requests([existing, new, new])
+
+    assert [request.unique_key for request in response.processed_requests] == [existing.unique_key]
+    assert [request.unique_key for request in response.unprocessed_requests] == [new.unique_key]
+
+
+@pytest.mark.parametrize(
+    'method',
+    [
+        pytest.param('execute', id='read'),
+        pytest.param('commit', id='write'),
+    ],
+)
+async def test_add_programming_error_raises(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    """Test that a permanent database error during an add is raised, not returned as unprocessed."""
+    error = ProgrammingError('SELECT', {}, Exception('relation does not exist'))
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, method, AsyncMock(side_effect=error))
+        with pytest.raises(ProgrammingError):
+            await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+
+
+async def test_add_batch_duplicates_keep_first(rq_backend: SqlRequestQueueBackend) -> None:
+    """Test that a batch with a duplicate unique key stores the first request."""
+    first = Request.from_url('https://example.com/first', unique_key='key')
+    second = Request.from_url('https://example.com/second', unique_key='key')
+
+    response = await rq_backend.add_batch_of_requests([first, second])
+
+    assert [request.unique_key for request in response.processed_requests] == ['key']
+    stored = await rq_backend.get_request('key')
+    assert stored is not None
+    assert stored.url == first.url
