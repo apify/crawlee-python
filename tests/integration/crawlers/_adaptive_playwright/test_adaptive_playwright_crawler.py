@@ -34,7 +34,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._beautifulsoup._beautifulsoup_parser import BeautifulSoupParser
 from crawlee.errors import ProxyError, RequestThrottledError
-from crawlee.http_clients import HttpClient, HttpCrawlingResult
+from crawlee.http_clients import HttpClient, HttpResponse
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import SqlStorageBackend
@@ -52,12 +52,22 @@ if TYPE_CHECKING:
 
 
 _H1_TEXT = 'Static'
+
+
 _H2_TEXT = 'Only in browser'
+
+
 _H3_CHANGED_TEXT = 'Changed by JS'
+
+
 _INJECTED_JS_DELAY_MS = 100
+
+
 # Generous wait for the JS-injected element. Resolves as soon as it appears, so it stays robust on
 # slow CI without slowing the happy path.
 _ELEMENT_WAIT_TIMEOUT = timedelta(milliseconds=50 * _INJECTED_JS_DELAY_MS)
+
+
 _PAGE_CONTENT_STATIC = f"""
 <h1>{_H1_TEXT}</h1>
 <h3>Initial text</h3>
@@ -462,28 +472,34 @@ async def test_adaptive_crawling_predictor_calls(
     mocked_store_result.assert_called_once_with(mocked_predict.call_args[0][0], expected_result_rendering_type)
 
 
-def _http_result(status_code: int) -> HttpCrawlingResult:
-    return HttpCrawlingResult(http_response=Mock(status_code=status_code, headers={}, read=AsyncMock(return_value=b'')))
+def _http_response(status_code: int) -> HttpResponse:
+    return Mock(
+        spec=HttpResponse,
+        status_code=status_code,
+        headers={},
+        url='https://example.com',
+        read=AsyncMock(return_value=b''),
+    )
 
 
 @pytest.mark.parametrize(
     ('static_fetch_outcome', 'expected_stored'),
     [
         pytest.param(impit.ConnectError('Connection reset by peer'), [], id='connection-error'),
-        pytest.param(asyncio.TimeoutError(), [], id='timeout'),
+        pytest.param(TimeoutError(), [], id='timeout'),
         pytest.param(ProxyError(), [], id='proxy-error'),
-        pytest.param(_http_result(403), ['client only'], id='blocked-status-code'),
-        pytest.param(_http_result(429), ['client only'], id='429-without-throttling-request-manager'),
-        pytest.param(_http_result(404), ['client only'], id='client-error-status-code'),
+        pytest.param(_http_response(403), ['client only'], id='blocked-status-code'),
+        pytest.param(_http_response(429), ['client only'], id='429-without-throttling-request-manager'),
+        pytest.param(_http_response(404), ['client only'], id='client-error-status-code'),
     ],
 )
 async def test_detection_run_static_fetch_failure(
-    static_fetch_outcome: Exception | HttpCrawlingResult, expected_stored: list[str], test_urls: list[str]
+    static_fetch_outcome: Exception | HttpResponse, expected_stored: list[str], test_urls: list[str]
 ) -> None:
     """Test that only a static detection run that is blocked or gets an error status code trains the predictor."""
     predictor = _SimpleRenderingTypePredictor()
     http_client = AsyncMock(spec=HttpClient)
-    http_client.crawl.side_effect = [static_fetch_outcome]
+    http_client.send_request.side_effect = [static_fetch_outcome]
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         rendering_type_predictor=predictor,
         http_client=http_client,
@@ -496,7 +512,7 @@ async def test_detection_run_static_fetch_failure(
     with patch.object(predictor, 'store_result', Mock()) as mocked_store_result:
         await crawler.run(test_urls[:1])
 
-    http_client.crawl.assert_awaited_once()
+    http_client.send_request.assert_awaited_once()
     assert [c.args[1] for c in mocked_store_result.call_args_list] == expected_stored
 
 
@@ -542,7 +558,7 @@ async def test_detection_run_static_handler_timeout_is_not_stored(test_urls: lis
     """Test that a static detection run that exceeds the request handler timeout does not train the predictor."""
     predictor = _SimpleRenderingTypePredictor()
     http_client = AsyncMock(spec=HttpClient)
-    http_client.crawl.side_effect = [_http_result(200)]
+    http_client.send_request.side_effect = [_http_response(200)]
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         rendering_type_predictor=predictor,
         http_client=http_client,
@@ -1203,10 +1219,17 @@ async def test_throttled_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> Non
 
 async def test_throttled_static_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
     """A throttled 429 from the static sub crawler defers the request without falling back to the browser."""
+    url = 'https://throttled.placeholder.com/page'
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     http_client = AsyncMock(spec=HttpClient)
-    http_client.crawl.side_effect = [
-        HttpCrawlingResult(http_response=Mock(status_code=status, headers={}, read=AsyncMock(return_value=b'')))
+    http_client.send_request.side_effect = [
+        Mock(
+            spec=HttpResponse,
+            status_code=status,
+            headers={},
+            url=url,
+            read=AsyncMock(return_value=b''),
+        )
         for status in (429, 200)
     ]
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
@@ -1232,10 +1255,10 @@ async def test_throttled_static_429_is_deferred(monkeypatch: pytest.MonkeyPatch)
     async def handler(context: AdaptivePlaywrightCrawlingContext) -> None:
         handled.append(context)
 
-    await crawler.run(['https://throttled.placeholder.com/page'])
+    await crawler.run([url])
 
     browser_navigations.assert_not_called()
-    assert http_client.crawl.await_count == 2
+    assert http_client.send_request.await_count == 2
     assert len(handled) == 1
     assert handled[0].request.retry_count == 0
 
@@ -1245,8 +1268,12 @@ async def test_static_handler_raised_throttled_error_is_deferred(monkeypatch: py
     url = 'https://throttled.placeholder.com/page'
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     http_client = AsyncMock(spec=HttpClient)
-    http_client.crawl.return_value = HttpCrawlingResult(
-        http_response=Mock(status_code=200, headers={}, read=AsyncMock(return_value=b''))
+    http_client.send_request.return_value = Mock(
+        spec=HttpResponse,
+        status_code=200,
+        headers={},
+        url=url,
+        read=AsyncMock(return_value=b''),
     )
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         rendering_type_predictor=_SimpleRenderingTypePredictor(
@@ -1337,8 +1364,12 @@ async def test_static_crawler_specific_kwargs_applied(
     shared_http_client.active = False
     static_http_client = AsyncMock(spec=HttpClient)
     static_http_client.active = False
-    static_http_client.crawl.return_value = HttpCrawlingResult(
-        http_response=Mock(status_code=404, headers={}, read=AsyncMock(return_value=b'<h1>Static page</h1>'))
+    static_http_client.send_request.return_value = Mock(
+        spec=HttpResponse,
+        status_code=404,
+        headers={},
+        url='https://example.com',
+        read=AsyncMock(return_value=b'<h1>Static page</h1>'),
     )
     static_navigation_timeout = timedelta(seconds=17)
 
@@ -1373,10 +1404,10 @@ async def test_static_crawler_specific_kwargs_applied(
 
     await crawler.run(['https://example.com'])
 
-    static_http_client.crawl.assert_awaited_once()
-    call_timeout = static_http_client.crawl.call_args.kwargs['timeout']
+    static_http_client.send_request.assert_awaited_once()
+    call_timeout = static_http_client.send_request.call_args.kwargs['timeout']
     assert timedelta(0) < call_timeout <= static_navigation_timeout
-    shared_http_client.crawl.assert_not_awaited()
+    shared_http_client.send_request.assert_not_awaited()
     static_http_client.__aenter__.assert_awaited_once()
     static_http_client.__aexit__.assert_awaited_once()
     assert crawler.statistics.state.http_only_request_handler_runs == 1

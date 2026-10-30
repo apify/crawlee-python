@@ -176,7 +176,7 @@ async def test_keeps_browser_active_when_pre_page_create_hook_times_out() -> Non
     """A timeout raised by a pre-page-create hook does not retire a healthy browser."""
     browser = _make_controller()
     plugin = _make_plugin([browser])
-    hook = AsyncMock(side_effect=[asyncio.TimeoutError(), None])
+    hook = AsyncMock(side_effect=[TimeoutError(), None])
 
     async with BrowserPool([plugin]) as pool:
         pool.pre_page_create_hook(hook)

@@ -21,7 +21,7 @@ async def test_read_stream_consumed_after_failure() -> None:
 
     response = Mock()
     response.aiter_content = aiter_content
-    http_response = _CurlImpersonateResponse(response, is_stream=True)
+    http_response = _CurlImpersonateResponse(response, deadline=None)
 
     with pytest.raises(RequestException):
         [chunk async for chunk in http_response.read_stream()]
