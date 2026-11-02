@@ -8,10 +8,11 @@ from typing import Any
 
 import pytest
 
-from crawlee._utils.globs import Glob, _translate
+from crawlee._utils.globs import Glob, _translate, matches_url_pattern
 
-# Single-segment names without `/` or a leading `.`, so the path-aware `Glob` and plain `fnmatch` must agree on them.
-CANDIDATES = ['a', 'b', 'c', 'd', 'e', 'z', 'A', '-', ']', '[', '!', '^', '&', '_', '\\', 'ab', 'a[b', '[!]', '[]']
+# Single-segment lowercase names without `/` or a leading `.`, so the path-aware, case-insensitive `Glob` and plain
+# `fnmatch` must agree on them.
+CANDIDATES = ['a', 'b', 'c', 'd', 'e', 'z', '-', ']', '[', '!', '^', '&', '_', '\\', 'ab', 'a[b', '[!]', '[]']
 
 NOT_ON_WINDOWS = pytest.mark.skipif(sys.platform == 'win32', reason='The backslash is a path separator on Windows.')
 
@@ -169,3 +170,33 @@ def test_translate_matches_stdlib(pattern: str, kwargs: dict[str, Any]) -> None:
 def test_glob_matches_urls(pattern: str, url: str, *, matches: bool) -> None:
     """A `Glob` built from a URL pattern matches whole URLs segment by segment."""
     assert (Glob(pattern).regexp.match(url) is not None) is matches
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        pytest.param('https://example.com/products/abc', id='same casing'),
+        pytest.param('https://example.com/Products/ABC', id='uppercase path'),
+        pytest.param('HTTPS://EXAMPLE.COM/PRODUCTS/ABC', id='uppercase url'),
+    ],
+)
+def test_glob_is_case_insensitive(url: str) -> None:
+    """A glob matches a URL regardless of its casing."""
+    assert matches_url_pattern(Glob('https://example.com/products/*'), url)
+
+
+@pytest.mark.parametrize(
+    ('pattern', 'expected'),
+    [
+        pytest.param(re.compile(r'/products/'), True, id='regex in the middle'),
+        pytest.param(re.compile(r'\d+$'), True, id='regex at the end'),
+        pytest.param(re.compile(r'^/products/'), False, id='regex anchored at the start'),
+        pytest.param(re.compile(r'/Products/'), False, id='regex is case-sensitive'),
+        pytest.param(Glob('/products/*'), False, id='glob must match the whole url'),
+        pytest.param(Glob('https://example.com/products'), False, id='glob prefix of the url'),
+        pytest.param(Glob('https://example.com/products/*'), True, id='glob matching the whole url'),
+    ],
+)
+def test_matches_url_pattern(pattern: re.Pattern[str] | Glob, *, expected: bool) -> None:
+    """A regex may match anywhere in the URL, while a glob must match the whole URL."""
+    assert matches_url_pattern(pattern, 'https://example.com/products/123') is expected
