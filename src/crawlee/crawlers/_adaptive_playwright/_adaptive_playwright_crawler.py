@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from types import TracebackType
     from typing import Unpack
 
+    from crawlee import Request
     from crawlee._types import SkippedReason, UseStateFunction
     from crawlee.crawlers._basic._basic_crawler import _BasicCrawlerOptions
 
@@ -61,12 +62,12 @@ TStaticParseResult = TypeVar('TStaticParseResult')
 TStaticSelectResult = TypeVar('TStaticSelectResult')
 TStaticCrawlingContext = TypeVar('TStaticCrawlingContext', bound=ParsedHttpCrawlingContext)
 
-_run_skipped_requests: ContextVar[list[tuple[str, SkippedReason]]] = ContextVar('_run_skipped_requests')
+_run_skipped_requests: ContextVar[list[tuple[Request, SkippedReason]]] = ContextVar('_run_skipped_requests')
 """Requests skipped in the current sub crawler run. They are reported only if the result of the run is committed."""
 
 
-async def _collect_skipped_request(url: str, reason: SkippedReason) -> None:
-    _run_skipped_requests.get().append((url, reason))
+async def _collect_skipped_request(request: Request, reason: SkippedReason) -> None:
+    _run_skipped_requests.get().append((request, reason))
 
 
 class _NonPersistentStatistics(Statistics):
@@ -307,12 +308,12 @@ class AdaptivePlaywrightCrawler(
         )
 
     async def _report_skipped_requests(
-        self, context: BasicCrawlingContext, skipped_requests: list[tuple[str, SkippedReason]]
+        self, context: BasicCrawlingContext, skipped_requests: list[tuple[Request, SkippedReason]]
     ) -> None:
         """Report the requests skipped by the sub crawler run whose result is committed."""
         try:
-            for url, reason in skipped_requests:
-                await self._handle_skipped_request(url, reason)
+            for request, reason in skipped_requests:
+                await self._handle_skipped_request(request, reason)
         except UserDefinedErrorHandlerError as e:
             # Other crawlers call the callback inside the request handler, where its error fails the handler.
             raise RequestHandlerError(e, context) from e
@@ -348,7 +349,7 @@ class AdaptivePlaywrightCrawler(
             log=context.log,
             register_deferred_cleanup=context.register_deferred_cleanup,
         )
-        skipped_requests: list[tuple[str, SkippedReason]] = []
+        skipped_requests: list[tuple[Request, SkippedReason]] = []
         token = _run_skipped_requests.set(skipped_requests)
 
         try:
@@ -551,4 +552,4 @@ class AdaptivePlaywrightCrawler(
 class SubCrawlerRun:
     result: RequestHandlerRunResult | None = None
     exception: Exception | None = None
-    skipped_requests: list[tuple[str, SkippedReason]] = field(default_factory=list)
+    skipped_requests: list[tuple[Request, SkippedReason]] = field(default_factory=list)

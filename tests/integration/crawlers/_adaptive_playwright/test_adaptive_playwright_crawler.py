@@ -736,8 +736,8 @@ async def test_on_skipped_request(
         await context.enqueue_links()
 
     @crawler.on_skipped_request
-    async def skipped_hook(url: str, _reason: SkippedReason) -> None:
-        skip(url)
+    async def skipped_hook(request: Request, _reason: SkippedReason) -> None:
+        skip(request.url)
 
     await crawler.run([str(server_url / 'start_enqueue')])
 
@@ -758,7 +758,7 @@ async def test_on_skipped_request_error_fails_request(server_url: URL) -> None:
         await context.enqueue_links()
 
     @crawler.on_skipped_request
-    async def skipped_hook(_url: str, _reason: SkippedReason) -> None:
+    async def skipped_hook(_request: Request, _reason: SkippedReason) -> None:
         raise RuntimeError('Skipped request callback failed')
 
     stats = await crawler.run([str(server_url / 'start_enqueue')])
