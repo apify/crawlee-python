@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from crawlee import Request
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
-from crawlee.storage_backends._sql import SqlRequestQueueBackend
 from crawlee.storage_backends._sql._db_models import RequestDb, RequestQueueMetadataDb
 from crawlee.storage_backends.models import RequestQueueMetadata
 
@@ -23,6 +22,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from sqlalchemy import Connection
+
+    from crawlee.storage_backends._sql import SqlRequestQueueBackend
 
 MODULE = 'crawlee.storage_backends._sql._request_queue_backend'
 
