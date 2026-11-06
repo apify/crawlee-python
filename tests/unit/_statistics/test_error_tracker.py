@@ -188,7 +188,7 @@ async def test_statistics_reset_keeps_error_snapshots(monkeypatch: pytest.Monkey
     statistics = Statistics.with_default_state(save_error_snapshots=True)
     await statistics.error_tracker.add(ValueError('Some value error'), context=Mock())
 
-    await statistics.reset()
+    statistics.reset()
     await statistics.error_tracker.add(ValueError('Some value error'), context=Mock())
 
     assert statistics.error_tracker.total == 1
