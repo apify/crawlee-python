@@ -123,6 +123,7 @@ class PlaywrightCrawler(
         headless: bool | None = None,
         use_incognito_pages: bool | None = None,
         navigation_timeout: timedelta | None = None,
+        save_response_cookies: bool = True,
         **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, StatisticsState]],
     ) -> None:
         """Initialize a new instance.
@@ -155,9 +156,11 @@ class PlaywrightCrawler(
                 the request handler)
             goto_options: Additional options to pass to Playwright's `Page.goto()` method. The `timeout` option is
                 not supported, use `navigation_timeout` instead.
+            save_response_cookies: Whether to save the cookies of the page to the session.
             kwargs: Additional keyword arguments to pass to the underlying `BasicCrawler`.
         """
         self._shared_navigation_timeouts: dict[int, SharedTimeout] = {}
+        self._save_response_cookies = save_response_cookies
 
         if browser_pool:
             # Raise an exception if browser_pool is provided together with other browser-related arguments.
@@ -617,14 +620,14 @@ class PlaywrightCrawler(
         *,
         skip: Sequence[PlaywrightCookieParam] = (),
     ) -> list[PlaywrightCookieParam]:
-        """Copy the browser cookies into the session, when the request has one.
+        """Copy the browser cookies into the session, when the request has one and `save_response_cookies` is on.
 
         Cookies equal to one in `skip` did not change in the browser since that snapshot, so they are not copied and
         cannot overwrite a session cookie that `send_request` updated in the meantime. A cookie that the server sets
         again in the browser with the same value and attributes is skipped too, so the session keeps its own value.
         Returns all the browser cookies.
         """
-        if not context.session:
+        if not context.session or not self._save_response_cookies:
             return []
 
         pw_cookies = await self._get_cookies(context.page)
@@ -715,3 +718,8 @@ class PlaywrightCrawlerOptions(
 
     It is intended for typing forwarded `__init__` arguments in the subclasses.
     """
+
+    # Kept out of `_PlaywrightCrawlerAdditionalOptions`, since `AdaptivePlaywrightCrawler` passes those to its browser
+    # sub-crawler only. It takes `save_response_cookies` as its own argument and passes it to both sub-crawlers.
+    save_response_cookies: NotRequired[bool]
+    """Whether to save the cookies of the page to the session."""
