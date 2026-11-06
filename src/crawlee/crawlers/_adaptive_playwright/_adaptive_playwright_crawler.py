@@ -6,7 +6,6 @@ from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
-from logging import getLogger
 from random import random
 from typing import TYPE_CHECKING, Any, Generic, NotRequired, Self, TypedDict, TypeVar, get_args
 
@@ -208,6 +207,8 @@ class AdaptivePlaywrightCrawler(
             state_model=AdaptivePlaywrightCrawlerStatisticState,
             persistence_enabled=True,
             persist_state_kvs_factory=persist_state_factory,
+            periodic_message_logger=kwargs.get('logger')
+            or logging.getLogger(f'crawlee.crawlers.{type(self).__name__}'),
         )
 
         super().__init__(statistics=adaptive_statistics, **kwargs)
@@ -216,19 +217,20 @@ class AdaptivePlaywrightCrawler(
         static_crawler_specific_kwargs = static_crawler_specific_kwargs or _StaticCrawlerAdditionalOptions()
         playwright_crawler_specific_kwargs = playwright_crawler_specific_kwargs or _PlaywrightCrawlerAdditionalOptions()
 
-        # Each sub crawler will use custom logger .
-        static_logger = getLogger('Subcrawler_static')
+        # The sub crawlers log under the adaptive crawler's logger, and only errors, since the adaptive crawler reports
+        # the outcome of each request itself.
+        static_logger = self._logger.getChild('static')
         static_logger.setLevel(logging.ERROR)
         static_crawler_kwargs: HttpCrawlerOptions[ParsedHttpCrawlingContext[TStaticParseResult]] = {
-            '_logger': static_logger,
             'statistics': _NonPersistentStatistics(),
             **kwargs,
+            'logger': static_logger,
             **static_crawler_specific_kwargs,
         }
 
-        pw_logger = getLogger('Subcrawler_playwright')
+        pw_logger = self._logger.getChild('playwright')
         pw_logger.setLevel(logging.ERROR)
-        basic_crawler_kwargs_for_pw_crawler: _BasicCrawlerOptions = {'_logger': pw_logger, **kwargs}
+        basic_crawler_kwargs_for_pw_crawler: _BasicCrawlerOptions = {**kwargs, 'logger': pw_logger}
 
         # Initialize sub crawlers to create their pipelines.
         static_crawler_class = AbstractHttpCrawler.create_parsed_http_crawler_class(static_parser=static_parser)

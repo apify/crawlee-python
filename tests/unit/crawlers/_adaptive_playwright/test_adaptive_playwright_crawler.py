@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -102,3 +103,27 @@ async def test_default_statistics_restored_after_restart(
     assert restored_state.http_only_request_handler_runs == 3
     assert restored_state.browser_request_handler_runs == 4
     assert restored_state.rendering_type_mispredictions == 5
+
+
+def test_sub_crawlers_log_errors_under_crawler_logger() -> None:
+    """The static and Playwright sub crawlers log errors only, under children of the adaptive crawler's logger."""
+    logger = logging.getLogger('tests.adaptive_sub_crawler_loggers')
+    AdaptivePlaywrightCrawler.with_parsel_static_parser(logger=logger)
+
+    assert logging.getLogger(f'{logger.name}.static').level == logging.ERROR
+    assert logging.getLogger(f'{logger.name}.playwright').level == logging.ERROR
+
+
+def test_default_statistics_log_to_given_logger() -> None:
+    """The default statistics of a crawler given a `logger` log their periodic message to it."""
+    logger = logging.getLogger('tests.adaptive_statistics_logger')
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(logger=logger)
+
+    assert crawler.statistics._periodic_message_logger is logger
+
+
+def test_default_statistics_log_to_default_crawler_logger() -> None:
+    """The default statistics of a crawler without a `logger` log their periodic message to the crawler's logger."""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser()
+
+    assert crawler.statistics._periodic_message_logger is crawler.log
