@@ -12,7 +12,6 @@ from crawlee import Glob
 from crawlee._utils.sitemap import DEFAULT_MAX_DEPTH
 from crawlee.crawlers import BasicCrawler
 from crawlee.http_clients._base import HttpClient, HttpResponse
-from crawlee.request_loaders import RequestSourceStatus
 from crawlee.request_loaders._sitemap_request_loader import SitemapRequestLoader, SitemapRequestLoaderState
 from crawlee.storages import KeyValueStore
 from tests._utils import (
@@ -27,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from crawlee._types import BasicCrawlingContext
+    from crawlee.request_loaders import RequestSourceStatus
 
 
 def finished(readiness: RequestSourceStatus) -> bool:
