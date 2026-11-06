@@ -49,13 +49,13 @@ def to_absolute_url_iterator(base_url: str, urls: Iterator[str], logger: Logger 
         except ValueError as error:
             # The URL cannot be parsed, for example because its port is out of range or its host is invalid.
             if logger:
-                logger.debug(f'Could not parse URL "{url}": {error}. Skipping it.')
+                logger.debug('Could not parse URL "%s": %s. Skipping it.', url, error)
             continue
 
         # Skip the URL if conversion fails, probably due to an incorrect format, such as 'mailto:'.
         if not is_url_absolute(converted_url):
             if logger:
-                logger.debug(f'Could not convert URL "{url}" to absolute using base URL "{base_url}". Skipping it.')
+                logger.debug('Could not convert URL "%s" to absolute using base URL "%s". Skipping it.', url, base_url)
             continue
         yield converted_url
 
