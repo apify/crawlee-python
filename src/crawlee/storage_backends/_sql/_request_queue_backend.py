@@ -253,10 +253,9 @@ class SqlRequestQueueBackend(
                 # A `ProgrammingError`, such as a missing table or permission on PostgreSQL, doesn't go away on a retry.
                 raise
             except (TimeoutError, SQLAlchemyError, OSError) as e:
-                logger.debug(f'Failed to add requests to DB with error: {e}')
-                # asyncpg raises connection errors as a plain `OSError` and a connect timeout as `asyncio.TimeoutError`,
-                # which isn't an `OSError` on Python 3.10. Nothing has been written yet, so the caller can retry the
-                # whole batch.
+                logger.debug('Failed to add requests to DB with error: %s', e)
+                # asyncpg raises connection errors as a plain `OSError` and a connect timeout as `TimeoutError`. Nothing
+                # has been written yet, so the caller can retry the whole batch.
                 return AddRequestsResponse(
                     processed_requests=[],
                     unprocessed_requests=[
@@ -391,7 +390,7 @@ class SqlRequestQueueBackend(
                 # A `ProgrammingError`, such as a missing table or permission on PostgreSQL, doesn't go away on a retry.
                 raise
             except (TimeoutError, SQLAlchemyError, OSError) as e:
-                logger.debug(f'Failed add requests to DB with error: {e}')
+                logger.debug('Failed add requests to DB with error: %s', e)
                 # The rollback and recount are best effort, so the requests come back unprocessed even when the database
                 # is unreachable.
                 try:
@@ -403,7 +402,7 @@ class SqlRequestQueueBackend(
                     )
                     await session.commit()
                 except (TimeoutError, SQLAlchemyError, OSError) as recount_error:
-                    logger.debug(f'Failed to recount requests after a failed add: {recount_error}')
+                    logger.debug('Failed to recount requests after a failed add: %s', recount_error)
                 transaction_processed_requests.clear()
                 unprocessed_requests.extend(
                     [
@@ -435,7 +434,7 @@ class SqlRequestQueueBackend(
             request_db = result.scalar_one_or_none()
 
             if request_db is None:
-                logger.warning(f'Request with ID "{unique_key}" not found in the queue.')
+                logger.warning('Request with ID "%s" not found in the queue.', unique_key)
                 return None
 
             await self._add_buffer_record(session)
@@ -552,7 +551,7 @@ class SqlRequestQueueBackend(
             result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
 
             if result.rowcount == 0:
-                logger.warning(f'Request {request.unique_key} not found in database.')
+                logger.warning('Request %s not found in database.', request.unique_key)
                 return None
 
             await self._add_buffer_record(
@@ -607,7 +606,7 @@ class SqlRequestQueueBackend(
             result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
 
             if result.rowcount == 0:
-                logger.warning(f'Request {request.unique_key} not found in database.')
+                logger.warning('Request %s not found in database.', request.unique_key)
                 return None
             await self._add_buffer_record(session, update_modified_at=True)
 

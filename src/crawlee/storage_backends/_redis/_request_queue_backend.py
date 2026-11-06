@@ -419,7 +419,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         )
 
         if not marked:
-            logger.warning(f'Marking request {request.unique_key} as handled that is not in progress.')
+            logger.warning('Marking request %s as handled that is not in progress.', request.unique_key)
             return None
 
         # Set only once the script has marked the request, so a request that isn't in progress doesn't look handled.
@@ -458,7 +458,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         )
 
         if not reclaimed:
-            logger.info(f'Reclaiming request {request.unique_key} that is not in progress.')
+            logger.info('Reclaiming request %s that is not in progress.', request.unique_key)
             return None
 
         # Cache the request only after the script has run, so a retried call doesn't cache it twice.

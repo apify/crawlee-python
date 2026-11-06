@@ -222,7 +222,7 @@ class BrowserPool:
             for plugin in self._plugins:
                 await asyncio.wait_for(plugin.__aenter__(), timeout)
         except TimeoutError:
-            logger.warning(f'Initializing of the browser plugin {plugin} timed out, will be skipped.')
+            logger.warning('Initializing of the browser plugin %s timed out, will be skipped.', plugin)
 
         return self
 
@@ -416,8 +416,9 @@ class BrowserPool:
                 await asyncio.wait_for(original_close(*args, **kwargs), timeout)
             except TimeoutError:
                 logger.warning(
-                    f'Closing the page {crawlee_page.id} did not finish within {timeout} seconds, releasing it from '
-                    'the pool anyway.'
+                    'Closing the page %s did not finish within %s seconds, releasing it from the pool anyway.',
+                    crawlee_page.id,
+                    timeout,
                 )
                 browser_controller.register_page_closed(crawlee_page.page)
                 self._retire_browser(browser_controller)
