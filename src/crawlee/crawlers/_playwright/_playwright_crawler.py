@@ -384,9 +384,8 @@ class PlaywrightCrawler(
 
         context.register_deferred_cleanup(lambda: context.page.__aexit__(None, None, None))
 
-        if context.session:
-            session_cookies = context.session.cookies.get_cookies_as_playwright_format()
-            await self._update_cookies(context.page, session_cookies)
+        session_cookies = context.session.cookies.get_cookies_as_playwright_format()
+        await self._update_cookies(context.page, session_cookies)
 
         if context.request.method != 'GET':
             # Call the notification only once
@@ -621,14 +620,14 @@ class PlaywrightCrawler(
         *,
         skip: Sequence[PlaywrightCookieParam] = (),
     ) -> list[PlaywrightCookieParam]:
-        """Copy the browser cookies into the session, when the request has one and `save_response_cookies` is on.
+        """Copy the browser cookies into the session, when `save_response_cookies` is on.
 
         Cookies equal to one in `skip` did not change in the browser since that snapshot, so they are not copied and
         cannot overwrite a session cookie that `send_request` updated in the meantime. A cookie that the server sets
         again in the browser with the same value and attributes is skipped too, so the session keeps its own value.
         Returns all the browser cookies.
         """
-        if not context.session or not self._save_response_cookies:
+        if not self._save_response_cookies:
             return []
 
         pw_cookies = await self._get_cookies(context.page)
