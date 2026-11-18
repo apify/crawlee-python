@@ -22,9 +22,10 @@ from ._utils import await_redis_response
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from redis.asyncio import Redis
     from redis.asyncio.client import Pipeline
     from redis.commands.core import AsyncScript
+
+    from ._storage_backend import RedisStorageBackend
 
 logger = getLogger(__name__)
 
@@ -95,7 +96,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self,
         storage_name: str,
         storage_id: str,
-        redis: Redis,
+        storage_backend: RedisStorageBackend,
         dedup_strategy: Literal['default', 'bloom'] = 'default',
         bloom_error_rate: float = 1e-7,
     ) -> None:
@@ -103,7 +104,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
         Preferably use the `RedisRequestQueueBackend.open` class method to create a new instance.
         """
-        super().__init__(storage_name=storage_name, storage_id=storage_id, redis=redis)
+        super().__init__(storage_name=storage_name, storage_id=storage_id, storage_backend=storage_backend)
 
         self._dedup_strategy = dedup_strategy
         """Deduplication strategy for the queue."""
@@ -180,7 +181,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         id: str | None,
         name: str | None,
         alias: str | None,
-        redis: Redis,
+        storage_backend: RedisStorageBackend,
         dedup_strategy: Literal['default', 'bloom'] = 'default',
         bloom_error_rate: float = 1e-7,
     ) -> RedisRequestQueueBackend:
@@ -194,7 +195,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             id: The ID of the request queue. If not provided, a random ID will be generated.
             name: The name of the dataset for named (global scope) storages.
             alias: The alias of the dataset for unnamed (run scope) storages.
-            redis: Redis client instance.
+            storage_backend: The storage backend providing the Redis client.
             dedup_strategy: Strategy for request queue deduplication. Options are:
                 - 'default': Uses Redis sets for exact deduplication.
                 - 'bloom': Uses Redis Bloom filters for probabilistic deduplication with lower memory usage. When using
@@ -209,7 +210,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             id=id,
             name=name,
             alias=alias,
-            redis=redis,
+            storage_backend=storage_backend,
             metadata_model=RequestQueueMetadata,
             extra_metadata_fields={
                 'had_multiple_clients': False,
@@ -340,6 +341,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             script_results = await self._add_requests_script(
                 keys=[self._queue_key, self._data_key, self.metadata_key, *dedup_keys],
                 args=[int(forefront), json.dumps(chunk), json.dumps(chunk_data)],
+                client=self.redis,
             )
             actually_added = set(json.loads(script_results))
 
@@ -362,6 +364,9 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     @retry_on_error(RedisError)
     @override
     async def fetch_next_request(self) -> Request | None:
+        # Cached requests are served only while the storage backend is open.
+        redis = self.redis
+
         if self._pending_fetch_cache:
             return self._pending_fetch_cache.popleft()
 
@@ -374,6 +379,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         requests_json = await self._fetch_script(
             keys=[self._queue_key, self._in_progress_key, self._data_key],
             args=[self.client_key, blocked_until_timestamp, self._MAX_BATCH_FETCH_SIZE],
+            client=redis,
         )
 
         async with self._get_pipeline() as pipe:
@@ -394,7 +400,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     @retry_on_error(RedisError)
     @override
     async def get_request(self, unique_key: str) -> Request | None:
-        request_data = await await_redis_response(self._redis.hget(self._data_key, unique_key))
+        request_data = await await_redis_response(self.redis.hget(self._data_key, unique_key))
 
         if isinstance(request_data, (str, bytes, bytearray)):
             return Request.model_validate_json(request_data)
@@ -420,6 +426,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         marked = await self._mark_request_as_handled_script(
             keys=[self._in_progress_key, self._data_key, self.metadata_key, *dedup_keys],
             args=[request.unique_key, request_data, json.dumps(now.isoformat()), self._dedup_strategy],
+            client=self.redis,
         )
 
         if not marked:
@@ -459,6 +466,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
                 self.client_key,
                 blocked_until_timestamp,
             ],
+            client=self.redis,
         )
 
         if not reclaimed:
@@ -478,6 +486,9 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     @retry_on_error(RedisError)
     @override
     async def is_empty(self) -> bool:
+        # Cached requests are reported only while the storage backend is open.
+        redis = self.redis
+
         # Requests buffered for fetching mean the queue is not empty.
         if self._pending_fetch_cache:
             return False
@@ -488,7 +499,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             self._next_reclaim_stale = datetime.now(tz=UTC) + self._RECLAIM_INTERVAL
 
         # Check if there are any requests in the queue.
-        requests_in_queue = await await_redis_response(self._redis.llen(self._queue_key))
+        requests_in_queue = await await_redis_response(redis.llen(self._queue_key))
         return requests_in_queue == 0
 
     @retry_on_error(RedisError)
@@ -519,6 +530,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         extended = await self._extend_lock_script(
             keys=[self._in_progress_key],
             args=[request.unique_key, self.client_key, current_time, delta_ms],
+            client=self.redis,
         )
         return extended == 1
 
@@ -557,7 +569,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         current_time = int(datetime.now(tz=UTC).timestamp() * 1000)
 
         await self._reclaim_stale_script(
-            keys=[self._in_progress_key, self._queue_key, self._data_key], args=[current_time]
+            keys=[self._in_progress_key, self._queue_key, self._data_key], args=[current_time], client=self.redis
         )
 
     @override
