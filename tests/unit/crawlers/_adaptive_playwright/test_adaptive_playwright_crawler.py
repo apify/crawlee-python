@@ -9,14 +9,15 @@ from unittest.mock import patch
 import pytest
 
 from crawlee.autoscaling import ConcurrencySystem
+from crawlee.browsers import BrowserPool
 from crawlee.crawlers import AdaptivePlaywrightCrawler
+from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
 from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.http_clients import ImpitHttpClient
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-if TYPE_CHECKING:
     from crawlee.crawlers import AdaptivePlaywrightCrawlingContext
 
 
@@ -26,6 +27,36 @@ async def test_accepts_concurrency_system() -> None:
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(concurrency_system=concurrency_system)
 
     assert crawler.concurrency_system is concurrency_system
+
+
+async def test_run_needs_entered_predictor() -> None:
+    """A rendering type predictor passed to the crawler has to be entered before the crawler runs."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=DefaultRenderingTypePredictor()
+    )
+
+    with pytest.raises(RuntimeError, match='DefaultRenderingTypePredictor passed to the crawler is not active'):
+        await crawler.run(['https://a.placeholder.com'])
+
+
+async def test_run_needs_entered_browser_pool() -> None:
+    """A browser pool passed to the Playwright sub crawler has to be entered before the crawler runs."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        playwright_crawler_specific_kwargs={'browser_pool': BrowserPool()}
+    )
+
+    with pytest.raises(RuntimeError, match='BrowserPool passed to the crawler is not active'):
+        await crawler.run(['https://a.placeholder.com'])
+
+
+async def test_run_needs_entered_static_http_client() -> None:
+    """An HTTP client passed to the static sub crawler has to be entered before the crawler runs."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        static_crawler_specific_kwargs={'http_client': ImpitHttpClient()}
+    )
+
+    with pytest.raises(RuntimeError, match='ImpitHttpClient passed to the crawler is not active'):
+        await crawler.run(['https://a.placeholder.com'])
 
 
 @pytest.mark.parametrize(
@@ -53,24 +84,6 @@ def test_import_error_handled(optional_module_name: str) -> None:
 
         with pytest.raises(ImportError):
             from crawlee.crawlers import AdaptivePlaywrightCrawler  # noqa: F401 PLC0415
-
-
-def test_static_crawler_http_client_lifecycle() -> None:
-    """Manage a distinct default static HTTP client without duplicating a shared client."""
-    shared_http_client = ImpitHttpClient()
-
-    crawler_with_shared_client = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
-        http_client=shared_http_client,
-    )
-    assert shared_http_client not in crawler_with_shared_client._additional_context_managers
-
-    crawler_with_default_client = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser()
-    static_default_clients = [
-        cm
-        for cm in crawler_with_default_client._additional_context_managers
-        if isinstance(cm, ImpitHttpClient) and cm is not crawler_with_default_client._http_client
-    ]
-    assert len(static_default_clients) == 1
 
 
 @pytest.mark.parametrize(
