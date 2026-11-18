@@ -11,8 +11,10 @@ from crawlee import (
     service_locator,
 )
 from crawlee.autoscaling import ConcurrencySystem
+from crawlee.browsers import BrowserPool
 from crawlee.configuration import Configuration
 from crawlee.crawlers import (
+    BasicCrawler,
     PlaywrightCrawler,
 )
 from crawlee.http_clients import ImpitHttpClient
@@ -52,6 +54,25 @@ def test_lock_time_counts_navigation() -> None:
     assert crawler._get_expected_processing_time() == timedelta(minutes=5)
 
 
+async def test_run_needs_entered_browser_pool() -> None:
+    """A browser pool passed to the crawler has to be entered before the crawler runs."""
+    crawler = PlaywrightCrawler(browser_pool=BrowserPool())
+
+    with pytest.raises(RuntimeError, match='BrowserPool passed to the crawler is not active'):
+        await crawler.run(['https://a.placeholder.com'])
+
+
+def test_unsupported_browser_type_takes_no_id() -> None:
+    """A crawler with a browser type its default fingerprint generator doesn't support doesn't use up a crawler id."""
+    first_crawler = BasicCrawler()
+
+    with pytest.raises(ValueError, match='Unsupported browser type'):
+        PlaywrightCrawler(browser_type='edge')  # ty: ignore[invalid-argument-type]
+
+    second_crawler = BasicCrawler()
+    assert int(second_crawler._id) == int(first_crawler._id) + 1
+
+
 def test_import_error_handled() -> None:
     blocked = {
         mod_name: None for mod_name in sys.modules if mod_name == 'playwright' or mod_name.startswith('playwright.')
@@ -87,7 +108,7 @@ def test_robots_txt_http_client_is_cleaned_up_with_crawler() -> None:
     crawler = PlaywrightCrawler(respect_robots_txt_file=True)
 
     assert isinstance(crawler._robots_txt_http_client, ImpitHttpClient)
-    assert crawler._robots_txt_http_client in crawler._additional_context_managers
+    assert crawler._robots_txt_http_client in crawler._owned_collaborators
 
 
 def test_robots_txt_uses_custom_http_client() -> None:
@@ -96,4 +117,4 @@ def test_robots_txt_uses_custom_http_client() -> None:
     crawler = PlaywrightCrawler(http_client=http_client, respect_robots_txt_file=True)
 
     assert crawler._robots_txt_http_client is http_client
-    assert http_client not in crawler._additional_context_managers
+    assert http_client not in crawler._owned_collaborators
