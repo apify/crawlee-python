@@ -31,7 +31,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
 from crawlee.errors import RequestThrottledError
-from crawlee.http_clients import HttpClient, HttpResponse
+from crawlee.http_clients import HttpClient, HttpResponse, ImpitHttpClient
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import SqlStorageBackend
@@ -1306,3 +1306,30 @@ async def test_save_response_cookies(
         session = await session_pool.get_session()
 
     assert {cookie['name'] for cookie in session.cookies.get_cookies_as_dicts()} == expected_cookies
+
+
+async def test_static_sub_crawler_sends_through_crawler_http_client(test_urls: list[str]) -> None:
+    """The static sub crawler sends through the default HTTP client of the crawler, which closes only that client."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+        ),
+    )
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        pass
+
+    with (
+        patch.object(
+            ImpitHttpClient, 'send_request', autospec=True, side_effect=ImpitHttpClient.send_request
+        ) as send_request,
+        patch.object(ImpitHttpClient, 'cleanup', autospec=True, side_effect=ImpitHttpClient.cleanup) as cleanup,
+    ):
+        stats = await crawler.run(test_urls[:1])
+
+    sending_clients = {send_call.args[0] for send_call in send_request.await_args_list}
+    closed_clients = {cleanup_call.args[0] for cleanup_call in cleanup.await_args_list}
+    assert stats.requests_finished == 1
+    assert sending_clients == {crawler._http_client}
+    assert closed_clients == {crawler._http_client}
