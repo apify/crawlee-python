@@ -108,10 +108,8 @@ async def test_send_request_with_proxy_disabled(
 ) -> None:
     url = 'https://apify.com/'
 
-    with pytest.raises(ProxyError) as exc_info:
+    with pytest.raises(ProxyError, match=r'^Detected a session error, retiring session\.\.\. \S'):
         await http_client.send_request(url, proxy_info=disabled_proxy)
-
-    assert str(exc_info.value)
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Skipped on Windows')
