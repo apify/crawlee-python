@@ -61,6 +61,7 @@ Secondary arguments of the public API are now keyword-only. The main argument of
 - `AdaptivePlaywrightCrawlingContext.wait_for_selector`, `query_selector_one`, `query_selector_all` and `parse_with_static_parser`, which take `timeout` by keyword only.
 - `HeaderGenerator.get_specific_headers(header_names, *, browser_type)`.
 - `BrowserController.new_page(*, browser_new_context_options, proxy_info)`, including the Playwright and Stagehand controllers.
+- `context.block_requests(*, url_patterns, extra_url_patterns)`, and `block_requests(page, *, url_patterns, extra_url_patterns)`.
 - `PlaywrightPersistentBrowser(browser_type, user_data_dir, *, browser_launch_options)`.
 - `AbstractHttpParser.find_links(parsed_content, selector, *, attribute)`, including the built-in parsers. Custom parsers keep working, since the crawler passes `attribute` by keyword.
 
@@ -735,7 +736,7 @@ A session error now goes through the same error handling as other errors:
 - The session is retired on the last attempt too, before the `failed_request_handler` runs.
 - A session error that leads to a retry is recorded in `statistics.error_tracker` instead of `statistics.error_tracker_retry`, which nothing records into anymore.
 - The crawler logs the same retry WARNING as for other errors. For the log changes, see [Log messages](#log-messages).
-- The message of a `SessionError` starts with `Detected a session error, retiring session...`, followed by the message it was raised with.
+- The message of a `SessionError` starts with `Detected a session error, retiring session...`, followed by the message it was raised with. A `ProxyError` raised by an HTTP client also includes the message of the original error.
 - With `abort_on_error=True`, a session error aborts the crawler run. In v1, session errors didn't abort it.
 - `ContextPipeline` wraps a `SessionError` in `ContextPipelineInitializationError` or `RequestHandlerError`, like any other error. In v1, it passed the `SessionError` through unwrapped.
 
