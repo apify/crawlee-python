@@ -70,7 +70,7 @@ from crawlee.errors import (
     UserDefinedErrorHandlerError,
     UserHandlerTimeoutError,
 )
-from crawlee.events._types import Event, EventCrawlerStatusData, EventPersistStateData
+from crawlee.events._types import Event, EventPersistStateData, EventStatusMessageData
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.request_loaders import MinIntervalSignal, RateLimitedSignal
 from crawlee.router import Router
@@ -1081,6 +1081,14 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                         key=f'no_requests_processed:{handled_count}',
                         level=logging.WARNING,
                     )
+
+            # The last line of the run, as in Crawlee JS. The event manager no longer needs to be active to emit.
+            self._set_status_message(
+                f'Finished! Total {final_statistics.requests_total} requests: '
+                f'{final_statistics.requests_succeeded} succeeded, {final_statistics.requests_failed} failed.',
+                level='INFO',
+                is_terminal=True,
+            )
 
             return final_statistics
         finally:
@@ -2267,20 +2275,34 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         raise RuntimeError('Unreachable code')
 
-    def _log_status_message(self, message: str, level: LogLevel = 'DEBUG') -> None:
-        """Log a status message for the crawler.
+    def _set_status_message(
+        self,
+        message: str,
+        *,
+        level: LogLevel | None = 'DEBUG',
+        is_terminal: bool | None = None,
+    ) -> None:
+        """Log a status message for the crawler and emit it as a `STATUS_MESSAGE` event.
 
         Args:
-            message: The status message to log.
-            level: The logging level for the message.
+            message: The status message.
+            level: The logging level for the message. With `None`, the message is only emitted, not logged.
+            is_terminal: Whether this is the final status message of the run.
         """
-        log_level = string_to_log_level(level)
-        self.log.log(log_level, message)
+        if level is not None:
+            self.log.log(string_to_log_level(level), message)
+
+        event_manager = self._service_locator.get_event_manager()
+        event_data = EventStatusMessageData(
+            crawler_id=self._id,
+            message=message,
+            is_status_message_terminal=is_terminal,
+            level=level,
+        )
+        event_manager.emit(event=Event.STATUS_MESSAGE, event_data=event_data)
 
     async def _crawler_state_task(self) -> None:
-        """Emit a persist state event with the given migration status."""
-        event_manager = self._service_locator.get_event_manager()
-
+        """Log and emit the periodic status message of the crawler."""
         current_state = self.statistics.state
 
         if (
@@ -2308,14 +2330,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if self._status_message_callback:
             new_message = await self._status_message_callback(current_state, self._run.previous_state, message)
             if new_message:
-                message = new_message
-                self._log_status_message(message, level='INFO')
+                self._set_status_message(new_message, level='INFO')
+            else:
+                self._set_status_message(message, level=None)
         else:
-            self._log_status_message(message, level='INFO')
-
-        event_manager.emit(
-            event=Event.CRAWLER_STATUS, event_data=EventCrawlerStatusData(message=message, crawler_id=self._id)
-        )
+            self._set_status_message(message, level='INFO')
 
         # `Statistics` updates its state in place, so the next status update compares against a copy.
         self._run.previous_state = current_state.model_copy(deep=True)

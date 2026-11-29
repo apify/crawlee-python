@@ -43,8 +43,8 @@ from crawlee.errors import (
 from crawlee.events import (
     Event,
     EventAbortingData,
-    EventCrawlerStatusData,
     EventMigratingData,
+    EventStatusMessageData,
     LocalEventManager,
 )
 from crawlee.http_clients import HttpResponse, ImpitHttpClient
@@ -4271,23 +4271,75 @@ async def test_status_message_callback() -> None:
 
 
 async def test_status_message_emit() -> None:
+    """Periodic status messages are emitted as non-terminal `STATUS_MESSAGE` events with the logged level."""
     event_manager = service_locator.get_event_manager()
 
     status_message_listener = Mock()
 
-    def listener(event_data: EventCrawlerStatusData) -> None:
+    def listener(event_data: EventStatusMessageData) -> None:
         status_message_listener(event_data)
 
-    event_manager.on(event=Event.CRAWLER_STATUS, listener=listener)
+    event_manager.on(event=Event.STATUS_MESSAGE, listener=listener)
 
     crawler = BasicCrawler(request_handler=AsyncMock(), id='my-crawler')
 
     await crawler.run(['https://a.placeholder.com'])
 
-    event_manager.off(event=Event.CRAWLER_STATUS, listener=listener)
+    event_manager.off(event=Event.STATUS_MESSAGE, listener=listener)
 
-    assert status_message_listener.called
-    assert status_message_listener.call_args.args[0].crawler_id == 'my-crawler'
+    first_event = status_message_listener.call_args_list[0].args[0]
+    assert first_event.crawler_id == 'my-crawler'
+    assert first_event.message.startswith('Crawled ')
+    assert first_event.is_status_message_terminal is None
+    assert first_event.level == 'INFO'
+
+
+async def test_status_message_terminal_on_finish() -> None:
+    """The last `STATUS_MESSAGE` event of a run is a terminal summary of the finished requests."""
+    event_manager = service_locator.get_event_manager()
+
+    status_message_listener = Mock()
+
+    def listener(event_data: EventStatusMessageData) -> None:
+        status_message_listener(event_data)
+
+    event_manager.on(event=Event.STATUS_MESSAGE, listener=listener)
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        if 'fail' in context.request.url:
+            raise RuntimeError('Arbitrary crash for testing purposes')
+
+    crawler = BasicCrawler(request_handler=handler, max_request_retries=0, id='my-crawler')
+
+    await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com', 'https://fail.placeholder.com'])
+
+    event_manager.off(event=Event.STATUS_MESSAGE, listener=listener)
+
+    events = [call.args[0] for call in status_message_listener.call_args_list]
+    terminal_events = [event for event in events if event.is_status_message_terminal]
+    assert terminal_events == [events[-1]]
+    assert events[-1] == EventStatusMessageData(
+        crawler_id='my-crawler',
+        message='Finished! Total 3 requests: 2 succeeded, 1 failed.',
+        is_status_message_terminal=True,
+        level='INFO',
+    )
+
+
+async def test_status_message_data_wire_names() -> None:
+    """`EventStatusMessageData` reads and writes the camelCase names that Crawlee for JS uses."""
+    event_data = EventStatusMessageData.model_validate(
+        {'crawlerId': 'my-crawler', 'message': 'Done.', 'isStatusMessageTerminal': True, 'level': 'INFO'}
+    )
+
+    assert event_data.crawler_id == 'my-crawler'
+    assert event_data.is_status_message_terminal is True
+    assert event_data.model_dump(by_alias=True) == {
+        'crawlerId': 'my-crawler',
+        'message': 'Done.',
+        'isStatusMessageTerminal': True,
+        'level': 'INFO',
+    }
 
 
 async def test_status_message_reports_failed_request_count() -> None:
@@ -4740,8 +4792,8 @@ async def test_run_end_waits_own_listeners() -> None:
     async def blocked_listener() -> None:
         await release.wait()
 
-    event_manager.on(event=Event.CRAWLER_STATUS, listener=blocked_listener)
-    [blocked_task] = event_manager.emit(event=Event.CRAWLER_STATUS, event_data=None)
+    event_manager.on(event=Event.STATUS_MESSAGE, listener=blocked_listener)
+    [blocked_task] = event_manager.emit(event=Event.STATUS_MESSAGE, event_data=None)
     crawler = BasicCrawler(request_handler=AsyncMock())
 
     await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=10)

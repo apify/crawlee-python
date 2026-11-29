@@ -7,6 +7,7 @@ from typing import Annotated, Any, TypeVar
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from crawlee._types import LogLevel
 from crawlee._utils.docs import docs_group
 from crawlee._utils.models import timedelta_secs
 from crawlee._utils.system import CpuInfo, MemoryUsageInfo
@@ -34,7 +35,7 @@ class Event(StrEnum):
     PAGE_CLOSED = 'pageClosed'
 
     # State events
-    CRAWLER_STATUS = 'crawlerStatus'
+    STATUS_MESSAGE = 'statusMessage'
 
 
 @docs_group('Event data')
@@ -82,16 +83,26 @@ class EventExitData(BaseModel):
 
 
 @docs_group('Event data')
-class EventCrawlerStatusData(BaseModel):
-    """Data for the crawler status event."""
+class EventStatusMessageData(BaseModel):
+    """Data for the status message event.
 
-    model_config = ConfigDict(validate_by_name=True, validate_by_alias=True)
+    A crawler emits it with each periodic status message and with a terminal summary when its run finishes.
+    Integrations such as the Apify SDK can forward the message to their status-reporting backend.
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, validate_by_alias=True)
+
+    crawler_id: str
+    """The ID of the crawler that emitted the event."""
 
     message: str
     """A message describing the current status of the crawler."""
 
-    crawler_id: str
-    """The ID of the crawler that emitted the event."""
+    is_status_message_terminal: bool | None = None
+    """Whether this is the final status message of the run."""
+
+    level: LogLevel | None = None
+    """The log level the message was logged with, or `None` if it was not logged."""
 
 
 EventData = (
@@ -100,7 +111,7 @@ EventData = (
     | EventMigratingData
     | EventAbortingData
     | EventExitData
-    | EventCrawlerStatusData
+    | EventStatusMessageData
 )
 """A helper type for all possible event payloads"""
 
