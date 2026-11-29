@@ -1,6 +1,7 @@
 ---
 id: upgrading-to-v2
 title: Upgrading to v2
+description: Breaking changes and migration guide for upgrading from Crawlee for Python v1 to v2.
 ---
 
 This page summarizes the breaking changes between Crawlee for Python v1 and v2.
@@ -15,91 +16,124 @@ The pluggable storage implementations are called storage backends, and the `craw
 
 - `StorageClient`, `MemoryStorageClient`, `FileSystemStorageClient`, `SqlStorageClient` and `RedisStorageClient` are now `StorageBackend`, `MemoryStorageBackend`, `FileSystemStorageBackend`, `SqlStorageBackend` and `RedisStorageBackend`.
 - `DatasetClient`, `KeyValueStoreClient` and `RequestQueueClient` are now `DatasetBackend`, `KeyValueStoreBackend` and `RequestQueueBackend`. Their built-in implementations follow the same pattern, for example `FileSystemDatasetClient` is now `FileSystemDatasetBackend`.
-- The `storage_client` argument is now `storage_backend`. That covers `BasicCrawler`, `ServiceLocator`, `Dataset.open`, `KeyValueStore.open` and `RequestQueue.open`. The `to_kvs_storage_client` argument of `Dataset.export_to` is now `to_kvs_storage_backend`. A custom request manager opener passed to `ThrottlingRequestManager` must accept `storage_backend`.
+- The `storage_client` argument is now `storage_backend`. The rename covers `BasicCrawler`, `ServiceLocator`, `Dataset.open`, `KeyValueStore.open` and `RequestQueue.open`. The `to_kvs_storage_client` argument of `Dataset.export_to` is now `to_kvs_storage_backend`. A custom request manager opener passed to `ThrottlingRequestManager` must accept `storage_backend`.
 - `ServiceLocator.get_storage_client` and `ServiceLocator.set_storage_client` are now `get_storage_backend` and `set_storage_backend`.
 
-For example:
+A custom storage backend has more names to update. The `StorageBackend` methods `create_dataset_client`, `create_kvs_client`, `create_rq_client` and `get_storage_client_cache_key` are now `create_dataset_backend`, `create_kvs_backend`, `create_rq_backend` and `get_storage_backend_cache_key`. In a subclass of a built-in backend, rename your overrides too, since a method under its old name is never called. The `client` argument of the `Dataset`, `KeyValueStore` and `RequestQueue` constructors is now `backend`. The `storage_client` argument of `Storage.open` and of the SQL dataset, key-value store and request queue backends is now `storage_backend`. The Redis dataset, key-value store and request queue backends take the `RedisStorageBackend` as `storage_backend` instead of a Redis client as `redis`. `StorageInstanceManager.open_storage_instance` takes `backend_opener_coro` and `storage_backend_cache_key` instead of `client_opener_coro` and `storage_client_cache_key`.
+
+**Before (v1):**
 
 ```python
-# v1
 from crawlee import service_locator
+from crawlee.crawlers import ParselCrawler
 from crawlee.storage_clients import MemoryStorageClient
 
 service_locator.set_storage_client(MemoryStorageClient())
 crawler = ParselCrawler(storage_client=MemoryStorageClient())
+```
 
-# v2
+**Now (v2):**
+
+```python
 from crawlee import service_locator
+from crawlee.crawlers import ParselCrawler
 from crawlee.storage_backends import MemoryStorageBackend
 
 service_locator.set_storage_backend(MemoryStorageBackend())
 crawler = ParselCrawler(storage_backend=MemoryStorageBackend())
 ```
 
-A custom storage backend has more names to update. The `StorageBackend` methods `create_dataset_client`, `create_kvs_client`, `create_rq_client` and `get_storage_client_cache_key` are now `create_dataset_backend`, `create_kvs_backend`, `create_rq_backend` and `get_storage_backend_cache_key`. The `client` argument of the `Dataset`, `KeyValueStore` and `RequestQueue` constructors is now `backend`.
-
-## `Event` is a `StrEnum`
-
-`Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`, where v1 returned `'Event.SYSTEM_INFO'`. Comparisons with plain strings work the same way as in v1.
-
-## `StatisticsState.crawler_runtime` is read-only
-
-`StatisticsState.crawler_runtime` is computed from the runtime accumulated by previous runs and the start timestamp of the run in progress. In v1, assigning to it only emitted a `DeprecationWarning` and the value was ignored. In v2, the property has no setter, so an assignment raises `AttributeError`. Remove any such assignments.
-
-## `StatisticsState.crawler_runtime_for_serialization` is removed
-
-`StatisticsState.crawler_runtime_for_serialization` is removed, and the persisted `crawlerRuntimeMillis` value is a number of milliseconds instead of an ISO 8601 duration string. Read the runtime from the `crawler_runtime` property instead. Statistics persisted by v1 are still restored.
-
-## `RequestQueueBackend.is_finished` is abstract
-
-`RequestQueueBackend.is_finished` is now an abstract method. In v1, it fell back to `is_empty`, which ignores requests still being processed and could report the queue as finished too early. A subclass that doesn't implement it raises `TypeError` on instantiation. If you have a custom request queue backend, implement `is_finished` so that it returns `True` only when the queue is empty and no requests are in progress. The built-in backends already implement it.
-
-## A zero timeout cancels right away
-
-A zero `close_timeout` of an event manager, or a zero `timeout` passed to `EventManager.wait_for_all_listeners_to_complete()`, cancels the running listeners right away. A zero `wait_for_all_requests_to_be_added_timeout` in `add_requests()` does the same for the requests still being added. In v1, a zero timeout meant no limit. To wait without a limit, pass `None`.
-
 ## Keyword-only arguments
 
-Secondary arguments of the public API are now keyword-only. The main argument of each call, such as a key, a value, a selector or a path, stays positional. A call that passes any of the following arguments positionally raises `TypeError`, so pass them by name:
+Secondary arguments of the public API are now keyword-only. The main argument of each call, such as a key, a value, a selector or a path, stays positional. In the following signatures, the arguments after `*` are keyword-only. Passing one of them positionally raises `TypeError`, so pass it by name:
 
 - `context.push_data(data, *, dataset_id, dataset_name, dataset_alias)`, and the same for `RequestHandlerRunResult.push_data`.
 - `context.add_requests(requests, *, rq_id, rq_name, rq_alias)`, and the same for `RequestHandlerRunResult.add_requests`.
-- `context.block_requests(*, url_patterns, extra_url_patterns)`, and `block_requests(page, *, url_patterns, extra_url_patterns)`.
 - `BasicCrawlingContext.create_modified_copy(*, push_data, add_requests, get_key_value_store)`.
 - `BasicCrawler.get_data(*, dataset_id, dataset_name, dataset_alias, ...)` and `BasicCrawler.export_data(path, *, dataset_id, dataset_name, dataset_alias, ...)`.
 - `KeyValueStore.set_value(key, value, *, content_type)`, also on the key-value store returned by `context.get_key_value_store()`.
 - `KeyValueStore.iterate_keys`, `iterate_values`, `iterate_entries` and `list_keys`, which take `exclusive_start_key` and `limit` by keyword only.
 - `Dataset.export_to(key, *, content_type, to_kvs_id, ...)`.
 - `ConcurrencySettings(*, min_concurrency, max_concurrency, max_tasks_per_minute, desired_concurrency)`.
-- `RequestList(requests, *, name, persist_state_key, persist_requests_key, state)`.
+- `RequestList(requests, *, name, persist_state_key, persist_requests_key, ...)`.
 - `ProxyConfiguration.new_url(*, session_id, request)` and `ProxyConfiguration.new_proxy_info(*, session_id, request)`. Both arguments of `new_proxy_info` now default to `None`.
 - `AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(*, ...)` and `with_parsel_static_parser(*, ...)`.
 - `AdaptivePlaywrightCrawlingContext.wait_for_selector`, `query_selector_one`, `query_selector_all` and `parse_with_static_parser`, which take `timeout` by keyword only.
 - `HeaderGenerator.get_specific_headers(header_names, *, browser_type)`.
 - `BrowserController.new_page(*, browser_new_context_options, proxy_info)`, including the Playwright and Stagehand controllers.
+- `context.block_requests(*, url_patterns, extra_url_patterns)`, and `block_requests(page, *, url_patterns, extra_url_patterns)`.
 - `PlaywrightPersistentBrowser(browser_type, user_data_dir, *, browser_launch_options)`.
 - `AbstractHttpParser.find_links(parsed_content, selector, *, attribute)`, including the built-in parsers. Custom parsers keep working, since the crawler passes `attribute` by keyword.
 
-For example:
+**Before (v1):**
 
 ```python
-# v1
-await kvs.set_value('report', data, 'application/json')
-h2 = await context.query_selector_one('h2', timedelta(seconds=5))
+from datetime import timedelta
 
-# v2
-await kvs.set_value('report', data, content_type='application/json')
-h2 = await context.query_selector_one('h2', timeout=timedelta(seconds=5))
+from crawlee.crawlers import (
+    AdaptivePlaywrightCrawler,
+    AdaptivePlaywrightCrawlingContext,
+)
+
+
+async def main() -> None:
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser()
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        kvs = await context.get_key_value_store()
+        # highlight-next-line
+        await kvs.set_value('url', context.request.url, 'text/plain')
+        # highlight-next-line
+        h2 = await context.query_selector_one('h2', timedelta(seconds=5))
+
+    await crawler.run(['https://crawlee.dev/'])
 ```
+
+**Now (v2):**
+
+```python
+from datetime import timedelta
+
+from crawlee.crawlers import (
+    AdaptivePlaywrightCrawler,
+    AdaptivePlaywrightCrawlingContext,
+)
+
+
+async def main() -> None:
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser()
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        kvs = await context.get_key_value_store()
+        # highlight-next-line
+        await kvs.set_value('url', context.request.url, content_type='text/plain')
+        # highlight-next-line
+        h2 = await context.query_selector_one('h2', timeout=timedelta(seconds=5))
+
+    await crawler.run(['https://crawlee.dev/'])
+```
+
+## `Event` is a `StrEnum`
+
+`Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`. In v1, `str()` returned `'Event.SYSTEM_INFO'`, and so did an f-string on Python 3.11 and newer. Comparisons with plain strings work the same way as in v1.
+
+## A zero timeout cancels right away
+
+A zero `close_timeout` of an event manager, or a zero `timeout` passed to `EventManager.wait_for_all_listeners_to_complete()`, cancels the running listeners right away. A zero `wait_for_all_requests_to_be_added_timeout` in `add_requests()` with `wait_for_all_requests_to_be_added=True` does the same for the requests still being added. In v1, a zero timeout meant no limit. To wait without a limit, pass `None`.
 
 ## `tiered_proxy_urls` is removed from `ProxyConfiguration`
 
-The `tiered_proxy_urls` option is removed, together with `ProxyInfo.proxy_tier`, `Request.last_proxy_tier` and the `proxy_tier` argument of `ProxyConfiguration.new_url` and `ProxyConfiguration.new_proxy_info`. Crawlee JS v4 removed proxy tiers too.
+The `tiered_proxy_urls` option is removed, together with `ProxyInfo.proxy_tier`, `Request.last_proxy_tier` and the `proxy_tier` argument of `ProxyConfiguration.new_url` and `ProxyConfiguration.new_proxy_info`. Crawlee JS v4 removed proxy tiers too. An override of `new_proxy_info` in your subclass no longer gets `proxy_tier` and can't pass it to `super()`, so remove it from the override.
 
-To move from a cheap proxy to a more reliable one when a request fails, pass a `new_url_function` that picks the proxy by the request's `retry_count`:
+To move from a cheap proxy to a more reliable one when a request fails, pass a `new_url_function` that picks the proxy by the request's `retry_count`. Unlike tiers, this function doesn't track blocking per domain, so every request starts again from the first proxy. For details, see [Switching proxies on retries](../concepts/proxy-management#switching-proxies-on-retries).
+
+**Before (v1):**
 
 ```python
-# v1
+from crawlee.proxy_configuration import ProxyConfiguration
+
 proxy_configuration = ProxyConfiguration(
     tiered_proxy_urls=[
         [None],
@@ -107,10 +141,19 @@ proxy_configuration = ProxyConfiguration(
         ['http://expensive-residential-proxy.com/'],
     ]
 )
+```
+
+**Now (v2):**
+
+```python
+from crawlee import Request
+from crawlee.proxy_configuration import ProxyConfiguration
 
 
-# v2
-def pick_proxy_url(session_id=None, request=None):
+def pick_proxy_url(
+    session_id: str | None = None,
+    request: Request | None = None,
+) -> str | None:
     if request is None or request.retry_count == 0:
         return None
     if request.retry_count == 1:
@@ -121,94 +164,221 @@ def pick_proxy_url(session_id=None, request=None):
 proxy_configuration = ProxyConfiguration(new_url_function=pick_proxy_url)
 ```
 
-Unlike tiers, this function doesn't track blocking per domain, so every request starts again from the first proxy. For details, see [Switching proxies on retries](../concepts/proxy-management#switching-proxies-on-retries).
-
 ## `Request.forefront` is removed
 
-The `Request.forefront` property is removed. Proxy tiers were the only code that set it. The crawler now reclaims a failed request for a retry at the back of the queue, and a request deferred by a `RequestThrottledError` at the front. To enqueue a request at the front, pass `forefront=True` to `add_requests` or `reclaim_request`.
+The `Request.forefront` property is removed. In v1, only proxy tiers set it, and a request on which you set it yourself was retried at the front of the queue. The crawler now reclaims a failed request for a retry at the back of the queue, and a request deferred by a `RequestThrottledError` at the front. To enqueue a request at the front, pass `forefront=True` to `crawler.add_requests()`, or to `add_requests` or `reclaim_request` of the request manager.
 
 ## `on_skipped_request` receives the `Request`
 
-The callback registered with `on_skipped_request` gets the skipped `Request` as its first argument, so it can read the request's `user_data` and `label`. In v1, it got only the URL string. Update the callback's signature and read the URL from `request.url`:
+The callback registered with `on_skipped_request` gets the skipped `Request` as its first argument, so it can read the request's `user_data` and `label`. In v1, it got only the URL string. Update the callback's signature and read the URL from `request.url`.
+
+For links that `enqueue_links` skips because of `robots.txt`, the `Request` carries the `label` and `user_data` passed to `enqueue_links`. The `transform_request_function` isn't applied to these links.
+
+**Before (v1):**
 
 ```python
-# v1
+from crawlee import SkippedReason
+from crawlee.crawlers import ParselCrawler
+
+crawler = ParselCrawler(respect_robots_txt_file=True)
+
+
 @crawler.on_skipped_request
 async def on_skipped(url: str, reason: SkippedReason) -> None:
     crawler.log.info('Skipped %s: %s', url, reason)
+```
+
+**Now (v2):**
+
+```python
+from crawlee import Request, SkippedReason
+from crawlee.crawlers import ParselCrawler
+
+crawler = ParselCrawler(respect_robots_txt_file=True)
 
 
-# v2
 @crawler.on_skipped_request
 async def on_skipped(request: Request, reason: SkippedReason) -> None:
     crawler.log.info('Skipped %s: %s', request.url, reason)
 ```
 
-For links that `enqueue_links` skips because of `robots.txt`, the `Request` carries the `label` and `user_data` passed to `enqueue_links`. The `transform_request_function` isn't applied to these links.
+## `error_handler` doesn't replace the request
 
-## Unique keys keep the URL casing
+In v1, a request with a different `unique_key` returned from the `error_handler` replaced the failed one. The crawler added the returned request to the request queue and marked the failed one as handled. In v2, the error handler returns `None`, the same as `errorHandler` in Crawlee JS, and the crawler ignores a returned value. The failed request is retried as usual.
 
-The default `Request.unique_key` lowercases only the scheme and host of the URL. The path, query and fragment keep their casing, since they're case-sensitive. In v1, the whole URL was lowercased, so URLs that differed only in casing, such as `https://example.com/Product/ABC` and `https://example.com/product/abc`, got the same unique key, and the crawler visited only one of them.
+When the error handler sets `context.request.no_retry`, the request now fails right away and goes to the failed request handler. In v1, the crawler still tried it once more.
 
-As a result, a crawl can visit more pages than in v1. Requests stored in a request queue by v1 keep their lowercased unique keys, so adding the same URL again in v2 can create a duplicate request. To keep case-insensitive deduplication, pass an explicit `unique_key`. With `enqueue_links`, set `unique_key` to the lowercased URL in its `transform_request_function`, and leave `url` as it is, so the crawler still fetches the original casing.
+In the error handler, `context.request.retry_count` is the number of retries before the failed attempt. In v1, for errors other than `SessionError`, the crawler increased it before it called the error handler.
 
-## URL filters match the same way as in Crawlee JS
+## `BasicCrawlingContext` requires `extend_timeout`
 
-The `include`, `exclude` and `limit` arguments of `enqueue_links`, `extract_links` and `add_requests` now behave the same as in Crawlee JS. The `include` and `exclude` arguments of `SitemapRequestLoader` follow the same matching rules.
+`BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
 
-### Globs are case-insensitive
+## Storage backends
 
-A `Glob` matches URLs regardless of casing, so `Glob('https://example.com/products/**')` also matches `https://example.com/Products/ABC`. In v1, the matching was case-sensitive. For case-sensitive matching, use a regular expression instead.
+### Storage data uses camelCase keys
 
-### Regular expressions match anywhere in the URL
+The storage backends now write their JSON data with camelCase keys, the same as Crawlee JS. The change covers the metadata, request and record metadata files of `FileSystemStorageBackend`, the request and record metadata JSON stored by `RedisStorageBackend`, and the request JSON stored by `SqlStorageBackend`. For example, `item_count` in a dataset's `__metadata__.json` becomes `itemCount`. The storage metadata documents and request locks of `RedisStorageBackend` keep their snake_case keys. So does the `__RQ_STATE_<id>` record that `FileSystemStorageBackend` keeps for each request queue in the default key-value store.
 
-A regular expression in `include` or `exclude` matches if it's found anywhere in the URL, the same as `re.search`. In v1, it had to match at the start of the URL, the same as `re.match`. For example, `re.compile(r'/products/')` now matches `https://example.com/products/1`, where v1 needed `re.compile(r'https://example\.com/products/')`. To match only at the start of the URL again, start the pattern with `^`, for example `re.compile(r'^https://example\.com/products/')`.
+Data written by v1 still loads, so an existing storage directory, Redis instance or database keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
 
-### `limit` is applied last
+### `MemoryStorageBackend` stores copies
 
-The `limit` argument counts only the requests that pass all the filters. It's applied after the strategy, `include` and `exclude` filters, the `transform_request_function` and the `max_crawl_depth` check. In v1, it was applied before the `transform_request_function`, so the requests that `transform_request_function` skipped still counted towards the limit. For example, with `limit=5` and a `transform_request_function` that skips 2 of the first 5 links, v2 enqueues 5 requests, where v1 enqueued 3.
+`MemoryStorageBackend` stores a JSON snapshot of each dataset item, serialized the same way as by `FileSystemStorageBackend`. Changing an object after you push it doesn't change the stored data, and pushing the same object twice stores two independent items. Reads return fresh copies too, so changing a returned item doesn't change the dataset. In a request handler, `context.push_data()` pushes the item when the handler finishes, so changes made to it before then are still stored.
 
-## Storage data uses camelCase keys
+It raises on an item that the file-system backend can't serialize, such as one with a circular reference or a tuple as a dict key. Values that JSON doesn't support, such as a `datetime`, are stored as their `str()` form, and number, boolean and `None` dict keys become strings, such as `'1'`, `'true'` and `'null'`.
 
-The storage backends now write their JSON data with camelCase keys, the same as Crawlee JS. This covers the metadata, request and record metadata files of `FileSystemStorageBackend`, the request and record metadata JSON stored by `RedisStorageBackend`, and the request JSON stored by `SqlStorageBackend`. For example, `item_count` in a dataset's `__metadata__.json` becomes `itemCount`. The storage metadata documents of `RedisStorageBackend` keep their snake_case keys.
+Key-value store values are serialized by `KeyValueStore` itself, the same way for every storage backend. For details, see [Key-value stores](#key-value-stores).
 
-Data written by v1 still loads, so an existing storage directory, Redis instance or database keeps working. Any tooling that reads these files directly needs to handle the camelCase keys.
+### Each SQL and Redis backend opens its own storages
 
-## `MemoryStorageBackend` stores copies
+In v1, all `SqlStorageClient` instances in a process shared the storages opened through any of them, even when they connected to different databases, and all `RedisStorageClient` instances did the same. Now each `SqlStorageBackend` and `RedisStorageBackend` instance opens its own storages. With `purge_on_start` enabled, a new instance purges the unnamed storages, such as the default dataset, when it opens them. When it connects to the same database as an earlier instance, the data the earlier one wrote to these storages is lost. To read what a crawler stored in them, open them through the crawler's backend.
 
-`MemoryStorageBackend` stores a JSON snapshot of each dataset item, serialized the same way as by `FileSystemStorageBackend`. Changing an object after you push it doesn't change the stored data, and pushing the same object twice stores two independent items. Reads return fresh copies too, so changing a returned item doesn't change the dataset.
+Use both backends as async context managers, or call their `close()` when you're done. Storages opened through a closed backend stop working. On exit or `close()`:
 
-The memory backend now handles dataset items the same way as the file-system backend. It raises on an item the file-system backend can't serialize, such as one with a circular reference or a tuple as a dict key. Values that JSON doesn't support, such as a `datetime`, are stored as strings, and dict keys that aren't strings become strings.
+- `RedisStorageBackend` closes the Redis client it created from the connection string. In v1, nothing closed that client. A client you pass in stays open, so close it yourself.
+- `SqlStorageBackend` disposes the engine it created from the connection string or for the default SQLite database. In v1, it also disposed an engine you passed in. Now it leaves that engine open, so dispose it yourself. In v1, storages opened through a closed SQL storage client silently opened a new connection pool that nobody closed.
 
-Key-value store values are serialized by `KeyValueStore` itself, the same way for every storage backend. For details, see [`KeyValueStore` serializes and parses the values](#keyvaluestore-serializes-and-parses-the-values).
+For example, with Redis:
 
-## `KeyValueStore` serializes and parses the values
+**Before (v1):**
 
-`KeyValueStore` now serializes a value before passing it to the storage backend, and parses the stored bytes after reading them. In v1, each storage backend did both on its own. The rules are the same for every storage backend. The v1 behavior described below is that of the file-system, SQL and Redis backends. `MemoryStorageBackend` kept each value as it was set.
+```python
+from crawlee.crawlers import ParselCrawler
+from crawlee.storage_clients import RedisStorageClient
+from crawlee.storages import Dataset
+
+
+async def main() -> None:
+    storage_client = RedisStorageClient(connection_string='redis://localhost:6379')
+    crawler = ParselCrawler(storage_client=storage_client)
+    await crawler.run(['https://crawlee.dev/'])
+
+    dataset = await Dataset.open(
+        storage_client=RedisStorageClient(connection_string='redis://localhost:6379'),
+    )
+```
+
+**Now (v2):**
+
+```python
+from crawlee.crawlers import ParselCrawler
+from crawlee.storage_backends import RedisStorageBackend
+from crawlee.storages import Dataset
+
+
+async def main() -> None:
+    async with RedisStorageBackend(
+        connection_string='redis://localhost:6379',
+    ) as storage_backend:
+        crawler = ParselCrawler(storage_backend=storage_backend)
+        await crawler.run(['https://crawlee.dev/'])
+
+        dataset = await Dataset.open(storage_backend=storage_backend)
+```
+
+And with SQL and an engine you pass in:
+
+**Before (v1):**
+
+```python
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from crawlee.crawlers import ParselCrawler
+from crawlee.storage_clients import SqlStorageClient
+from crawlee.storages import Dataset
+
+
+async def main() -> None:
+    engine = create_async_engine('postgresql+asyncpg://localhost/crawlee')
+
+    async with SqlStorageClient(engine=engine) as storage_client:
+        crawler = ParselCrawler(storage_client=storage_client)
+        await crawler.run(['https://crawlee.dev/'])
+
+        dataset = await Dataset.open(storage_client=SqlStorageClient(engine=engine))
+```
+
+**Now (v2):**
+
+```python
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from crawlee.crawlers import ParselCrawler
+from crawlee.storage_backends import SqlStorageBackend
+from crawlee.storages import Dataset
+
+
+async def main() -> None:
+    engine = create_async_engine('postgresql+asyncpg://localhost/crawlee')
+
+    try:
+        async with SqlStorageBackend(engine=engine) as storage_backend:
+            crawler = ParselCrawler(storage_backend=storage_backend)
+            await crawler.run(['https://crawlee.dev/'])
+
+            dataset = await Dataset.open(storage_backend=storage_backend)
+    finally:
+        await engine.dispose()
+```
+
+### SQL and Redis lock fetched requests for 3 minutes
+
+`SqlStorageBackend` and `RedisStorageBackend` now lock a fetched request for 3 minutes by default, the same as Crawlee JS. In v1, the lock lasted 5 minutes. When a lock expires before the request is handled or reclaimed, another client sharing the queue can fetch the request and process it again.
+
+A crawler keeps the lock at least as long as its longest request handler timeout, counting the timeouts of its router handlers, plus 1 minute for the error handling. HTTP and Playwright crawlers add their navigation timeout, and `AdaptivePlaywrightCrawler` counts the request handler timeout twice, since it can run both sub crawlers on one request. The crawler caps this lock time at a day and logs a warning when its timeouts add up to more. Both backends lock up to 10 requests at once when they fetch them from the database, so the lock of a request starts when its batch is fetched, not when the crawler starts processing it. If processing a request can take longer, call `RequestQueue.set_expected_request_processing_time()` with the longest time you expect. Every request locked after that call stays locked at least that long. To give a single request that's still being processed more time, await `context.extend_timeout()` from the request handler. Outside a crawler, call `RequestQueue.extend_request_processing_time()`. A custom request queue backend that locks fetched requests gets the crawler's lock time and these extensions through the new `set_expected_request_processing_time` and `extend_request_processing_time` methods, which do nothing by default.
+
+### `RequestQueueBackend.is_finished` is abstract
+
+`RequestQueueBackend.is_finished` is now an abstract method. In v1, it fell back to `is_empty`, which ignores requests still being processed and could report the queue as finished too early. A subclass that doesn't implement it raises `TypeError` on instantiation. If you have a custom request queue backend, implement `is_finished` so that it returns `True` only when the queue is empty and no requests are in progress. The built-in backends already implement it.
+
+## Key-value stores
+
+`KeyValueStore` now serializes a value before passing it to the storage backend, and parses the stored bytes after reading them. In v1, each storage backend did both on its own. The rules are the same for every storage backend. Where this section describes the v1 behavior, it's that of the file-system, SQL and Redis backends. `MemoryStorageClient` kept each value as it was set and reported its `sys.getsizeof()` as the record size. Now the size of a memory record is the byte length of the stored value, as with the other backends.
 
 ### `set_value` with `None` deletes the record
 
-`set_value(key, None)` deletes the record, the same as `delete_value(key)`. In v1, it stored a record with the `application/x-none` content type, so `record_exists` returned `True` for it. A record stored that way by v1 still reads as `None`, and `record_exists` still returns `True` for it.
+`set_value(key, None)` deletes the record, the same as `delete_value(key)`, so a later `get_value` returns its `default_value`. In v1, it stored a record with the `application/x-none` content type, so `record_exists` returned `True` for it, and `get_value` returned `None`. A record stored that way by v1 still reads as `None`, and `record_exists` still returns `True` for it.
 
 ### Values without a content type
 
-Without `content_type`, `bytes`, `bytearray` and `memoryview` values are stored as `application/octet-stream`, `str` values as `text/plain`, and any other value as JSON. In v1, only `dict` and `list` values were stored as JSON. Numbers and booleans were stored as text and read back as `str`, and other objects were stored as the bytes of their `str()` form.
+Without `content_type`, `bytes`, `bytearray` and `memoryview` values are stored as `application/octet-stream`, `str` values as `text/plain`, and any other value as JSON. In v1, only `dict` and `list` values were stored as JSON. Numbers and booleans were stored as text and read back as `str`, and other objects were stored as the bytes of their `str()` form. A number or boolean that v1 stored still reads back as `str`.
+
+**Before (v1):**
 
 ```python
-await kvs.set_value('count', 5)
+from crawlee.storages import KeyValueStore
 
-# v1
-await kvs.get_value('count')  # '5'
 
-# v2
-await kvs.get_value('count')  # 5
+async def main() -> None:
+    kvs = await KeyValueStore.open()
+    await kvs.set_value('count', 5)
+
+    # highlight-next-line
+    count = await kvs.get_value('count')  # '5'
+```
+
+**Now (v2):**
+
+```python
+from crawlee.storages import KeyValueStore
+
+
+async def main() -> None:
+    kvs = await KeyValueStore.open()
+    await kvs.set_value('count', 5)
+
+    # highlight-next-line
+    count = await kvs.get_value('count')  # 5
 ```
 
 ### Values with a content type
 
+A JSON content type means `application/json`, with or without parameters such as `charset`. Types such as `application/jsonl` or `application/ld+json` count as other content types. In v1, any content type that contained `application/json`, such as `application/jsonl`, counted as JSON. A value that v1 stored as JSON under such a content type now reads back as `bytes`.
+
 A `str` or bytes value is stored as it is under the given `content_type`. In v1, a value with a JSON content type was always serialized, so a string that already held JSON was encoded twice and read back as a string. In v2, it's read back parsed. A string that isn't valid JSON is stored too, and reading it raises `ValueError`. Store such a string without the JSON content type. `Dataset.export_to` with the JSON content type now writes the items as a JSON array, where v1 wrote that array wrapped in a JSON string.
 
-A `str` value is encoded with the charset of its content type. A charset that Python doesn't know raises `LookupError`, and a character that the charset can't encode raises `UnicodeEncodeError`. In v1, a `str` value was always encoded as UTF-8. A `str` value that v1 stored under a content type with another charset is now decoded with that charset, so its non-ASCII characters come back wrong. To read its text, decode the bytes from the new `KeyValueStore.get_record` as UTF-8.
+A value that isn't bytes, including one stored as JSON, is encoded with the charset of its content type. A charset that Python doesn't know raises `LookupError`, and a character that the charset can't encode raises `UnicodeEncodeError`. In v1, such values were always encoded as UTF-8. A text or JSON record that v1 stored under a content type with another charset is now decoded with that charset, so its text can come back wrong. To read its text, decode the bytes from the new `KeyValueStore.get_record` as UTF-8.
 
 Any other value can only be stored as JSON. Passing it with a content type that isn't JSON raises `TypeError`. In v1, such a value was stored as the bytes of its `str()` form.
 
@@ -218,17 +388,21 @@ An object that JSON doesn't support is converted with `pydantic_core.to_jsonable
 
 ### Reading values
 
-`get_value` parses a record by its content type. `application/json` is parsed, `text/*` and `application/*xml` are decoded to `str` with the charset of the content type, or with UTF-8 when it has none, and any other content type is returned as `bytes`. A JSON or text record with a charset that Python doesn't know is returned as `bytes` too. In v1, `application/*xml` content types were returned as `bytes`, and the charset was ignored.
+`get_value` parses a record by its content type. `application/json` is parsed, `text/*` and `application/*xml` are decoded to `str` with the charset of the content type, or with UTF-8 when it has none, and a record with any other content type is returned as `bytes`. A JSON or text record with a charset that Python doesn't know is returned as `bytes` too. In v1, `application/*xml` content types were returned as `bytes`, and the charset was ignored.
 
 A record with a JSON content type that isn't valid JSON raises `ValueError` from `get_value`, `iterate_values` and `iterate_entries`. In a text or JSON record, the bytes that its charset can't decode are replaced with the Unicode replacement character. In v1, the storage backend logged a warning in both cases, and the record was reported as missing. To read the stored bytes of such a record, use `KeyValueStore.get_record`.
 
 ### Iteration lists the keys a page at a time
 
-`iterate_keys`, `iterate_values`, `iterate_entries` and `async for` over a store list the keys a page at a time, so a key set during the iteration can show up in it. In v1, `iterate_keys` listed all the keys when the iteration started. A page holds 1000 keys by default, and the new `chunk_size` argument of `iterate_keys`, `iterate_values` and `iterate_entries` changes that. With a `chunk_size` larger than the store, the keys are listed at once, as in v1. To keep your own writes out of an iteration, collect the keys first, for example with `keys = [key async for key in kvs]`, and write after that.
+`iterate_keys`, `iterate_values`, `iterate_entries` and `async for` over a store list the keys a page at a time, so a key set during the iteration can show up in it. In v1, `iterate_keys` listed all the keys when the iteration started, and so did `iterate_values` and `iterate_entries` with every storage client except the SQL one. A page holds 1000 keys by default, and the new `chunk_size` argument of `iterate_keys`, `iterate_values` and `iterate_entries` changes that. With a `chunk_size` larger than the store, the keys are listed at once, as in v1. To keep your own writes out of an iteration, collect the keys first, for example with `keys = [key async for key in kvs]`, and write after that.
 
 ### Values set in a request handler
 
-The key-value store from `context.get_key_value_store()` serializes a value when you call `set_value`. Changes made to the object afterwards aren't stored when the crawler commits the results of the handler, and `get_value` in the same handler returns a new copy of the value. In v1, the store kept the object itself until the commit, so those changes were stored, and `get_value` returned the same object. A value that can't be stored now raises from `set_value` in the handler, where v1 raised only during the commit.
+The key-value store from `context.get_key_value_store()` serializes a value when you call `set_value`. Changes made to the object afterwards aren't stored when the crawler commits the results of the handler, and `get_value` in the same handler returns a new copy of the value. In v1, the store kept the object itself until the commit, so those changes were stored, and `get_value` returned the same object. A value that can't be stored now raises from `set_value` and fails the request like any other error in the handler. In v1, it raised during the commit and ended the crawler run.
+
+### `KeyValueStore.purge` drops autosaved values
+
+`KeyValueStore.purge()` now also drops the values that `get_auto_saved_value()` and `use_state()` keep in memory for the store, the same as `drop()`. Their later changes aren't saved, and the next `get_auto_saved_value()` or `use_state()` call starts from the default value. In v1, a later save could write them back into the purged store.
 
 ### Custom key-value store backends
 
@@ -236,283 +410,353 @@ A custom `KeyValueStoreBackend` no longer serializes or parses the values:
 
 - `set_value(*, key, value, content_type)` receives the value as `bytes`, and `content_type` is always set.
 - `get_value(*, key)` returns a `KeyValueStoreRecord` whose `value` is the stored `bytes`. `KeyValueStoreRecord` is no longer generic.
-- `list_keys(*, prefix, exclusive_start_key, limit)` replaces `iterate_keys` and `iterate_entries`. It returns a single `KeyValueStoreKeysListPage`, whose `items` are ordered by key. Its `next_exclusive_start_key` is where the next page starts, or `None` on the last page. A page before the last one may hold fewer than `limit` keys, or none. The page also carries `count`, the number of keys on it, and the `limit` and `exclusive_start_key` it was requested with.
+- `list_keys(*, prefix, exclusive_start_key, limit)` replaces `iterate_keys` and `iterate_entries`. It returns a single `KeyValueStoreKeysListPage`, whose `items` are ordered by key. Its `next_exclusive_start_key` is where the next page starts, or `None` on the last page. A page before the last one may hold fewer than `limit` keys, or none. The page also carries `count`, the number of keys on it, and the `limit` and `exclusive_start_key` it was requested with. A backend that doesn't implement `list_keys` raises `TypeError` on instantiation.
 - `get_values(*, keys)` is optional. Override it if the backend can read several records in a single call. It returns a mapping from each key that has a record to that record. The default implementation calls `get_value` for each key. The built-in file-system, SQL and Redis backends override it, so a subclass of one of them that changes `get_value` must change `get_values` the same way.
 
 ### `RedisStorageBackend` indexes the record keys
 
 `RedisStorageBackend` keeps the keys of each key-value store in a sorted set, `key_value_stores:{name}:keys`, so it lists them a page at a time. When v2 opens a store written by v1, it builds the set from the existing records. Don't write to the same store from v1 and v2 at the same time, since v2 doesn't list the keys that v1 adds after the set exists.
 
-## SQL and Redis lock fetched requests for 3 minutes
+## Crawler runs
 
-`SqlStorageBackend` and `RedisStorageBackend` now lock a fetched request for 3 minutes by default, the same as Crawlee JS. In v1, the lock lasted 5 minutes. When a lock expires before the request is handled or reclaimed, another client sharing the queue can fetch the request and process it again.
-
-A crawler keeps the lock at least as long as its longest request handler timeout plus 1 minute for the error handling, counting the timeouts of its router handlers. HTTP and Playwright crawlers add their navigation timeout, and `AdaptivePlaywrightCrawler` counts the request handler timeout twice, since it can run both sub crawlers on one request. The crawler caps this lock time at a day and logs a warning when its timeouts add up to more. If processing a request can take longer, call `RequestQueue.set_expected_request_processing_time()` with the longest time you expect. Every request fetched after that call stays locked at least that long. To give a single request that's still being processed more time, await `context.extend_timeout()` from the request handler. Outside a crawler, call `RequestQueue.extend_request_processing_time()`.
-
-## `BasicCrawlingContext` requires `extend_timeout`
-
-`BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
-
-## Each `RedisStorageBackend` opens its own storages
-
-In v1, all `RedisStorageClient` instances in a process shared the storages opened through any of them, even when they connected to different Redis servers. Now each `RedisStorageBackend` instance opens its own storages. With `purge_on_start` enabled, a new instance purges the unnamed storages, such as the default dataset, when it opens them. When it connects to the same database as an earlier instance, the data the earlier one wrote to these storages is lost. To read what a crawler stored in them, open them through the crawler's backend.
-
-Use `RedisStorageBackend` as an async context manager. On exit, it closes the Redis client it created from the connection string. In v1, nothing closed that client. A client you pass in stays open, so close it yourself. Storages opened through a closed backend stop working.
-
-For example:
-
-```python
-# v1
-storage_client = RedisStorageClient(connection_string='redis://localhost:6379')
-crawler = ParselCrawler(storage_client=storage_client)
-await crawler.run(['https://crawlee.dev'])
-
-dataset = await Dataset.open(
-    storage_client=RedisStorageClient(connection_string='redis://localhost:6379')
-)
-
-# v2
-async with RedisStorageBackend(
-    connection_string='redis://localhost:6379'
-) as storage_backend:
-    crawler = ParselCrawler(storage_backend=storage_backend)
-    await crawler.run(['https://crawlee.dev'])
-
-    dataset = await Dataset.open(storage_backend=storage_backend)
-```
-
-## Each `SqlStorageBackend` opens its own storages
-
-In v1, all `SqlStorageClient` instances in a process shared the storages opened through any of them, even when they connected to different databases. Now each `SqlStorageBackend` instance opens its own storages. With `purge_on_start` enabled, a new instance purges the unnamed storages, such as the default dataset, when it opens them. When it connects to the same database as an earlier instance, the data the earlier one wrote to these storages is lost. To read what a crawler stored in them, open them through the crawler's backend.
-
-Use `SqlStorageBackend` as an async context manager. On exit, it disposes the engine it created from the connection string or for the default SQLite database. In v1, it also disposed an engine you passed in. Now it leaves that engine open, so dispose it yourself. Storages opened through a closed backend stop working. In v1, they silently opened a new connection pool that nobody closed.
-
-For example:
-
-```python
-# v1
-async with SqlStorageClient(engine=engine) as storage_client:
-    crawler = ParselCrawler(storage_client=storage_client)
-    await crawler.run(['https://crawlee.dev'])
-
-    dataset = await Dataset.open(storage_client=SqlStorageClient(engine=engine))
-
-# v2
-try:
-    async with SqlStorageBackend(engine=engine) as storage_backend:
-        crawler = ParselCrawler(storage_backend=storage_backend)
-        await crawler.run(['https://crawlee.dev'])
-
-        dataset = await Dataset.open(storage_backend=storage_backend)
-finally:
-    await engine.dispose()
-```
-
-## Crawler `id` is a string
-
-The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a string wherever you passed an integer. `StatisticsState.stats_id` and `EventCrawlerStatusData.crawler_id` are strings too, and `crawler_id` holds the crawler's `id`. In v1, it held the Python object ID of the crawler.
-
-The statistics a crawler creates by default now use the crawler's `id`. Crawlers that share an `id` therefore share both the state returned by `use_state` and the persisted statistics. In v1, they shared only the state.
-
-A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one.
-
-## Concurrency is managed by `ConcurrencySystem`
-
-Load monitoring and concurrency scaling moved from `AutoscaledPool` to the new `ConcurrencySystem`. A crawler builds a default system from its `concurrency_settings` for each run, so a crawler configured through `concurrency_settings` works as before. To cap the combined concurrency of several crawlers, pass one shared `ConcurrencySystem` to all of them through the new `concurrency_system` option.
-
-The autoscaling classes now live in the public `crawlee.autoscaling` package, which replaces the private `crawlee._autoscaling`. Import `AutoscaledPool`, `ConcurrencySystem`, `ConcurrencyConsumer`, `SystemInfo` and `LoadRatioInfo` from there, along with the new load signal API: the built-in signals (`MemoryLoadSignal`, `EventLoopLoadSignal`, `CpuLoadSignal`, `StorageBackendLoadSignal`) and their options, `LoadSignalsOptions`, `SnapshotStore`, `LoadSnapshot` and `LoadSignalStartContext`. `Snapshotter` and `SystemStatus` stay internal.
-
-`AutoscaledPool` now only runs the task loop. If you create a pool yourself, note that:
-
-- `system_status` and `concurrency_settings` are replaced by `concurrency_system`, which has to be active when the pool runs, and `consumer`, which identifies the pool to the system.
-- `run_task_function` receives the id the task is booked under.
-- `current_concurrency` comes from the concurrency system, so a shared system may count the tasks of other pools too. The pool's own tasks are counted by the new `own_concurrency`.
-- `is_finished_function` is called only when no new task can start and none of the pool's own tasks are in flight, and never while the pool is paused. In v1, it was called on every loop iteration, so a paused pool could finish. A pool whose `is_task_ready_function` keeps resolving to `True` doesn't finish, so make it resolve to `False` once the work runs out.
-- The `cpu_overload_threshold`, `memory_overload_threshold`, `event_loop_overload_threshold` and `client_overload_threshold` options of `SystemStatus` are now the `overloaded_ratio` of the matching signal options in `load_signals`, such as `CpuLoadSignalOptions`. Its `max_snapshot_age` is now the `current_history` of the `ConcurrencySystem`. For details, see [Load signals](../concepts/scaling-crawlers#load-signals).
-- `pause()` is a coroutine that returns once the pool's tasks in progress finish. With the new `timeout` option, it raises `TimeoutError` if they take longer, and the pool stays paused. Await it, since a call without `await` doesn't pause the pool.
-
-For example:
-
-```python
-# v1
-from crawlee._autoscaling import AutoscaledPool, Snapshotter, SystemStatus
-
-async with Snapshotter.from_config() as snapshotter:
-    pool = AutoscaledPool(
-        system_status=SystemStatus(snapshotter),
-        concurrency_settings=ConcurrencySettings(max_concurrency=10),
-        run_task_function=run_task,
-        is_task_ready_function=is_task_ready,
-        is_finished_function=is_finished,
-    )
-    await pool.run()
-
-# v2
-from crawlee.autoscaling import AutoscaledPool, ConcurrencyConsumer, ConcurrencySystem
-
-settings = ConcurrencySettings(max_concurrency=10)
-
-async with ConcurrencySystem(settings) as concurrency_system:
-    pool = AutoscaledPool(
-        concurrency_system=concurrency_system,
-        consumer=ConcurrencyConsumer(id='my-pool'),
-        run_task_function=run_task,  # Now called with the task id.
-        is_task_ready_function=is_task_ready,
-        is_finished_function=is_finished,
-    )
-    await pool.run()
-```
-
-## `max_tasks_per_minute` counts the last minute
-
-`ConcurrencySettings.max_tasks_per_minute` now caps the tasks started over the last 60 seconds, the same as Crawlee JS. In v1, the pool spaced task starts evenly, `60 / max_tasks_per_minute` seconds apart. In v2, tasks start as fast as the concurrency allows until the cap is reached. The next ones wait until the oldest starts age out of the window. The rate over a minute stays the same, but tasks start in bursts. For details, see [Max tasks per minute](../concepts/scaling-crawlers#max-tasks-per-minute).
-
-The value has to be a whole number of at least 1, or infinity, which is the default. A fractional value, such as `0.5` or `7.5`, now raises `ValueError`.
-
-## `SystemInfo.client_info` is renamed
-
-`SystemInfo.client_info` is renamed to `storage_backend_info`, after the `StorageBackendLoadSignal` that reports it. The new `load_signal_info` holds the verdicts of custom load signals by name. For how to configure the signals or add your own, see [Load signals](../concepts/scaling-crawlers#load-signals).
-
-## `max_client_errors` defaults to 3
-
-`Configuration.max_client_errors` now defaults to 3, the same as Crawlee JS. A snapshot of the storage backend counts as overloaded only once its rate-limit errors grow by more than 3 between two snapshots, which are taken a second apart by default. In v1, the limit was 1. The change affects only a storage backend that reports rate-limit errors through `get_rate_limit_errors`, which none of the built-in ones do. To keep the old limit, set `max_client_errors=1` or the `CRAWLEE_MAX_CLIENT_ERRORS` environment variable.
-
-## Only the first crawler uses the default request queue
+### Only the first crawler uses the default request queue
 
 Only the first crawler created in a process opens the default request queue, the same as Crawlee JS. Every later crawler without a `request_manager` opens its own queue under the alias `__default_{id}__`. A crawler without an `id` uses its creation index there, such as `__default_1__`. In v1, all these crawlers shared the default queue, so a URL one crawler handled was skipped by the others.
 
-To reach a crawler's queue, call `crawler.get_request_manager()` instead of `RequestQueue.open()`. If your crawlers relied on the shared queue, open it yourself and pass it to each of them:
+To reach a crawler's queue, call `crawler.get_request_manager()` instead of `RequestQueue.open()`. If your crawlers relied on the shared queue, open it yourself and pass it to each of them.
+
+**Before (v1):**
 
 ```python
-queue = await RequestQueue.open()
-crawler_1 = BasicCrawler(request_manager=queue)
-crawler_2 = BasicCrawler(request_manager=queue)
+from crawlee.crawlers import BasicCrawler
+
+crawler_1 = BasicCrawler()
+crawler_2 = BasicCrawler()
 ```
 
-## Repeated `run()` calls continue the crawl
-
-In v1, calling `crawler.run()` again on the same instance purged the request queue, unless the queue was named or the previous run had failed. In v2, nothing is purged between runs, the same as Crawlee JS. A repeated `run()` continues with the same request manager and skips the requests an earlier run handled, failed ones included.
-
-The statistics and the session pool carry over too. A repeated `run()` adds to the statistics of the earlier runs, error trackers included, and keeps the sessions. In v1, it reset both. The `max_requests_per_crawl` limit counts the requests in the statistics, so it includes the earlier runs. A run that starts with the limit already reached stops right away. To count from zero, call `crawler.statistics.reset()` before the next `run()`. To start with fresh sessions, pass your own `SessionPool` and call its `reset()` between runs.
-
-The `purge_request_queue` argument of `run()` is removed. If you passed `purge_request_queue=False`, drop the argument. To crawl the same requests again, purge the request manager yourself. To also count from zero, as v1 did, reset the statistics:
+**Now (v2):**
 
 ```python
-# v1
-await crawler.run(urls)
-await crawler.run(urls)
+from crawlee.crawlers import BasicCrawler
+from crawlee.storages import RequestQueue
 
-# v2
-await crawler.run(urls)
-request_manager = await crawler.get_request_manager()
-await request_manager.purge()
-crawler.statistics.reset()
-await crawler.statistics.reset_store()
-await crawler.run(urls)
+
+async def main() -> None:
+    queue = await RequestQueue.open()
+
+    crawler_1 = BasicCrawler(request_manager=queue)
+    crawler_2 = BasicCrawler(request_manager=queue)
+```
+
+### Repeated `run()` calls continue the crawl
+
+In v1, calling `crawler.run()` again on the same instance purged the request queue, unless the queue was named or the previous run had failed. In v2, the request queue isn't purged between runs, the same as Crawlee JS. A repeated `run()` continues with the same request manager and skips the requests an earlier run handled, failed ones included.
+
+The statistics and the session pool carry over too. A repeated `run()` adds to the statistics of the earlier runs, error trackers included, and keeps the sessions. In v1, it reset both. The `max_requests_per_crawl` limit counts the requests in the statistics, so it includes the earlier runs. A run that starts with the limit already reached stops right away. In v1, a `stop()` call, including the one made when the limit was reached, also stopped every later `run()` on the instance. Now it stops only the run in progress, or the next run when none is in progress. To count from zero, call `crawler.statistics.reset()` before the next `run()`. To start with fresh sessions, pass your own `SessionPool` and call its `reset()` between runs.
+
+The `purge_request_queue` argument of `run()` is removed. If you passed `purge_request_queue=False`, drop the argument. To crawl the same requests again, purge the request manager yourself. To also count from zero, as v1 did, call `reset()` and `reset_store()` on the statistics.
+
+**Before (v1):**
+
+```python
+from crawlee.crawlers import ParselCrawler
+
+
+async def main() -> None:
+    crawler = ParselCrawler()
+
+    await crawler.run(['https://crawlee.dev/'])
+    await crawler.run(['https://crawlee.dev/'])
+```
+
+**Now (v2):**
+
+```python
+from crawlee.crawlers import ParselCrawler
+
+
+async def main() -> None:
+    crawler = ParselCrawler()
+
+    await crawler.run(['https://crawlee.dev/'])
+
+    # highlight-start
+    request_manager = await crawler.get_request_manager()
+    await request_manager.purge()
+    crawler.statistics.reset()
+    await crawler.statistics.reset_store()
+    # highlight-end
+
+    await crawler.run(['https://crawlee.dev/'])
 ```
 
 `RequestManagerTandem.purge()` now purges the manager it wraps, where v1 did nothing. The loader isn't purged, so requests it has already passed to the manager don't come back.
 
-Instead of purging, you can create a new crawler for each crawl. Every crawler after the first opens a request queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). Crawlers created with the same `id` share that queue, so leave `id` unset or give each crawler a different one:
+Instead of purging, you can create a new crawler for each crawl. Every crawler after the first opens a request queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). Later crawlers created with the same `id` share one queue, so leave `id` unset or give each crawler a different one.
+
+**Now (v2):**
 
 ```python
-for urls in batches:
-    crawler = BasicCrawler()
-    await crawler.run(urls)
+from crawlee.crawlers import ParselCrawler
+
+
+async def main() -> None:
+    batches = [['https://crawlee.dev/'], ['https://crawlee.dev/python/']]
+
+    for urls in batches:
+        crawler = ParselCrawler()
+        await crawler.run(urls)
 ```
 
-`Configuration.purge_on_start` isn't affected. Unnamed storages are still purged once per process, when they're first opened. With `SqlStorageBackend` and `RedisStorageBackend`, each instance now opens its own storages, so it purges them once per instance.
+`Configuration.purge_on_start` isn't affected. Unnamed storages are still purged once per process, when they're first opened, or once per instance with SQL and Redis, as described in [Each SQL and Redis backend opens its own storages](#each-sql-and-redis-backend-opens-its-own-storages).
 
-## A timeout or cancellation around `run()` raises
+### A timeout or cancellation around `run()` raises
 
-In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. A repeated cancellation, which anyio cancel scopes keep sending, cancels the requests in progress. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics.
+In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. Each further cancellation cancels one of the requests in progress, so an anyio cancel scope, which keeps sending it, cancels them all. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics.
 
-To limit how long a crawl runs and still get the statistics, stop the crawler when the time is up. The requests in progress still finish, so the crawl can end after the limit:
+To limit how long a crawl runs and still get the statistics, stop the crawler when the time is up. The requests in progress still finish, so the crawl can end after the limit.
+
+**Before (v1):**
 
 ```python
-# v1
-stats = await asyncio.wait_for(crawler.run(urls), timeout=600)
+import asyncio
 
-# v2
-stop_handle = asyncio.get_running_loop().call_later(600, crawler.stop)
-try:
-    stats = await crawler.run(urls)
-finally:
-    # A stop called after the run ends would stop the next run.
-    stop_handle.cancel()
+from crawlee.crawlers import ParselCrawler
+
+
+async def main() -> None:
+    crawler = ParselCrawler()
+    stats = await asyncio.wait_for(crawler.run(['https://crawlee.dev/']), timeout=600)
 ```
 
-## `RequestQueue.purge` raises when the storage backend can't purge
-
-In v1, `RequestQueue.purge()` worked around a storage backend that didn't support purging. It dropped an unnamed queue and opened the default queue in its place, and it skipped a named queue with a warning. In v2, it raises the backend's `NotImplementedError`, the same as Crawlee JS. The Apify platform's storage backend doesn't support purging, so on the platform, call `drop()` or open a new queue instead.
-
-## `KeyValueStore.purge` drops autosaved values
-
-`KeyValueStore.purge()` now also drops the values that `get_auto_saved_value()` and `use_state()` keep in memory for the store, the same as `drop()`. Their later changes aren't saved, and the next `get_auto_saved_value()` or `use_state()` call starts from the default value. In v1, a later save could write them back into the purged store.
-
-## `check_readiness` replaces `is_empty` and `is_finished`
-
-`RequestLoader` and `RequestManager` no longer have `is_empty` and `is_finished`. A single `check_readiness` method replaces them and returns one of four statuses:
-
-- `ReadyStatus`: the next `fetch_next_request` call is expected to return a request.
-- `WaitingStatus`: nothing can be fetched right now, but the source isn't done. Requests are in progress, are being added in the background, or are held back until `ready_at`.
-- `StalledStatus`: the source holds requests it can't make progress on, as explained in `reason`. `ThrottlingRequestManager` reports it, and `RequestManagerTandem` passes it on from the manager it wraps.
-- `FinishedStatus`: every request has been handled.
-
-Each of these classes also has a `status` attribute set to `'ready'`, `'waiting'`, `'stalled'` or `'finished'`, so a check doesn't need an import.
-
-The change covers `RequestQueue`, `RequestList`, `SitemapRequestLoader`, `RequestManagerTandem` and `ThrottlingRequestManager`. `ThrottlingRequestManager.get_stall_reason` is removed too, since a stall is now reported as `StalledStatus`. Unlike `get_stall_reason`, the manager reports a stall only while no request outside the stalled domains is in progress or still being added, since such a request may still add work. Storage backends keep `is_empty` and `is_finished`.
+**Now (v2):**
 
 ```python
-# v1
-has_requests = not await rq.is_empty()
-done = await rq.is_finished()
+import asyncio
 
-# v2
-readiness = await rq.check_readiness()
-has_requests = readiness.status == 'ready'
-done = readiness.status == 'finished'
+from crawlee.crawlers import ParselCrawler
+
+
+async def main() -> None:
+    crawler = ParselCrawler()
+    stop_handle = asyncio.get_running_loop().call_later(600, crawler.stop)
+
+    try:
+        stats = await crawler.run(['https://crawlee.dev/'])
+    finally:
+        # A stop called after the run ends would stop the next run.
+        stop_handle.cancel()
 ```
 
-If you have a custom request loader or manager, replace `is_empty` and `is_finished` with `check_readiness`. Return `ReadyStatus` as soon as a request can be fetched, before checking anything else, since the crawler calls the method often. Never return `FinishedStatus` while requests are still pending or in progress. A loader doesn't return `StalledStatus`.
+### Crawler `id` is a string
 
-A `None` from `fetch_next_request` no longer means the loader is finished. It only means nothing is pending right now. `RequestManagerTandem` now moves a request from its loader only when the loader is ready, so a `SitemapRequestLoader` that's still loading sitemaps no longer holds up the requests already in the manager.
+The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a string wherever you passed an integer. `StatisticsState.stats_id` and `EventCrawlerStatusData.crawler_id` are strings too, and `crawler_id` holds the crawler's `id`. In v1, it held the Python object ID of the crawler.
 
-The crawler now reads a stall from the status, so it also sees a `ThrottlingRequestManager` wrapped in a `RequestManagerTandem`. Such a crawl now ends with `PersistentRateLimitError` once a domain stalls, as it already did with a `ThrottlingRequestManager` passed directly. Before, the crawler didn't detect the stall.
+The statistics a crawler creates by default now use the crawler's `id`, except those of `AdaptivePlaywrightCrawler`, which aren't persisted. Crawlers that share an `id` therefore share both the state returned by `use_state` and the persisted statistics. In v1, they shared only the state. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
 
-## `record_pacing_signal` replaces the `ThrottlingRequestManager` delay methods
+A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one. The default statistics are persisted under the crawler's `id` too, where v1 used the creation index of the `Statistics` instance. A resumed crawler finds the statistics that v1 persisted only when its `id` equals that index, and otherwise starts them from zero. For example, a crawler without an `id` loses them when a `Statistics` instance that you didn't pass to any crawler was created before its own.
 
-`RequestManager` has a new abstract method, `record_pacing_signal`. The crawler reports HTTP 429 responses and robots.txt `Crawl-delay` directives through it, so a `ThrottlingRequestManager` now receives them wherever it sits, including inside a `RequestManagerTandem`. In v1, the crawler reached the throttler only when it was passed directly.
+### Crawlers manage only what they create
 
-`ThrottlingRequestManager.record_domain_delay` and `set_crawl_delay` are replaced by `record_pacing_signal`, which takes a `RateLimitedSignal` or a `MinIntervalSignal`. `is_throttled` and `record_success` are removed without a replacement. The manager resets the backoff on its own once a domain stops rate-limiting.
+A crawler now enters and exits only the objects it creates, the same as Crawlee JS. An object you pass is yours to enter and exit. The `Statistics` and the event managers are the exceptions, since the crawler enters them on every run. You can enter an event manager yourself as well. In v1, the crawler entered a passed object that wasn't active yet and exited it when its run finished, even while another crawler still used it.
+
+What you do with an object you pass depends on its type:
+
+- `SessionPool`, `BrowserPool`, an HTTP client and the `rendering_type_predictor` of `AdaptivePlaywrightCrawler`: enter it with `async with` before you run the crawler, or `run()` raises a `RuntimeError`. Keep it open until every crawler using it has finished.
+- The `extractor` of `PydanticAiCrawler`: enter it the same way. `PydanticAiDirectExtractor` is now an async context manager, like `PydanticAiSelectorExtractor`. Used on its own, either extractor has to be entered before `extract()` too, or it raises a `RuntimeError`. A selector extractor enters and exits its `fallback` itself, so don't enter the fallback yourself, and don't share one fallback between selector extractors that are entered at the same time. If your subclass of `BasePydanticAiHtmlExtractor` overrides `__aenter__` or `__aexit__`, call `super()`. A custom extractor that implements the `PydanticAiHtmlExtractor` protocol directly needs the new `active` property, `__aenter__` and `__aexit__`.
+- `Statistics`: don't enter it yourself, or `run()` raises a `RuntimeError`. In v1, the crawler left entered statistics alone. Crawlers that run one after another can share an instance, including another crawler's statistics. The instance adds up their runs, so the `max_requests_per_crawl` of the second crawler counts the requests of the first one too. Two crawlers can't run with the same instance at the same time.
+
+**Before (v1):**
 
 ```python
-# v1
-throttler.record_domain_delay(url, retry_after=timedelta(seconds=30))
-throttler.set_crawl_delay(url, 5)
+from crawlee.crawlers import ParselCrawler
+from crawlee.sessions import SessionPool
 
-# v2
-from crawlee.request_loaders import MinIntervalSignal, RateLimitedSignal
 
-throttler.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=30)))
-throttler.record_pacing_signal(
-    MinIntervalSignal(url, interval=timedelta(seconds=5), scope='hostname')
+async def main() -> None:
+    crawler = ParselCrawler(session_pool=SessionPool(max_pool_size=10))
+    await crawler.run(['https://crawlee.dev/'])
+```
+
+**Now (v2):**
+
+```python
+from crawlee.crawlers import ParselCrawler
+from crawlee.sessions import SessionPool
+
+
+async def main() -> None:
+    session_pool = SessionPool(max_pool_size=10)
+    crawler = ParselCrawler(session_pool=session_pool)
+
+    async with session_pool:
+        await crawler.run(['https://crawlee.dev/'])
+```
+
+`RenderingTypePredictor` has a new `active` property, which `initialize()` and `clear()` of the base class keep up to date. If your predictor overrides them, call `super()`.
+
+`AdaptivePlaywrightCrawler.rendering_type_predictor` is now read-only. Pass your predictor to the constructor instead.
+
+The private `_additional_context_managers` argument of `BasicCrawler` is removed. To have the crawler enter and exit an object on every run, a subclass builds the object with `self._own_or_borrow()`. The object needs an `active` property besides `__aenter__` and `__aexit__`. A subclass that gives its parent class a default object, such as an HTTP client, builds it this way before it calls `super().__init__()`.
+
+### `AdaptivePlaywrightCrawler` factory methods use the passed `statistics`
+
+The `with_beautifulsoup_static_parser` and `with_parsel_static_parser` factory methods of `AdaptivePlaywrightCrawler` pass `statistics` to the crawler as they are, instead of a copy built with `Statistics.replace_state_model`, so the instance you pass is the one that counts. The instance must use `AdaptivePlaywrightCrawlerStatisticState` as its state model, or the crawler raises a `ValueError`.
+
+`Statistics.replace_state_model` is removed, since it existed only for that copy. To get statistics with another state model, create a new `Statistics` instance with the `state_model` you need.
+
+**Before (v1):**
+
+```python
+from crawlee.crawlers import AdaptivePlaywrightCrawler
+from crawlee.statistics import Statistics
+
+
+async def main() -> None:
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        statistics=Statistics.with_default_state(),
+    )
+    await crawler.run(['https://crawlee.dev/'])
+```
+
+**Now (v2):**
+
+```python
+from crawlee.crawlers import (
+    AdaptivePlaywrightCrawler,
+    AdaptivePlaywrightCrawlerStatisticState,
+)
+from crawlee.statistics import Statistics
+
+
+async def main() -> None:
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        statistics=Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState),
+    )
+    await crawler.run(['https://crawlee.dev/'])
+```
+
+## Sessions
+
+### `use_session_pool` is removed
+
+The `use_session_pool` option is removed from the crawlers. Every crawler processes its requests with sessions from its `SessionPool`, the same as Crawlee JS v4. To configure the pool, pass your own `SessionPool` as `session_pool`.
+
+`context.session` is now a `Session` instead of `Session | None`, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
+
+Without the session pool, a 401, 403 or 429 response failed the request without a retry. Now it retires the session, and the request is retried with another one, up to `max_request_retries` times. A `ThrottlingRequestManager` still defers a 429 from a domain it paces. To fail the request without a retry, as in v1, pass `retry_on_blocked=False`. This option also turns off the check of the response content for blocking. With `proxy_urls`, a session keeps its proxy, so the proxy changes when the session does, not on every request.
+
+To keep the response cookies out of the sessions, pass `save_response_cookies=False`, and pass `cookies=SessionCookies()` to `context.send_request`. For details, see [`save_response_cookies` replaces `persist_cookies_per_session`](#save_response_cookies-replaces-persist_cookies_per_session). To retire every session after its first request, set `max_usage_count` to 1.
+
+**Before (v1):**
+
+```python
+from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
+
+
+async def main() -> None:
+    crawler = ParselCrawler(use_session_pool=False)
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        response = await context.send_request('https://crawlee.dev/python/')
+
+    await crawler.run(['https://crawlee.dev/'])
+```
+
+**Now (v2):**
+
+```python
+from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
+from crawlee.sessions import SessionCookies, SessionPool
+
+
+async def main() -> None:
+    session_pool = SessionPool(create_session_settings={'max_usage_count': 1})
+    crawler = ParselCrawler(
+        retry_on_blocked=False,
+        save_response_cookies=False,
+        session_pool=session_pool,
+    )
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        response = await context.send_request(
+            'https://crawlee.dev/python/',
+            cookies=SessionCookies(),
+        )
+
+    async with session_pool:
+        await crawler.run(['https://crawlee.dev/'])
+```
+
+### `blocked_status_codes` is a crawler option
+
+The `blocked_status_codes` argument of `Session` and the `Session.is_blocked_status_code()` method are removed. The crawler decides whether a response means the session is blocked, so pass `blocked_status_codes` to the crawler instead. It defaults to 401, 403 and 429, as before. An empty list marks no status code as blocked, while in v1 it fell back to the defaults.
+
+Session state, including the persisted session pool state, no longer has the `blocked_status_codes` field. Sessions saved by v1 still load, and the field is ignored.
+
+**Before (v1):**
+
+```python
+from crawlee.crawlers import ParselCrawler
+from crawlee.sessions import SessionPool
+
+crawler = ParselCrawler(
+    session_pool=SessionPool(create_session_settings={'blocked_status_codes': [403]}),
 )
 ```
 
-If you have a custom request manager, implement `record_pacing_signal`. Return `False` if the manager doesn't pace requests or doesn't handle the signal's `reason`, and forward every signal if it wraps another manager. For details, see [Pacing signals](../concepts/request-loaders#pacing-signals).
+**Now (v2):**
 
-`ThrottlingRequestManager` now rejects a `base_delay` or `max_delay` that isn't positive, so a zero `base_delay` no longer works as a way to honor only `Retry-After`.
+```python
+from crawlee.crawlers import ParselCrawler
 
-A domain's crawl-delay now follows the longest `MinIntervalSignal` it gets. In v1, `set_crawl_delay` kept the first value and ignored later ones.
+crawler = ParselCrawler(blocked_status_codes=[403])
+```
 
-A `RequestThrottledError` you raise yourself now starts the domain's backoff, and the request is deferred if the request manager paces its domain. In v1, it was an ordinary error unless you had called `record_domain_delay` first. A deferred request never fails, so raise the error only when the server has refused the request. In `AdaptivePlaywrightCrawler`, such an error from the static run now defers the request instead of falling back to the browser.
+### Session retirement is permanent
 
-## `ThrottlingRequestManager.inner` is optional
+In v1, `Session.retire()` only added `max_error_score` to the error score, so a later `mark_good()` could lower it again and make the retired session usable. In v2, a separate `retired` flag tracks retirement, exposed as the `Session.retired` property, and a retired session is never usable again. Create a new session to replace it.
 
-The `inner` argument of `ThrottlingRequestManager` is now optional, the same as in Crawlee JS. Without it, `request_manager_opener` opens the default store on first use, such as the default request queue for `RequestQueue.open`. Until then, the `inner` property returns `None`, so its type is now `TRequestManager | None`. If you pass `inner`, the property returns it as before.
+On a retired session, `mark_good()` does nothing, so its error score and usage count stay as they are. Calling `retire()` on a session that's already retired also leaves the error score unchanged.
 
-Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Throttlers that list the same domain still share its queue, since they all open it under the alias `throttled-{domain}`.
+When `mark_good()` or `mark_bad()` retires a session because it expired, reached its usage limit, or reached its error score limit, it only sets the flag. In v1, it also added `max_error_score`. As a result, such sessions have a lower error score in v2, and `is_blocked` is `True` only when the error score itself reached `max_error_score`.
+
+Session state, including the persisted session pool state, has a new `retired` field. Sessions saved by v1 load with `retired=False` and keep their error score.
+
+### `max_session_rotations` is removed
+
+Session errors no longer have their own retry budget, the same as in Crawlee JS v4. The `max_session_rotations` crawler option and the `Request.session_rotation_count` property are removed. A `SessionError`, which includes a `ProxyError` and a blocked response, retires the session and counts towards `max_request_retries` like any other error. With the defaults, a request that keeps failing with session errors gets 4 attempts instead of 10. To allow more attempts on blocked requests, raise `max_request_retries`.
+
+A session error now goes through the same error handling as other errors:
+
+- The `error_handler` runs only while the request has retries left. In v1, it also ran once the session rotations ran out.
+- For a `SessionError` raised in the `request_handler`, the `error_handler` and the `failed_request_handler` get the crawler's own context, such as a `PlaywrightCrawlingContext` with `page`. In v1, they got a `BasicCrawlingContext`.
+- The session is retired on the last attempt too, before the `failed_request_handler` runs.
+- A session error that leads to a retry is recorded in `statistics.error_tracker` instead of `statistics.error_tracker_retry`, which nothing records into anymore.
+- The crawler logs the same retry WARNING as for other errors. For the log changes, see [Log messages](#log-messages).
+- The message of a `SessionError` starts with `Detected a session error, retiring session...`, followed by the message it was raised with. A `ProxyError` raised by an HTTP client also includes the message of the original error.
+- With `abort_on_error=True`, a session error aborts the crawler run. In v1, session errors didn't abort it.
+- `ContextPipeline` wraps a `SessionError` in `ContextPipelineInitializationError` or `RequestHandlerError`, like any other error. In v1, it passed the `SessionError` through unwrapped.
+
+With `max_session_rotations=0`, a session error failed the request and the session stayed in the pool. Now the session is always retired. To keep the session when a response has a blocked status code, pass `blocked_status_codes=[]`. Such a response then fails the request as a client error, without a retry, unless a `ThrottlingRequestManager` defers it. Like other errors, it adds to the session's error score, so the session is retired once the score reaches `max_error_score`. A `ProxyError` still retires the session and is retried. The crawler still checks the content of a successful response for blocking, and a blocked page retires the session and is retried. To turn off that check too, pass `retry_on_blocked=False` instead. Such a blocked page then reaches the `request_handler`.
+
+**Before (v1):**
+
+```python
+from crawlee.crawlers import ParselCrawler
+
+crawler = ParselCrawler(max_session_rotations=0)
+```
+
+**Now (v2):**
+
+```python
+from crawlee.crawlers import ParselCrawler
+
+crawler = ParselCrawler(blocked_status_codes=[])
+```
 
 ## HTTP clients
 
@@ -520,27 +764,43 @@ Every throttler without `inner` opens the process-wide default request queue. Cr
 
 ### Responses are read lazily
 
-`HttpClient.crawl` and `HttpClient.stream` are removed, and so is `HttpCrawlingResult`, which `crawl` returned. `HttpCrawlingContext` still has `http_response`. `http_response` now comes after the fields of `BasicCrawlingContext` instead of before them, so if you build a crawling context yourself, pass the fields by keyword. `send_request` returns the response as soon as its headers arrive and reads the body only on `read` or `read_stream`. A response whose body you don't read keeps its connection until you call `aclose`. Use the response as an async context manager to close it:
-
-```python
-# v1
-async with http_client.stream(url) as response:
-    async for chunk in response.read_stream():
-        ...
-
-# v2
-async with await http_client.send_request(url) as response:
-    async for chunk in response.read_stream():
-        ...
-```
+`HttpClient.crawl` and `HttpClient.stream` are removed, and so is `HttpCrawlingResult`, which `crawl` returned. `HttpCrawlingContext` still has `http_response`. `http_response` now comes after the fields of `BasicCrawlingContext` instead of before them, so if you build a crawling context yourself, pass the fields by keyword. `ImpitHttpClient`, `HttpxHttpClient` and `CurlImpersonateHttpClient` return the response from `send_request` as soon as its headers arrive and read the body only on `read` or `read_stream`. A response whose body you don't read keeps its connection until you call `aclose`. Use the response as an async context manager to close it.
 
 Responses returned by `context.send_request` are closed after the request is processed, so a request handler doesn't need to close them.
 
+**Before (v1):**
+
+```python
+from crawlee.http_clients import ImpitHttpClient
+
+
+async def main() -> None:
+    http_client = ImpitHttpClient()
+
+    async with http_client.stream('https://crawlee.dev/') as response:
+        async for chunk in response.read_stream():
+            ...
+```
+
+**Now (v2):**
+
+```python
+from crawlee.http_clients import ImpitHttpClient
+
+
+async def main() -> None:
+    http_client = ImpitHttpClient()
+
+    async with await http_client.send_request('https://crawlee.dev/') as response:
+        async for chunk in response.read_stream():
+            ...
+```
+
 ### `timeout` covers the redirects and the body
 
-The `timeout` of `send_request` is one deadline for the whole redirect chain and for reading the body, the same as Crawlee JS. A body read past it raises `TimeoutError`. By default, `timeout` is `'default'` and the default of the underlying library applies to each request of the chain. `ImpitHttpClient` allows 30 seconds, including reading the body. `CurlImpersonateHttpClient` allows 30 seconds to connect and 30 seconds without receiving data. `HttpxHttpClient` allows 5 seconds per operation. To change the default, pass `timeout` when you create the client.
+The `timeout` of `send_request` is one deadline for the whole redirect chain and for reading the body, the same as Crawlee JS. A body read past it raises `TimeoutError`. By default, `timeout` is `'default'` and the default of the underlying library applies to each request of the chain. `ImpitHttpClient` allows 30 seconds, including reading the body. `CurlImpersonateHttpClient` allows 30 seconds to connect and 30 seconds without receiving data. `HttpxHttpClient` allows 5 seconds per operation. To change the default, pass `timeout` in seconds when you create the client.
 
-The crawlers bound the navigation request and reading its body with `navigation_timeout` themselves and send the request with `timeout=None`, so `context.extend_timeout()` can extend it. With `FileDownloadCrawler(stream=True)`, the body streamed in the request handler counts towards `request_handler_timeout`, so a body that stalls fails as a request handler timeout. In v1, `ImpitHttpClient` bounded the streamed body by the remaining `navigation_timeout`, while `HttpxHttpClient` and `CurlImpersonateHttpClient` bounded only the connection. For long downloads, raise `request_handler_timeout` or extend it from the handler.
+The crawlers bound the navigation request and reading its body with `navigation_timeout` themselves and send the request with `timeout=None`, so `context.extend_timeout()` can extend it. With `FileDownloadCrawler(stream=True)`, the body streamed in the request handler counts towards `request_handler_timeout`, so a body that stalls fails as a request handler timeout. In v1, `ImpitHttpClient` bounded the streamed body by the remaining `navigation_timeout`. `CurlImpersonateHttpClient` bounded the connection and a body that stalled for that long, and `HttpxHttpClient` bounded only the connection. For long downloads, raise `request_handler_timeout` or extend it from the handler.
 
 ### `timeout=None` disables the timeout
 
@@ -548,7 +808,7 @@ In v1, `ImpitHttpClient` and `CurlImpersonateHttpClient` disabled the timeout wh
 
 ### `send_request` follows at most 10 redirects
 
-`send_request` follows up to 10 redirects and raises `RuntimeError` when a server redirects more often. The limit isn't configurable. In v1, each client raised the `TooManyRedirects` error of its library instead, after 20 redirects with `ImpitHttpClient` and `HttpxHttpClient` and after 30 with `CurlImpersonateHttpClient`. Every client now takes `follow_redirects`. With `follow_redirects=False`, `send_request` returns the first response as it is. The redirect options of the underlying libraries are ignored with a warning. For the list, see [Some client arguments are ignored](#some-client-arguments-are-ignored).
+`send_request` follows up to 10 redirects and raises `RuntimeError` when a server redirects more often. The limit isn't configurable. In v1, each client raised an error of its library instead, such as `TooManyRedirects`, after 20 redirects with `ImpitHttpClient`, `HttpxHttpClient` and `context.send_request` of `PlaywrightCrawler`, and after 30 with `CurlImpersonateHttpClient`. Every client now takes `follow_redirects`. With `follow_redirects=False`, `send_request` returns the first response as it is. The redirect options of the underlying libraries are ignored with a warning. For the list, see [Some client arguments are ignored](#some-client-arguments-are-ignored).
 
 ### Client headers follow the redirect rules
 
@@ -556,7 +816,7 @@ The `headers` argument of a client still applies to every request. Its `Authoriz
 
 ### A `Cookie` header is merged with the session cookies
 
-A `Cookie` header passed with a request or set on the client is merged with the session cookies while the redirect chain stays on its origin. A cookie in the header wins over a session cookie of the same name and isn't stored in the session. In v1, `ImpitHttpClient`, `HttpxHttpClient` and `context.send_request` of `PlaywrightCrawler` sent the header instead of the session cookies, so an empty `Cookie` header kept them out. `CurlImpersonateHttpClient` sent the session cookies in a second `Cookie` header.
+A `Cookie` header passed with a request or set on the client is merged with the session cookies while the redirect chain stays on its origin. A cookie in the header wins over a session cookie of the same name and isn't stored in the session. In v1, a `Cookie` header passed with a request replaced the session cookies with `ImpitHttpClient`, `HttpxHttpClient` and `context.send_request` of `PlaywrightCrawler`, so an empty `Cookie` header kept them out. `CurlImpersonateHttpClient` sent the session cookies in a second `Cookie` header.
 
 `send_request` and `context.send_request` take a new `cookies` argument, the cookies to send and store instead of the session cookies for a single call. To send no session cookies, pass `cookies=SessionCookies()`. With `PlaywrightCrawler`, the response cookies still reach the session through the browser context, unless `save_response_cookies` is disabled.
 
@@ -572,33 +832,50 @@ A `CookieJar` that you pass to `Session` or `SessionCookies` follows the same ru
 
 ### `save_response_cookies` replaces `persist_cookies_per_session`
 
-`persist_cookies_per_session` is removed from the HTTP clients. To stop saving the response cookies to the session, pass `save_response_cookies=False` to the crawler. The session cookies are still sent. `PlaywrightCrawler` and `StagehandCrawler` take the same option, which stops saving the cookies of the page to the session after the request handler. In `AdaptivePlaywrightCrawler`, the option applies to both the HTTP and the browser crawling.
+`persist_cookies_per_session` is removed from the HTTP clients. A client still accepts it, but passes it on to the underlying library, which raises `TypeError` on the first request. To stop saving the response cookies to the session, pass `save_response_cookies=False` to the crawler. The session cookies are still sent. `PlaywrightCrawler` and `StagehandCrawler` take the same option, which stops saving the cookies of the page to the session. In `AdaptivePlaywrightCrawler`, the option applies to both the HTTP and the browser crawling. `BasicCrawler` doesn't take this option.
+
+With `BasicCrawler`, the HTTP crawlers and `AdaptivePlaywrightCrawler`, `context.send_request` always saves the response cookies to the session, unless you pass other cookies in its `cookies` argument. In v1, `persist_cookies_per_session=False` applied to `context.send_request` too. With `PlaywrightCrawler` and its default HTTP client, `context.send_request` stores the response cookies in the browser context, so `save_response_cookies=False` keeps them out of the session as well.
+
+**Before (v1):**
 
 ```python
-# v1
-crawler = ParselCrawler(http_client=ImpitHttpClient(persist_cookies_per_session=False))
+from crawlee.crawlers import ParselCrawler
+from crawlee.http_clients import ImpitHttpClient
 
-# v2
+crawler = ParselCrawler(
+    http_client=ImpitHttpClient(persist_cookies_per_session=False),
+)
+```
+
+**Now (v2):**
+
+```python
+from crawlee.crawlers import ParselCrawler
+
 crawler = ParselCrawler(save_response_cookies=False)
 ```
 
-With `BasicCrawler` and the HTTP crawlers, `context.send_request` always saves the response cookies to the session, unless you pass other cookies in its `cookies` argument. In v1, `persist_cookies_per_session=False` applied to `context.send_request` too. With `PlaywrightCrawler` and its default HTTP client, `context.send_request` stores the response cookies in the browser context, so `save_response_cookies=False` keeps them out of the session as well.
-
 ### `ignore_tls_errors` replaces `verify`
 
-`ImpitHttpClient` and `HttpxHttpClient` take `ignore_tls_errors` instead of `verify`, and `CurlImpersonateHttpClient` takes it too. TLS certificates are still verified by default.
+`ImpitHttpClient` and `HttpxHttpClient` take `ignore_tls_errors` instead of `verify`, and `CurlImpersonateHttpClient` takes it too. TLS certificates are still verified by default. To ignore TLS errors for a single call, pass `ignore_tls_errors=True` to `send_request` of the client or to `context.send_request`.
+
+`HttpxHttpClient` no longer takes a CA bundle or an `SSLContext`. To pass your own CA to `httpx2`, set the environment variables it reads, such as `SSL_CERT_FILE`, when your process starts, or subclass the client. `CurlImpersonateHttpClient` ignores a CA bundle path in `verify`, so pass it as `CurlOpt.CAINFO` in `curl_options` instead.
+
+**Before (v1):**
 
 ```python
-# v1
-http_client = ImpitHttpClient(verify=False)
+from crawlee.http_clients import ImpitHttpClient
 
-# v2
-http_client = ImpitHttpClient(ignore_tls_errors=True)
+http_client = ImpitHttpClient(verify=False)
 ```
 
-To ignore TLS errors for a single call, pass `ignore_tls_errors=True` to `send_request` of the client or to `context.send_request`.
+**Now (v2):**
 
-The clients no longer take your own CA. `HttpxHttpClient` doesn't take a CA bundle or an `SSLContext`, and `CurlImpersonateHttpClient` ignores a CA bundle path in `verify`. To pass your own CA to `httpx2` or `curl_cffi`, use the environment variables they read, such as `SSL_CERT_FILE`, or subclass the client.
+```python
+from crawlee.http_clients import ImpitHttpClient
+
+http_client = ImpitHttpClient(ignore_tls_errors=True)
+```
 
 ### Some client arguments are ignored
 
@@ -613,11 +890,19 @@ The following keyword arguments of the underlying libraries are now ignored with
 
 A custom client implements `_fetch` and `cleanup` instead of `crawl`, `send_request` and `stream`. `_fetch` sends one request and returns the response without following redirects or keeping cookies. The client inherits `send_request` from `HttpClient`. `_fetch` gets `timeout` as a `timedelta`, as `'default'` for the default timeout of the library, or as `None` for no timeout. Crawlers stop a request by cancelling it, so a cancelled `_fetch`, `read` or `read_stream` must release the connection. For details, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
 
-For example:
+`HttpClient.__init__` is no longer abstract, so a custom client doesn't have to define it. A custom `__init__` must call `super().__init__()`, because the base `__init__` stores the `follow_redirects` and `headers` options that `send_request` reads.
+
+`HttpResponse` is now an abstract base class instead of a protocol, so a custom response subclasses it. It has three new abstract members, `url`, `headers_set_cookie` and `aclose`, and works as an async context manager that closes the response.
+
+**Before (v1):**
 
 ```python
-# v1
+from crawlee.http_clients import HttpClient
+
+
 class MyHttpClient(HttpClient):
+    def __init__(self, **kwargs): ...
+
     async def crawl(self, request, **kwargs): ...
 
     async def send_request(self, url, **kwargs): ...
@@ -625,9 +910,14 @@ class MyHttpClient(HttpClient):
     def stream(self, url, **kwargs): ...
 
     async def cleanup(self): ...
+```
+
+**Now (v2):**
+
+```python
+from crawlee.http_clients import HttpClient
 
 
-# v2
 class MyHttpClient(HttpClient):
     async def _fetch(
         self, url, *, method, headers, payload, proxy_info, timeout, ignore_tls_errors
@@ -636,97 +926,336 @@ class MyHttpClient(HttpClient):
     async def cleanup(self): ...
 ```
 
-`HttpClient.__init__` is no longer abstract, so a custom client doesn't have to define it. A custom `__init__` must call `super().__init__()`, because the base `__init__` stores the `follow_redirects` and `headers` options that `send_request` reads.
+## URL filters and unique keys
 
-`HttpResponse` is now an abstract base class instead of a protocol, so a custom response subclasses it. It has three new abstract members, `url`, `headers_set_cookie` and `aclose`, and works as an async context manager that closes the response.
+The `include` and `exclude` arguments of `enqueue_links`, `extract_links` and `context.add_requests` now match URLs the same way as in Crawlee JS. `SitemapRequestLoader` follows the same matching rules for its `include` and `exclude`.
 
-## `get_pending_count` on request loaders
+### Globs are case-insensitive
 
-`RequestLoader` has a new abstract `get_pending_count` method, which returns the number of requests that haven't been handled yet. If you have a custom request loader or manager, implement it. `RequestList` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
+A `Glob` matches URLs regardless of casing, so `Glob('https://example.com/products/**')` also matches `https://example.com/Products/ABC`. In v1, the matching was case-sensitive. `Glob.regexp` is compiled with `re.IGNORECASE` too. For case-sensitive matching, use a regular expression instead.
+
+### Regular expressions match anywhere in the URL
+
+A regular expression in `include` or `exclude` matches if it's found anywhere in the URL, the same as `re.search`. In v1, it had to match at the start of the URL, the same as `re.match`. For example, `re.compile(r'/products/')` now matches `https://example.com/products/1`, where v1 needed `re.compile(r'https://example\.com/products/')`. To match only at the start of the URL again, start the pattern with `^`, for example `re.compile(r'^https://example\.com/products/')`.
+
+### `limit` is applied last
+
+The `limit` argument counts only the requests that pass all the filters. It's applied after the strategy, `include` and `exclude` filters, the `transform_request_function` and the `max_crawl_depth` check. In v1, it was applied before the `transform_request_function`, so the requests that `transform_request_function` skipped still counted towards the limit. For example, with `limit=5` and a `transform_request_function` that skips 2 of the first 5 links, v2 enqueues 5 requests, where v1 enqueued 3. A `limit` of 0 or less enqueues nothing, where v1 still enqueued one request.
+
+### Unique keys keep the URL casing
+
+The default `Request.unique_key` lowercases only the scheme and host of the URL. The path and query keep their casing, since they're case-sensitive. So does the fragment when you pass `keep_url_fragment=True`. In v1, the whole URL was lowercased, so URLs that differed only in casing, such as `https://example.com/Product/ABC` and `https://example.com/product/abc`, got the same unique key, and the crawler visited only one of them.
+
+The path also keeps percent-encoded characters such as `%2F`, so `https://example.com/items/a%2Fb` and `https://example.com/items/a/b` get different unique keys. In v1, the path was decoded first, and both URLs got the same key.
+
+As a result, a crawl can visit more pages than in v1. Requests stored in a request queue by v1 keep their old unique keys, so adding the same URL again in v2 can create a duplicate request. To deduplicate new requests case-insensitively, pass an explicit `unique_key`. An explicit key isn't normalized, so build it from the lowercased URL with `Request.from_url(url.lower()).unique_key`. With `enqueue_links`, set `unique_key` this way in its `transform_request_function`, and leave `url` as it is, so the crawler still fetches the original casing.
+
+## Request loaders
+
+### `check_readiness` replaces `is_empty` and `is_finished`
+
+`RequestLoader` and `RequestManager` no longer have `is_empty` and `is_finished`. A single `check_readiness` method replaces them and returns one of four statuses from `crawlee.request_loaders`:
+
+- `ReadyStatus`: the next `fetch_next_request` call is expected to return a request.
+- `WaitingStatus`: nothing can be fetched right now, but the source isn't done. Requests are in progress, are being added in the background, or are held back until `ready_at`.
+- `StalledStatus`: the source holds requests it can't make progress on, as explained in `reason`. `ThrottlingRequestManager` reports it, and `RequestManagerTandem` passes it on from the manager it wraps.
+- `FinishedStatus`: every request has been handled.
+
+Each of these classes also has a `status` attribute set to `'ready'`, `'waiting'`, `'stalled'` or `'finished'`, so a check doesn't need an import.
+
+The change covers `RequestQueue`, `RequestList`, `SitemapRequestLoader`, `RequestManagerTandem` and `ThrottlingRequestManager`. Storage backends keep `is_empty` and `is_finished`.
+
+**Before (v1):**
+
+```python
+from crawlee.storages import RequestQueue
+
+
+async def main() -> None:
+    rq = await RequestQueue.open()
+
+    has_requests = not await rq.is_empty()
+    done = await rq.is_finished()
+```
+
+**Now (v2):**
+
+```python
+from crawlee.storages import RequestQueue
+
+
+async def main() -> None:
+    rq = await RequestQueue.open()
+
+    readiness = await rq.check_readiness()
+    has_requests = readiness.status == 'ready'
+    done = readiness.status == 'finished'
+```
+
+A `None` from `fetch_next_request` no longer means the loader is finished. It only means nothing is pending right now. `RequestManagerTandem` now moves a request from its loader only when the loader is ready, so a `SitemapRequestLoader` that's still loading sitemaps no longer holds up the requests already in the manager.
+
+### Request counts
+
+`RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
 
 `RequestManagerTandem.get_total_count` no longer counts a request twice once it moves from the loader to the manager. In v1, it added up the totals of both, so the crawler's status message showed too many pages in total.
 
-## `SitemapRequestLoader` and requests in progress
+### Custom request loaders and managers
+
+A custom request loader or manager implements new abstract methods:
+
+- `check_readiness` replaces `is_empty` and `is_finished`. Return `ReadyStatus` as soon as a request can be fetched, before checking anything else, since the crawler calls the method often. Never return `FinishedStatus` while requests are still pending or in progress. A loader doesn't return `StalledStatus`.
+- `get_pending_count` returns the number of requests that haven't been handled yet.
+- `record_pacing_signal`, on a request manager only. It's a regular method, not a coroutine. Return `False` if the manager doesn't pace requests or doesn't handle the signal's `reason`, and forward every signal if it wraps another manager. For what the signals are, see [Pacing signals replace the delay methods](#pacing-signals-replace-the-delay-methods).
+
+A request manager that wraps another one also forwards the new `set_expected_request_processing_time` and `extend_request_processing_time` methods, which do nothing by default. Otherwise, the crawler's lock time and `context.extend_timeout()` don't reach the wrapped queue.
+
+### `RequestQueue.purge` raises when the storage backend can't purge
+
+In v1, `RequestQueue.purge()` worked around a storage backend that didn't support purging. It dropped an unnamed queue and opened the default queue in its place, and it skipped a named queue with a warning. In v2, it raises the backend's `NotImplementedError`, the same as Crawlee JS. The Apify platform's storage backend doesn't support purging, so on the platform, call `drop()` or open a new queue instead.
+
+### `SitemapRequestLoader` and requests in progress
 
 `SitemapRequestLoader.mark_request_as_handled` now raises a `ValueError` for a request that the loader isn't processing, such as one it never returned or one that's already handled. Crawlee JS raises in the same case. In v1, such a call did nothing.
 
 `SitemapRequestLoader.fetch_next_request` skips a URL while its request is still in progress, for example when another sitemap lists it too. In v1, it returned a request for the URL again, and `get_total_count` counted the URL twice.
 
-## Sitemap fetch retries
+### Sitemap fetch retries and timeout
 
-`SitemapRequestLoader` now fetches a sitemap that keeps failing up to 4 times instead of 3. Its `sitemap_retries` counts the retries after the first attempt, as in Crawlee JS. To keep 3 attempts, pass `sitemap_retries=2`.
+`SitemapRequestLoader` now fetches a sitemap that keeps failing up to 4 times instead of 3. Its new `sitemap_retries` option, 3 by default, counts the retries after the first attempt, as in Crawlee JS. To keep 3 attempts, pass `sitemap_retries=2`.
 
-## Crawlers manage only what they create
+The new `sitemap_timeout`, 30 seconds by default, bounds each attempt to fetch a sitemap, including reading its whole body. The loader stops reading while its buffer is full, so a large sitemap whose URLs the crawler takes slowly can run out of time. The loader then fetches it again, skipping the URLs it already took, and skips the rest of the sitemap once the attempts run out. `CurlImpersonateHttpClient` keeps receiving the body into memory while the loader waits, so with it, a sitemap runs out of time only when the server doesn't send all of it within `sitemap_timeout`. In v1, only `ImpitHttpClient` bounded the whole body of a sitemap, with the same 30 seconds. To read such sitemaps, raise `sitemap_timeout` or pass `None`.
 
-A crawler now enters and exits only the objects it creates, the same as Crawlee JS. An object you pass is yours to enter and exit. The `Statistics` and the event managers are the exceptions, since the crawler enters them on every run. You can enter an event manager yourself as well. In v1, the crawler entered a passed object that wasn't active yet and exited it when its run finished, even while another crawler still used it.
+## `ThrottlingRequestManager`
 
-What you do with an object you pass depends on its type:
+### Pacing signals replace the delay methods
 
-- `SessionPool`, `BrowserPool`, an HTTP client and the `rendering_type_predictor` of `AdaptivePlaywrightCrawler`: enter it with `async with` before you run the crawler, or `run()` raises a `RuntimeError`. Keep it open until every crawler using it has finished.
-- The `extractor` of `PydanticAiCrawler`: enter it the same way. `PydanticAiDirectExtractor` is now an async context manager, like `PydanticAiSelectorExtractor`. Used on its own, either extractor has to be entered before `extract()` too, or it raises a `RuntimeError`. A selector extractor enters and exits its `fallback` itself, so don't enter the fallback yourself, and don't share one fallback between selector extractors that are entered at the same time. If your subclass of `BasePydanticAiHtmlExtractor` overrides `__aenter__` or `__aexit__`, call `super()`. A custom extractor that implements the `PydanticAiHtmlExtractor` protocol directly needs the new `active` property, `__aenter__` and `__aexit__`.
-- `Statistics`: don't enter it yourself, or `run()` raises a `RuntimeError`. In v1, the crawler left entered statistics alone. Crawlers that run one after another can share an instance, including another crawler's statistics. The instance adds up their runs, so the `max_requests_per_crawl` of the second crawler counts the requests of the first one too. Two crawlers can't run with the same instance at the same time.
+`RequestManager` has a new abstract method, `record_pacing_signal`. The crawler reports HTTP 429 responses and robots.txt `Crawl-delay` directives through it, so a `ThrottlingRequestManager` now receives them wherever it sits, including inside a `RequestManagerTandem`. In v1, the crawler reached the throttler only when it was passed directly.
 
-For example:
+`ThrottlingRequestManager.record_domain_delay` and `set_crawl_delay` are replaced by `record_pacing_signal`, which takes a `RateLimitedSignal` or a `MinIntervalSignal`. `is_throttled` and `record_success` are removed without a replacement. The manager resets the backoff on its own once a domain stops rate-limiting. A domain's crawl-delay now follows the longest `MinIntervalSignal` it gets. In v1, `set_crawl_delay` kept the first value and ignored later ones. For details, see [Pacing signals](../concepts/request-loaders#pacing-signals).
+
+**Before (v1):**
 
 ```python
-# v1
-crawler = ParselCrawler(session_pool=SessionPool(max_pool_size=10))
-await crawler.run(urls)
+from datetime import timedelta
 
-# v2
-session_pool = SessionPool(max_pool_size=10)
-crawler = ParselCrawler(session_pool=session_pool)
+from crawlee.request_loaders import ThrottlingRequestManager
+from crawlee.storages import RequestQueue
 
-async with session_pool:
-    await crawler.run(urls)
+
+async def main() -> None:
+    throttler = ThrottlingRequestManager(
+        await RequestQueue.open(),
+        domains=['example.com'],
+        request_manager_opener=RequestQueue.open,
+    )
+
+    url = 'https://example.com/products'
+    throttler.record_domain_delay(url, retry_after=timedelta(seconds=30))
+    throttler.set_crawl_delay(url, 5)
 ```
 
-The `with_beautifulsoup_static_parser` and `with_parsel_static_parser` factory methods of `AdaptivePlaywrightCrawler` pass `statistics` to the crawler as they are, instead of a copy built with `Statistics.replace_state_model`, so the instance you pass is the one that counts. The instance must use `AdaptivePlaywrightCrawlerStatisticState` as its state model, or the crawler raises a `ValueError`:
+**Now (v2):**
 
 ```python
-# v1
-crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
-    statistics=Statistics.with_default_state(),
+from datetime import timedelta
+
+from crawlee.request_loaders import (
+    MinIntervalSignal,
+    RateLimitedSignal,
+    ThrottlingRequestManager,
 )
-await crawler.run(urls)
+from crawlee.storages import RequestQueue
 
-# v2
-crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
-    statistics=Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState),
-)
-await crawler.run(urls)
+
+async def main() -> None:
+    throttler = ThrottlingRequestManager(
+        await RequestQueue.open(),
+        domains=['example.com'],
+        request_manager_opener=RequestQueue.open,
+    )
+
+    url = 'https://example.com/products'
+    throttler.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=30)))
+    throttler.record_pacing_signal(
+        MinIntervalSignal(url, interval=timedelta(seconds=5), scope='hostname'),
+    )
 ```
 
-`Statistics.replace_state_model` is removed, since it existed only for that copy. To get statistics with another state model, create a new `Statistics` instance with the `state_model` you need.
+### Stalls are reported as `StalledStatus`
 
-`RenderingTypePredictor` has a new `active` property, which `initialize()` and `clear()` of the base class keep up to date. If your predictor overrides them, call `super()`.
+`ThrottlingRequestManager.get_stall_reason` is removed, since the manager reports a stall from `check_readiness` as `StalledStatus`. Unlike `get_stall_reason`, the manager reports a stall only while no request outside the stalled domains is in progress or still being added, since such a request may still add work.
 
-`AdaptivePlaywrightCrawler.rendering_type_predictor` is now read-only. Pass your predictor to the constructor instead.
+The crawler now reads a stall from the status, so it also sees a `ThrottlingRequestManager` wrapped in a `RequestManagerTandem`. Such a crawl now ends with `PersistentRateLimitError` once a domain stalls, as it already did with a `ThrottlingRequestManager` passed directly. In v1, the crawler didn't detect the stall.
 
-The private `_additional_context_managers` argument of `BasicCrawler` is removed. To have the crawler enter and exit an object on every run, a subclass builds the object with `self._own_or_borrow()`. A subclass that gives its parent class a default object, such as an HTTP client, builds it this way before it calls `super().__init__()`.
+### `RequestThrottledError` starts a backoff
 
-## Resetting statistics and the session pool
+A `RequestThrottledError` you raise yourself now starts the domain's backoff and defers the request, if the request manager paces its domain. In v1, the request was deferred only while a `ThrottlingRequestManager` passed directly to the crawler held its domain back, after a 429, a robots.txt `Crawl-delay` or a `record_domain_delay` call. Otherwise, the error was an ordinary one. A deferred request never fails, so raise the error only when the server has refused the request. In `AdaptivePlaywrightCrawler`, such an error from the static run defers the request the same way, instead of falling back to the browser.
 
-`Statistics.reset()` is now synchronous and resets only the in-memory statistics, the same as Crawlee JS. In v1, it also cleared the persisted record. To clear the record too, call the new `reset_store()` once the statistics are exited:
+### `base_delay` and `max_delay` must be positive
 
-```python
-# v1
-await statistics.reset()
+`ThrottlingRequestManager` now raises a `ValueError` for a `base_delay` or `max_delay` that isn't positive, so a zero `base_delay` no longer works as a way to honor only `Retry-After`.
 
-# v2
-statistics.reset()
-await statistics.reset_store()
-```
+### `inner` is optional
 
-`SessionPool.reset_store()` now clears only the persisted record, and the new `SessionPool.reset()` discards the sessions in memory. While the statistics or the pool are active with persistence enabled, `reset_store()` raises a `RuntimeError`, since the next persist would write the record straight back.
+The `inner` argument of `ThrottlingRequestManager` is now optional, the same as in Crawlee JS. Without it, `request_manager_opener` opens the default store on first use, such as the default request queue for `RequestQueue.open`. Until then, and again after `drop()`, the `inner` property returns `None`, so its type is now `TRequestManager | None`. If you pass `inner`, the property returns it as before.
+
+Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Throttlers that list the same domain still share its queue, since they all open it under the alias `throttled-{domain}`.
+
+## Statistics and persisted state
+
+### Resetting statistics and the session pool
+
+`Statistics.reset()` is now synchronous and resets only the in-memory statistics, the same as Crawlee JS. In v1, it also cleared the persisted record. To clear the record too, call the new `reset_store()` once the statistics are exited.
+
+`SessionPool.reset_store()` now clears only the persisted record, and the new `SessionPool.reset()` discards the sessions in memory. In v1, `reset_store()` discarded them too, so call `reset()` as well to keep that. While the statistics or the pool are active with persistence enabled, `reset_store()` raises a `RuntimeError`, since the next persist would write the record straight back.
 
 Entering `Statistics` or `SessionPool` again keeps their in-memory state. In v1, with persistence disabled, every entry started from the defaults. To start from the defaults, call `reset()` before entering.
 
-`persistence_enabled` of `Statistics` no longer accepts `'explicit_only'`. Pass `True` or `False`.
+**Before (v1):**
 
-## State is saved only when it has changed
+```python
+from crawlee.statistics import Statistics
+
+
+async def main() -> None:
+    statistics = Statistics.with_default_state(persistence_enabled=True)
+
+    async with statistics:
+        ...
+
+    # highlight-next-line
+    await statistics.reset()
+```
+
+**Now (v2):**
+
+```python
+from crawlee.statistics import Statistics
+
+
+async def main() -> None:
+    statistics = Statistics.with_default_state(persistence_enabled=True)
+
+    async with statistics:
+        ...
+
+    # highlight-start
+    statistics.reset()
+    await statistics.reset_store()
+    # highlight-end
+```
+
+### State is saved only when it has changed
 
 A component, such as the session pool, a `RequestList` or a `use_state` dictionary, now saves its state on a `PERSIST_STATE` event only if the state has changed since it was last saved or loaded. On exit, on a direct `persist_state()` call and in `KeyValueStore.persist_autosaved_values()`, it still saves the state every time. `Statistics` saves on every event, since its record includes the time of the save. In v1, every `PERSIST_STATE` event saved the state.
+
+### `StatisticsState.crawler_runtime` is read-only
+
+`StatisticsState.crawler_runtime` is computed from the runtime accumulated by previous runs and the start timestamp of the run in progress. In v1, assigning to it only emitted a `DeprecationWarning` and the value was ignored. In v2, the property has no setter, so an assignment raises `AttributeError`. Remove any such assignments.
+
+`StatisticsState.crawler_runtime_for_serialization` is removed, and the persisted `crawlerRuntimeMillis` value is a number of milliseconds instead of an ISO 8601 duration string. Read the runtime from the `crawler_runtime` property instead. Statistics persisted by v1 are still restored.
+
+### `persistence_enabled` no longer accepts `'explicit_only'`
+
+`persistence_enabled` of `Statistics` no longer accepts `'explicit_only'`. Pass `True` or `False`. The value isn't validated, so `'explicit_only'` now acts as `True` and saves the statistics on every `PERSIST_STATE` event and on exit. In v1, it restored them but never saved them.
+
+## Autoscaling
+
+### Concurrency is managed by `ConcurrencySystem`
+
+Concurrency scaling moved from `AutoscaledPool`, and load monitoring from `Snapshotter` and `SystemStatus`, to the new `ConcurrencySystem`. A crawler builds a default system from its `concurrency_settings` for each run, so a crawler configured through `concurrency_settings` works as before. To cap the combined concurrency of several crawlers, pass one shared `ConcurrencySystem` to all of them through the new `concurrency_system` option. Enter the system with `async with` before you run the crawlers, or `run()` raises a `RuntimeError`. A crawler that gets both `concurrency_system` and `concurrency_settings` raises a `ValueError`.
+
+### `crawlee.autoscaling` replaces `crawlee._autoscaling`
+
+The autoscaling classes now live in the public `crawlee.autoscaling` package, which replaces the private `crawlee._autoscaling`. Import `AutoscaledPool`, `ConcurrencySystem`, `ThroughputConcurrencySystem`, `ConcurrencyConsumer`, `SystemInfo` and `LoadRatioInfo` from there, along with the new load signal API: the built-in signals (`MemoryLoadSignal`, `EventLoopLoadSignal`, `CpuLoadSignal`, `StorageBackendLoadSignal`) and their options, `LoadSignalsOptions`, `SnapshotStore`, `LoadSnapshot` and `LoadSignalStartContext`. `Snapshotter` and `SystemStatus` stay internal.
+
+### `AutoscaledPool` only runs the task loop
+
+If you create an `AutoscaledPool` yourself, note that:
+
+- `system_status` and `concurrency_settings` are replaced by `concurrency_system`, which has to be active when the pool runs, and `consumer`, which identifies the pool to the system.
+- `run_task_function` receives the id the task is booked under.
+- `current_concurrency` comes from the concurrency system, so a shared system may count the tasks of other pools too. The pool's own tasks are counted by the new `own_concurrency`.
+- `is_finished_function` is called only when no new task can start and none of the pool's own tasks are in flight, and never while the pool is paused. In v1, it was called on every loop iteration, so a paused pool could finish. A pool whose `is_task_ready_function` keeps resolving to `True` doesn't finish, so make it resolve to `False` once the work runs out.
+- The `cpu_overload_threshold`, `memory_overload_threshold`, `event_loop_overload_threshold` and `client_overload_threshold` options of `SystemStatus` are now the `overloaded_ratio` of the matching signal options in the `load_signals` option of the `ConcurrencySystem`, such as `CpuLoadSignalOptions`, or `StorageBackendLoadSignalOptions` for `client_overload_threshold`. The `max_snapshot_age` of `SystemStatus` is now the `current_history` of the `ConcurrencySystem`. For details, see [Load signals](../concepts/scaling-crawlers#load-signals).
+- `SystemStatus.get_current_system_info()` is now `ConcurrencySystem.get_current_status()`. `get_historical_system_info()` has no replacement.
+- Instead of `Snapshotter.from_config(config)`, pass `configuration=config` to the `ConcurrencySystem`. The signals read their limits from the `Configuration` only, so the `max_used_cpu_ratio`, `max_used_memory_ratio`, `max_event_loop_delay` and `max_client_errors` arguments of `Snapshotter` are replaced by the `Configuration` fields of the same names, and `max_memory_size` by `memory_mbytes` or `available_memory_ratio`.
+- The private scaling constants of `AutoscaledPool`, such as `_AUTOSCALE_INTERVAL` and `_DESIRED_CONCURRENCY_RATIO`, are now the `autoscale_interval`, `logging_interval`, `desired_concurrency_ratio`, `scale_up_step_ratio` and `scale_down_step_ratio` options of the `ConcurrencySystem`.
+- `pause()` is a coroutine that returns once the pool's tasks in progress finish. With the new `timeout` option, it raises `TimeoutError` if they take longer, and the pool stays paused. Await it, since a call without `await` doesn't pause the pool.
+
+**Before (v1):**
+
+```python
+from crawlee import ConcurrencySettings
+from crawlee._autoscaling import AutoscaledPool, Snapshotter, SystemStatus
+
+
+async def run_task() -> None: ...
+
+
+async def is_task_ready() -> bool: ...
+
+
+async def is_finished() -> bool: ...
+
+
+async def main() -> None:
+    async with Snapshotter.from_config() as snapshotter:
+        pool = AutoscaledPool(
+            system_status=SystemStatus(snapshotter),
+            concurrency_settings=ConcurrencySettings(max_concurrency=10),
+            run_task_function=run_task,
+            is_task_ready_function=is_task_ready,
+            is_finished_function=is_finished,
+        )
+        await pool.run()
+```
+
+**Now (v2):**
+
+```python
+from crawlee import ConcurrencySettings
+from crawlee.autoscaling import AutoscaledPool, ConcurrencyConsumer, ConcurrencySystem
+
+
+# highlight-next-line
+async def run_task(task_id: str) -> None: ...
+
+
+async def is_task_ready() -> bool: ...
+
+
+async def is_finished() -> bool: ...
+
+
+async def main() -> None:
+    settings = ConcurrencySettings(max_concurrency=10)
+
+    async with ConcurrencySystem(settings) as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=ConcurrencyConsumer(id='my-pool'),
+            run_task_function=run_task,
+            is_task_ready_function=is_task_ready,
+            is_finished_function=is_finished,
+        )
+        await pool.run()
+```
+
+### `max_tasks_per_minute` counts the last minute
+
+`ConcurrencySettings.max_tasks_per_minute` now caps the tasks started over the last 60 seconds, the same as Crawlee JS. In v1, the pool spaced task starts evenly, `60 / max_tasks_per_minute` seconds apart. In v2, tasks start as fast as the concurrency allows until the cap is reached. The next ones wait until the oldest starts age out of the window. The rate over a minute stays the same, but tasks start in bursts. For details, see [Max tasks per minute](../concepts/scaling-crawlers#max-tasks-per-minute).
+
+The value has to be a whole number of at least 1, or infinity, which is the default. A fractional value, such as `0.5` or `7.5`, now raises `ValueError`. A rate below one task per minute isn't supported.
+
+### `SystemInfo.client_info` is renamed
+
+`SystemInfo.client_info` is renamed to `storage_backend_info`, after the `StorageBackendLoadSignal` that reports it. The new `load_signal_info` holds the verdicts of custom load signals by name. For how to configure the signals or add your own, see [Load signals](../concepts/scaling-crawlers#load-signals).
+
+### `max_client_errors` defaults to 3
+
+`Configuration.max_client_errors` now defaults to 3, the same as Crawlee JS. A snapshot of the storage backend counts as overloaded only once its rate-limit errors grow by more than 3 between two snapshots, which are taken a second apart by default. In v1, the limit was 1. The change affects only a storage backend that reports rate-limit errors through `get_rate_limit_errors`, which none of the built-in ones do. To keep the old limit, pass `max_client_errors=1` to `Configuration`, or set the `CRAWLEE_MAX_CLIENT_ERRORS` environment variable to `1`.
 
 ## Logs changed
 
@@ -734,31 +1263,45 @@ If you configure loggers by name or match log messages, update them for the foll
 
 ### Logger names
 
-The autoscaling loggers moved together with the package. `crawlee._autoscaling.autoscaled_pool` and `crawlee._autoscaling.system_status` are now `crawlee.autoscaling._autoscaled_pool` and `crawlee.autoscaling._system_status`. The memory warnings of `crawlee._autoscaling.snapshotter` now come from `crawlee.autoscaling._memory_load_signal`. The state log, along with the messages about scaling and free capacity, now comes from the new `crawlee.autoscaling._concurrency_system` logger. To configure all of them at once, use the `crawlee.autoscaling` logger.
+The autoscaling loggers moved together with the package. `crawlee._autoscaling.autoscaled_pool` is now `crawlee.autoscaling._autoscaled_pool`. The memory warnings of `crawlee._autoscaling.snapshotter` now come from `crawlee.autoscaling._memory_load_signal`. The state log now comes from the new `crawlee.autoscaling._concurrency_system` logger. To configure all of them at once, use the `crawlee.autoscaling` logger. It doesn't cover the autoscaled pool of a crawler, which logs under the crawler's logger.
 
-Every crawler logs to a logger named after its class under `crawlee.crawlers`, such as `crawlee.crawlers.BasicCrawler`, `crawlee.crawlers.ParselCrawler` or `crawlee.crawlers.PlaywrightCrawler`. In v1, `HttpCrawler`, `BeautifulSoupCrawler` and `ParselCrawler` logged to a logger named only after the class (`ParselCrawler`), outside the `crawlee` hierarchy, and the other crawlers logged to the name of their module (`crawlee.crawlers._basic._basic_crawler`). The sub crawlers of `AdaptivePlaywrightCrawler` log to its `static` and `playwright` children, `crawlee.crawlers.AdaptivePlaywrightCrawler.static` and `crawlee.crawlers.AdaptivePlaywrightCrawler.playwright`, instead of `Subcrawler_static` and `Subcrawler_playwright`.
+The storage backend loggers moved with their package, from `crawlee.storage_clients` to `crawlee.storage_backends`, for example `crawlee.storage_backends._file_system._request_queue_backend`.
+
+Every crawler logs to a logger named after its class under `crawlee.crawlers`, such as `crawlee.crawlers.BasicCrawler`, `crawlee.crawlers.ParselCrawler` or `crawlee.crawlers.PlaywrightCrawler`. In v1, most HTTP crawlers, such as `ParselCrawler` or `FileDownloadCrawler`, logged to a logger named only after the class (`ParselCrawler`), outside the `crawlee` hierarchy. `PlaywrightCrawler`, `StagehandCrawler` and `PydanticAiCrawler` logged to the name of their module, such as `crawlee.crawlers._playwright._playwright_crawler`, and `BasicCrawler` and `AdaptivePlaywrightCrawler` logged to `crawlee.crawlers._basic._basic_crawler`. The sub crawlers of `AdaptivePlaywrightCrawler` log to its `static` and `playwright` children, `crawlee.crawlers.AdaptivePlaywrightCrawler.static` and `crawlee.crawlers.AdaptivePlaywrightCrawler.playwright`, instead of `Subcrawler_static` and `Subcrawler_playwright`. The periodic statistics of `AdaptivePlaywrightCrawler` log to its logger too, instead of `crawlee.statistics._statistics`. `context.log` is the crawler's logger, so the messages of your request handlers move with it.
 
 The autoscaled pool of a crawler logs to the `autoscaled_pool` child of the crawler's logger, for example `crawlee.crawlers.ParselCrawler.autoscaled_pool`. A standalone `AutoscaledPool` logs to `crawlee.autoscaling._autoscaled_pool` unless you pass it a `logger`.
 
 ### Custom crawler logger
 
-The private `_logger` argument of the crawlers is replaced by a public `logger` argument. The crawler, its autoscaled pool, and the periodic statistics log to it.
+The private `_logger` argument of the crawlers is replaced by a public `logger` argument. The crawler logs to it, and so do the periodic statistics when the crawler creates its default `Statistics`. Its autoscaled pool logs to the `autoscaled_pool` child of that logger.
+
+**Before (v1):**
 
 ```python
-# v1
-crawler = ParselCrawler(_logger=logging.getLogger('my_crawler'))
+import logging
 
-# v2
+from crawlee.crawlers import ParselCrawler
+
+crawler = ParselCrawler(_logger=logging.getLogger('my_crawler'))
+```
+
+**Now (v2):**
+
+```python
+import logging
+
+from crawlee.crawlers import ParselCrawler
+
 crawler = ParselCrawler(logger=logging.getLogger('my_crawler'))
 ```
 
 ### `NullHandler` on the `crawlee` logger
 
-The `crawlee` logger has a `logging.NullHandler`. If you create a crawler with `configure_logging=False` and don't configure logging yourself, Python doesn't print Crawlee's warnings and errors to stderr through `logging.lastResort` anymore. Configure logging in your application, for example with `logging.basicConfig()`, to see them.
+The `crawlee` logger has a `logging.NullHandler`. If neither a crawler nor your own code configures logging, for example when you create the crawler with `configure_logging=False` or use only the storages, Python doesn't print Crawlee's warnings and errors to stderr through `logging.lastResort` anymore. Configure logging in your application, for example with `logging.basicConfig()`, to see them.
 
 ### Log levels
 
-The periodic log of the autoscaling state and the `Waiting for remaining tasks to finish` message are now logged at DEBUG instead of INFO. The crawler's status message at INFO still reports the desired concurrency. To read the concurrency values in code, use `crawler.concurrency_system`.
+The periodic log of the autoscaling state and the `Waiting for remaining tasks to finish` message are now logged at DEBUG instead of INFO. The crawler's status message at INFO still reports the desired concurrency. To read the concurrency values in code, use `crawler.concurrency_system`, which is `None` until the first run unless you pass your own.
 
 ### Log messages
 
@@ -768,23 +1311,31 @@ In v1, the autoscaling state log listed raw ratios for every resource. In v2, it
 current concurrency 3, desired 5, overloaded: cpu 58% of the time (limit 40%)
 ```
 
-The INFO messages the crawler logs after `stop()` is called or `max_requests_per_crawl` is reached have new wording:
+When no resource is overloaded, the log ends with `system idle`.
+
+The INFO messages the crawler logs after `stop()` is called or `max_requests_per_crawl` is reached have new wording.
+
+**Before (v1):**
 
 ```text
-# v1
 No new requests are allowed because crawler `stop` method was called. Ongoing requests will be allowed to complete.
 The crawler will finish any remaining ongoing requests and shut down.
+```
 
-# v2
+**Now (v2):**
+
+```text
 No new requests are allowed because the `stop()` method has been called. Ongoing requests will be allowed to complete.
 The crawler has finished all the remaining ongoing requests and will shut down now.
 ```
 
-The crawler logs the first message once per run, the next time it looks for a new request after the stop. It logs the second one once the ongoing requests have finished, where v1 logged it right after the stop. In `Crawler.stop() was called with following reason: ...`, a trailing period or space in the reason is dropped, so the default reason and the `max_requests_per_crawl` one no longer end with a double period.
+The crawler logs the first message at most once per run, the next time it looks for a new request after the stop. It logs the second one once the ongoing requests have finished, where v1 logged it right after the stop. In `Crawler.stop() was called with following reason: ...`, the trailing periods and spaces of the reason are dropped, so the message ends with a single period. In v1, it ended with `..` for the default reason and with `. .` for the `max_requests_per_crawl` one.
 
 When the statistics, the session pool or another component fails to persist its state on a `PERSIST_STATE` event, it now logs a WARNING `Failed to persist the state under key '<key>'.` with the traceback. The WARNING comes from the component's own logger, such as `crawlee.statistics._statistics`. In v1, the `crawlee.events._event_manager` logger logged the ERROR `Exception in the event listener`. A failed persist when the component is exited logs the same WARNING, where v1 raised the error.
 
-A component logs the DEBUG message `Persisting RecoverableState (model=..., event_data=...).` only for the saves it makes. For when it saves, see [State is saved only when it has changed](#state-is-saved-only-when-it-has-changed).
+A component logs the DEBUG message `Persisting RecoverableState (model=..., event_data=...).` only for the saves it makes. In v1, it logged the message on every `PERSIST_STATE` event. For when it saves, see [State is saved only when it has changed](#state-is-saved-only-when-it-has-changed).
+
+The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tasks, such as `Not scheduling new tasks - system is overloaded`, `Scheduling a new task` and `Worker task finished`, are removed. The `ConcurrencySystem` logs the new DEBUG messages `Scaled up the desired concurrency to ...` and `Scaled down the desired concurrency to ...`.
 
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 
@@ -796,107 +1347,18 @@ A cancelled `run()` doesn't log `Final request statistics` or `Error analysis`. 
 
 The storage backends no longer log the `Failed to decode JSON value for key "..."` and `Failed to decode text value for key "..."` warnings. Instead, `KeyValueStore` raises `ValueError` for a record that isn't valid JSON, and replaces the bytes it can't decode in a text or JSON record. For details, see [Reading values](#reading-values). `RedisStorageBackend` no longer logs the `Metadata for key "..." is missing or invalid.` warning when it reads a key that has no record.
 
-The ERROR message the crawler logs before raising `PersistentRateLimitError` now reads "Giving up the crawl because the request manager can't make progress." instead of "Giving up the crawl because a domain keeps rate-limiting every request."
+The ERROR message the crawler logs before raising `PersistentRateLimitError` now reads `Giving up the crawl because the request manager can't make progress.` instead of `Giving up the crawl because a domain keeps rate-limiting every request.`
 
-The two DEBUG messages that `RequestQueue.is_finished` logged, "Background add requests tasks are still in progress." and "The request queue is finished.", are removed together with the method.
+The two DEBUG messages that `RequestQueue.is_finished` logged, `Background add requests tasks are still in progress.` and `The request queue is finished.`, are removed together with the method.
 
 The warnings about an HTTP 429 that the request manager doesn't pace are reworded and logged once per domain. The warning `run()` logged at the start about `respect_robots_txt_file` without a `ThrottlingRequestManager` is replaced by a new one, logged once per domain whose robots.txt `Crawl-delay` the request manager doesn't pace. The warning about a `RequestThrottledError` handled as an ordinary error is reworded, and a new ERROR is logged when the request manager fails to record that rate limit. Another new ERROR is logged once per domain when the request manager fails to record a robots.txt `Crawl-delay`.
 
-The `ThrottlingRequestManager` warning about capping a delay now calls it a "requested wait" delay instead of a "Retry-After header" delay. Its DEBUG messages about a 429 ignored during an active backoff and about resetting a domain's rate limit state are removed, and its DEBUG message about a domain's crawl-delay shows the delay with one decimal place.
+The `ThrottlingRequestManager` warning about capping a delay now calls it a "requested wait" delay instead of a "Retry-After header" delay. Its DEBUG messages about a 429 ignored during an active backoff and about resetting a domain's rate limit state are removed. Its DEBUG message about a domain's crawl-delay shows the delay with one decimal place, and it's logged again when a longer delay replaces a shorter one. A new DEBUG message is logged when a signal scoped to a hostname applies to the whole registrable domain.
 
-The WARNING `Encountered "<error>", rotating session and retrying...` is removed. Session errors log the regular retry WARNING, and the message of a `SessionError` starts with `Detected a session error, retiring session...`. For details, see [`max_session_rotations` is removed](#max_session_rotations-is-removed).
+The WARNING `Encountered "<error>", rotating session and retrying...` is removed. Session errors log the same `Retrying request to <url> due to: <error>. <location>` WARNING as other errors. For the other session error changes, see [`max_session_rotations` is removed](#max_session_rotations-is-removed).
+
+The `Retrying request to ...` WARNING is now logged after the `error_handler` runs, and only when the request is retried. In v1, it was logged before the error handler, so it also appeared when the handler then raised.
 
 The error of an `AdaptivePlaywrightCrawler` sub crawler that timed out now reads `rendering_type=static timed out after 60.0 seconds`, with a space before `seconds`.
 
-Log records hold the message template and its arguments separately. `record.msg` is the template, such as `Retrying request to %s due to: %s. %s`, and `record.args` holds the values. To read the final text, use `record.getMessage()`, which formatters and handlers already do.
-
-## `use_session_pool` is removed
-
-The `use_session_pool` option is removed from the crawlers. Every crawler processes its requests with sessions from its `SessionPool`, the same as Crawlee JS v4. To configure the pool, pass your own `SessionPool` as `session_pool`.
-
-`context.session` is now a `Session` instead of `Session | None`, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
-
-Without the session pool, a 401, 403 or 429 response failed the request without a retry. Now it retires the session, and the request is retried with another one, up to `max_request_retries` times. To fail the request without a retry, as in v1, pass `retry_on_blocked=False`. This option also turns off the check of the response content for blocking. With `proxy_urls`, a session keeps its proxy, so the proxy changes when the session does, not on every request.
-
-To keep the response cookies out of the sessions, pass `save_response_cookies=False`. With `BasicCrawler`, which doesn't take this option, and with the HTTP crawlers, `context.send_request` still saves its response cookies to the session. To keep them out, pass `cookies=SessionCookies()` to `context.send_request`. To retire every session after its first request, set `max_usage_count` to 1:
-
-```python
-# v1
-crawler = ParselCrawler(use_session_pool=False)
-await crawler.run(urls)
-
-# v2
-from crawlee.sessions import SessionCookies, SessionPool
-
-session_pool = SessionPool(create_session_settings={'max_usage_count': 1})
-crawler = ParselCrawler(
-    retry_on_blocked=False,
-    save_response_cookies=False,
-    session_pool=session_pool,
-)
-
-async with session_pool:
-    await crawler.run(urls)
-
-# In a request handler
-response = await context.send_request(url, cookies=SessionCookies())
-```
-
-## `blocked_status_codes` is a crawler option
-
-The `blocked_status_codes` argument of `Session` and the `Session.is_blocked_status_code()` method are removed. The crawler decides whether a response means the session is blocked, so pass `blocked_status_codes` to the crawler instead. It defaults to 401, 403 and 429, as before. An empty list marks no status code as blocked, while in v1 it fell back to the defaults.
-
-```python
-# v1
-crawler = ParselCrawler(
-    session_pool=SessionPool(create_session_settings={'blocked_status_codes': [403]}),
-)
-
-# v2
-crawler = ParselCrawler(blocked_status_codes=[403])
-```
-
-Session state, including the persisted session pool state, no longer has the `blocked_status_codes` field. Sessions saved by v1 still load, and the field is ignored.
-
-## Session retirement is permanent
-
-In v1, `Session.retire()` only added `max_error_score` to the error score, so a later `mark_good()` could lower it again and make the retired session usable. In v2, a separate `retired` flag tracks retirement, exposed as the `Session.retired` property, and a retired session is never usable again. Create a new session to replace it.
-
-On a retired session, `mark_good()` does nothing, so its error score and usage count stay as they are. Calling `retire()` on a session that is already retired also leaves the error score unchanged.
-
-When `mark_good()` or `mark_bad()` retires a session because it expired, reached its usage limit, or reached its error score limit, it only sets the flag. In v1, it also added `max_error_score`. As a result, such sessions have a lower error score in v2, and `is_blocked` is `True` only when the error score itself reached `max_error_score`.
-
-Session state, including the persisted session pool state, has a new `retired` field. Sessions saved by v1 load with `retired=False` and keep their error score.
-
-## `max_session_rotations` is removed
-
-Session errors no longer have their own retry budget, the same as in Crawlee JS v4. The `max_session_rotations` crawler option and the `Request.session_rotation_count` property are removed. A `SessionError`, which includes a `ProxyError` and a blocked response, retires the session and counts towards `max_request_retries` like any other error. With the defaults, a request that keeps failing with session errors gets 4 attempts instead of 10. To allow more attempts on blocked requests, raise `max_request_retries`.
-
-A session error now goes through the same error handling as other errors:
-
-- The `error_handler` runs only while the request has retries left. In v1, it also ran once the session rotations ran out.
-- For a `SessionError` raised in the `request_handler`, the `error_handler` and the `failed_request_handler` get the crawler's own context, such as a `PlaywrightCrawlingContext` with `page`. In v1, they got a `BasicCrawlingContext`.
-- The session is retired on the last attempt too, before the `failed_request_handler` runs.
-- A session error that leads to a retry is recorded in `statistics.error_tracker` instead of `statistics.error_tracker_retry`.
-- The WARNING `Encountered "<error>", rotating session and retrying...` is removed. The crawler logs the same `Retrying request to <url> due to: <error>. <location>` WARNING as for other errors.
-- The message of a `SessionError` starts with `Detected a session error, retiring session...`. A `ProxyError` raised by an HTTP client also includes the message of the original error.
-- With `abort_on_error=True`, a session error aborts the crawler run. In v1, session errors didn't abort it.
-- `ContextPipeline` wraps a `SessionError` in `ContextPipelineInitializationError` or `RequestHandlerError`, like any other error. In v1, it passed the `SessionError` through unwrapped.
-
-With `max_session_rotations=0`, a session error failed the request and the session stayed in the pool. Now the session is always retired. To keep the session when a response has a blocked status code, pass `blocked_status_codes=[]`. Such a response then fails the request as a client error, without a retry. Like other errors, it adds to the session's error score, so the session is retired once the score reaches `max_error_score`. The crawler still checks the page content for blocking, and a blocked page retires the session. To turn off that check too, pass `retry_on_blocked=False` instead. A blocked page with a successful status code then reaches the `request_handler`.
-
-```python
-# v1
-crawler = ParselCrawler(max_session_rotations=0)
-
-# v2
-crawler = ParselCrawler(blocked_status_codes=[])
-```
-
-## `error_handler` doesn't replace the request
-
-In v1, a request with a different `unique_key` returned from the `error_handler` replaced the failed one. The crawler added the returned request to the request queue and marked the failed one as handled. In v2, the error handler returns `None`, the same as `errorHandler` in Crawlee JS, and the crawler ignores a returned value. The failed request is retried as usual.
-
-When the error handler sets `context.request.no_retry`, the request now fails right away and goes to the failed request handler. In v1, the crawler still tried it once more.
-
-In the error handler, `context.request.retry_count` is the number of retries before the failed attempt. In v1, for errors other than `SessionError`, the crawler increased it before it called the error handler.
+Most log records hold the message template and its arguments separately. `record.msg` is the template, such as `Retrying request to %s due to: %s. %s`, and `record.args` holds the values. To read the final text, use `record.getMessage()`, which formatters and handlers already do.
