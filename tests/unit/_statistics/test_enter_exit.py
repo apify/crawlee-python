@@ -77,7 +77,7 @@ async def test_enter_drops_unfinished_requests() -> None:
 
     async with statistics:
         statistics.record_request_processing_start('request')
-        statistics.record_request_processing_finish('request')
+        statistics.record_request_processing_success('request')
 
     assert statistics.state.request_retry_histogram == {0: 1}
 

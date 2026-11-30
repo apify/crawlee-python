@@ -127,7 +127,7 @@ async def test_enqueue_links_with_max_crawl(server_url: URL, http_client: HttpCl
     # Verify that only 3 out of the possible 5 requests were made
     assert len(processed_urls) == 3
     assert stats.requests_total == 3
-    assert stats.requests_finished == 3
+    assert stats.requests_succeeded == 3
 
 
 async def test_enqueue_links_with_transform_request_function(server_url: URL, http_client: HttpClient) -> None:
@@ -482,7 +482,7 @@ async def test_navigation_timeout_applies_to_hooks(server_url: URL) -> None:
     result = await crawler.run([str(server_url)])
 
     assert result.requests_failed == 1
-    assert result.requests_finished == 0
+    assert result.requests_succeeded == 0
     assert request_handler.call_count == 0
 
 
@@ -500,7 +500,7 @@ async def test_slow_navigation_does_not_count_toward_handler_timeout(server_url:
     result = await crawler.run([str(server_url.with_path('/slow').with_query(delay=1))])
 
     assert result.requests_failed == 0
-    assert result.requests_finished == 1
+    assert result.requests_succeeded == 1
     assert request_handler.call_count == 1
 
 

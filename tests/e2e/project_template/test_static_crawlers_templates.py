@@ -158,4 +158,4 @@ async def test_static_crawler_actor_at_apify(
     assert (
         'Crawler.stop() was called with following reason: The crawler has reached its limit of 10 requests per crawl.'
     ) in actor_run_log, additional_run_info
-    assert int(re.findall(r'requests_finished\s*│\s*(\d*)', actor_run_log)[-1]) >= 10, additional_run_info
+    assert int(re.findall(r'requests_succeeded\s*│\s*(\d*)', actor_run_log)[-1]) >= 10, additional_run_info

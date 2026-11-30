@@ -14,9 +14,9 @@ async def main() -> None:
     # `run()` returns a snapshot of the statistics at the end of the run.
     final_stats = await crawler.run(['https://crawlee.dev'])
 
-    print(f'Finished requests: {final_stats.requests_finished}')
+    print(f'Succeeded requests: {final_stats.requests_succeeded}')
     print(f'Failed requests: {final_stats.requests_failed}')
-    print(f'Average duration: {final_stats.request_avg_finished_duration}')
+    print(f'Average duration: {final_stats.request_avg_succeeded_duration}')
     print(f'Crawler runtime: {final_stats.crawler_runtime}')
 
     # The full state, including fields that `FinalStatistics` doesn't expose.

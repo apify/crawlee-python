@@ -10,19 +10,19 @@ import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 import ReadFinalStatisticsExample from '!!raw-loader!roa-loader!./code_examples/statistics/read_final_statistics.py';
 import CustomStatisticsExample from '!!raw-loader!roa-loader!./code_examples/statistics/custom_statistics.py';
 
-Every crawler collects runtime statistics about the requests it processes. It counts finished and failed requests, measures how long they take, records how many retries each one needed, and groups the errors it hits. The <ApiLink to="class/Statistics">`Statistics`</ApiLink> class does the bookkeeping. The crawler calls it whenever a request starts, finishes, fails, or gets retried, so you don't have to record anything yourself.
+Every crawler collects runtime statistics about the requests it processes. It counts succeeded and failed requests, measures how long they take, records how many retries each one needed, and groups the errors it hits. The <ApiLink to="class/Statistics">`Statistics`</ApiLink> class does the bookkeeping. The crawler calls it whenever a request starts, finishes, fails, or gets retried, so you don't have to record anything yourself.
 
 ## What gets tracked
 
 The raw data lives in a <ApiLink to="class/StatisticsState">`StatisticsState`</ApiLink> model. Its main fields are:
 
-- `requests_finished` and `requests_failed` count requests that succeeded or failed after exhausting their retries.
-- `requests_retries` counts requests that needed at least one retry, and `request_retry_histogram` shows how many requests finished or failed after 0, 1, 2, and more retries.
-- `request_total_finished_duration`, `request_total_failed_duration`, `request_min_duration`, and `request_max_duration` measure request processing time.
+- `requests_succeeded` and `requests_failed` count requests that succeeded or failed after exhausting their retries.
+- `requests_retries` counts requests that needed at least one retry, and `request_retry_histogram` shows how many requests succeeded or failed after 0, 1, 2, and more retries.
+- `request_total_succeeded_duration`, `request_total_failed_duration`, `request_min_duration`, and `request_max_duration` measure request processing time.
 - `requests_with_status_code` maps HTTP status codes to the number of responses that returned them.
 - `crawler_started_at`, `crawler_finished_at`, and the computed `crawler_runtime` describe the crawl itself.
 
-From the state, <ApiLink to="class/Statistics#calculate">`Statistics.calculate`</ApiLink> derives a <ApiLink to="class/FinalStatistics">`FinalStatistics`</ApiLink> object. It's a frozen summary with the request counts, the retry histogram as a list, average finished and failed durations, total duration, per-minute rates for finished and failed requests, and the crawler runtime. The same summary appears in the periodic and final statistics logs.
+From the state, <ApiLink to="class/Statistics#calculate">`Statistics.calculate`</ApiLink> derives a <ApiLink to="class/FinalStatistics">`FinalStatistics`</ApiLink> object. It's a frozen summary with the request counts, the retry histogram as a list, average succeeded and failed durations, total duration, per-minute rates for succeeded and failed requests, and the crawler runtime. The same summary appears in the periodic and final statistics logs.
 
 ## Reading statistics
 

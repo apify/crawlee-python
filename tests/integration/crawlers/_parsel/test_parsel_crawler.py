@@ -147,7 +147,7 @@ async def test_enqueue_links_with_max_crawl(server_url: URL, http_client: HttpCl
     # Verify that only 3 out of the possible 5 requests were made
     assert len(processed_urls) == 3
     assert stats.requests_total == 3
-    assert stats.requests_finished == 3
+    assert stats.requests_succeeded == 3
 
 
 async def test_enqueue_links_with_transform_request_function(server_url: URL, http_client: HttpClient) -> None:
