@@ -996,9 +996,17 @@ async def main() -> None:
 
 A `None` from `fetch_next_request` no longer means the loader is finished. It only means nothing is pending right now. `RequestManagerTandem` now moves a request from its loader only when the loader is ready, so a `SitemapRequestLoader` that's still loading sitemaps no longer holds up the requests already in the manager.
 
+### A named `RequestList` persists its requests
+
+A `RequestList` with a `name` and no `persist_requests_key` now also persists its requests under `CRAWLEE_REQUEST_LIST_REQUESTS_{name}`, the same as Crawlee JS. On a restart with `purge_on_start=False`, it reads the requests from that record and not from the `requests` iterator, so the restored progress matches the list it was saved for.
+
+To persist the requests, the list reads the whole iterator on first use and keeps the requests in memory. A named list with an endless or very large iterator therefore no longer works. To keep the `name` and read the iterator lazily, pass `persist_requests_key=''`.
+
+The requests record is a gzipped JSON array of the requests, the same as in Crawlee JS. A record that v1 stored under an explicit `persist_requests_key` as a JSON object is still read.
+
 ### Request counts
 
-`RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
+`RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` without a `persist_requests_key` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
 
 `RequestManagerTandem.get_total_count` no longer counts a request twice once it moves from the loader to the manager. In v1, it added up the totals of both, so the crawler's status message showed too many pages in total.
 

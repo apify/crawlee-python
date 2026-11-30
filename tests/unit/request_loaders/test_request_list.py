@@ -1,16 +1,27 @@
 import asyncio
+import gzip
+import json
 import logging
 from collections.abc import AsyncGenerator
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from crawlee import service_locator
+from crawlee import Request, service_locator
 from crawlee.events import Event, EventManager, EventPersistStateData
 from crawlee.request_loaders import RequestList, RequestListState
 from crawlee.storages import KeyValueStore
 
 URLS = ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
+
+
+async def _read_persisted_requests(key: str) -> list[dict[str, Any]]:
+    """Read a requests record, which is a gzipped JSON array of requests."""
+    kvs = await KeyValueStore.open()
+    value = await kvs.get_value(key)
+    assert isinstance(value, bytes)
+    return json.loads(gzip.decompress(value))
 
 
 async def test_sync_traversal() -> None:
@@ -91,10 +102,8 @@ async def test_persist_requests_key_with_sync_iterable() -> None:
     assert first_request.url == 'https://a.placeholder.com'
 
     # Check that the requests were persisted
-    kvs = await KeyValueStore.open()
-    persisted_data = await kvs.get_value(persist_key)
-    assert persisted_data is not None
-    assert [request['url'] for request in persisted_data['requests']] == urls
+    persisted_requests = await _read_persisted_requests(persist_key)
+    assert [request['url'] for request in persisted_requests] == urls
 
 
 async def test_persist_requests_key_with_empty_iterator() -> None:
@@ -108,10 +117,7 @@ async def test_persist_requests_key_with_empty_iterator() -> None:
     assert (await request_list.check_readiness()).status == 'finished'
 
     # Check that empty requests were persisted
-    kvs = await KeyValueStore.open()
-    persisted_data = await kvs.get_value(persist_key)
-    assert persisted_data is not None
-    assert persisted_data['requests'] == []
+    assert await _read_persisted_requests(persist_key) == []
 
 
 async def test_requests_restoration_without_state() -> None:
@@ -284,10 +290,8 @@ async def test_handle_invalid_url_with_persistence() -> None:
     await request_list.mark_request_as_handled(request)
 
     # Check that the valid URL was persisted and the invalid one was not
-    kvs = await KeyValueStore.open()
-    persisted_data = await kvs.get_value(persist_key)
-    assert persisted_data is not None
-    assert [request['url'] for request in persisted_data['requests']] == ['https://valid.placeholder.com']
+    persisted_requests = await _read_persisted_requests(persist_key)
+    assert [request['url'] for request in persisted_requests] == ['https://valid.placeholder.com']
 
 
 async def drain(request_list: RequestList) -> list[str]:
@@ -511,8 +515,8 @@ async def test_close_persists_state_and_stops_listening() -> None:
         assert (await kvs.get_value('state'))['nextIndex'] == 1
 
 
-async def test_name_derives_persist_state_key() -> None:
-    """A list with a `name` and no `persist_state_key` persists its progress under a key derived from the name."""
+async def test_name_derives_persistence_keys() -> None:
+    """A list with a `name` and no explicit keys persists its progress and requests under keys derived from the name."""
     async with RequestList(URLS, name='my-list') as request_list:
         request = await request_list.fetch_next_request()
         assert request is not None
@@ -520,6 +524,59 @@ async def test_name_derives_persist_state_key() -> None:
 
     kvs = await KeyValueStore.open()
     assert (await kvs.get_value('CRAWLEE_REQUEST_LIST_STATE_my-list'))['nextIndex'] == 1
+    assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is not None
+
+
+async def test_named_list_restores_persisted_requests_on_restart(caplog: pytest.LogCaptureFixture) -> None:
+    """A named list opened again ignores its new `requests` and serves the persisted ones from the saved position."""
+    async with RequestList(URLS, name='my-list') as request_list:
+        request = await request_list.fetch_next_request()
+        assert request is not None
+        await request_list.mark_request_as_handled(request)
+
+    with caplog.at_level(logging.DEBUG, logger='crawlee.request_loaders._request_list'):
+        async with RequestList(['https://other.placeholder.com'], name='my-list') as request_list:
+            request = await request_list.fetch_next_request()
+
+    assert request is not None
+    assert request.url == URLS[1]
+    assert any('CRAWLEE_REQUEST_LIST_REQUESTS_my-list' in record.getMessage() for record in caplog.records)
+
+
+async def test_empty_persist_requests_key_keeps_name_without_persisting_requests() -> None:
+    """An empty `persist_requests_key` keeps the `name` and its progress key, but doesn't persist the requests."""
+    async with RequestList(URLS, name='my-list', persist_requests_key='') as request_list:
+        request = await request_list.fetch_next_request()
+        assert request is not None
+        await request_list.mark_request_as_handled(request)
+        assert request_list.name == 'my-list'
+
+    kvs = await KeyValueStore.open()
+    assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is None
+    assert (await kvs.get_value('CRAWLEE_REQUEST_LIST_STATE_my-list'))['nextIndex'] == 1
+
+
+async def test_reads_requests_record_as_json_object() -> None:
+    """A requests record stored as a JSON object with a `requests` field is read too."""
+    kvs = await KeyValueStore.open()
+    requests = [Request.from_url(url).model_dump(mode='json', by_alias=True) for url in URLS]
+    await kvs.set_value('json-requests', {'requests': requests})
+
+    request_list = RequestList(['https://other.placeholder.com'], persist_requests_key='json-requests')
+    request = await request_list.fetch_next_request()
+
+    assert request is not None
+    assert request.url == URLS[0]
+
+
+async def test_explicit_persist_requests_key_overrides_name() -> None:
+    """An explicit `persist_requests_key` is used as it is, even when the list has a `name`."""
+    async with RequestList(URLS, name='my-list', persist_requests_key='my-requests') as request_list:
+        await request_list.fetch_next_request()
+
+    kvs = await KeyValueStore.open()
+    assert await kvs.get_value('my-requests') is not None
+    assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is None
 
 
 async def test_close_before_first_use_stops_listening() -> None:
