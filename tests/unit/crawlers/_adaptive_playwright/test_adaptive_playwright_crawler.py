@@ -8,11 +8,16 @@ from unittest.mock import create_autospec, patch
 
 import pytest
 
+from crawlee import service_locator
 from crawlee.autoscaling import ConcurrencySystem
 from crawlee.browsers import BrowserPool
 from crawlee.crawlers import AdaptivePlaywrightCrawler, AdaptivePlaywrightCrawlerStatisticState, BasicCrawler
+from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler import _NonPersistentStatistics
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
+from crawlee.events import Event, EventManager, EventPersistStateData
 from crawlee.statistics import Statistics
+from crawlee.storage_backends import MemoryStorageBackend
+from crawlee.storages import KeyValueStore
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -126,6 +131,50 @@ def test_default_statistics_log_to_default_crawler_logger() -> None:
     assert crawler.statistics._periodic_message_logger is crawler.log
 
 
+async def test_default_statistics_persist_to_crawler_store() -> None:
+    """The statistics the crawler creates persist to the crawler's key-value store."""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(storage_backend=MemoryStorageBackend())
+
+    async with crawler.statistics:
+        pass
+
+    key = f'CRAWLEE_CRAWLER_STATISTICS_{crawler.statistics.state.stats_id}'
+    crawler_kvs = await crawler.get_key_value_store()
+    global_kvs = await KeyValueStore.open()
+    assert await crawler_kvs.get_value(key) is not None
+    assert await global_kvs.get_value(key) is None
+
+
+async def test_default_predictor_persists_to_crawler_store() -> None:
+    """The predictor the crawler creates persists to the crawler's key-value store."""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(storage_backend=MemoryStorageBackend())
+
+    predictor = crawler._rendering_type_predictor
+    assert isinstance(predictor, DefaultRenderingTypePredictor)
+
+    async with predictor:
+        pass
+
+    key = f'CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{predictor._id}'
+    crawler_kvs = await crawler.get_key_value_store()
+    global_kvs = await KeyValueStore.open()
+    assert await crawler_kvs.get_value(key) is not None
+    assert await global_kvs.get_value(key) is None
+
+
+async def test_sub_crawler_statistics_do_not_persist() -> None:
+    """The statistics of the sub crawlers write nothing on `PERSIST_STATE`."""
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        async with _NonPersistentStatistics():
+            event_manager.emit(event=Event.PERSIST_STATE, event_data=EventPersistStateData(is_migrating=False))
+            await event_manager.wait_for_all_listeners_to_complete()
+
+    kvs = await KeyValueStore.open()
+    assert await kvs.list_keys() == []
+
+
 def test_lock_time_counts_both_runs() -> None:
     """Test that the expected processing time counts the request handler timeout once for each sub crawler."""
     crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser()
@@ -155,6 +204,31 @@ def test_default_predictor_uses_crawler_id(crawler_id: str | None, expected_id: 
 
     assert isinstance(crawler._rendering_type_predictor, DefaultRenderingTypePredictor)
     assert crawler._rendering_type_predictor._id == expected_id
+
+
+@pytest.mark.parametrize(
+    ('crawler_id', 'expected_id'),
+    [
+        pytest.param(None, '1', id='generated id'),
+        pytest.param('my-crawler', 'my-crawler', id='explicit id'),
+    ],
+)
+def test_default_statistics_use_crawler_id(crawler_id: str | None, expected_id: str) -> None:
+    """The statistics the crawler creates take the explicit crawler ID, or the next `Statistics` counter value."""
+    # Advance the `Statistics` counter, so a generated statistics ID differs from the crawler's creation index.
+    Statistics.with_default_state()
+    if crawler_id is None:
+        crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser()
+    else:
+        crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(id=crawler_id)
+
+    assert crawler.statistics._id == expected_id
+
+
+def test_invalid_id_names_the_crawler() -> None:
+    """An invalid crawler `id` raises an error that names `AdaptivePlaywrightCrawler`, not its statistics."""
+    with pytest.raises(ValueError, match='The `id` of `AdaptivePlaywrightCrawler` must'):
+        AdaptivePlaywrightCrawler.with_parsel_static_parser(id='shop/products')
 
 
 def test_one_shot_status_codes_reach_sub_crawlers(monkeypatch: pytest.MonkeyPatch) -> None:
