@@ -234,7 +234,7 @@ class Statistics(Generic[TStatisticsState]):
         self._requests_in_progress[request_id_or_key] = record
 
     @ensure_context
-    def record_request_processing_finish(self, request_id_or_key: str) -> None:
+    def record_request_processing_success(self, request_id_or_key: str) -> None:
         """Mark a request as succeeded."""
         record = self._requests_in_progress.get(request_id_or_key)
         if record is None:

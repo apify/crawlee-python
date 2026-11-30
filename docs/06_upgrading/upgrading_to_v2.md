@@ -1188,7 +1188,7 @@ The request statistics that count successful requests are renamed, the same as i
 | `request_avg_finished_duration` | `request_avg_succeeded_duration` |
 | `request_total_finished_duration` | `request_total_succeeded_duration` |
 
-The renames apply to `StatisticsState` and `FinalStatistics`. In the persisted statistics, the keys `requestsFinished`, `requestsFinishedPerMinute`, `requestAvgFinishedDurationMillis` and `requestTotalFinishedDurationMillis` become `requestsSucceeded`, `requestsSucceededPerMinute`, `requestAvgSucceededDurationMillis` and `requestTotalSucceededDurationMillis`. A persisted state with the v1 keys `requestsFinished` and `requestTotalFinishedDurationMillis`, such as one under an explicit `persist_state_key`, still loads into the renamed fields.
+The renames apply to `StatisticsState` and `FinalStatistics`. The `Statistics.record_request_processing_finish()` method is renamed to `record_request_processing_success()`. In the persisted statistics, the keys `requestsFinished`, `requestsFinishedPerMinute`, `requestAvgFinishedDurationMillis` and `requestTotalFinishedDurationMillis` become `requestsSucceeded`, `requestsSucceededPerMinute`, `requestAvgSucceededDurationMillis` and `requestTotalSucceededDurationMillis`. A persisted state with the v1 keys `requestsFinished` and `requestTotalFinishedDurationMillis`, such as one under an explicit `persist_state_key`, still loads into the renamed fields.
 
 The per-minute rates of `StatisticsState`, `requests_succeeded_per_minute` and `requests_failed_per_minute`, are now computed from the request counts and the crawler runtime, the same as in `FinalStatistics`. In v1, they were never updated and stayed 0, also in the persisted statistics. They're read-only properties now.
 

@@ -1778,7 +1778,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             if session.is_usable:
                 session.mark_good()
 
-            self._statistics.record_request_processing_finish(request.unique_key)
+            self._statistics.record_request_processing_success(request.unique_key)
             self._logger.debug('Request handled', extra=request_log_extra(request))
 
         except RequestCollisionError as request_error:
