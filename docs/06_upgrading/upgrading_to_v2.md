@@ -552,7 +552,7 @@ async def main() -> None:
 
 The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a string wherever you passed an integer. `StatisticsState.stats_id` and `EventCrawlerStatusData.crawler_id` are strings too, and `crawler_id` holds the crawler's `id`. In v1, it held the Python object ID of the crawler.
 
-The crawler `id` is part of key-value store keys, such as `CRAWLEE_STATE_{id}`, so the constructor now raises `ValueError` for an `id` that isn't a valid key, the same as Crawlee JS. The `id` must be at most 256 characters long and contain only the characters `a-zA-Z0-9!-_.'()`.
+The crawler `id` is part of key-value store keys, such as `CRAWLEE_STATE_{id}`, so the constructor now raises `ValueError` for an `id` that can't be part of a valid key. The `id` must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`. The limit leaves room for the longest key prefix, `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_`, within the 256-character key limit. Crawlee JS checks the same characters but allows 256 characters. A non-string `id`, such as an `int` from v1, raises `TypeError`. `SessionPool`, `Statistics` and `DefaultRenderingTypePredictor` check an explicit `id` the same way.
 
 The statistics a crawler creates by default now use the `id` you pass to the crawler, except those of `AdaptivePlaywrightCrawler`, which aren't persisted. Crawlers that share an `id` therefore share both the state returned by `use_state` and the persisted statistics. In v1, they shared only the state. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
 

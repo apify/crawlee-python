@@ -1528,13 +1528,19 @@ async def test_crawlers_do_not_share_requests() -> None:
         pytest.param('my crawler', id='space'),
         pytest.param('crawler-\u00fc', id='non-ascii'),
         pytest.param('', id='empty'),
-        pytest.param('x' * 257, id='too long'),
+        pytest.param('x' * 218, id='too long'),
     ],
 )
 def test_invalid_id_is_rejected(crawler_id: str) -> None:
-    """A crawler `id` outside the key-value store key format is rejected."""
-    with pytest.raises(ValueError, match='The crawler `id` must'):
+    """A crawler `id` that can't be part of a key-value store key is rejected."""
+    with pytest.raises(ValueError, match='The `id` of `BasicCrawler` must'):
         BasicCrawler(id=crawler_id)
+
+
+def test_non_string_id_is_rejected() -> None:
+    """A crawler `id` that isn't a string, such as a v1 `int`, is rejected with a `TypeError` that names it."""
+    with pytest.raises(TypeError, match='The `id` of `BasicCrawler` must be a string, got int'):
+        BasicCrawler(id=5)  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize(
@@ -1542,12 +1548,20 @@ def test_invalid_id_is_rejected(crawler_id: str) -> None:
     [
         pytest.param('my-crawler', id='hyphen'),
         pytest.param("a.b_c!(1)'", id='all allowed special characters'),
-        pytest.param('x' * 256, id='max length'),
+        pytest.param('x' * 217, id='max length'),
     ],
 )
 def test_valid_id_is_accepted(crawler_id: str) -> None:
-    """A crawler `id` in the key-value store key format is accepted."""
+    """A crawler `id` that can be part of a key-value store key is accepted."""
     assert BasicCrawler(id=crawler_id)._id == crawler_id
+
+
+async def test_later_crawler_with_request_manager_uses_it() -> None:
+    """A crawler created after the first one, with an explicit ID and a `request_manager`, uses that manager."""
+    BasicCrawler()
+    request_manager = Mock()
+    crawler = BasicCrawler(id='shop-products', request_manager=request_manager)
+    assert await crawler.get_request_manager() is request_manager
 
 
 async def test_context_handlers_use_state(key_value_store: KeyValueStore) -> None:
