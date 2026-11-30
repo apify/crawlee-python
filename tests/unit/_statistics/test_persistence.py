@@ -294,10 +294,10 @@ async def test_persistence_loads_numeric_id() -> None:
 
 
 def test_id_defaults_to_counter() -> None:
-    """Statistics without an ID take their creation index, which statistics with an explicit ID advance too."""
+    """Statistics without an ID take the next counter value, and statistics with an explicit ID don't advance it."""
     assert Statistics.with_default_state()._id == '0'
     assert Statistics.with_default_state(id='custom')._id == 'custom'
-    assert Statistics.with_default_state()._id == '2'
+    assert Statistics.with_default_state()._id == '1'
 
 
 @pytest.mark.parametrize(

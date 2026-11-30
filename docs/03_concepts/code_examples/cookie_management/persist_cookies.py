@@ -10,6 +10,8 @@ async def main() -> None:
     # `persist_state_kvs_name` is required: an unnamed store is purged on start,
     # so persistence would silently not survive a restart.
     session_pool = SessionPool(
+        # A fixed `id` keeps the persisted state under the same key in every run.
+        id='cookies',
         max_pool_size=1,
         create_session_settings={
             # Keep the single session alive across runs.

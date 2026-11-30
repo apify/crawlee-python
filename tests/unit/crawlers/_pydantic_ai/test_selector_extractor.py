@@ -12,6 +12,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from crawlee.crawlers import PydanticAiDirectExtractor, PydanticAiSelectorExtractor, PydanticAiUsageStats
+from crawlee.storages import KeyValueStore
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -523,6 +524,15 @@ async def test_cache_persists_across_instances() -> None:
     async with PydanticAiSelectorExtractor(_model(NAME_SELECTORS), kvs_cache_key='shared-cache') as second:
         assert await second.extract(NAME_HTML, _Item, cache_tag='test') == _Item(name='X')
         assert second.ai_usage.requests == 0
+
+
+async def test_cache_persists_under_default_key() -> None:
+    """Without a `kvs_cache_key`, the selector cache is persisted under `CRAWLEE_AI_SELECTORS`."""
+    async with PydanticAiSelectorExtractor(_model(NAME_SELECTORS)) as extractor:
+        await extractor.extract(NAME_HTML, _Item, cache_tag='test')
+
+    kvs = await KeyValueStore.open()
+    assert await kvs.get_value('CRAWLEE_AI_SELECTORS') is not None
 
 
 async def test_extract_needs_entered_extractor() -> None:

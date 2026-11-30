@@ -86,8 +86,10 @@ class Statistics(Generic[TStatisticsState]):
         save_error_snapshots: bool = False,
         id: str | None = None,
     ) -> None:
-        self._id = str(Statistics.__next_id) if id is None else id
-        Statistics.__next_id += 1
+        if id is None:
+            id = str(Statistics.__next_id)
+            Statistics.__next_id += 1
+        self._id = id
 
         self.error_tracker = ErrorTracker(
             save_error_snapshots=save_error_snapshots,
@@ -99,7 +101,7 @@ class Statistics(Generic[TStatisticsState]):
 
         self._state = RecoverableState(
             default_state=state_model(stats_id=self._id),
-            persist_state_key=persist_state_key or f'__CRAWLER_STATISTICS_{self._id}',
+            persist_state_key=persist_state_key or f'CRAWLEE_CRAWLER_STATISTICS_{self._id}',
             persistence_enabled=persistence_enabled,
             persist_state_kvs_name=persist_state_kvs_name,
             persist_state_kvs_factory=persist_state_kvs_factory,

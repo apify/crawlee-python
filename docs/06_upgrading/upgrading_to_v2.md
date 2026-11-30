@@ -218,7 +218,7 @@ In the error handler, `context.request.retry_count` is the number of retries bef
 
 ### Storage data uses camelCase keys
 
-The storage backends now write their JSON data with camelCase keys, the same as Crawlee JS. The change covers the metadata, request and record metadata files of `FileSystemStorageBackend`, the request and record metadata JSON stored by `RedisStorageBackend`, and the request JSON stored by `SqlStorageBackend`. For example, `item_count` in a dataset's `__metadata__.json` becomes `itemCount`. The storage metadata documents and request locks of `RedisStorageBackend` keep their snake_case keys. So does the `__RQ_STATE_<id>` record that `FileSystemStorageBackend` keeps for each request queue in the default key-value store.
+The storage backends now write their JSON data with camelCase keys, the same as Crawlee JS. The change covers the metadata, request and record metadata files of `FileSystemStorageBackend`, the request and record metadata JSON stored by `RedisStorageBackend`, and the request JSON stored by `SqlStorageBackend`. For example, `item_count` in a dataset's `__metadata__.json` becomes `itemCount`. The storage metadata documents and request locks of `RedisStorageBackend` keep their snake_case keys. So does the `CRAWLEE_REQUEST_QUEUE_STATE_<id>` record that `FileSystemStorageBackend` keeps for each request queue in the default key-value store.
 
 Data written by v1 still loads, so an existing storage directory, Redis instance or database keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
 
@@ -552,9 +552,9 @@ async def main() -> None:
 
 The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a string wherever you passed an integer. `StatisticsState.stats_id` and `EventCrawlerStatusData.crawler_id` are strings too, and `crawler_id` holds the crawler's `id`. In v1, it held the Python object ID of the crawler.
 
-The statistics a crawler creates by default now use the crawler's `id`, except those of `AdaptivePlaywrightCrawler`, which aren't persisted. Crawlers that share an `id` therefore share both the state returned by `use_state` and the persisted statistics. In v1, they shared only the state. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
+The statistics a crawler creates by default now use the `id` you pass to the crawler, except those of `AdaptivePlaywrightCrawler`, which aren't persisted. Crawlers that share an `id` therefore share both the state returned by `use_state` and the persisted statistics. In v1, they shared only the state. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
 
-A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one. The default statistics are persisted under the crawler's `id` too, where v1 used the creation index of the `Statistics` instance. A resumed crawler finds the statistics that v1 persisted only when its `id` equals that index, and otherwise starts them from zero. For example, a crawler without an `id` loses them when a `Statistics` instance that you didn't pass to any crawler was created before its own.
+A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one. The default statistics of a crawler without an `id` get their `id` from a per-process counter of the `Statistics` instances created without one. v2 doesn't read the statistics that v1 persisted, as described in [Internal key-value store records are renamed](#internal-key-value-store-records-are-renamed).
 
 ### Crawlers manage only what they create
 
@@ -1100,9 +1100,26 @@ A `RequestThrottledError` you raise yourself now starts the domain's backoff and
 
 The `inner` argument of `ThrottlingRequestManager` is now optional, the same as in Crawlee JS. Without it, `request_manager_opener` opens the default store on first use, such as the default request queue for `RequestQueue.open`. Until then, and again after `drop()`, the `inner` property returns `None`, so its type is now `TRequestManager | None`. If you pass `inner`, the property returns it as before.
 
-Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Throttlers that list the same domain still share its queue, since they all open it under the alias `throttled-{domain}`.
+Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Each throttler opens its per-domain queues under the alias `throttled-{id}-{domain}`, with both parts percent-encoded, where `{id}` is its new `id` argument or a per-process counter, so throttlers that list the same domain no longer share its queue. v2 doesn't open the `throttled-{domain}` queues that a v1 run left, so their requests are neither crawled nor purged. To keep them, add them to the new per-domain queues, or crawl them with a v1 run first.
 
 ## Statistics and persisted state
+
+### Internal key-value store records are renamed
+
+Crawlee keeps its internal state in the default key-value store. These records now use the `CRAWLEE_` prefix and upper snake case, the same keys as in Crawlee JS:
+
+| Record | v1 key | v2 key |
+| --- | --- | --- |
+| Crawler statistics | `__CRAWLER_STATISTICS_{id}` | `CRAWLEE_CRAWLER_STATISTICS_{id}` |
+| Session pool | `CRAWLEE_SESSION_POOL_STATE` | `CRAWLEE_SESSION_POOL_STATE_{id}` |
+| Request list progress | `SDK_REQUEST_LIST_STATE-{name}` | `CRAWLEE_REQUEST_LIST_STATE_{name}` |
+| Rendering type predictor | `rendering-type-predictor-state` | `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{id}` |
+| File system request queue state | `__RQ_STATE_{id}` | `CRAWLEE_REQUEST_QUEUE_STATE_{id}` |
+| `PydanticAiSelectorExtractor` selector cache | `AI-SELECTORS` | `CRAWLEE_AI_SELECTORS` |
+
+`SessionPool` has a new `id` argument for its key. Without it, the pool gets the next value of a per-process counter, such as `'0'`. The counter counts only the pools created without an `id`. The session pool a crawler creates gets the `id` you pass to the crawler. Without one, it takes the next counter value, so pass an `id` to a pool you persist. `DefaultRenderingTypePredictor` has a new `id` argument too, and the predictor that `AdaptivePlaywrightCrawler` builds gets the `id` you pass to the crawler. A `persist_state_key` you pass explicitly is used as it is.
+
+v2 doesn't read the v1 keys. If you resume a v1 run with `purge_on_start=False`, these components start from an empty state. To keep a record, copy it to the new key before the first v2 run.
 
 ### Resetting statistics and the session pool
 

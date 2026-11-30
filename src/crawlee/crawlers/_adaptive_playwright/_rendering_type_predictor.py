@@ -130,29 +130,40 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
     the label lowers it by one, down to 1.
     """
 
+    __next_id = 0
+
     def __init__(
         self,
         detection_ratio: float = 0.1,
         *,
+        id: str | None = None,
         persistence_enabled: bool = False,
-        persist_state_key: str = 'rendering-type-predictor-state',
+        persist_state_key: str | None = None,
     ) -> None:
         """Initialize a new instance.
 
         Args:
             detection_ratio: A number between 0 and 1 that determines the desired ratio of rendering type detections.
+            id: An identifier of the predictor, used in the default `persist_state_key`. Defaults to a per-process
+                counter of the `DefaultRenderingTypePredictor` instances created without an `id`. Explicit IDs share one
+                namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
             persist_state_key: Key in the key-value storage where the predictor state will be saved.
-            If None, defaults to 'rendering-type-predictor-state'.
+                Defaults to `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{id}`.
             persistence_enabled: Whether to persist the trained model and its detection results for reuse.
 
         """
         super().__init__()
 
+        if id is None:
+            id = str(DefaultRenderingTypePredictor.__next_id)
+            DefaultRenderingTypePredictor.__next_id += 1
+        self._id = id
+
         self._detection_ratio = max(0, min(1, detection_ratio))
 
         self._state = RecoverableState(
             default_state=RenderingTypePredictorState(model=LogisticRegression(max_iter=1000)),
-            persist_state_key=persist_state_key,
+            persist_state_key=persist_state_key or f'CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{self._id}',
             persistence_enabled=persistence_enabled,
             logger=logger,
         )
