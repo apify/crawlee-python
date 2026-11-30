@@ -568,8 +568,8 @@ async def test_adaptive_crawling_statistics(test_urls: list[str]) -> None:
     assert crawler.statistics.state.browser_request_handler_runs == 1
     assert crawler.statistics.state.rendering_type_mispredictions == 1
 
-    # Despite running both sub crawlers the top crawler statistics should count this as one request finished.
-    assert crawler.statistics.state.requests_finished == 1
+    # Despite running both sub crawlers the top crawler statistics should count this as one request succeeded.
+    assert crawler.statistics.state.requests_succeeded == 1
     assert crawler.statistics.state.requests_failed == 0
 
 
@@ -707,7 +707,7 @@ async def test_route_timeout_in_sub_crawler(test_urls: list[str]) -> None:
 
     stats = await crawler.run([Request.from_url(test_urls[0], label='SLOW')])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     mocked_static_handler.assert_called_once_with()
 
 
@@ -735,7 +735,7 @@ async def test_pre_nav_hook_extends_timeout(test_urls: list[str]) -> None:
 
     stats = await crawler.run(test_urls[:1])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     mocked_static_handler.assert_called_once_with()
 
 
@@ -848,7 +848,7 @@ async def test_repeated_run_keeps_own_stats(test_urls: list[str]) -> None:
     await crawler.run(test_urls[:1])
     stats = await crawler.run(test_urls[1:])
 
-    assert stats.requests_finished == len(test_urls)
+    assert stats.requests_succeeded == len(test_urls)
 
 
 async def test_adaptive_context_query_selector_beautiful_soup(test_urls: list[str]) -> None:
@@ -1341,6 +1341,6 @@ async def test_static_sub_crawler_sends_through_crawler_http_client(test_urls: l
 
     sending_clients = {send_call.args[0] for send_call in send_request.await_args_list}
     closed_clients = {cleanup_call.args[0] for cleanup_call in cleanup.await_args_list}
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     assert sending_clients == {crawler._http_client}
     assert closed_clients == {crawler._http_client}

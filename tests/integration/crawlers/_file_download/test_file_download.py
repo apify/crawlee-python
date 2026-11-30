@@ -34,7 +34,7 @@ async def test_read_file(server_url: URL, http_client: HttpClient) -> None:
     stats = await crawler.run([str(server_url.with_path('file').with_query(size=FILE_SIZE))])
 
     assert stats.requests_failed == 0
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     handler_call.assert_called_once()
     assert handler_call.call_args.kwargs['content_type'] == 'application/octet-stream'
     assert handler_call.call_args.kwargs['body'] == generate_file_content(FILE_SIZE)
@@ -58,7 +58,7 @@ async def test_stream_file(server_url: URL, http_client: HttpClient) -> None:
     stats = await crawler.run([str(server_url.with_path('file').with_query(size=FILE_SIZE, chunk_size=CHUNK_SIZE))])
 
     assert stats.requests_failed == 0
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     handler_call.assert_called_once()
     assert handler_call.call_args.kwargs['status_code'] == 200
     assert handler_call.call_args.kwargs['content_type'] == 'application/octet-stream'
@@ -95,7 +95,7 @@ async def test_unconsumed_body(server_url: URL, http_client: HttpClient) -> None
     stats = await crawler.run([str(server_url.with_path('file').with_query(size=FILE_SIZE))])
 
     assert stats.requests_failed == 0
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     handler_call.assert_called_once()
     assert handler_call.call_args.kwargs['status_code'] == 200
 
@@ -114,7 +114,7 @@ async def test_partially_consumed_body(server_url: URL, http_client: HttpClient)
     stats = await crawler.run([str(server_url.with_path('file').with_query(size=FILE_SIZE, chunk_size=CHUNK_SIZE))])
 
     assert stats.requests_failed == 0
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     handler_call.assert_called_once()
 
 
@@ -137,7 +137,7 @@ async def test_stream_extension_reaches_body(server_url: URL, http_client: HttpC
     # `curl_cffi` returns the response only with the first chunk of the body, so it arrives within the timeout.
     stats = await crawler.run([str((server_url / 'slow_body').with_query(chunks=3, delay=0.5))])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     handler_call.assert_called_once_with(body=b'xxx')
 
 
@@ -183,7 +183,7 @@ async def test_retry_failed_download(server_url: URL, http_client: HttpClient) -
     stats = await crawler.run([str(server_url.with_path('file').with_query(size=FILE_SIZE, chunk_size=CHUNK_SIZE))])
 
     assert stats.requests_failed == 0
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     assert handler_call.call_count == 2
     assert handler_call.call_args.kwargs['body'] == generate_file_content(FILE_SIZE)
 

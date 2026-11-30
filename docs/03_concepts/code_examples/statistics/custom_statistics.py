@@ -31,7 +31,7 @@ async def main() -> None:
     # Read the persisted statistics back from the key-value store.
     kvs = await crawler.get_key_value_store()
     persisted = await kvs.get_value('MY_CRAWLER_STATISTICS')
-    print(f'Persisted finished requests: {persisted["requestsFinished"]}')
+    print(f'Persisted succeeded requests: {persisted["requestsSucceeded"]}')
 
 
 if __name__ == '__main__':
