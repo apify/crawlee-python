@@ -211,7 +211,7 @@ async def test_crawler_tandem_continues_when_sitemap_is_dead(monkeypatch: pytest
     stats = await crawler.run([f'{DEFAULT_URL}seeded-a', f'{DEFAULT_URL}seeded-b'])
 
     assert set(visited) == {f'{DEFAULT_URL}seeded-a', f'{DEFAULT_URL}seeded-b'}
-    assert stats.requests_finished == 2
+    assert stats.requests_succeeded == 2
     assert stats.requests_failed == 0
 
 

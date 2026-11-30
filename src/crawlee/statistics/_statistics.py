@@ -235,7 +235,7 @@ class Statistics(Generic[TStatisticsState]):
 
     @ensure_context
     def record_request_processing_finish(self, request_id_or_key: str) -> None:
-        """Mark a request as finished."""
+        """Mark a request as succeeded."""
         record = self._requests_in_progress.get(request_id_or_key)
         if record is None:
             return
@@ -243,8 +243,8 @@ class Statistics(Generic[TStatisticsState]):
         state = self._state.current_value
         duration = record.finish()
 
-        state.requests_finished += 1
-        state.request_total_finished_duration += duration
+        state.requests_succeeded += 1
+        state.request_total_succeeded_duration += duration
         self._save_retry_count_for_request(record)
         state.request_min_duration = min(
             state.request_min_duration if state.request_min_duration is not None else timedelta.max, duration
@@ -285,13 +285,13 @@ class Statistics(Generic[TStatisticsState]):
 
         return FinalStatistics(
             request_avg_failed_duration=state.request_avg_failed_duration,
-            request_avg_finished_duration=state.request_avg_finished_duration,
-            requests_finished_per_minute=round(state.requests_finished / total_minutes) if total_minutes else 0,
+            request_avg_succeeded_duration=state.request_avg_succeeded_duration,
+            requests_succeeded_per_minute=round(state.requests_succeeded / total_minutes) if total_minutes else 0,
             requests_failed_per_minute=math.floor(state.requests_failed / total_minutes) if total_minutes else 0,
-            request_total_duration=state.request_total_finished_duration + state.request_total_failed_duration,
-            requests_total=state.requests_failed + state.requests_finished,
+            request_total_duration=state.request_total_succeeded_duration + state.request_total_failed_duration,
+            requests_total=state.requests_failed + state.requests_succeeded,
             crawler_runtime=state.crawler_runtime,
-            requests_finished=state.requests_finished,
+            requests_succeeded=state.requests_succeeded,
             requests_failed=state.requests_failed,
             retry_histogram=serialized_state['request_retry_histogram'],
         )

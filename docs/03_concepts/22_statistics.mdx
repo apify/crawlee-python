@@ -16,9 +16,9 @@ Every crawler collects runtime statistics about the requests it processes. It co
 
 The raw data lives in a <ApiLink to="class/StatisticsState">`StatisticsState`</ApiLink> model. Its main fields are:
 
-- `requests_finished` and `requests_failed` count requests that succeeded or failed after exhausting their retries.
+- `requests_succeeded` and `requests_failed` count requests that succeeded or failed after exhausting their retries.
 - `requests_retries` counts requests that needed at least one retry, and `request_retry_histogram` shows how many requests finished or failed after 0, 1, 2, and more retries.
-- `request_total_finished_duration`, `request_total_failed_duration`, `request_min_duration`, and `request_max_duration` measure request processing time.
+- `request_total_succeeded_duration`, `request_total_failed_duration`, `request_min_duration`, and `request_max_duration` measure request processing time.
 - `requests_with_status_code` maps HTTP status codes to the number of responses that returned them.
 - `crawler_started_at`, `crawler_finished_at`, and the computed `crawler_runtime` describe the crawl itself.
 

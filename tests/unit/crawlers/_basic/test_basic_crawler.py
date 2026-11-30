@@ -1064,13 +1064,13 @@ async def test_final_statistics() -> None:
     )
 
     assert final_statistics.requests_total == 50
-    assert final_statistics.requests_finished == 45
+    assert final_statistics.requests_succeeded == 45
     assert final_statistics.requests_failed == 5
 
     assert final_statistics.retry_histogram == [25, 16, 9]
 
-    assert final_statistics.request_avg_finished_duration is not None
-    assert final_statistics.request_avg_finished_duration > timedelta()
+    assert final_statistics.request_avg_succeeded_duration is not None
+    assert final_statistics.request_avg_succeeded_duration > timedelta()
 
     assert final_statistics.request_avg_failed_duration is not None
     assert final_statistics.request_avg_failed_duration > timedelta()
@@ -1079,7 +1079,7 @@ async def test_final_statistics() -> None:
 
     assert final_statistics.crawler_runtime > timedelta()
 
-    assert final_statistics.requests_finished_per_minute > 0
+    assert final_statistics.requests_succeeded_per_minute > 0
     assert final_statistics.requests_failed_per_minute > 0
 
 
@@ -1113,7 +1113,7 @@ async def test_crawler_run_requests() -> None:
 
     assert seen_urls == start_urls
     assert stats.requests_total == 3
-    assert stats.requests_finished == 3
+    assert stats.requests_succeeded == 3
 
 
 async def test_context_push_and_get_data() -> None:
@@ -1134,7 +1134,7 @@ async def test_context_push_and_get_data() -> None:
 
     assert (await crawler.get_data()).items == [{'a': 1}, {'c': 3}, {'b': 2}]
     assert stats.requests_total == 1
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_context_push_and_get_data_handler_error() -> None:
@@ -1149,7 +1149,7 @@ async def test_context_push_and_get_data_handler_error() -> None:
 
     assert (await crawler.get_data()).items == []
     assert stats.requests_total == 1
-    assert stats.requests_finished == 0
+    assert stats.requests_succeeded == 0
     assert stats.requests_failed == 1
 
 
@@ -1409,8 +1409,8 @@ async def test_crawlers_share_stats() -> None:
     result2 = await crawler_2.run(['https://b.com'])
 
     assert crawler_1.statistics == crawler_2.statistics
-    assert result1.requests_finished == 1
-    assert result2.requests_finished == 2
+    assert result1.requests_succeeded == 1
+    assert result2.requests_succeeded == 2
 
 
 async def test_context_use_state_crawlers_own_state() -> None:
@@ -1517,8 +1517,8 @@ async def test_crawlers_do_not_share_requests() -> None:
     stats_1 = await crawler_1.run(['https://a.placeholder.com'])
     stats_2 = await crawler_2.run(['https://a.placeholder.com'])
 
-    assert stats_1.requests_finished == 1
-    assert stats_2.requests_finished == 1
+    assert stats_1.requests_succeeded == 1
+    assert stats_2.requests_succeeded == 1
 
 
 @pytest.mark.parametrize(
@@ -1637,7 +1637,7 @@ async def test_max_requests_per_crawl(*, use_failed_requests: bool) -> None:
     # Verify that only 3 out of the 5 provided URLs were made
     if not use_failed_requests:
         assert len(processed_urls) == 3
-        assert stats.requests_finished == 3
+        assert stats.requests_succeeded == 3
     assert stats.requests_total == 3
 
 
@@ -1666,7 +1666,7 @@ async def test_max_crawl_depth() -> None:
 
     assert len(processed_urls) == 1
     assert stats.requests_total == 1
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 @pytest.mark.parametrize(
@@ -1705,7 +1705,7 @@ async def test_abort_on_error(
     )
 
     assert len(starts_urls) == expected_starts
-    assert stats.requests_finished == expected_finished
+    assert stats.requests_succeeded == expected_finished
 
 
 async def test_abort_on_error_applies_to_one_run() -> None:
@@ -1750,7 +1750,7 @@ async def test_repeated_run_keeps_stats(statistics: Statistics[StatisticsState] 
     await crawler.run(['https://a.placeholder.com'])
     stats = await crawler.run(['https://b.placeholder.com'])
 
-    assert stats.requests_finished == 2
+    assert stats.requests_succeeded == 2
 
 
 async def test_repeated_run_keeps_errors() -> None:
@@ -1772,7 +1772,7 @@ async def test_stats_reset_between_runs() -> None:
     crawler.statistics.reset()
     stats = await crawler.run(['https://b.placeholder.com'])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_crawlers_share_stats_in_turn() -> None:
@@ -1786,7 +1786,7 @@ async def test_crawlers_share_stats_in_turn() -> None:
     first_runtime = statistics.state.crawler_runtime
     stats = await second_crawler.run(['https://b.placeholder.com'])
 
-    assert stats.requests_finished == 2
+    assert stats.requests_succeeded == 2
     assert statistics.state.crawler_started_at == started_at
     assert statistics.state.accumulated_runtime == first_runtime
 
@@ -1813,7 +1813,7 @@ async def test_shared_stats_concurrent_raises() -> None:
     release_handler.set()
     stats = await first_run
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_shared_stats_started_together(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1844,7 +1844,7 @@ async def test_shared_stats_started_together(monkeypatch: pytest.MonkeyPatch) ->
     release_entry.set()
     stats = await first_run
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     assert not statistics.active
 
 
@@ -1911,7 +1911,7 @@ async def test_run_needs_entered_session_pool() -> None:
     async with session_pool:
         stats = await crawler.run(['https://a.placeholder.com'])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_run_needs_entered_http_client() -> None:
@@ -2237,12 +2237,12 @@ async def test_logs_final_statistics(
         await context.push_data({'something': 'something'})
 
     fake_statistics = FinalStatistics(
-        requests_finished=4,
+        requests_succeeded=4,
         requests_failed=33,
         retry_histogram=[1, 4, 8],
         request_avg_failed_duration=timedelta(seconds=99),
-        request_avg_finished_duration=timedelta(milliseconds=483),
-        requests_finished_per_minute=0.33,
+        request_avg_succeeded_duration=timedelta(milliseconds=483),
+        requests_succeeded_per_minute=0.33,
         requests_failed_per_minute=0.1,
         request_total_duration=timedelta(minutes=12),
         requests_total=37,
@@ -2266,18 +2266,18 @@ async def test_logs_final_statistics(
         table_lines = [line.translate(border_to_ascii) for line in final_statistics.getMessage().splitlines()]
         assert table_lines == [
             'Final request statistics:',
-            '+-------------------------------+------------+',
-            '| requests_finished             | 4          |',
-            '| requests_failed               | 33         |',
-            '| retry_histogram               | [1, 4, 8]  |',
-            '| request_avg_failed_duration   | 1min 39.0s |',
-            '| request_avg_finished_duration | 483.0ms    |',
-            '| requests_finished_per_minute  | 0.33       |',
-            '| requests_failed_per_minute    | 0.1        |',
-            '| request_total_duration        | 12min      |',
-            '| requests_total                | 37         |',
-            '| crawler_runtime               | 5min       |',
-            '+-------------------------------+------------+',
+            '+--------------------------------+------------+',
+            '| requests_succeeded             | 4          |',
+            '| requests_failed                | 33         |',
+            '| retry_histogram                | [1, 4, 8]  |',
+            '| request_avg_failed_duration    | 1min 39.0s |',
+            '| request_avg_succeeded_duration | 483.0ms    |',
+            '| requests_succeeded_per_minute  | 0.33       |',
+            '| requests_failed_per_minute     | 0.1        |',
+            '| request_total_duration         | 12min      |',
+            '| requests_total                 | 37         |',
+            '| crawler_runtime                | 5min       |',
+            '+--------------------------------+------------+',
         ]
     else:
         assert final_statistics.getMessage() == 'Final request statistics:'
@@ -2285,12 +2285,12 @@ async def test_logs_final_statistics(
         # `extra` parameters are not defined on `LogRecord`, so we cast to `Any` to access them.
         record = cast('Any', final_statistics)
 
-        assert record.requests_finished == 4
+        assert record.requests_succeeded == 4
         assert record.requests_failed == 33
         assert record.retry_histogram == [1, 4, 8]
         assert record.request_avg_failed_duration == 99.0
-        assert record.request_avg_finished_duration == 0.483
-        assert record.requests_finished_per_minute == 0.33
+        assert record.request_avg_succeeded_duration == 0.483
+        assert record.requests_succeeded_per_minute == 0.33
         assert record.requests_failed_per_minute == 0.1
         assert record.request_total_duration == 720.0
         assert record.requests_total == 37
@@ -2320,7 +2320,7 @@ async def test_crawler_manual_stop() -> None:
     # Verify that only 2 out of the 3 provided URLs were made
     assert len(processed_urls) == 2
     assert stats.requests_total == 2
-    assert stats.requests_finished == 2
+    assert stats.requests_succeeded == 2
 
 
 async def test_crawler_multiple_stops_in_parallel() -> None:
@@ -2356,7 +2356,7 @@ async def test_crawler_multiple_stops_in_parallel() -> None:
     # Verify that only 2 out of the 3 provided URLs were made
     assert len(processed_urls) == 2
     assert stats.requests_total == 2
-    assert stats.requests_finished == 2
+    assert stats.requests_succeeded == 2
 
 
 async def test_stop_logged_once(caplog: pytest.LogCaptureFixture) -> None:
@@ -2696,7 +2696,7 @@ async def test_migration_pauses_crawl_and_persists_statistics(
 
     finished_when_persisted = list[int]()
     persist_state = AsyncMock(
-        side_effect=lambda: finished_when_persisted.append(crawler.statistics.state.requests_finished)
+        side_effect=lambda: finished_when_persisted.append(crawler.statistics.state.requests_succeeded)
     )
     event_manager = service_locator.get_event_manager()
 
@@ -3000,7 +3000,7 @@ async def test_timeout_in_handler(sleep_type: str) -> None:
     async with asyncio.timeout(max_request_retries * double_handler_timeout_s * non_realtime_system_coefficient):
         await crawler.run(['https://a.placeholder.com'])
 
-    assert crawler.statistics.state.requests_finished == 1
+    assert crawler.statistics.state.requests_succeeded == 1
     assert mocked_handler_before_sleep.call_count == max_request_retries
     assert mocked_handler_after_sleep.call_count == 1
 
@@ -3029,7 +3029,7 @@ async def test_route_overrides_timeout() -> None:
         ]
     )
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     failed_request_handler.assert_called_once_with('SHORT', 'Request handler timed out after 0.2 seconds')
 
 
@@ -3044,7 +3044,7 @@ async def test_extend_timeout_from_handler() -> None:
 
     stats = await crawler.run(['https://a.placeholder.com'])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_message_counts_extension() -> None:
@@ -3080,7 +3080,7 @@ async def test_extend_timeout_from_middleware() -> None:
 
     stats = await crawler.run(['https://a.placeholder.com'])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_extend_timeout_from_child_task() -> None:
@@ -3097,7 +3097,7 @@ async def test_extend_timeout_from_child_task() -> None:
 
     stats = await crawler.run(['https://a.placeholder.com'])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_error_handler_extends_timeout() -> None:
@@ -3119,7 +3119,7 @@ async def test_error_handler_extends_timeout() -> None:
 
     stats = await crawler.run(['https://a.placeholder.com'])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_extend_timeout_extends_lock() -> None:
@@ -3209,7 +3209,7 @@ async def test_lock_extension_failure_ignored() -> None:
     with patch.object(queue, 'extend_request_processing_time', AsyncMock(side_effect=RuntimeError('Lock lost'))):
         stats = await crawler.run(['https://a.placeholder.com'])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 @pytest.mark.parametrize(
@@ -3908,7 +3908,7 @@ async def test_crawler_state_persistence(tmp_path: Path) -> None:
             storage_dir=str(tmp_path),
         ).result()[0]
         # Expected state after first crawler run
-        assert first_run_state.requests_finished == 2
+        assert first_run_state.requests_succeeded == 2
         state = await state_kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_0')
         assert state.get('urls') == ['https://a.placeholder.com', 'https://b.placeholder.com']
 
@@ -3923,7 +3923,7 @@ async def test_crawler_state_persistence(tmp_path: Path) -> None:
 
         # Expected state after second crawler run
         # 2 requests from first run and 1 request from second run.
-        assert second_run_state.requests_finished == 3
+        assert second_run_state.requests_succeeded == 3
 
         state = await state_kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_0')
         assert state.get('urls') == [
@@ -3960,8 +3960,8 @@ async def test_crawler_state_persistence_2_crawlers_with_migration(tmp_path: Pat
             storage_dir=str(tmp_path),
         ).result()
         # Expected state after first crawler run
-        assert first_run_states[0].requests_finished == 1
-        assert first_run_states[1].requests_finished == 1
+        assert first_run_states[0].requests_succeeded == 1
+        assert first_run_states[1].requests_succeeded == 1
         state_0 = await state_kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_0')
         assert state_0.get('urls') == ['https://a.placeholder.com']
         state_1 = await state_kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_1')
@@ -3978,8 +3978,8 @@ async def test_crawler_state_persistence_2_crawlers_with_migration(tmp_path: Pat
             storage_dir=str(tmp_path),
         ).result()
         # Expected state after first crawler run
-        assert second_run_states[0].requests_finished == 2
-        assert second_run_states[1].requests_finished == 2
+        assert second_run_states[0].requests_succeeded == 2
+        assert second_run_states[1].requests_succeeded == 2
         state_0 = await state_kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_0')
         assert state_0.get('urls') == ['https://a.placeholder.com', 'https://b.placeholder.com']
         state_1 = await state_kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_1')
@@ -4382,7 +4382,7 @@ async def test_handler_raised_throttled_error_is_deferred(monkeypatch: pytest.Mo
     failed_request_handler.assert_not_called()
     context = handler.call_args.args[0]
     assert context.request.retry_count == 0
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     assert stats.requests_failed == 0
     assert context.session.error_score == 0
     assert throttler._domain_states['throttled.placeholder.com'].consecutive_429_count == 1
@@ -4607,7 +4607,7 @@ async def test_max_requests_per_crawl_precedes_stall() -> None:
     stats = await crawler.run([THROTTLED_URL, 'https://free.placeholder.com/slow'])
 
     assert stall_live == [True]
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_stall_waits_for_paced_domain() -> None:
@@ -4724,7 +4724,7 @@ async def test_sigint_without_loop_signal_handlers(caplog: pytest.LogCaptureFixt
     ):
         stats = await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com'])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
     assert 'Pausing...' in caplog.text
     assert 'The crawl was interrupted' in caplog.text
     assert signal.getsignal(signal.SIGINT) is sigint_handler_before_run
@@ -4934,7 +4934,7 @@ async def test_sigint_after_caught_cancellation() -> None:
 
     stats = await run_task
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_concurrency_system_excludes_settings() -> None:
@@ -4985,8 +4985,8 @@ async def test_shared_concurrency_system_caps_total() -> None:
             second.run([f'https://b.placeholder.com/{i}' for i in range(5)]),
         )
 
-    assert first_statistics.requests_finished == 5
-    assert second_statistics.requests_finished == 5
+    assert first_statistics.requests_succeeded == 5
+    assert second_statistics.requests_succeeded == 5
     assert max_running_count == 2
 
 

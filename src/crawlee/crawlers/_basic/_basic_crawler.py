@@ -2111,9 +2111,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             request_manager = await self.get_request_manager()
             total_count = await request_manager.get_total_count()
             if total_count is not None and total_count > 0:
-                pages_info = f'{self._statistics.state.requests_finished}/{total_count}'
+                pages_info = f'{self._statistics.state.requests_succeeded}/{total_count}'
             else:
-                pages_info = str(self._statistics.state.requests_finished)
+                pages_info = str(self._statistics.state.requests_succeeded)
 
             desired_concurrency = (
                 self._concurrency_system.desired_concurrency if self._concurrency_system is not None else 0

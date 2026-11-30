@@ -22,12 +22,12 @@ _STATISTICS_TABLE_WIDTH = 100
 class FinalStatistics:
     """Statistics about a crawl."""
 
-    requests_finished: int
+    requests_succeeded: int
     requests_failed: int
     retry_histogram: list[int]
     request_avg_failed_duration: timedelta | None
-    request_avg_finished_duration: timedelta | None
-    requests_finished_per_minute: float
+    request_avg_succeeded_duration: timedelta | None
+    requests_succeeded_per_minute: float
     requests_failed_per_minute: float
     request_total_duration: timedelta
     requests_total: int
@@ -64,17 +64,17 @@ class StatisticsState(BaseModel):
     # Statistics persisted by crawlee v1 store the ID as a number.
     stats_id: Annotated[str | None, Field(coerce_numbers_to_str=True)] = None
 
-    requests_finished: int = 0
+    requests_succeeded: int = 0
     requests_failed: int = 0
     requests_retries: int = 0
     requests_failed_per_minute: float = 0
-    requests_finished_per_minute: float = 0
+    requests_succeeded_per_minute: float = 0
     request_min_duration: Annotated[timedelta_ms | None, Field(alias='requestMinDurationMillis')] = None
     request_max_duration: Annotated[timedelta_ms | None, Field(alias='requestMaxDurationMillis')] = None
     request_total_failed_duration: Annotated[timedelta_ms, Field(alias='requestTotalFailedDurationMillis')] = (
         timedelta()
     )
-    request_total_finished_duration: Annotated[timedelta_ms, Field(alias='requestTotalFinishedDurationMillis')] = (
+    request_total_succeeded_duration: Annotated[timedelta_ms, Field(alias='requestTotalSucceededDurationMillis')] = (
         timedelta()
     )
     crawler_started_at: datetime | None = None
@@ -124,19 +124,19 @@ class StatisticsState(BaseModel):
     @computed_field(alias='requestTotalDurationMillis', return_type=timedelta_ms)
     @property
     def request_total_duration(self) -> timedelta:
-        return self.request_total_finished_duration + self.request_total_failed_duration
+        return self.request_total_succeeded_duration + self.request_total_failed_duration
 
     @computed_field(alias='requestAvgFailedDurationMillis', return_type=timedelta_ms | None)
     @property
     def request_avg_failed_duration(self) -> timedelta | None:
         return (self.request_total_failed_duration / self.requests_failed) if self.requests_failed else None
 
-    @computed_field(alias='requestAvgFinishedDurationMillis', return_type=timedelta_ms | None)
+    @computed_field(alias='requestAvgSucceededDurationMillis', return_type=timedelta_ms | None)
     @property
-    def request_avg_finished_duration(self) -> timedelta | None:
-        return (self.request_total_finished_duration / self.requests_finished) if self.requests_finished else None
+    def request_avg_succeeded_duration(self) -> timedelta | None:
+        return (self.request_total_succeeded_duration / self.requests_succeeded) if self.requests_succeeded else None
 
     @computed_field
     @property
     def requests_total(self) -> int:
-        return self.requests_failed + self.requests_finished
+        return self.requests_failed + self.requests_succeeded

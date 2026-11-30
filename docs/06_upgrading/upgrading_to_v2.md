@@ -1169,6 +1169,19 @@ async def main() -> None:
 
 A component, such as the session pool, a `RequestList` or a `use_state` dictionary, now saves its state on a `PERSIST_STATE` event only if the state has changed since it was last saved or loaded. On exit, on a direct `persist_state()` call and in `KeyValueStore.persist_autosaved_values()`, it still saves the state every time. `Statistics` saves on every event, since its record includes the time of the save. In v1, every `PERSIST_STATE` event saved the state.
 
+### `*finished*` request statistics are renamed to `*succeeded*`
+
+The request statistics that count successful requests are renamed, the same as in Crawlee JS:
+
+| v1 | v2 |
+| --- | --- |
+| `requests_finished` | `requests_succeeded` |
+| `requests_finished_per_minute` | `requests_succeeded_per_minute` |
+| `request_avg_finished_duration` | `request_avg_succeeded_duration` |
+| `request_total_finished_duration` | `request_total_succeeded_duration` |
+
+The renames apply to `StatisticsState` and `FinalStatistics`. In the persisted statistics, the keys `requestsFinished`, `requestsFinishedPerMinute`, `requestAvgFinishedDurationMillis` and `requestTotalFinishedDurationMillis` become `requestsSucceeded`, `requestsSucceededPerMinute`, `requestAvgSucceededDurationMillis` and `requestTotalSucceededDurationMillis`.
+
 ### `StatisticsState.crawler_runtime` is read-only
 
 `StatisticsState.crawler_runtime` is computed from the runtime accumulated by previous runs and the start timestamp of the run in progress. In v1, assigning to it only emitted a `DeprecationWarning` and the value was ignored. In v2, the property has no setter, so an assignment raises `AttributeError`. Remove any such assignments.
@@ -1355,6 +1368,8 @@ When the statistics, the session pool or another component fails to persist its 
 A component logs the DEBUG message `Persisting RecoverableState (model=..., event_data=...).` only for the saves it makes. In v1, it logged the message on every `PERSIST_STATE` event. For when it saves, see [State is saved only when it has changed](#state-is-saved-only-when-it-has-changed).
 
 The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tasks, such as `Not scheduling new tasks - system is overloaded`, `Scheduling a new task` and `Worker task finished`, are removed. The `ConcurrencySystem` logs the new DEBUG messages `Scaled up the desired concurrency to ...` and `Scaled down the desired concurrency to ...`.
+
+The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
 
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 

@@ -1335,7 +1335,7 @@ async def test_navigation_timeout_on_slow_page_load(server_url: URL) -> None:
     result = await crawler.run([str((server_url / 'slow').with_query(delay=2))])
 
     assert result.requests_failed == 1
-    assert result.requests_finished == 0
+    assert result.requests_succeeded == 0
 
     assert request_handler.call_count == 0
 
@@ -1357,7 +1357,7 @@ async def test_navigation_timeout_applies_to_hooks(server_url: URL) -> None:
     result = await crawler.run([str(server_url)])
 
     assert result.requests_failed == 1
-    assert result.requests_finished == 0
+    assert result.requests_succeeded == 0
     assert request_handler.call_count == 0
 
 
@@ -1395,7 +1395,7 @@ async def test_extend_timeout_from_nav_hook(
     result = await crawler.run([str(server_url)])
 
     failed_request_handler.assert_not_called()
-    assert result.requests_finished == 1
+    assert result.requests_succeeded == 1
     assert request_handler.call_count == 1
 
 
@@ -1409,7 +1409,7 @@ async def test_slow_navigation_does_not_count_toward_handler_timeout(server_url:
     result = await crawler.run([str((server_url / 'slow').with_query(delay=1))])
 
     assert result.requests_failed == 0
-    assert result.requests_finished == 1
+    assert result.requests_succeeded == 1
     assert request_handler.call_count == 1
 
 
