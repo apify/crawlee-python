@@ -2564,17 +2564,19 @@ async def test_pause_timeout_after_stop_ends_run() -> None:
 async def test_migration_after_stop_ends_run() -> None:
     """A migration after `stop()` still lets the run end once the request in progress finishes."""
     crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    started = asyncio.Event()
     release = asyncio.Event()
     visited = list[str]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         visited.append(context.request.url)
+        started.set()
         await release.wait()
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     crawler.stop()
     event_manager = service_locator.get_event_manager()
