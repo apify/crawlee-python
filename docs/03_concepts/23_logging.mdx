@@ -90,7 +90,7 @@ For a complete JSON logging setup based on `loguru`, see [JSON logging with logu
 
 ## Statistics logs
 
-While running, the crawler periodically logs its statistics - requests finished and failed, retry histogram, durations, and more - and prints a final summary when the crawl ends. The `statistics_log_format` option of the crawler's constructor controls the output format: `table` (the default) renders the statistics as a formatted table, while `inline` logs them as a plain message with the values attached as extra fields, which is easier to consume with external log tooling. To change the logging interval or persist the statistics, see [Statistics](./statistics).
+While running, the crawler periodically logs its statistics - requests succeeded and failed, retry histogram, durations, and more - and prints a final summary when the crawl ends. The `statistics_log_format` option of the crawler's constructor controls the output format: `table` (the default) renders the statistics as a formatted table, while `inline` logs them as a plain message with the values attached as extra fields, which is easier to consume with external log tooling. To change the logging interval or persist the statistics, see [Statistics](./statistics).
 
 ## JSON logging with loguru
 
@@ -104,17 +104,17 @@ Here's an example of what a crawler statistics log entry looks like in JSONL for
 
 ```json
 {
-    "text": "[crawlee.crawlers.HttpCrawler] |   INFO   | - Final request statistics: {'requests_finished': 1, 'requests_failed': 0, 'retry_histogram': [1], 'request_avg_failed_duration': None, 'request_avg_finished_duration': 3.57098, 'requests_finished_per_minute': 17, 'requests_failed_per_minute': 0, 'request_total_duration': 3.57098, 'requests_total': 1, 'crawler_runtime': 3.59165}\n",
+    "text": "[crawlee.crawlers.HttpCrawler] |   INFO   | - Final request statistics: {'requests_succeeded': 1, 'requests_failed': 0, 'retry_histogram': [1], 'request_avg_failed_duration': None, 'request_avg_succeeded_duration': 3.57098, 'requests_succeeded_per_minute': 17, 'requests_failed_per_minute': 0, 'request_total_duration': 3.57098, 'requests_total': 1, 'crawler_runtime': 3.59165}\n",
     "record": {
         "elapsed": { "repr": "0:00:05.604568", "seconds": 5.604568 },
         "exception": null,
         "extra": {
-            "requests_finished": 1,
+            "requests_succeeded": 1,
             "requests_failed": 0,
             "retry_histogram": [1],
             "request_avg_failed_duration": null,
-            "request_avg_finished_duration": 3.57098,
-            "requests_finished_per_minute": 17,
+            "request_avg_succeeded_duration": 3.57098,
+            "requests_succeeded_per_minute": 17,
             "requests_failed_per_minute": 0,
             "request_total_duration": 3.57098,
             "requests_total": 1,

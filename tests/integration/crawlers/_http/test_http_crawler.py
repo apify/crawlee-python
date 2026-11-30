@@ -402,7 +402,7 @@ async def test_extend_timeout_from_nav_hook(
     stats = await crawler.run([str(server_url)])
 
     failed_request_handler.assert_not_called()
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_extension_reaches_slow_body(http_client: HttpClient, server_url: URL) -> None:
@@ -421,7 +421,7 @@ async def test_extension_reaches_slow_body(http_client: HttpClient, server_url: 
     # `curl_cffi` returns the response only with the first chunk of the body, so it arrives within the timeout.
     stats = await crawler.run([str((server_url / 'slow_body').with_query(chunks=3, delay=0.5))])
 
-    assert stats.requests_finished == 1
+    assert stats.requests_succeeded == 1
 
 
 async def test_nav_timeout_bounds_slow_body(http_client: HttpClient, server_url: URL) -> None:
