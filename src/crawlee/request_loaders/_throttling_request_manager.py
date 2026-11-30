@@ -131,8 +131,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 concrete subclass as `inner` (e.g. `RequestQueue.open` when `inner` is a `RequestQueue`). Without
                 `inner`, it's also called without `alias` to open the default one.
             id: An identifier of the manager, used in the aliases of the per-domain sub-managers. Defaults to
-                a per-process counter of `ThrottlingRequestManager` instances. Explicit IDs share one namespace with
-                the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
+                a per-process counter of the `ThrottlingRequestManager` instances created without an `id`. Explicit
+                IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
             service_locator: Service locator for creating sub-managers and the default `inner`. If not provided,
                 defaults to the global service locator, ensuring consistency with the crawler's storage backend.
             base_delay: Initial delay after the first 429 response from a domain. Must be positive.
@@ -164,8 +164,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         if min_crawl_delay < timedelta(0):
             raise ValueError(f'min_crawl_delay must not be negative, got {min_crawl_delay}.')
 
-        self._id = str(ThrottlingRequestManager.__next_id) if id is None else id
-        ThrottlingRequestManager.__next_id += 1
+        if id is None:
+            id = str(ThrottlingRequestManager.__next_id)
+            ThrottlingRequestManager.__next_id += 1
+        self._id = id
         self._inner = inner
         self._owns_inner = inner is None
         """Whether `inner` is the default store, which `drop()` forgets so the next use opens it again."""

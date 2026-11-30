@@ -199,7 +199,7 @@ class AdaptivePlaywrightCrawler(
         super().__init__(statistics=adaptive_statistics, **kwargs)
 
         self._rendering_type_predictor = self._own_or_borrow(
-            rendering_type_predictor, lambda: DefaultRenderingTypePredictor(id=self._id)
+            rendering_type_predictor, lambda: DefaultRenderingTypePredictor(id=kwargs.get('id'))
         )
 
         # Sub crawlers related.

@@ -1435,19 +1435,18 @@ async def test_context_use_state_crawlers_own_state() -> None:
 @pytest.mark.parametrize(
     ('crawler_id', 'expected_id'),
     [
-        pytest.param(None, '0', id='generated id'),
+        pytest.param(None, '1', id='generated id'),
         pytest.param('my-crawler', 'my-crawler', id='explicit id'),
     ],
 )
 async def test_default_statistics_use_crawler_id(crawler_id: str | None, expected_id: str) -> None:
-    """The default statistics take the crawler ID and persist under it."""
-    # Advance the `Statistics` counter, so an ID the statistics generate themselves can't match the crawler ID.
+    """The default statistics take the explicit crawler ID, or the next `Statistics` counter value without one."""
+    # Advance the `Statistics` counter, so a generated statistics ID differs from the crawler's creation index.
     Statistics.with_default_state()
     crawler = BasicCrawler(request_handler=AsyncMock(), id=crawler_id)
 
     await crawler.run(['https://a.placeholder.com'])
 
-    assert crawler._id == expected_id
     assert crawler.statistics.state.stats_id == expected_id
     kvs = await crawler.get_key_value_store()
     persisted_state = await kvs.get_value(f'CRAWLEE_CRAWLER_STATISTICS_{expected_id}')
@@ -1457,13 +1456,13 @@ async def test_default_statistics_use_crawler_id(crawler_id: str | None, expecte
 @pytest.mark.parametrize(
     ('crawler_id', 'expected_id'),
     [
-        pytest.param(None, '0', id='generated id'),
+        pytest.param(None, '1', id='generated id'),
         pytest.param('my-crawler', 'my-crawler', id='explicit id'),
     ],
 )
 def test_default_session_pool_uses_crawler_id(crawler_id: str | None, expected_id: str) -> None:
-    """The session pool the crawler creates takes the crawler ID."""
-    # Advance the `SessionPool` counter, so an ID the pool generates itself can't match the crawler ID.
+    """The session pool the crawler creates takes the explicit crawler ID, or the next pool counter value otherwise."""
+    # Advance the `SessionPool` counter, so a generated pool ID differs from the crawler's creation index.
     SessionPool()
     crawler = BasicCrawler(id=crawler_id)
 
@@ -1475,6 +1474,20 @@ def test_generated_id_follows_creation_order() -> None:
     assert BasicCrawler()._id == '0'
     assert BasicCrawler(id='custom')._id == 'custom'
     assert BasicCrawler()._id == '2'
+
+
+def test_default_statistics_keys_differ_from_statistics_created_in_between() -> None:
+    """Statistics created between two crawlers without an ID don't persist under the key of either crawler."""
+    first_crawler = BasicCrawler()
+    statistics = Statistics.with_default_state(persistence_enabled=True)
+    second_crawler = BasicCrawler()
+
+    crawler_keys = {
+        first_crawler.statistics._state._persist_state_key,
+        second_crawler.statistics._state._persist_state_key,
+    }
+    assert len(crawler_keys) == 2
+    assert statistics._state._persist_state_key not in crawler_keys
 
 
 def test_default_statistics_key_differs_from_later_statistics() -> None:

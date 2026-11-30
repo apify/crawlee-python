@@ -1669,6 +1669,23 @@ async def test_managers_with_different_ids_keep_separate_sub_managers(
     assert await second.get_pending_count() == 0
 
 
+def test_id_defaults_to_counter(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """Managers without an ID take the next counter value, and managers with an explicit ID don't advance it."""
+
+    def create_manager(id: str | None = None) -> ThrottlingRequestManager[RequestQueue]:
+        return ThrottlingRequestManager(
+            inner_queue,
+            domains=TEST_DOMAINS,
+            request_manager_opener=RequestQueue.open,
+            service_locator=service_locator,
+            id=id,
+        )
+
+    assert create_manager()._id == '0'
+    assert create_manager(id='custom')._id == 'custom'
+    assert create_manager()._id == '1'
+
+
 async def test_read_path_after_drop_reopens_sub_managers(
     manager: ThrottlingRequestManager[RequestQueue],
 ) -> None:

@@ -86,8 +86,10 @@ class Statistics(Generic[TStatisticsState]):
         save_error_snapshots: bool = False,
         id: str | None = None,
     ) -> None:
-        self._id = str(Statistics.__next_id) if id is None else id
-        Statistics.__next_id += 1
+        if id is None:
+            id = str(Statistics.__next_id)
+            Statistics.__next_id += 1
+        self._id = id
 
         self.error_tracker = ErrorTracker(
             save_error_snapshots=save_error_snapshots,

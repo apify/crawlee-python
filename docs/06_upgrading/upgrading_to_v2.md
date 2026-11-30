@@ -552,9 +552,9 @@ async def main() -> None:
 
 The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a string wherever you passed an integer. `StatisticsState.stats_id` and `EventCrawlerStatusData.crawler_id` are strings too, and `crawler_id` holds the crawler's `id`. In v1, it held the Python object ID of the crawler.
 
-The statistics a crawler creates by default now use the crawler's `id`, except those of `AdaptivePlaywrightCrawler`, which aren't persisted. Crawlers that share an `id` therefore share both the state returned by `use_state` and the persisted statistics. In v1, they shared only the state. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
+The statistics a crawler creates by default now use the `id` you pass to the crawler, except those of `AdaptivePlaywrightCrawler`, which aren't persisted. Crawlers that share an `id` therefore share both the state returned by `use_state` and the persisted statistics. In v1, they shared only the state. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
 
-A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one. The default statistics are persisted under the crawler's `id` too, where v1 used the creation index of the `Statistics` instance. v2 doesn't read the statistics that v1 persisted, as described in [Internal key-value store records are renamed](#internal-key-value-store-records-are-renamed).
+A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one. The default statistics of a crawler without an `id` get their `id` from a per-process counter of the `Statistics` instances created without one. v2 doesn't read the statistics that v1 persisted, as described in [Internal key-value store records are renamed](#internal-key-value-store-records-are-renamed).
 
 ### Crawlers manage only what they create
 
@@ -1116,7 +1116,7 @@ Crawlee keeps its internal state in the default key-value store. These records n
 | Rendering type predictor | `rendering-type-predictor-state` | `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{id}` |
 | File system request queue state | `__RQ_STATE_{id}` | `CRAWLEE_REQUEST_QUEUE_STATE_{id}` |
 
-`SessionPool` has a new `id` argument for its key. Without it, the pool gets a per-process counter of `SessionPool` instances, such as `'0'`. The session pool a crawler creates gets the crawler's `id`. The counter includes the pools that crawlers create, so pass an `id` to a pool you persist. `DefaultRenderingTypePredictor` has a new `id` argument too, and the predictor that `AdaptivePlaywrightCrawler` builds gets the crawler's `id`. A `persist_state_key` you pass explicitly is used as it is.
+`SessionPool` has a new `id` argument for its key. Without it, the pool gets the next value of a per-process counter, such as `'0'`. The counter counts only the pools created without an `id`. The session pool a crawler creates gets the `id` you pass to the crawler. Without one, it takes the next counter value, so pass an `id` to a pool you persist. `DefaultRenderingTypePredictor` has a new `id` argument too, and the predictor that `AdaptivePlaywrightCrawler` builds gets the `id` you pass to the crawler. A `persist_state_key` you pass explicitly is used as it is.
 
 v2 doesn't read the v1 keys. If you resume a v1 run with `purge_on_start=False`, these components start from an empty state. To keep a record, copy it to the new key before the first v2 run.
 

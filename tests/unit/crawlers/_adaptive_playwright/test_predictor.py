@@ -140,6 +140,13 @@ async def test_persistent_no_learning_data_prediction() -> None:
     assert persisted_data['model']['is_fitted'] is False
 
 
+def test_id_defaults_to_counter() -> None:
+    """Predictors without an ID take the next counter value, and predictors with an explicit ID don't advance it."""
+    assert DefaultRenderingTypePredictor()._id == '0'
+    assert DefaultRenderingTypePredictor(id='custom')._id == 'custom'
+    assert DefaultRenderingTypePredictor()._id == '1'
+
+
 async def test_default_persist_state_key_uses_id() -> None:
     """Without a `persist_state_key`, each predictor saves its model under a key derived from its `id`."""
     async with DefaultRenderingTypePredictor(id='my-predictor', persistence_enabled=True) as named_predictor:

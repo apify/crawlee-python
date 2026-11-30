@@ -218,6 +218,13 @@ async def test_default_persist_state_key_uses_id(kvs: KeyValueStore) -> None:
     assert generated_id_pool._id != 'my-pool'
 
 
+def test_id_defaults_to_counter() -> None:
+    """Pools without an ID take the next counter value, and pools with an explicit ID don't advance it."""
+    assert SessionPool()._id == '0'
+    assert SessionPool(id='custom')._id == 'custom'
+    assert SessionPool()._id == '1'
+
+
 async def test_reentering_keeps_sessions() -> None:
     """Entering the pool again keeps the sessions of the previous entry."""
     session_pool = SessionPool(max_pool_size=MAX_POOL_SIZE)
