@@ -1521,14 +1521,33 @@ async def test_crawlers_do_not_share_requests() -> None:
     assert stats_2.requests_finished == 1
 
 
-async def test_id_invalid_as_request_queue_alias() -> None:
-    """A later crawler whose ID can't form an RQ alias fails to open its RQ, unless it gets a request manager."""
-    BasicCrawler()
-    with pytest.raises(ValueError, match='Invalid storage alias'):
-        await BasicCrawler(id='shop/products').get_request_manager()
-    request_manager = Mock()
-    crawler = BasicCrawler(id='shop/products', request_manager=request_manager)
-    assert await crawler.get_request_manager() is request_manager
+@pytest.mark.parametrize(
+    'crawler_id',
+    [
+        pytest.param('shop/products', id='slash'),
+        pytest.param('my crawler', id='space'),
+        pytest.param('crawler-\u00fc', id='non-ascii'),
+        pytest.param('', id='empty'),
+        pytest.param('x' * 257, id='too long'),
+    ],
+)
+def test_invalid_id_is_rejected(crawler_id: str) -> None:
+    """A crawler `id` outside the key-value store key format is rejected."""
+    with pytest.raises(ValueError, match='The crawler `id` must'):
+        BasicCrawler(id=crawler_id)
+
+
+@pytest.mark.parametrize(
+    'crawler_id',
+    [
+        pytest.param('my-crawler', id='hyphen'),
+        pytest.param("a.b_c!(1)'", id='all allowed special characters'),
+        pytest.param('x' * 256, id='max length'),
+    ],
+)
+def test_valid_id_is_accepted(crawler_id: str) -> None:
+    """A crawler `id` in the key-value store key format is accepted."""
+    assert BasicCrawler(id=crawler_id)._id == crawler_id
 
 
 async def test_context_handlers_use_state(key_value_store: KeyValueStore) -> None:

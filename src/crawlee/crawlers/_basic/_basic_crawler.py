@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import re
 import signal
 import sys
 import threading
@@ -107,6 +108,9 @@ if TYPE_CHECKING:
     from crawlee.statistics import FinalStatistics
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends.models import DatasetItemsListPage
+
+_CRAWLER_ID_PATTERN = re.compile(r"[a-zA-Z0-9!\-_.'()]{1,256}")
+"""The format of key-value store keys, which the crawler ID is part of. The same as in Crawlee JS."""
 
 TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, default=BasicCrawlingContext)
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
@@ -223,7 +227,8 @@ class _BasicCrawlerOptions(TypedDict):
     every crawler but the first uses it in the alias of its default request queue. The crawler also passes it to the
     default statistics and session pool. Without it, the ID follows the order in which crawlers are created, and the
     statistics and the session pool generate their own IDs. Explicit IDs share one namespace with the generated ones, so
-    avoid explicit IDs like `'0'` or `'1'`."""
+    avoid explicit IDs like `'0'` or `'1'`. The ID is part of key-value store keys, so it must be at most 256 characters
+    long and contain only the characters `a-zA-Z0-9!-_.'()`."""
 
 
 class _BasicCrawlerOptionsGeneric(TypedDict, Generic[TCrawlingContext, TStatisticsState]):
@@ -395,10 +400,17 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 statistics, and every crawler but the first uses it in the alias of its default request queue. The
                 crawler also passes it to the default statistics and session pool. Without it, the ID follows the order
                 in which crawlers are created, and the statistics and the session pool generate their own IDs. Explicit
-                IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
+                IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. The ID is
+                part of key-value store keys, so it must be at most 256 characters long and contain only the characters
+                `a-zA-Z0-9!-_.'()`.
             _context_pipeline: Enables extending the request lifecycle and modifying the crawling context.
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
         """
+        if id is not None and not _CRAWLER_ID_PATTERN.fullmatch(id):
+            raise ValueError(
+                f'The crawler `id` must be at most 256 characters long and contain only the characters '
+                f"a-zA-Z0-9!-_.'(), got {id!r}."
+            )
         self._id = str(BasicCrawler.__next_id) if id is None else id
         self._default_rq_alias = None if BasicCrawler.__next_id == 0 else f'__default_{self._id}__'
         BasicCrawler.__next_id += 1
