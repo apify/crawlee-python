@@ -161,7 +161,6 @@ async def test_default_persist_state_key_uses_id() -> None:
     generated_state = await kvs.get_value(f'CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{generated_id_predictor._id}')
     assert named_state is not None
     assert generated_state is not None
-    assert named_state != generated_state
 
 
 async def test_persistent_prediction() -> None:

@@ -72,9 +72,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
     keyword arguments (as `RequestQueue.open` does) and return the same concrete subclass as `inner`. Without `inner`,
     the opener also opens the default store, such as the default request queue, on first use.
 
-    Requests a previous run left in a persistent store become visible again at open. The default `purge_on_start=True`
-    empties them; `purge_on_start=False` resumes them. Named stores are exempt from that purge and aliased ones are not,
-    so a named `inner` keeps its requests while the per-domain stores are emptied.
+    Requests a previous run left in a persistent store become visible again at open, if the manager has the same `id` as
+    in that run. The default `purge_on_start=True` empties them; `purge_on_start=False` resumes them. Named stores are
+    exempt from that purge and aliased ones are not, so a named `inner` keeps its requests while the per-domain stores
+    are emptied.
 
     ### Usage
 
@@ -130,9 +131,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 Must accept `alias`, `storage_backend`, and `configuration` keyword arguments and return the same
                 concrete subclass as `inner` (e.g. `RequestQueue.open` when `inner` is a `RequestQueue`). Without
                 `inner`, it's also called without `alias` to open the default one.
-            id: An identifier of the manager, used in the aliases of the per-domain sub-managers. Defaults to
-                a per-process counter of the `ThrottlingRequestManager` instances created without an `id`. Explicit
-                IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
+            id: An identifier of the manager, used in the aliases of the per-domain sub-managers. Defaults to a
+                per-process counter of the `ThrottlingRequestManager` instances created without an `id`. Pass the same
+                `id` after a restart to resume the requests of the previous run. Explicit IDs share one namespace with
+                the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
             service_locator: Service locator for creating sub-managers and the default `inner`. If not provided,
                 defaults to the global service locator, ensuring consistency with the crawler's storage backend.
             base_delay: Initial delay after the first 429 response from a domain. Must be positive.
@@ -164,10 +166,6 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         if min_crawl_delay < timedelta(0):
             raise ValueError(f'min_crawl_delay must not be negative, got {min_crawl_delay}.')
 
-        if id is None:
-            id = str(ThrottlingRequestManager.__next_id)
-            ThrottlingRequestManager.__next_id += 1
-        self._id = id
         self._inner = inner
         self._owns_inner = inner is None
         """Whether `inner` is the default store, which `drop()` forgets so the next use opens it again."""
@@ -183,6 +181,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         # Padding on an entry would otherwise survive parsing into a key no crawled hostname can match.
         domain_keys = [self._parse_configured_domain(entry) for d in domains if (entry := d.strip())]
         self._domain_states: dict[str, _DomainState] = {key: _DomainState(domain=key) for key in domain_keys}
+        if id is None:
+            id = str(ThrottlingRequestManager.__next_id)
+            ThrottlingRequestManager.__next_id += 1
+        self._id = id
         self._sub_managers: dict[str, TRequestManager] = {}
         self._sub_managers_ready = False
         self._sub_managers_lock = asyncio.Lock()

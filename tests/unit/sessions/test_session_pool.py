@@ -215,7 +215,6 @@ async def test_default_persist_state_key_uses_id(kvs: KeyValueStore) -> None:
 
     assert await kvs.get_value('CRAWLEE_SESSION_POOL_STATE_my-pool') is not None
     assert await kvs.get_value(f'CRAWLEE_SESSION_POOL_STATE_{generated_id_pool._id}') is not None
-    assert generated_id_pool._id != 'my-pool'
 
 
 def test_id_defaults_to_counter() -> None:

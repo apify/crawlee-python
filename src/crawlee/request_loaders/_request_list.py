@@ -62,8 +62,8 @@ class RequestList(RequestLoader):
         Args:
             requests: The request objects (or their string representations) to be added to the provider.
             name: A name of the request list.
-            persist_state_key: A key for persisting the progress information of the RequestList. If you do not pass
-                a key but pass a `name`, the key is `CRAWLEE_REQUEST_LIST_STATE_{name}`. Otherwise, state will not be
+            persist_state_key: A key for persisting the progress information of the RequestList. If you do not pass a
+                key but pass a `name`, the key is `CRAWLEE_REQUEST_LIST_STATE_{name}`. Otherwise, state will not be
                 persisted.
             persist_requests_key: A key for persisting the request data loaded from the `requests` iterator.
                 If specified, the request data will be stored in the KeyValueStore to make sure that they don't change

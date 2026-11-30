@@ -50,11 +50,10 @@ class SessionPool:
         """Initialize a new instance.
 
         Args:
-            id: An identifier of the pool, used in the default `persist_state_key`. Defaults to a per-process counter
-                of the `SessionPool` instances created without an `id`, which includes the pools that crawlers without
-                an `id` create. Pass an `id` to a pool you persist, so that its key doesn't depend on the creation
-                order. Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or
-                `'1'`.
+            id: An identifier of the pool, used in the default `persist_state_key`. Defaults to a per-process counter of
+                the `SessionPool` instances created without an `id`, which includes the pools that crawlers without an
+                `id` create. Pass an `id` to a pool you persist, so that its key doesn't depend on the creation order.
+                Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
             max_pool_size: Maximum number of sessions to maintain in the pool. You can add more sessions to the pool
                 by using the `add_session` method.
             create_session_settings: Settings for creating new session instances. If None, default settings will
@@ -67,13 +66,13 @@ class SessionPool:
             persist_state_key: The key under which the session pool's state is stored in the `KeyValueStore`.
                 Defaults to `CRAWLEE_SESSION_POOL_STATE_{id}`.
         """
+        if event_manager:
+            service_locator.set_event_manager(event_manager)
+
         if id is None:
             id = str(SessionPool.__next_id)
             SessionPool.__next_id += 1
         self._id = id
-
-        if event_manager:
-            service_locator.set_event_manager(event_manager)
 
         self._state = RecoverableState(
             default_state=SessionPoolModel(

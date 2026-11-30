@@ -140,8 +140,8 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
         Args:
             detection_ratio: A number between 0 and 1 that determines the desired ratio of rendering type detections.
             id: An identifier of the predictor, used in the default `persist_state_key`. Defaults to a per-process
-                counter of the `DefaultRenderingTypePredictor` instances created without an `id`. Explicit IDs share
-                one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
+                counter of the `DefaultRenderingTypePredictor` instances created without an `id`. Explicit IDs share one
+                namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
             persist_state_key: Key in the key-value storage where the trained model parameters will be saved.
                 Defaults to `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{id}`.
             persistence_enabled: Whether to enable persistence of the trained model parameters for reuse.
