@@ -293,6 +293,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     _MAX_EXPECTED_PROCESSING_TIME = timedelta(days=1)
     """The longest time the crawler asks the request manager to keep a fetched request locked."""
 
+    _MAX_CRAWL_DELAY = timedelta(days=1)
+    """The longest robots.txt crawl-delay the crawler hands to the request manager. robots.txt can declare an
+    arbitrarily large one, which overflows `timedelta` or the datetime arithmetic of the pacing.
+    """
+
     _ERROR_HANDLING_LOCK_MARGIN = timedelta(minutes=1)
     """How much longer than its timeouts the crawler keeps a request locked, so the error handling still holds it."""
 
@@ -1998,9 +2003,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     async def _apply_crawl_delay(self, url: str, delay_seconds: float) -> None:
         """Hand a robots.txt crawl-delay to the request manager, warning if it won't be honored."""
+        capped = delay_seconds > self._MAX_CRAWL_DELAY.total_seconds()
+        interval = self._MAX_CRAWL_DELAY if capped else timedelta(seconds=delay_seconds)
         # robots.txt is per origin. `hostname` is the closest pacing scope and errs wide, as HTTP and HTTPS to one host
         # share a clock.
-        signal = MinIntervalSignal(url, interval=timedelta(seconds=delay_seconds), scope='hostname')
+        signal = MinIntervalSignal(url, interval=interval, scope='hostname')
         request_manager = await self.get_request_manager()
         domain = URL(url).host or url
         # An error raised from here would fail `add_requests` or end the crawl.
@@ -2018,6 +2025,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             return
 
         if accepted:
+            if capped:
+                self._logger_once.log(
+                    'The robots.txt crawl-delay of %ss for "%s" exceeds the maximum of %s, so its requests will be '
+                    'paced at the maximum.',
+                    delay_seconds,
+                    domain,
+                    format_duration(self._MAX_CRAWL_DELAY),
+                    key=f'crawl_delay_capped:{domain}',
+                    level=logging.WARNING,
+                )
             return
 
         self._logger_once.log(
