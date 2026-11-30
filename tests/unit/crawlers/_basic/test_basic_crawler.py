@@ -1575,13 +1575,46 @@ async def test_crawlers_do_not_share_requests() -> None:
     assert stats_2.requests_finished == 1
 
 
-async def test_id_invalid_as_request_queue_alias() -> None:
-    """A later crawler whose ID can't form an RQ alias fails to open its RQ, unless it gets a request manager."""
+@pytest.mark.parametrize(
+    'crawler_id',
+    [
+        pytest.param('shop/products', id='slash'),
+        pytest.param('my crawler', id='space'),
+        pytest.param('crawler-\u00fc', id='non-ascii'),
+        pytest.param('', id='empty'),
+        pytest.param('x' * 218, id='too long'),
+    ],
+)
+def test_invalid_id_is_rejected(crawler_id: str) -> None:
+    """A crawler `id` that can't be part of a key-value store key is rejected."""
+    with pytest.raises(ValueError, match='The `id` of `BasicCrawler` must'):
+        BasicCrawler(id=crawler_id)
+
+
+def test_non_string_id_is_rejected() -> None:
+    """A crawler `id` that isn't a string, such as a v1 `int`, is rejected with a `TypeError` that names it."""
+    with pytest.raises(TypeError, match='The `id` of `BasicCrawler` must be a string, got int'):
+        BasicCrawler(id=5)  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize(
+    'crawler_id',
+    [
+        pytest.param('my-crawler', id='hyphen'),
+        pytest.param("a.b_c!(1)'", id='all allowed special characters'),
+        pytest.param('x' * 217, id='max length'),
+    ],
+)
+def test_valid_id_is_accepted(crawler_id: str) -> None:
+    """A crawler `id` that can be part of a key-value store key is accepted."""
+    assert BasicCrawler(id=crawler_id)._id == crawler_id
+
+
+async def test_later_crawler_with_request_manager_uses_it() -> None:
+    """A crawler created after the first one, with an explicit ID and a `request_manager`, uses that manager."""
     BasicCrawler()
-    with pytest.raises(ValueError, match='Invalid storage alias'):
-        await BasicCrawler(id='shop/products').get_request_manager()
     request_manager = Mock()
-    crawler = BasicCrawler(id='shop/products', request_manager=request_manager)
+    crawler = BasicCrawler(id='shop-products', request_manager=request_manager)
     assert await crawler.get_request_manager() is request_manager
 
 
