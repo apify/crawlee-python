@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal, overload
 from crawlee import service_locator
 from crawlee._utils.context import ensure_context
 from crawlee._utils.docs import docs_group
+from crawlee._utils.ids import validate_id
 from crawlee._utils.recoverable_state import RecoverableState
 from crawlee.sessions import Session
 from crawlee.sessions._models import SessionPoolModel
@@ -53,7 +54,8 @@ class SessionPool:
             id: An identifier of the pool, used in the default `persist_state_key`. Defaults to a per-process counter of
                 the `SessionPool` instances created without an `id`, which includes the pools that crawlers without an
                 `id` create. Pass an `id` to a pool you persist, so that its key doesn't depend on the creation order.
-                Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
+                Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. It
+                must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`.
             max_pool_size: Maximum number of sessions to maintain in the pool. You can add more sessions to the pool
                 by using the `add_session` method.
             create_session_settings: Settings for creating new session instances. If None, default settings will
@@ -66,9 +68,13 @@ class SessionPool:
             persist_state_key: The key under which the session pool's state is stored in the `KeyValueStore`.
                 Defaults to `CRAWLEE_SESSION_POOL_STATE_{id}`.
         """
+        if id is not None:
+            validate_id(id, type(self).__name__)
+
         if event_manager:
             service_locator.set_event_manager(event_manager)
 
+        # A generated ID is taken only after the calls that can raise, so a failed construction doesn't skip one.
         if id is None:
             id = str(SessionPool.__next_id)
             SessionPool.__next_id += 1

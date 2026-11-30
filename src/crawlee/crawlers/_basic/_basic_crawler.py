@@ -48,6 +48,7 @@ from crawlee._utils.docs import docs_group
 from crawlee._utils.file import atomic_write, export_csv_to_stream, export_json_to_stream
 from crawlee._utils.globs import check_url_patterns
 from crawlee._utils.http import parse_retry_after_header
+from crawlee._utils.ids import validate_id
 from crawlee._utils.log import LoggerOnce, request_log_extra
 from crawlee._utils.recurring_task import RecurringTask
 from crawlee._utils.robots import RobotsTxtFile
@@ -224,7 +225,8 @@ class _BasicCrawlerOptions(TypedDict):
     every crawler but the first uses it in the alias of its default request queue. The crawler also passes it to the
     default statistics and session pool. Without it, the ID follows the order in which crawlers are created, and the
     statistics and the session pool generate their own IDs. Explicit IDs share one namespace with the generated ones, so
-    avoid explicit IDs like `'0'` or `'1'`."""
+    avoid explicit IDs like `'0'` or `'1'`. The ID is part of key-value store keys, so it must be at most 217 characters
+    long and contain only the characters `a-zA-Z0-9!-_.'()`."""
 
 
 class _BasicCrawlerOptionsGeneric(TypedDict, Generic[TCrawlingContext, TStatisticsState]):
@@ -396,10 +398,14 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 statistics, and every crawler but the first uses it in the alias of its default request queue. The
                 crawler also passes it to the default statistics and session pool. Without it, the ID follows the order
                 in which crawlers are created, and the statistics and the session pool generate their own IDs. Explicit
-                IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
+                IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. The ID is
+                part of key-value store keys, so it must be at most 217 characters long and contain only the characters
+                `a-zA-Z0-9!-_.'()`.
             _context_pipeline: Enables extending the request lifecycle and modifying the crawling context.
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
         """
+        if id is not None:
+            validate_id(id, type(self).__name__)
         self._id = str(BasicCrawler.__next_id) if id is None else id
         self._default_rq_alias = None if BasicCrawler.__next_id == 0 else f'__default_{self._id}__'
         BasicCrawler.__next_id += 1
