@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from crawlee.sessions import Session, SessionCookies
     from crawlee.storage_backends import StorageBackend
     from crawlee.storages import KeyValueStore
+    from crawlee.storages._utils import DatasetItemSnapshots
 
     JsonSerializable = Mapping[str, 'JsonSerializable'] | Sequence['JsonSerializable'] | str | int | float | bool | None
 else:
@@ -211,7 +212,7 @@ class PushDataKwargs(TypedDict):
 
 
 class PushDataFunctionCall(PushDataKwargs):
-    data: Sequence[Mapping[str, JsonSerializable]] | Mapping[str, JsonSerializable]
+    data: DatasetItemSnapshots
     dataset_id: str | None
     dataset_name: str | None
     dataset_alias: str | None
@@ -342,9 +343,15 @@ class RequestHandlerRunResult:
         **kwargs: Unpack[PushDataKwargs],
     ) -> None:
         """Track a call to the `push_data` context helper."""
+        # Import here to avoid circular imports.
+        from crawlee.storages._utils import snapshot_dataset_items  # noqa: PLC0415
+
+        # Checked and copied right away, so that an item that can't be serialized fails in the request handler.
+        items = snapshot_dataset_items(data)
+
         self.push_data_calls.append(
             PushDataFunctionCall(
-                data=data,
+                data=items,
                 dataset_id=dataset_id,
                 dataset_name=dataset_name,
                 dataset_alias=dataset_alias,

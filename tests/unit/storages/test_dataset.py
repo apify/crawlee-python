@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import logging
+from collections import deque
+from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
 from crawlee import service_locator
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
+from crawlee.storage_backends._base import DatasetBackend
+from crawlee.storage_backends.models import DatasetItemsListPage
 from crawlee.storages import Dataset, KeyValueStore
 from crawlee.storages._storage_instance_manager import StorageInstanceManager
 
@@ -16,6 +23,12 @@ if TYPE_CHECKING:
     from typing import Any
 
     from crawlee.storage_backends import StorageBackend
+
+
+def circular_dict() -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    value['self'] = value
+    return value
 
 
 @pytest.fixture
@@ -220,14 +233,23 @@ async def test_get_data_with_pagination(dataset: Dataset) -> None:
     assert result.items[-1]['id'] == 5
 
 
-async def test_get_data_without_limit(dataset: Dataset) -> None:
-    """Test that get_data with limit=None reports the number of items after the offset as the page limit."""
+@pytest.mark.parametrize(
+    ('offset', 'desc', 'expected_ids'),
+    [
+        pytest.param(2, False, [3, 4, 5], id='ascending'),
+        pytest.param(2, True, [3, 2, 1], id='descending'),
+        pytest.param(0, True, [5, 4, 3, 2, 1], id='descending from the last item'),
+        pytest.param(7, False, [], id='offset past the end'),
+    ],
+)
+async def test_get_data_without_limit(dataset: Dataset, *, offset: int, desc: bool, expected_ids: list[int]) -> None:
+    """With `limit=None`, the page holds the items from `offset` to the end, and `limit` is their number."""
     await dataset.push_data([{'id': i} for i in range(1, 6)])
 
-    result = await dataset.get_data(offset=2, limit=None)
+    page = await dataset.get_data(offset=offset, limit=None, desc=desc)
 
-    assert result.items == [{'id': 3}, {'id': 4}, {'id': 5}]
-    assert result.limit == 3
+    assert [item['id'] for item in page.items] == expected_ids
+    assert page.limit == len(expected_ids)
 
 
 async def test_get_data_descending_order(dataset: Dataset) -> None:
@@ -244,56 +266,36 @@ async def test_get_data_descending_order(dataset: Dataset) -> None:
     assert result.items[-1]['id'] == 1
 
 
-async def test_get_data_descending_with_unlimited_limit(dataset: Dataset) -> None:
-    """Test that get_data with desc=True and limit=None returns all items in reverse order."""
-    items = [{'id': i} for i in range(1, 4)]  # 3 items
-    await dataset.push_data(items)
+@pytest.mark.parametrize(
+    ('offset', 'limit', 'expected_ids'),
+    [
+        pytest.param(1, 2, [4, 3], id='offset and limit'),
+        pytest.param(0, 0, [], id='zero limit'),
+        pytest.param(4, 3, [1], id='page past the first item'),
+        pytest.param(5, 2, [], id='offset at the end'),
+        pytest.param(7, 2, [], id='offset past the end'),
+    ],
+)
+async def test_get_data_descending_page(dataset: Dataset, offset: int, limit: int, expected_ids: list[int]) -> None:
+    """A descending page counts the positions from the last item pushed."""
+    await dataset.push_data([{'id': i} for i in range(1, 6)])
 
-    result = await dataset.get_data(desc=True, limit=None)
+    page = await dataset.get_data(desc=True, offset=offset, limit=limit)
 
-    assert result.count == 3
-    assert result.items == [{'id': 3}, {'id': 2}, {'id': 1}]
-
-
-async def test_get_data_descending_with_zero_limit(dataset: Dataset) -> None:
-    """Test that get_data with desc=True and limit=0 returns no items."""
-    await dataset.push_data([{'id': i} for i in range(1, 4)])
-
-    result = await dataset.get_data(desc=True, limit=0)
-
-    assert result.count == 0
-    assert result.items == []
-
-
-async def test_get_data_skip_empty(dataset: Dataset) -> None:
-    """Test getting data with skip_empty option filters out empty items."""
-    # Add some items including an empty one
-    items = [
-        {'id': 1, 'name': 'Item 1'},
-        {},  # Empty item
-        {'id': 3, 'name': 'Item 3'},
-    ]
-    await dataset.push_data(items)
-
-    # Get all items
-    result = await dataset.get_data()
-    assert result.count == 3
-
-    # Get non-empty items
-    result = await dataset.get_data(skip_empty=True)
-    assert result.count == 2
-    assert all(item != {} for item in result.items)
+    assert [item['id'] for item in page.items] == expected_ids
+    assert page.total == 5
 
 
 async def test_skip_empty_after_paging(dataset: Dataset) -> None:
-    """Test that skip_empty drops empty items from the page selected by offset and limit."""
-    await dataset.push_data([{'id': 1}, {}, {'id': 3}, {}, {'id': 5}])
+    """With `skip_empty`, `offset`, `limit` and `count` count the empty items too, as on the Apify platform."""
+    await dataset.push_data([{}, {'id': 1}, {}, {'id': 2}, {'id': 3}])
 
-    result = await dataset.get_data(skip_empty=True, offset=1, limit=3)
-    assert result.items == [{'id': 3}]
+    page = await dataset.get_data(offset=1, limit=2, skip_empty=True)
+    assert page.items == [{'id': 1}]
+    assert page.count == 2
 
-    iterated = [item async for item in dataset.iterate_items(skip_empty=True, offset=1, limit=3)]
-    assert iterated == [{'id': 3}]
+    items = await dataset.list_items(offset=1, limit=2, skip_empty=True)
+    assert items == [{'id': 1}]
 
 
 async def test_iterate_items(dataset: Dataset) -> None:
@@ -327,27 +329,32 @@ async def test_async_iteration_empty_dataset(dataset: Dataset) -> None:
     assert collected_items == []
 
 
-async def test_iterate_items_with_options(dataset: Dataset) -> None:
-    """Test iterating with offset, limit and desc parameters."""
-    # Add some items
-    items = [{'id': i} for i in range(1, 11)]  # 10 items
-    await dataset.push_data(items)
+@pytest.mark.parametrize(
+    ('kwargs', 'expected_ids'),
+    [
+        pytest.param({}, [1, 2, 3, 4, 5], id='all items'),
+        pytest.param({'limit': None}, [1, 2, 3, 4, 5], id='no limit'),
+        pytest.param({'offset': 1, 'limit': 3}, [2, 3, 4], id='offset and limit'),
+        pytest.param({'desc': True}, [5, 4, 3, 2, 1], id='descending'),
+        pytest.param({'desc': True, 'offset': 1, 'limit': 3}, [4, 3, 2], id='descending with offset and limit'),
+    ],
+)
+async def test_iterate_items_in_pages(
+    dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    kwargs: dict[str, Any],
+    expected_ids: list[int],
+) -> None:
+    """Iterating over more items than fit on one page reads them page by page and yields each item once, in order."""
+    await dataset.push_data([{'id': i} for i in range(1, 6)])
+    get_data_spy = AsyncMock(wraps=dataset._backend.get_data)
+    monkeypatch.setattr(dataset._backend, 'get_data', get_data_spy)
 
-    # Test with offset and limit
-    collected_items = [item async for item in dataset.iterate_items(offset=3, limit=3)]
+    items = [item async for item in dataset.iterate_items(**kwargs, chunk_size=2)]
 
-    assert len(collected_items) == 3
-    assert collected_items[0]['id'] == 4
-    assert collected_items[-1]['id'] == 6
-
-    # Test with descending order
-    collected_items = []
-    async for item in dataset.iterate_items(desc=True, limit=3):
-        collected_items.append(item)
-
-    assert len(collected_items) == 3
-    assert collected_items[0]['id'] == 10
-    assert collected_items[-1]['id'] == 8
+    assert [item['id'] for item in items] == expected_ids
+    page_limits = [call.kwargs['limit'] for call in get_data_spy.call_args_list]
+    assert max(page_limits) <= 2
 
 
 async def test_list_items(dataset: Dataset) -> None:
@@ -1238,12 +1245,233 @@ async def test_push_same_object_twice_stores_independent_items(dataset: Dataset)
 
 async def test_mutating_read_item_does_not_change_stored_item(dataset: Dataset) -> None:
     """Mutating an item returned by `get_data` or `iterate_items` doesn't change the stored item."""
-    await dataset.push_data({'key': 'value'})
+    await dataset.push_data({'key': {'nested': 'value'}})
 
     result = await dataset.get_data()
-    result.items[0]['key'] = 'changed by get_data'  # ty: ignore[invalid-assignment]
+    result.items[0]['key']['nested'] = 'changed by get_data'  # ty: ignore[invalid-assignment]
     async for item in dataset.iterate_items():
-        item['key'] = 'changed by iterate_items'  # ty: ignore[invalid-assignment]
+        item['key']['nested'] = 'changed by iterate_items'  # ty: ignore[invalid-assignment]
 
     result = await dataset.get_data()
-    assert result.items == [{'key': 'value'}]
+    assert result.items == [{'key': {'nested': 'value'}}]
+
+
+@pytest.mark.parametrize(
+    ('item', 'error_type'),
+    [
+        pytest.param(circular_dict(), ValueError, id='circular reference'),
+        pytest.param({'nested': {(1, 2): 'tuple key'}}, TypeError, id='tuple key'),
+        pytest.param(['not', 'a', 'dict'], TypeError, id='not a dict'),
+        pytest.param({'text': 'cut emoji \ud83d'}, UnicodeEncodeError, id='unpaired surrogate'),
+        pytest.param({'created_at': datetime(2026, 1, 1, tzinfo=UTC)}, TypeError, id='datetime'),
+        pytest.param({'tags': {'single'}}, TypeError, id='set'),
+        pytest.param({'nested': {'raw': b'bytes'}}, TypeError, id='bytes'),
+    ],
+)
+async def test_push_data_rejects_invalid_item(dataset: Dataset, item: Any, error_type: type[Exception]) -> None:
+    """An invalid item raises an error naming its index, and nothing of the batch is stored."""
+    with pytest.raises(error_type, match='Data item at index 1'):
+        await dataset.push_data([{'valid': True}, item])
+
+    metadata = await dataset.get_metadata()
+    assert metadata.item_count == 0
+    assert (await dataset.get_data()).items == []
+
+
+@pytest.mark.parametrize(
+    ('item', 'expected'),
+    [
+        pytest.param({1: 'int key', None: 'none key'}, {'1': 'int key', 'null': 'none key'}, id='non-string keys'),
+        # The same as `JSON.stringify` in JavaScript.
+        pytest.param(
+            {'nan': float('nan'), 'inf': float('inf'), 'negative_inf': float('-inf')},
+            {'nan': None, 'inf': None, 'negative_inf': None},
+            id='NaN and infinity',
+        ),
+        pytest.param(
+            MappingProxyType({'key': 'value', 'nested': MappingProxyType({'inner': 1})}),
+            {'key': 'value', 'nested': {'inner': 1}},
+            id='mapping',
+        ),
+        pytest.param(
+            {'range': range(3), 'deque': deque([1, deque([2])])},
+            {'range': [0, 1, 2], 'deque': [1, [2]]},
+            id='sequence',
+        ),
+    ],
+)
+async def test_push_data_converts_to_json(
+    dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    item: Any,
+    expected: dict[str, Any],
+) -> None:
+    """A pushed item is passed to the storage backend and stored as its JSON form."""
+    push_data_spy = AsyncMock(wraps=dataset._backend.push_data)
+    monkeypatch.setattr(dataset._backend, 'push_data', push_data_spy)
+
+    await dataset.push_data(item)
+
+    push_data_spy.assert_awaited_once_with([expected])
+    result = await dataset.get_data()
+    assert result.items == [expected]
+
+
+@pytest.mark.parametrize(
+    'data',
+    [
+        pytest.param('', id='empty string'),
+        pytest.param('text', id='string'),
+        pytest.param(b'bytes', id='bytes'),
+        pytest.param(5, id='number'),
+    ],
+)
+async def test_push_data_rejects_non_dict_data(dataset: Dataset, data: Any) -> None:
+    """Data that is neither a dict nor a sequence of dicts raises an error without an index, and stores nothing."""
+    with pytest.raises(TypeError, match='Data item is not a dict'):
+        await dataset.push_data(data)
+
+    metadata = await dataset.get_metadata()
+    assert metadata.item_count == 0
+
+
+async def test_push_data_empty_list(dataset: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pushing an empty list doesn't call the storage backend."""
+    push_data_spy = AsyncMock(wraps=dataset._backend.push_data)
+    monkeypatch.setattr(dataset._backend, 'push_data', push_data_spy)
+
+    await dataset.push_data([])
+
+    push_data_spy.assert_not_awaited()
+
+
+async def test_unsupported_options_warn_once(caplog: pytest.LogCaptureFixture) -> None:
+    """An option the storage backend doesn't support logs a warning naming it and the backend, once per dataset."""
+    storage_backend = MemoryStorageBackend()
+    dataset = await Dataset.open(storage_backend=storage_backend)
+    other_dataset = await Dataset.open(name='other', storage_backend=storage_backend)
+    await dataset.push_data([{'id': i} for i in range(1, 6)])
+
+    with caplog.at_level(logging.WARNING):
+        await dataset.get_data(fields=['id'])
+        await dataset.list_items(fields=['id'], chunk_size=2)
+        await dataset.list_items(skip_hidden=True)
+        await other_dataset.get_data(fields=['id'])
+
+    messages = [record.getMessage() for record in caplog.records if 'not supported' in record.getMessage()]
+    assert messages == [
+        "The arguments ['fields'] of get_data are not supported by MemoryDatasetBackend.",
+        "The arguments ['skip_hidden'] of get_data are not supported by MemoryDatasetBackend.",
+        "The arguments ['fields'] of get_data are not supported by MemoryDatasetBackend.",
+    ]
+
+
+async def test_list_options_reach_backend() -> None:
+    """`get_data` and the iteration pass the list options to the storage backend, on every page."""
+    backend = AsyncMock(spec=DatasetBackend)
+    backend.get_data.side_effect = [
+        DatasetItemsListPage(count=0, offset=0, limit=10, total=0, items=[]),
+        DatasetItemsListPage(count=2, offset=0, limit=2, total=3, items=[{'id': 1}, {'id': 2}]),
+        DatasetItemsListPage(count=1, offset=2, limit=2, total=3, items=[{'id': 3}]),
+    ]
+    dataset = Dataset(backend, id='dataset-id', name=None)
+    options: dict[str, Any] = {
+        'clean': True,
+        'fields': ['id'],
+        'omit': ['secret'],
+        'unwind': ['tags'],
+        'skip_empty': True,
+        'skip_hidden': True,
+    }
+
+    await dataset.get_data(limit=10, flatten=['nested'], view='overview', **options)
+    await dataset.list_items(chunk_size=2, **options)
+
+    first_call, *page_calls = backend.get_data.call_args_list
+    expected_kwargs = {'offset': 0, 'limit': 10, 'desc': False, 'flatten': ['nested'], 'view': 'overview', **options}
+    assert first_call.kwargs == expected_kwargs
+    assert len(page_calls) == 2
+    for call in page_calls:
+        assert options.items() <= call.kwargs.items()
+
+
+@pytest.mark.parametrize(
+    'chunk_size',
+    [
+        pytest.param(0, id='zero'),
+        pytest.param(-1, id='negative'),
+    ],
+)
+async def test_chunk_size_below_one_raises(dataset: Dataset, chunk_size: int) -> None:
+    """`iterate_items` and `list_items` raise for a `chunk_size` below 1."""
+    with pytest.raises(ValueError, match='at least 1'):
+        _ = [item async for item in dataset.iterate_items(chunk_size=chunk_size)]
+
+    with pytest.raises(ValueError, match='at least 1'):
+        await dataset.list_items(chunk_size=chunk_size)
+
+
+@pytest.mark.parametrize(
+    ('offset', 'limit', 'message'),
+    [
+        pytest.param(-1, None, '`offset` must be at least 0', id='negative offset'),
+        pytest.param(0, -1, '`limit` must be at least 0', id='negative limit'),
+    ],
+)
+async def test_negative_offset_or_limit_raises(dataset: Dataset, offset: int, limit: int | None, message: str) -> None:
+    """`get_data`, `iterate_items` and `list_items` raise for a negative `offset` or `limit`."""
+    with pytest.raises(ValueError, match=message):
+        await dataset.get_data(offset=offset, limit=limit)
+
+    with pytest.raises(ValueError, match=message):
+        _ = [item async for item in dataset.iterate_items(offset=offset, limit=limit)]
+
+    with pytest.raises(ValueError, match=message):
+        await dataset.list_items(offset=offset, limit=limit)
+
+
+@pytest.mark.parametrize(
+    ('pages', 'expected_ids'),
+    [
+        pytest.param(
+            [
+                DatasetItemsListPage(count=2, offset=0, limit=2, total=5, items=[{'id': 1}]),
+                DatasetItemsListPage(count=2, offset=2, limit=2, total=5, items=[{'id': 3}, {'id': 4}]),
+                DatasetItemsListPage(count=1, offset=4, limit=2, total=5, items=[{'id': 5}]),
+            ],
+            [1, 3, 4, 5],
+            id='page shortened by a skipped item',
+        ),
+        pytest.param(
+            [
+                DatasetItemsListPage(count=2, offset=0, limit=2, total=0, items=[{'id': 1}, {'id': 2}]),
+                DatasetItemsListPage(count=1, offset=2, limit=2, total=0, items=[{'id': 3}]),
+            ],
+            [1, 2, 3],
+            id='total lower than the items read',
+        ),
+    ],
+)
+async def test_iterate_items_reads_to_the_end(pages: list[DatasetItemsListPage], expected_ids: list[int]) -> None:
+    """A short page before `total`, or a full page past a stale `total`, doesn't end the iteration."""
+    backend = AsyncMock(spec=DatasetBackend)
+    backend.get_data.side_effect = pages
+    dataset = Dataset(backend, id='dataset-id', name=None)
+
+    items = [item async for item in dataset.iterate_items(chunk_size=2)]
+
+    assert [item['id'] for item in items] == expected_ids
+    assert [call.kwargs['offset'] for call in backend.get_data.call_args_list] == [page.offset for page in pages]
+
+
+async def test_iterate_items_ends_on_drop(dataset: Dataset) -> None:
+    """Dropping the dataset while iterating over it ends the iteration after the page that was already read."""
+    await dataset.push_data([{'id': i} for i in range(1, 6)])
+
+    items = []
+    async for item in dataset.iterate_items(chunk_size=2):
+        items.append(item)
+        if len(items) == 1:
+            await dataset.drop()
+
+    assert items == [{'id': 1}, {'id': 2}]

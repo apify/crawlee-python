@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
@@ -81,7 +83,7 @@ async def test_open_rejects_invalid_name_or_alias(
 async def test_file_persistence_and_content_verification(dataset_backend: FileSystemDatasetBackend) -> None:
     """Test that data is properly persisted to files with correct content."""
     item = {'key': 'value', 'number': 42}
-    await dataset_backend.push_data(item)
+    await dataset_backend.push_data([item])
 
     # Verify files are created on disk
     all_files = list(dataset_backend.path_to_dataset.glob('*.json'))
@@ -106,9 +108,40 @@ async def test_file_persistence_and_content_verification(dataset_backend: FileSy
     assert len(data_files) == 4  # Original item + 3 new items
 
 
+@pytest.mark.parametrize(
+    ('content', 'warning'),
+    [
+        pytest.param(b'{corrupt', 'Corrupt JSON in', id='invalid JSON'),
+        pytest.param(b'{"text": "\xff"}', 'Corrupt JSON in', id='invalid UTF-8'),
+        pytest.param(b'"not a dict"', 'is not a dict, skipping', id='not a dict'),
+        pytest.param(None, 'File disappeared during get_data()', id='missing file'),
+    ],
+)
+async def test_get_data_skips_unreadable_file(
+    dataset_backend: FileSystemDatasetBackend,
+    caplog: pytest.LogCaptureFixture,
+    content: bytes | None,
+    warning: str,
+) -> None:
+    """An item file that can't be read is left out of the page with a warning, and `count` and `total` count it."""
+    await dataset_backend.push_data([{'id': 1}, {'id': 2}, {'id': 3}])
+    item_file = dataset_backend.path_to_dataset / '000000002.json'
+    if content is None:
+        item_file.unlink()
+    else:
+        item_file.write_bytes(content)
+
+    page = await dataset_backend.get_data()
+
+    assert page.items == [{'id': 1}, {'id': 3}]
+    assert page.count == 3
+    assert page.total == 3
+    assert warning in caplog.text
+
+
 async def test_drop_removes_files_from_disk(dataset_backend: FileSystemDatasetBackend) -> None:
     """Test that dropping a dataset removes the entire dataset directory from disk."""
-    await dataset_backend.push_data({'test': 'data'})
+    await dataset_backend.push_data([{'test': 'data'}])
 
     assert dataset_backend.path_to_dataset.exists()
 
@@ -116,6 +149,21 @@ async def test_drop_removes_files_from_disk(dataset_backend: FileSystemDatasetBa
     await dataset_backend.drop()
 
     assert not dataset_backend.path_to_dataset.exists()
+
+
+async def test_push_after_drop_starts_from_one(
+    dataset_backend: FileSystemDatasetBackend, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Items pushed after a drop are numbered from 1, so `total` counts only them."""
+    await dataset_backend.push_data([{'id': 1}, {'id': 2}, {'id': 3}])
+    await dataset_backend.drop()
+
+    await dataset_backend.push_data([{'id': 4}])
+    page = await dataset_backend.get_data()
+
+    assert (dataset_backend.path_to_dataset / '000000001.json').exists()
+    assert page.total == 1
+    assert 'File disappeared' not in caplog.text
 
 
 async def test_metadata_file_updates(dataset_backend: FileSystemDatasetBackend) -> None:
@@ -144,7 +192,7 @@ async def test_metadata_file_updates(dataset_backend: FileSystemDatasetBackend) 
     await asyncio.sleep(0.01)
 
     # Perform an operation that updates modified_at
-    await dataset_backend.push_data({'new': 'item'})
+    await dataset_backend.push_data([{'new': 'item'}])
 
     # Verify timestamps again
     metadata = await dataset_backend.get_metadata()
@@ -166,7 +214,7 @@ async def test_data_persistence_across_reopens() -> None:
     original_backend = await storage_backend.create_dataset_backend(name='persistence-test')
 
     test_data = {'test_item': 'test_value', 'id': 123}
-    await original_backend.push_data(test_data)
+    await original_backend.push_data([test_data])
 
     dataset_id = (await original_backend.get_metadata()).id
 
@@ -178,3 +226,43 @@ async def test_data_persistence_across_reopens() -> None:
     assert data.items[0] == test_data
 
     await reopened_backend.drop()
+
+
+async def test_get_data_ignores_uncounted_file(dataset_backend: FileSystemDatasetBackend) -> None:
+    """A page is read by the item numbers up to the item count, so an item file beyond the count isn't on it."""
+    await dataset_backend.push_data([{'id': 1}, {'id': 2}])
+    (dataset_backend.path_to_dataset / '000000003.json').write_text('{"id": 3}')
+
+    page = await dataset_backend.get_data(desc=True)
+
+    assert page.items == [{'id': 2}, {'id': 1}]
+    assert page.total == 2
+
+
+async def test_drop_waits_for_page_read(
+    dataset_backend: FileSystemDatasetBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drop during a page read waits for the read, so the read doesn't write the dropped dataset's metadata again."""
+    await dataset_backend.push_data([{'id': 1}])
+    reading = threading.Event()
+    proceed = threading.Event()
+    read_items = dataset_backend._read_items
+
+    def read_items_after_drop_started(files: list[Path]) -> list:
+        reading.set()
+        proceed.wait(timeout=5)
+        return read_items(files)
+
+    monkeypatch.setattr(dataset_backend, '_read_items', Mock(side_effect=read_items_after_drop_started))
+
+    read_task = asyncio.create_task(dataset_backend.get_data())
+    await asyncio.to_thread(reading.wait, 5)
+    drop_task = asyncio.create_task(dataset_backend.drop())
+    await asyncio.sleep(0.1)
+    proceed.set()
+    page = await read_task
+    await drop_task
+
+    assert page.items == [{'id': 1}]
+    assert not dataset_backend.path_to_dataset.exists()

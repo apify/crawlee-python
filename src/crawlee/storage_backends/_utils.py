@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import bisect
 import itertools
-from typing import TYPE_CHECKING
+import logging
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Sequence
 
+    from crawlee._utils.log import LoggerOnce
     from crawlee.storage_backends.models import KeyValueStoreRecordMetadata
+
+T = TypeVar('T')
 
 
 def batch_records_by_size(
@@ -94,3 +98,27 @@ class SortedKeys:
         self._keys = keys
         self._added.clear()
         self._removed.clear()
+
+
+def slice_dataset_page(items: Sequence[T], *, offset: int, limit: int, desc: bool) -> Sequence[T]:
+    """Return the items on a dataset page in page order, with the positions counted from the last item when `desc`."""
+    if not desc:
+        return items[offset : offset + limit]
+
+    # The page is the reversed slice that ends `offset` items before the end.
+    stop = max(len(items) - offset, 0)
+    start = max(stop - limit, 0)
+    return items[start:stop][::-1]
+
+
+def warn_unsupported_list_options(logger_once: LoggerOnce, backend: object, **list_options: Any) -> None:
+    """Warn, once for each set of options, about the dataset list options that the backend ignores."""
+    unsupported = [name for name, value in list_options.items() if value not in (False, None)]
+    if unsupported:
+        logger_once.log(
+            'The arguments %s of get_data are not supported by %s.',
+            unsupported,
+            type(backend).__name__,
+            key=','.join(unsupported),
+            level=logging.WARNING,
+        )

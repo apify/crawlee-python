@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import inspect, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
-from crawlee.storage_backends._sql._db_models import DatasetItemDb, DatasetMetadataDb
+from crawlee.storage_backends._sql._db_models import DatasetItemDb, DatasetMetadataBufferDb, DatasetMetadataDb
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -116,7 +117,7 @@ async def test_tables_and_metadata_record(configuration: Configuration) -> None:
 async def test_record_and_content_verification(dataset_backend: SqlDatasetBackend) -> None:
     """Test that dataset backend can push data and verify its content."""
     item = {'key': 'value', 'number': 42}
-    await dataset_backend.push_data(item)
+    await dataset_backend.push_data([item])
 
     # Verify metadata record
     metadata = await dataset_backend.get_metadata()
@@ -146,7 +147,7 @@ async def test_record_and_content_verification(dataset_backend: SqlDatasetBacken
 
 async def test_drop_removes_records(dataset_backend: SqlDatasetBackend) -> None:
     """Test that dropping a dataset removes all records from the database."""
-    await dataset_backend.push_data({'test': 'data'})
+    await dataset_backend.push_data([{'test': 'data'}])
 
     backend_metadata = await dataset_backend.get_metadata()
 
@@ -194,7 +195,7 @@ async def test_metadata_record_updates(dataset_backend: SqlDatasetBackend) -> No
     await asyncio.sleep(0.01)
 
     # Perform an operation that updates modified_at
-    await dataset_backend.push_data({'new': 'item'})
+    await dataset_backend.push_data([{'new': 'item'}])
 
     # Verify timestamps again
     metadata = await dataset_backend.get_metadata()
@@ -221,7 +222,7 @@ async def test_data_persistence_across_reopens(configuration: Configuration) -> 
         )
 
         test_data = {'test_item': 'test_value', 'id': 123}
-        await original_backend.push_data(test_data)
+        await original_backend.push_data([test_data])
 
         dataset_id = (await original_backend.get_metadata()).id
 
@@ -237,16 +238,6 @@ async def test_data_persistence_across_reopens(configuration: Configuration) -> 
         await reopened_backend.drop()
 
 
-async def test_push_data_empty_list(dataset_backend: SqlDatasetBackend) -> None:
-    """Test that pushing an empty list stores nothing and doesn't fail."""
-    await dataset_backend.push_data({'id': 1})
-    await dataset_backend.push_data([])
-
-    result = await dataset_backend.get_data()
-    assert result.items == [{'id': 1}]
-    assert result.total == 1
-
-
 async def test_push_data_over_bind_limit(dataset_backend: SqlDatasetBackend) -> None:
     """Test that one push stores items that need more bind parameters than a single statement allows."""
     # Each item takes two bind parameters. SQLite allows 32766 per statement by default, and Debian and Ubuntu builds
@@ -258,28 +249,6 @@ async def test_push_data_over_bind_limit(dataset_backend: SqlDatasetBackend) -> 
     result = await dataset_backend.get_data(limit=None)
     assert result.total == item_count
     assert result.items == items
-
-
-@pytest.mark.parametrize(
-    ('offset', 'limit', 'expected_limit'),
-    [
-        pytest.param(0, 0, 0, id='zero limit'),
-        pytest.param(10, None, 0, id='offset past the end'),
-    ],
-)
-async def test_get_data_page_limit(
-    dataset_backend: SqlDatasetBackend,
-    offset: int,
-    limit: int | None,
-    expected_limit: int,
-) -> None:
-    """Test that the page reports the requested zero limit and never a negative one."""
-    await dataset_backend.push_data([{'id': i} for i in range(5)])
-
-    result = await dataset_backend.get_data(offset=offset, limit=limit)
-
-    assert result.items == []
-    assert result.limit == expected_limit
 
 
 async def test_error_handling_on_push_failure(dataset_backend: SqlDatasetBackend) -> None:
@@ -297,7 +266,7 @@ async def test_error_handling_on_push_failure(dataset_backend: SqlDatasetBackend
             patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
             pytest.raises(SQLAlchemyError),
         ):
-            await dataset_backend.push_data({'test': 'data'})
+            await dataset_backend.push_data([{'test': 'data'}])
 
     # Verify that retry logic was attempted
     assert mock_sleep.call_count == 2  # Assuming default max_attempts=3
@@ -318,7 +287,51 @@ async def test_push_data_does_not_retry_on_unexpected_exception(dataset_backend:
             patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
             pytest.raises(ValueError, match='unexpected error'),
         ):
-            await dataset_backend.push_data({'test': 'data'})
+            await dataset_backend.push_data([{'test': 'data'}])
 
     # Verify that retry logic was not attempted
     assert mock_sleep.call_count == 0
+
+
+async def test_total_counts_buffered_pushes(
+    dataset_backend: SqlDatasetBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`total` counts the pushed items whose metadata update is still in the buffer."""
+    monkeypatch.setattr(dataset_backend, '_process_buffers', AsyncMock())
+    await dataset_backend.push_data([{'id': i} for i in range(1, 4)])
+
+    page = await dataset_backend.get_data()
+
+    assert page.total == 3
+
+
+async def test_get_data_applies_metadata_buffer(dataset_backend: SqlDatasetBackend) -> None:
+    """Reading pages applies the buffered metadata updates, so reads alone don't grow the buffer."""
+    await dataset_backend.push_data([{'id': 1}])
+
+    for _ in range(5):
+        await dataset_backend.get_data()
+
+    async with dataset_backend.get_session() as session:
+        result = await session.execute(select(func.count()).select_from(DatasetMetadataBufferDb))
+        buffer_rows = result.scalar_one()
+
+    assert buffer_rows <= 1
+
+
+async def test_get_data_skips_non_dict_item(
+    dataset_backend: SqlDatasetBackend,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stored item that isn't a dict is skipped with a warning that names its row ID, and `count` still counts it."""
+    await dataset_backend.push_data([{'id': 1}, 'text', {'id': 3}])  # ty: ignore[invalid-argument-type]
+    dataset_id = (await dataset_backend.get_metadata()).id
+
+    with caplog.at_level(logging.WARNING):
+        page = await dataset_backend.get_data()
+
+    assert page.items == [{'id': 1}, {'id': 3}]
+    assert page.count == 3
+    assert page.total == 3
+    assert f'Dataset item 2 in {dataset_id} is not a dict, skipping' in caplog.text
