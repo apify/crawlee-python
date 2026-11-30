@@ -4853,7 +4853,7 @@ def _create_robots_txt_http_client() -> Mock:
     [
         pytest.param({'proxy_urls': ['http://proxy.placeholder.com:8000']}, id='proxy_urls'),
         pytest.param(
-            {'new_url_function': lambda session_id=None, request=None: 'http://proxy.placeholder.com:8000'},  # noqa: ARG005
+            {'new_url_function': lambda: 'http://proxy.placeholder.com:8000'},
             id='new_url_function',
         ),
     ],
@@ -4871,6 +4871,22 @@ async def test_robots_txt_fetched_through_proxy(proxy_configuration_kwargs: dict
 
     http_client.send_request.assert_awaited_once()
     assert http_client.send_request.call_args.args == ('https://site.placeholder.com/robots.txt',)
+    assert http_client.send_request.call_args.kwargs['proxy_info'].url == 'http://proxy.placeholder.com:8000'
+
+
+async def test_robots_txt_fetched_through_proxy_of_passed_session_pool() -> None:
+    """The robots.txt file is fetched through a proxy from the configuration of a passed session pool."""
+    http_client = _create_robots_txt_http_client()
+    proxy_configuration = ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])
+    crawler = BasicCrawler(
+        http_client=http_client,
+        session_pool=SessionPool(proxy_configuration=proxy_configuration),
+        respect_robots_txt_file=True,
+    )
+
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is False
+
+    http_client.send_request.assert_awaited_once()
     assert http_client.send_request.call_args.kwargs['proxy_info'].url == 'http://proxy.placeholder.com:8000'
 
 
