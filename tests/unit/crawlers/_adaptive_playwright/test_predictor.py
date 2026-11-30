@@ -138,6 +138,29 @@ async def test_persists_untrained_model() -> None:
     assert persisted_data['model']['is_fitted'] is False
 
 
+def test_id_defaults_to_counter() -> None:
+    """Predictors without an ID take the next counter value, and predictors with an explicit ID don't advance it."""
+    assert DefaultRenderingTypePredictor()._id == '0'
+    assert DefaultRenderingTypePredictor(id='custom')._id == 'custom'
+    assert DefaultRenderingTypePredictor()._id == '1'
+
+
+async def test_default_persist_state_key_uses_id() -> None:
+    """Without a `persist_state_key`, each predictor saves its model under a key derived from its `id`."""
+    async with DefaultRenderingTypePredictor(id='my-predictor', persistence_enabled=True) as named_predictor:
+        named_predictor.store_result(Request.from_url('http://www.aaa.com/some/stuff', label='a'), 'static')
+    generated_id_predictor = DefaultRenderingTypePredictor(persistence_enabled=True)
+    async with generated_id_predictor:
+        pass
+
+    kvs = await KeyValueStore.open()
+
+    named_state = await kvs.get_value('CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_my-predictor')
+    generated_state = await kvs.get_value(f'CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{generated_id_predictor._id}')
+    assert named_state is not None
+    assert generated_state is not None
+
+
 async def test_no_persistence_saves_nothing() -> None:
     """Test that a predictor with persistence disabled doesn't save its state."""
     persist_key = 'test-no-persistence'

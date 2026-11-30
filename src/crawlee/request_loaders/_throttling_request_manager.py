@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from logging import DEBUG, getLogger
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeVar
+from urllib.parse import quote
 
 from typing_extensions import override
 from yarl import URL
@@ -72,9 +73,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
     keyword arguments (as `RequestQueue.open` does) and return the same concrete subclass as `inner`. Without `inner`,
     the opener also opens the default store, such as the default request queue, on first use.
 
-    Requests a previous run left in a persistent store become visible again at open. The default `purge_on_start=True`
-    empties them; `purge_on_start=False` resumes them. Named stores are exempt from that purge and aliased ones are not,
-    so a named `inner` keeps its requests while the per-domain stores are emptied.
+    Requests a previous run left in a persistent store become visible again at open, if the manager has the same `id` as
+    in that run. The default `purge_on_start=True` empties them; `purge_on_start=False` resumes them. Named stores are
+    exempt from that purge and aliased ones are not, so a named `inner` keeps its requests while the per-domain stores
+    are emptied.
 
     ### Usage
 
@@ -91,6 +93,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
     ```
     """
 
+    __next_id = 0
+
     def __init__(
         self,
         inner: TRequestManager | None = None,
@@ -98,6 +102,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         domains: Sequence[str],
         throttle_by: Literal['hostname', 'registrable_domain'] = 'hostname',
         request_manager_opener: _RequestManagerOpener[TRequestManager],
+        id: str | None = None,
         service_locator: ServiceLocator | None = None,
         base_delay: timedelta = timedelta(seconds=2),
         max_delay: timedelta = timedelta(seconds=60),
@@ -127,6 +132,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 Must accept `alias`, `storage_backend`, and `configuration` keyword arguments and return the same
                 concrete subclass as `inner` (e.g. `RequestQueue.open` when `inner` is a `RequestQueue`). Without
                 `inner`, it's also called without `alias` to open the default one.
+            id: An identifier of the manager, used in the aliases of the per-domain sub-managers. Defaults to a
+                per-process counter of the `ThrottlingRequestManager` instances created without an `id`. Pass the same
+                `id` after a restart to resume the requests of the previous run. Explicit IDs share one namespace with
+                the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
             service_locator: Service locator for creating sub-managers and the default `inner`. If not provided,
                 defaults to the global service locator, ensuring consistency with the crawler's storage backend.
             base_delay: Initial delay after the first 429 response from a domain. Must be positive.
@@ -173,6 +182,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         # Padding on an entry would otherwise survive parsing into a key no crawled hostname can match.
         domain_keys = [self._parse_configured_domain(entry) for d in domains if (entry := d.strip())]
         self._domain_states: dict[str, _DomainState] = {key: _DomainState(domain=key) for key in domain_keys}
+        if id is None:
+            id = str(ThrottlingRequestManager.__next_id)
+            ThrottlingRequestManager.__next_id += 1
+        self._id = id
         self._sub_managers: dict[str, TRequestManager] = {}
         self._sub_managers_ready = False
         self._sub_managers_lock = asyncio.Lock()
@@ -662,8 +675,12 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     async def _open_sub_manager(self, domain: str) -> None:
         """Open the sub-manager for a single domain using the configured `request_manager_opener`."""
+        # Encoded as Crawlee JS does with `encodeURIComponent`. The `-` in the ID is encoded too, so an ID and a domain
+        # that contain `-` can't produce the alias of another pair.
+        encoded_id = quote(self._id, safe="!*'()").replace('-', '%2D')
+        encoded_domain = quote(domain, safe="!*'()")
         self._sub_managers[domain] = await self._request_manager_opener(
-            alias=f'throttled-{domain}',
+            alias=f'throttled-{encoded_id}-{encoded_domain}',
             storage_backend=self._service_locator.get_storage_backend(),
             configuration=self._service_locator.get_configuration(),
         )

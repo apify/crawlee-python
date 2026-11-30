@@ -137,6 +137,26 @@ def test_lock_time_counts_both_runs() -> None:
     assert crawler._get_expected_processing_time() == timedelta(minutes=7)
 
 
+@pytest.mark.parametrize(
+    ('crawler_id', 'expected_id'),
+    [
+        pytest.param(None, '1', id='generated id'),
+        pytest.param('my-crawler', 'my-crawler', id='explicit id'),
+    ],
+)
+def test_default_predictor_uses_crawler_id(crawler_id: str | None, expected_id: str) -> None:
+    """The predictor the crawler builds takes the explicit crawler ID, or the next predictor counter value otherwise."""
+    # Advance the predictor counter, so a generated predictor ID differs from the crawler's creation index.
+    DefaultRenderingTypePredictor()
+    if crawler_id is None:
+        crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser()
+    else:
+        crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(id=crawler_id)
+
+    assert isinstance(crawler._rendering_type_predictor, DefaultRenderingTypePredictor)
+    assert crawler._rendering_type_predictor._id == expected_id
+
+
 def test_one_shot_status_codes_reach_sub_crawlers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Status code options given as a one-shot iterable reach the crawler and both of its sub crawlers."""
     init = create_autospec(BasicCrawler.__init__, side_effect=BasicCrawler.__init__)
