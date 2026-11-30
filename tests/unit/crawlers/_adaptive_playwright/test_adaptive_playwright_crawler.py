@@ -206,6 +206,31 @@ def test_default_predictor_uses_crawler_id(crawler_id: str | None, expected_id: 
     assert crawler._rendering_type_predictor._id == expected_id
 
 
+@pytest.mark.parametrize(
+    ('crawler_id', 'expected_id'),
+    [
+        pytest.param(None, '1', id='generated id'),
+        pytest.param('my-crawler', 'my-crawler', id='explicit id'),
+    ],
+)
+def test_default_statistics_use_crawler_id(crawler_id: str | None, expected_id: str) -> None:
+    """The statistics the crawler creates take the explicit crawler ID, or the next `Statistics` counter value."""
+    # Advance the `Statistics` counter, so a generated statistics ID differs from the crawler's creation index.
+    Statistics.with_default_state()
+    if crawler_id is None:
+        crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser()
+    else:
+        crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(id=crawler_id)
+
+    assert crawler.statistics._id == expected_id
+
+
+def test_invalid_id_names_the_crawler() -> None:
+    """An invalid crawler `id` raises an error that names `AdaptivePlaywrightCrawler`, not its statistics."""
+    with pytest.raises(ValueError, match='The `id` of `AdaptivePlaywrightCrawler` must'):
+        AdaptivePlaywrightCrawler.with_parsel_static_parser(id='shop/products')
+
+
 def test_one_shot_status_codes_reach_sub_crawlers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Status code options given as a one-shot iterable reach the crawler and both of its sub crawlers."""
     init = create_autospec(BasicCrawler.__init__, side_effect=BasicCrawler.__init__)

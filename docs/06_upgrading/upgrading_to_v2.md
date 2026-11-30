@@ -554,7 +554,7 @@ The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a
 
 The crawler `id` is part of key-value store keys, such as `CRAWLEE_STATE_{id}`, so the constructor now raises `ValueError` for an `id` that can't be part of a valid key. The `id` must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`. The limit leaves room for the longest key prefix, `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_`, within the 256-character key limit. Crawlee JS checks the same characters but allows 256 characters. A non-string `id`, such as an `int` from v1, raises `TypeError`. `SessionPool`, `Statistics` and `DefaultRenderingTypePredictor` check an explicit `id` the same way.
 
-The statistics a crawler creates by default now use the `id` you pass to the crawler, except those of `AdaptivePlaywrightCrawler`, which don't get the crawler's `id`. Crawlers that share an `id` therefore share the state returned by `use_state`, the persisted statistics and the persisted session pool. In v1, they shared only the state. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
+The statistics a crawler creates by default now use the `id` you pass to the crawler. Crawlers that share an `id` therefore share the state returned by `use_state` and the persisted statistics and session pool. In v1, they shared only the state. `AdaptivePlaywrightCrawler` instances with the same `id` also share the persisted rendering type predictor. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
 
 A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one. The default statistics of a crawler without an `id` get their `id` from a per-process counter of the `Statistics` instances created without one. v2 doesn't read the statistics that v1 persisted, as described in [Internal key-value store records are renamed](#internal-key-value-store-records-are-renamed).
 
@@ -1118,7 +1118,7 @@ Every throttler without `inner` opens the process-wide default request queue. Cr
 
 `Statistics`, `SessionPool`, `DefaultRenderingTypePredictor` and `SitemapRequestLoader` now persist their state by default, the same as Crawlee JS. In v1, they persisted only with `persistence_enabled=True`, and `SitemapRequestLoader` only with a `persist_state_key`.
 
-The session pool and the predictor that a crawler creates persist to the crawler's key-value store, like its default statistics. The default statistics of `AdaptivePlaywrightCrawler` now persist there too. Instances you create yourself use the default key-value store of the global storage backend, even when the crawler has a storage backend of its own. `SitemapRequestLoader` stores its state under `CRAWLEE_SITEMAP_REQUEST_LOADER_STATE` unless you pass a `persist_state_key`, which no longer accepts `None`. Loaders without their own key share it, so a loader created after another one in the same process has saved its state resumes that state instead of loading its own sitemaps. Give each loader its own `persist_state_key`.
+The session pool and the predictor that a crawler creates persist to the crawler's key-value store, like its default statistics. The default statistics of `AdaptivePlaywrightCrawler` now persist there too. Instances you create yourself use the default key-value store of the global storage backend, even when the crawler has a storage backend of its own. When such an instance first loads its state, it retrieves the global storage backend, configuration and event manager from the `service_locator`, so setting any of them afterwards raises `ServiceConflictError`. A `Statistics`, `SessionPool` or `DefaultRenderingTypePredictor` loads its state when it's entered, and a `SitemapRequestLoader` right after it's created, so set these services before that. `SitemapRequestLoader` stores its state under `CRAWLEE_SITEMAP_REQUEST_LOADER_STATE` unless you pass a `persist_state_key`, which no longer accepts `None`. Loaders without their own key share it, so a loader created after another one in the same process has saved its state resumes that state instead of loading its own sitemaps. Give each loader its own `persist_state_key`.
 
 To keep the v1 behavior, pass `persistence_enabled=False` to the instances you create. A crawler has no option to turn off persistence of the objects it creates, so pass your own instead. As described in [Crawlers manage only what they create](#crawlers-manage-only-what-they-create), enter a session pool or a predictor with `async with` before the run, but not the statistics, which the crawler enters itself.
 
@@ -1197,7 +1197,7 @@ from crawlee.statistics import Statistics
 
 
 async def main() -> None:
-    statistics = Statistics.with_default_state(persistence_enabled=True)
+    statistics = Statistics.with_default_state()
 
     async with statistics:
         ...
