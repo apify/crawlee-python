@@ -16,6 +16,7 @@ from sklearn.linear_model import LogisticRegression
 from typing_extensions import override
 
 from crawlee._utils.docs import docs_group
+from crawlee._utils.ids import validate_id
 from crawlee._utils.recoverable_state import RecoverableState
 
 from ._utils import sklearn_model_serializer, sklearn_model_validator
@@ -141,7 +142,8 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
             detection_ratio: A number between 0 and 1 that determines the desired ratio of rendering type detections.
             id: An identifier of the predictor, used in the default `persist_state_key`. Defaults to a per-process
                 counter of the `DefaultRenderingTypePredictor` instances created without an `id`. Explicit IDs share one
-                namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
+                namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. It must be at most 217
+                characters long and contain only the characters `a-zA-Z0-9!-_.'()`.
             persist_state_key: Key in the key-value storage where the trained model parameters will be saved.
                 Defaults to `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{id}`.
             persistence_enabled: Whether to enable persistence of the trained model parameters for reuse.
@@ -149,7 +151,9 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
         """
         super().__init__()
 
-        if id is None:
+        if id is not None:
+            validate_id(id, type(self).__name__)
+        else:
             id = str(DefaultRenderingTypePredictor.__next_id)
             DefaultRenderingTypePredictor.__next_id += 1
         self._id = id

@@ -12,6 +12,7 @@ from typing_extensions import TypeVar
 
 from crawlee._utils.context import ensure_context
 from crawlee._utils.docs import docs_group
+from crawlee._utils.ids import validate_id
 from crawlee._utils.recoverable_state import RecoverableState
 from crawlee._utils.recurring_task import RecurringTask
 from crawlee.statistics import FinalStatistics, StatisticsState
@@ -86,7 +87,9 @@ class Statistics(Generic[TStatisticsState]):
         save_error_snapshots: bool = False,
         id: str | None = None,
     ) -> None:
-        if id is None:
+        if id is not None:
+            validate_id(id, type(self).__name__)
+        else:
             id = str(Statistics.__next_id)
             Statistics.__next_id += 1
         self._id = id
