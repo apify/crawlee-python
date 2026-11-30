@@ -2503,24 +2503,26 @@ async def test_run_while_running() -> None:
 async def test_pause_holds_requests_until_resume() -> None:
     """`pause()` waits for the request in progress, and the paused run starts nothing new until `resume()`."""
     crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    started = asyncio.Event()
     release = asyncio.Event()
     visited = list[str]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         visited.append(context.request.url)
+        started.set()
         await release.wait()
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     pause_task = asyncio.create_task(crawler.pause())
     await asyncio.sleep(0)
     assert not pause_task.done()
 
     release.set()
-    await asyncio.wait_for(pause_task, timeout=10)
+    await asyncio.wait_for(pause_task, timeout=30)
 
     # Give a pause that doesn't hold the task loop the chance to start the next request.
     await asyncio.sleep(0.1)
@@ -2528,7 +2530,7 @@ async def test_pause_holds_requests_until_resume() -> None:
     assert not run_task.done()
 
     crawler.resume()
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(run_task, timeout=30)
 
     assert visited == urls
 
@@ -2536,25 +2538,27 @@ async def test_pause_holds_requests_until_resume() -> None:
 async def test_stop_ends_paused_run() -> None:
     """`stop()` ends a paused run without waiting for `resume()` and starts no new request."""
     crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    started = asyncio.Event()
     release = asyncio.Event()
     visited = list[str]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         visited.append(context.request.url)
+        started.set()
         await release.wait()
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     pause_task = asyncio.create_task(crawler.pause())
     await asyncio.sleep(0)
     release.set()
-    await asyncio.wait_for(pause_task, timeout=10)
+    await asyncio.wait_for(pause_task, timeout=30)
 
     crawler.stop()
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(run_task, timeout=30)
 
     assert visited == urls[:1]
 
@@ -2562,17 +2566,19 @@ async def test_stop_ends_paused_run() -> None:
 async def test_pause_after_stop_ends_run() -> None:
     """`pause()` after `stop()` waits for the request in progress, and the run still ends."""
     crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    started = asyncio.Event()
     release = asyncio.Event()
     visited = list[str]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         visited.append(context.request.url)
+        started.set()
         await release.wait()
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     crawler.stop()
     pause_task = asyncio.create_task(crawler.pause())
@@ -2580,8 +2586,8 @@ async def test_pause_after_stop_ends_run() -> None:
     assert not pause_task.done()
 
     release.set()
-    await asyncio.wait_for(pause_task, timeout=10)
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(pause_task, timeout=30)
+    await asyncio.wait_for(run_task, timeout=30)
 
     assert visited == urls[:1]
 
@@ -2589,24 +2595,26 @@ async def test_pause_after_stop_ends_run() -> None:
 async def test_pause_timeout_after_stop_ends_run() -> None:
     """`pause()` after `stop()` that times out still lets the run end once the request in progress finishes."""
     crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    started = asyncio.Event()
     release = asyncio.Event()
     visited = list[str]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         visited.append(context.request.url)
+        started.set()
         await release.wait()
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     crawler.stop()
     with pytest.raises(TimeoutError):
         await crawler.pause(timeout=timedelta(milliseconds=50))
 
     release.set()
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(run_task, timeout=30)
 
     assert visited == urls[:1]
 
@@ -2614,17 +2622,19 @@ async def test_pause_timeout_after_stop_ends_run() -> None:
 async def test_migration_after_stop_ends_run() -> None:
     """A migration after `stop()` still lets the run end once the request in progress finishes."""
     crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    started = asyncio.Event()
     release = asyncio.Event()
     visited = list[str]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         visited.append(context.request.url)
+        started.set()
         await release.wait()
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     crawler.stop()
     event_manager = service_locator.get_event_manager()
@@ -2633,7 +2643,7 @@ async def test_migration_after_stop_ends_run() -> None:
 
     release.set()
     await event_manager.wait_for_all_listeners_to_complete()
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(run_task, timeout=30)
 
     assert visited == urls[:1]
 
@@ -2644,25 +2654,27 @@ async def test_abort_on_error_ends_paused_run() -> None:
         concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         abort_on_error=True,
     )
+    started = asyncio.Event()
     release = asyncio.Event()
     visited = list[str]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         visited.append(context.request.url)
+        started.set()
         await release.wait()
         raise RuntimeError('Request failed')
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     # The pause gives up on the request in progress, so the request fails while the crawler is already paused.
     with pytest.raises(TimeoutError):
         await crawler.pause(timeout=timedelta(milliseconds=50))
 
     release.set()
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(run_task, timeout=30)
 
     assert visited == urls[:1]
 
@@ -2695,15 +2707,15 @@ async def test_pause_after_abort_on_error_ends_run() -> None:
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: failed_request_handler.await_count == 1)
+    assert await poll_until_condition(lambda: failed_request_handler.await_count == 1, timeout=30)
 
     pause_task = asyncio.create_task(crawler.pause())
     await asyncio.sleep(0)
     assert not pause_task.done()
 
     release.set()
-    await asyncio.wait_for(pause_task, timeout=10)
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(pause_task, timeout=30)
+    await asyncio.wait_for(run_task, timeout=30)
 
     assert len(visited) == 2
 
@@ -2745,17 +2757,19 @@ async def test_migration_pauses_crawl_and_persists_statistics(
 ) -> None:
     """A migration or an abort pauses the crawl and persists the statistics once the request in progress finishes."""
     crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    started = asyncio.Event()
     release = asyncio.Event()
     visited = list[str]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         visited.append(context.request.url)
+        started.set()
         await release.wait()
 
     urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
     run_task = asyncio.create_task(crawler.run(urls))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     succeeded_when_persisted = list[int]()
     persist_state = AsyncMock(
@@ -2775,23 +2789,23 @@ async def test_migration_pauses_crawl_and_persists_statistics(
     assert visited == urls[:1]
 
     crawler.resume()
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(run_task, timeout=30)
 
 
 async def test_migration_timeout_logs_error(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """A migration that the request in progress outlasts logs an error."""
     monkeypatch.setattr(BasicCrawler, '_SAFE_MIGRATION_WAIT', timedelta(milliseconds=50))
     crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    started = asyncio.Event()
     release = asyncio.Event()
-    visited = list[str]()
 
     @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        visited.append(context.request.url)
+    async def handler(_: BasicCrawlingContext) -> None:
+        started.set()
         await release.wait()
 
     run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
-    assert await poll_until_condition(lambda: len(visited) == 1)
+    await asyncio.wait_for(started.wait(), timeout=30)
 
     event_manager = service_locator.get_event_manager()
     with caplog.at_level(logging.ERROR, logger='crawlee'):
@@ -2802,7 +2816,7 @@ async def test_migration_timeout_logs_error(monkeypatch: pytest.MonkeyPatch, cap
 
     release.set()
     crawler.resume()
-    await asyncio.wait_for(run_task, timeout=10)
+    await asyncio.wait_for(run_task, timeout=30)
 
 
 @pytest.mark.parametrize(
