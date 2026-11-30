@@ -2275,6 +2275,19 @@ def test_parse_retry_after_invalid_value() -> None:
     assert parse_retry_after_header('not-a-date-or-number') is None
 
 
+@pytest.mark.parametrize(
+    'value',
+    [
+        pytest.param('86401', id='just over a day'),
+        pytest.param('1' + '0' * 15, id='past the timedelta range'),
+        pytest.param('Fri, 31 Dec 9999 23:59:59 GMT', id='far-future date'),
+    ],
+)
+def test_parse_retry_after_capped_at_one_day(value: str) -> None:
+    """A Retry-After delay longer than one day is capped at one day."""
+    assert parse_retry_after_header(value) == timedelta(days=1)
+
+
 def test_parse_retry_after_http_date_with_timezone() -> None:
     """A future HTTP-date with explicit timezone should yield a positive delay."""
     future = datetime.now(UTC) + timedelta(seconds=120)

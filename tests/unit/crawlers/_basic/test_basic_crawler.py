@@ -4542,6 +4542,22 @@ async def test_robots_crawl_delay_capped_at_one_day(
     assert len(matching) == expected_warnings
 
 
+async def test_capped_crawl_delay_paces_real_throttler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capped robots.txt crawl-delay holds back the second request of a real throttler instead of overflowing."""
+    throttler = await open_throttler()
+    crawler = BasicCrawler(configure_logging=False, request_manager=throttler, respect_robots_txt_file=True)
+    robots_txt_file = Mock(spec=RobotsTxtFile)
+    robots_txt_file.get_crawl_delay.return_value = 1e12
+    robots_txt_file.is_allowed.return_value = True
+    monkeypatch.setattr(crawler, '_get_robots_txt_file_for_url', AsyncMock(return_value=robots_txt_file))
+
+    assert await crawler._is_allowed_based_on_robots_txt_file(THROTTLED_URL)
+    await throttler.add_requests([THROTTLED_URL, f'{THROTTLED_URL}/2'])
+
+    assert await throttler.fetch_next_request() is not None
+    assert await throttler.fetch_next_request() is None
+
+
 async def test_unpaced_crawl_delay_not_reported_as_capped(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
