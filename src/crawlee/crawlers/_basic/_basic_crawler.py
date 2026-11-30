@@ -2002,7 +2002,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         return robots_txt_file.is_allowed(url)
 
     async def _apply_crawl_delay(self, url: str, delay_seconds: float) -> None:
-        """Hand a robots.txt crawl-delay to the request manager, warning if it won't be honored."""
+        """Hand a robots.txt crawl-delay to the request manager, warning if it won't be honored.
+
+        A delay longer than `_MAX_CRAWL_DELAY` is capped, with a warning.
+        """
         capped = delay_seconds > self._MAX_CRAWL_DELAY.total_seconds()
         interval = self._MAX_CRAWL_DELAY if capped else timedelta(seconds=delay_seconds)
         # robots.txt is per origin. `hostname` is the closest pacing scope and errs wide, as HTTP and HTTPS to one host
