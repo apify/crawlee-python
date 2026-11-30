@@ -27,8 +27,9 @@ class Configuration(BaseSettings):
 
     Settings can also be configured via environment variables, prefixed with `CRAWLEE_`.
 
-    Instances are immutable, and assigning to a setting raises a `ValidationError`. To change a setting, pass
-    the value to the constructor, or create a modified copy with `model_copy(update=...)`.
+    Instances are immutable, and assigning to a setting raises a `ValidationError`. To change a setting, pass the value
+    to the constructor. `model_copy(update=...)` also creates a modified copy, but it takes field names, not aliases,
+    and doesn't validate the values.
     """
 
     # TODO: https://github.com/pydantic/pydantic-settings/issues/706
