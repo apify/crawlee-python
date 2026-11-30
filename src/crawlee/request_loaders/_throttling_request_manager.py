@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from logging import DEBUG, getLogger
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeVar
+from urllib.parse import quote
 
 from typing_extensions import override
 from yarl import URL
@@ -674,8 +675,12 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     async def _open_sub_manager(self, domain: str) -> None:
         """Open the sub-manager for a single domain using the configured `request_manager_opener`."""
+        # Encoded as Crawlee JS does with `encodeURIComponent`. The `-` in the ID is encoded too, so an ID and a domain
+        # that contain `-` can't produce the alias of another pair.
+        encoded_id = quote(self._id, safe="!*'()").replace('-', '%2D')
+        encoded_domain = quote(domain, safe="!*'()")
         self._sub_managers[domain] = await self._request_manager_opener(
-            alias=f'throttled-{self._id}-{domain}',
+            alias=f'throttled-{encoded_id}-{encoded_domain}',
             storage_backend=self._service_locator.get_storage_backend(),
             configuration=self._service_locator.get_configuration(),
         )

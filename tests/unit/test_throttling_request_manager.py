@@ -1686,6 +1686,36 @@ def test_id_defaults_to_counter(inner_queue: RequestQueue, service_locator: Serv
     assert create_manager()._id == '1'
 
 
+@pytest.mark.parametrize(
+    ('manager_id', 'domain', 'expected_alias'),
+    [
+        pytest.param('shop', 'eu-shop.com', 'throttled-shop-eu-shop.com', id='hyphen in domain'),
+        pytest.param('shop-eu', 'shop.com', 'throttled-shop%2Deu-shop.com', id='hyphen in id'),
+        pytest.param('a b/c', 'example.com', 'throttled-a%20b%2Fc-example.com', id='reserved characters in id'),
+    ],
+)
+async def test_sub_manager_alias_encodes_id_and_domain(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    manager_id: str,
+    domain: str,
+    expected_alias: str,
+) -> None:
+    """The per-domain alias percent-encodes the ID and the domain, so different pairs never share an alias."""
+    opener = AsyncMock(side_effect=RequestQueue.open)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains=[domain],
+        request_manager_opener=opener,
+        service_locator=service_locator,
+        id=manager_id,
+    )
+
+    await manager.check_readiness()
+
+    assert [c.kwargs['alias'] for c in opener.await_args_list] == [expected_alias]
+
+
 async def test_read_path_after_drop_reopens_sub_managers(
     manager: ThrottlingRequestManager[RequestQueue],
 ) -> None:

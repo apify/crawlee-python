@@ -62,7 +62,7 @@ Note that:
 
 ## Sub-manager storage
 
-Each configured domain gets its own sub-manager, opened through the `request_manager_opener` callback under the alias `throttled-<id>-<domain>`. The `<id>` is the manager's `id` argument or, without one, a per-process counter of the `ThrottlingRequestManager` instances created without an `id`. Pass the same `id` after a restart to reopen the same sub-managers. With `throttle_by='registrable_domain'`, `<domain>` is the site, so `www.example.com` gets `throttled-<id>-example.com`. All of them are opened the first time you use the manager, so a domain that never receives a request still gets an empty store.
+Each configured domain gets its own sub-manager, opened through the `request_manager_opener` callback under the alias `throttled-<id>-<domain>`, with both parts percent-encoded the same way as in Crawlee JS. The `<id>` is the manager's `id` argument or, without one, a per-process counter of the `ThrottlingRequestManager` instances created without an `id`. Pass the same `id` after a restart to reopen the same sub-managers. With `throttle_by='registrable_domain'`, `<domain>` is the site, so `www.example.com` gets `throttled-<id>-example.com`. All of them are opened the first time you use the manager, so a domain that never receives a request still gets an empty store.
 
 Opening the sub-managers up front also makes requests that a previous run left behind visible again. Whether they're resumed or discarded depends on <ApiLink to="class/Configuration#purge_on_start">`Configuration.purge_on_start`</ApiLink>:
 
