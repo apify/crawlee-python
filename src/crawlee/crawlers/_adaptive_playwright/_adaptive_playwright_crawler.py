@@ -14,6 +14,7 @@ from typing_extensions import override
 
 from crawlee._types import BasicCrawlingContext, ConcurrencySettings, JsonSerializable, RequestHandlerRunResult
 from crawlee._utils.docs import docs_group
+from crawlee._utils.ids import validate_id
 from crawlee._utils.wait import wait_for_extendable
 from crawlee.crawlers import (
     AbstractHttpCrawler,
@@ -77,7 +78,7 @@ class _NonPersistentStatistics(Statistics):
     """
 
     def __init__(self) -> None:
-        super().__init__(state_model=StatisticsState)
+        super().__init__(state_model=StatisticsState, persistence_enabled=False)
 
     async def __aenter__(self) -> Self:
         self._active = True
@@ -151,8 +152,8 @@ class AdaptivePlaywrightCrawler(
         Args:
             rendering_type_predictor: Object that implements RenderingTypePredictor and is capable of predicting which
                 rendering method should be used. If None, then `DefaultRenderingTypePredictor` is used, with the
-                crawler's `id` if you pass one. Keep a predictor passed in open with `async with` until every crawler
-                using it has finished.
+                crawler's `id` if you pass one, so crawlers with the same `id` share its persisted model. Keep a
+                predictor passed in open with `async with` until every crawler using it has finished.
             result_checker: Function that evaluates whether crawling result is valid or not.
             result_comparator: Function that compares two crawling results and decides whether they are equivalent.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
@@ -182,10 +183,17 @@ class AdaptivePlaywrightCrawler(
                 'their state model, e.g. `Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState)`.'
             )
 
+        # Check the `id` before the statistics below do, so the error names the crawler. `BasicCrawler` checks it later.
+        crawler_id = kwargs.get('id')
+        if crawler_id is not None:
+            validate_id(crawler_id, type(self).__name__)
+
         adaptive_statistics = statistics or Statistics(
             state_model=AdaptivePlaywrightCrawlerStatisticState,
             periodic_message_logger=kwargs.get('logger')
             or logging.getLogger(f'crawlee.crawlers.{type(self).__name__}'),
+            persist_state_kvs_factory=self.get_key_value_store,
+            id=crawler_id,
         )
 
         # This crawler and both sub crawlers read the same status code options, so a one-shot iterable must survive the
@@ -200,7 +208,8 @@ class AdaptivePlaywrightCrawler(
         super().__init__(statistics=adaptive_statistics, **kwargs)
 
         self._rendering_type_predictor = self._own_or_borrow(
-            rendering_type_predictor, lambda: DefaultRenderingTypePredictor(id=kwargs.get('id'))
+            rendering_type_predictor,
+            lambda: DefaultRenderingTypePredictor(id=crawler_id, persist_state_kvs_factory=self.get_key_value_store),
         )
 
         # Sub crawlers related.
