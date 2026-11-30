@@ -307,7 +307,8 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
 
         Args:
             model: A provider-prefixed name (e.g. `'openai:gpt-5.4-nano'`) or a pydantic-ai `Model`.
-            kvs_cache_key: Name of the `KeyValueStore` record holding the selector cache. Defaults to `'AI-SELECTORS'`.
+            kvs_cache_key: Name of the `KeyValueStore` record holding the selector cache. Defaults to
+                `'CRAWLEE_AI_SELECTORS'`.
             distiller: The HTML distiller shaping the LLM input. Defaults to `PydanticAiSkeletonDistiller`.
             instructions: Base selector-generation instructions. The distiller's prompt notes are appended
                 automatically.
@@ -335,7 +336,7 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
 
         self._selector_cache: RecoverableState[SelectorCacheState] = RecoverableState(
             default_state=SelectorCacheState(),
-            persist_state_key=kvs_cache_key or 'AI-SELECTORS',
+            persist_state_key=kvs_cache_key or 'CRAWLEE_AI_SELECTORS',
             persistence_enabled=persistence,
             logger=logger,
         )

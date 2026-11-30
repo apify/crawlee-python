@@ -150,8 +150,9 @@ class AdaptivePlaywrightCrawler(
 
         Args:
             rendering_type_predictor: Object that implements RenderingTypePredictor and is capable of predicting which
-                rendering method should be used. If None, then `DefaultRenderingTypePredictor` is used. Keep a
-                predictor passed in open with `async with` until every crawler using it has finished.
+                rendering method should be used. If None, then `DefaultRenderingTypePredictor` is used, with the
+                crawler's `id` if you pass one. Keep a predictor passed in open with `async with` until every crawler
+                using it has finished.
             result_checker: Function that evaluates whether crawling result is valid or not.
             result_comparator: Function that compares two crawling results and decides whether they are equivalent.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
@@ -198,7 +199,9 @@ class AdaptivePlaywrightCrawler(
 
         super().__init__(statistics=adaptive_statistics, **kwargs)
 
-        self._rendering_type_predictor = self._own_or_borrow(rendering_type_predictor, DefaultRenderingTypePredictor)
+        self._rendering_type_predictor = self._own_or_borrow(
+            rendering_type_predictor, lambda: DefaultRenderingTypePredictor(id=kwargs.get('id'))
+        )
 
         # Sub crawlers related.
         playwright_crawler_specific_kwargs = playwright_crawler_specific_kwargs or _PlaywrightCrawlerAdditionalOptions()

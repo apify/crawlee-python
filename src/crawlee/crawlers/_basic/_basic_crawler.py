@@ -220,8 +220,10 @@ class _BasicCrawlerOptions(TypedDict):
 
     id: NotRequired[str]
     """Identifier of the crawler. Crawlers with the same ID share the `use_state` state and the default statistics, and
-    every crawler but the first uses it in the alias of its default request queue. Without it, the ID follows the order
-    in which crawlers are created."""
+    every crawler but the first uses it in the alias of its default request queue. The crawler also passes it to the
+    default statistics and session pool. Without it, the ID follows the order in which crawlers are created, and the
+    statistics and the session pool generate their own IDs. Explicit IDs share one namespace with the generated ones, so
+    avoid explicit IDs like `'0'` or `'1'`."""
 
 
 class _BasicCrawlerOptionsGeneric(TypedDict, Generic[TCrawlingContext, TStatisticsState]):
@@ -390,8 +392,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             status_message_callback: Allows overriding the default status message. The default status message is
                 provided in the parameters. Returning `None` suppresses the status message.
             id: Identifier of the crawler. Crawlers with the same ID share the `use_state` state and the default
-                statistics, and every crawler but the first uses it in the alias of its default request queue. Without
-                it, the ID follows the order in which crawlers are created.
+                statistics, and every crawler but the first uses it in the alias of its default request queue. The
+                crawler also passes it to the default statistics and session pool. Without it, the ID follows the order
+                in which crawlers are created, and the statistics and the session pool generate their own IDs. Explicit
+                IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
             _context_pipeline: Enables extending the request lifecycle and modifying the crawling context.
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
         """
@@ -420,7 +424,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         # Core components
         self._request_manager = request_manager
-        self._session_pool = self._own_or_borrow(session_pool, SessionPool)
+        self._session_pool = self._own_or_borrow(session_pool, lambda: SessionPool(id=id))
         self._proxy_configuration = proxy_configuration
 
         self._additional_http_error_status_codes = (
@@ -510,7 +514,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     statistics_log_format=self._statistics_log_format,
                     log_message='Current request statistics:',
                     persist_state_kvs_factory=persist_state_factory,
-                    id=self._id,
+                    id=id,
                 ),
             )
 
