@@ -26,11 +26,14 @@ class Configuration(BaseSettings):
     operations, and more.
 
     Settings can also be configured via environment variables, prefixed with `CRAWLEE_`.
+
+    Instances are immutable, since components read a setting once and do not see a later change. To use a different
+    value, create a new instance with it, or use `model_copy(update=...)`, which does not validate the new values.
     """
 
     # TODO: https://github.com/pydantic/pydantic-settings/issues/706
     # Use `SettingsConfigDict(validate_by_name=True, validate_by_alias=True)` when issue is resolved.
-    model_config = SettingsConfigDict(populate_by_name=True)
+    model_config = SettingsConfigDict(populate_by_name=True, frozen=True)
 
     internal_timeout: Annotated[timedelta | None, Field(alias='crawlee_internal_timeout')] = None
     """Timeout for the internal asynchronous operations."""

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from pydantic_settings import SettingsConfigDict
 
 from crawlee import service_locator
 from crawlee.configuration import Configuration
@@ -45,3 +46,39 @@ def test_global_configuration_works_reversed() -> None:
         is Configuration.get_global_configuration()
         is Configuration.get_global_configuration()
     )
+
+
+def test_configuration_rejects_attribute_assignment() -> None:
+    """Assigning to a setting raises and leaves the instance unchanged."""
+    configuration = Configuration(purge_on_start=True)
+
+    with pytest.raises(ValidationError, match='frozen'):
+        configuration.purge_on_start = False  # ty: ignore[invalid-assignment]
+
+    assert configuration.purge_on_start is True
+
+
+def test_configuration_model_copy_returns_changed_copy() -> None:
+    """`model_copy(update=...)` returns a new instance with the value and leaves the original unchanged."""
+    configuration = Configuration(purge_on_start=True)
+
+    changed = configuration.model_copy(update={'purge_on_start': False})
+
+    assert changed.purge_on_start is False
+    assert configuration.purge_on_start is True
+
+
+def test_configuration_subclass_with_own_model_config_is_frozen() -> None:
+    """A subclass that declares its own `model_config` still rejects attribute assignment."""
+
+    class ExtendedConfiguration(Configuration):
+        model_config = SettingsConfigDict(env_prefix='extended_')
+
+        extra_setting: int = 1
+
+    configuration = ExtendedConfiguration()
+
+    with pytest.raises(ValidationError, match='frozen'):
+        configuration.extra_setting = 2  # ty: ignore[invalid-assignment]
+
+    assert configuration.extra_setting == 1
