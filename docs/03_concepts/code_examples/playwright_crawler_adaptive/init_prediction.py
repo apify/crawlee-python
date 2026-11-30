@@ -67,7 +67,7 @@ async def main() -> None:
         result_comparator=result_comparator,
     )
 
-    # ...
+    # Define your request handlers here.
 
     async with predictor:
         await crawler.run(['https://crawlee.dev/'])

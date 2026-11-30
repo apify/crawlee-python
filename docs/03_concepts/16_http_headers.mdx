@@ -86,12 +86,14 @@ Impersonation is configured on the HTTP client. To turn it off, build the client
 from crawlee.crawlers import HttpCrawler
 from crawlee.http_clients import ImpitHttpClient
 
-# Send plain requests with no browser-like headers.
-http_client = ImpitHttpClient(browser=None)
-crawler = HttpCrawler(http_client=http_client)
 
-async with http_client:
-    await crawler.run(['https://httpbin.org/headers'])
+async def main() -> None:
+    # Send plain requests with no browser-like headers.
+    http_client = ImpitHttpClient(browser=None)
+    crawler = HttpCrawler(http_client=http_client)
+
+    async with http_client:
+        await crawler.run(['https://httpbin.org/headers'])
 ```
 
 The opt-out is named differently on each client:

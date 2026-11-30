@@ -28,7 +28,7 @@ async def main() -> None:
 
     crawler = PlaywrightCrawler(browser_pool=browser_pool)
 
-    # ...
+    # Define your request handlers here.
 
     async with browser_pool:
         await crawler.run(['https://crawlee.dev/'])

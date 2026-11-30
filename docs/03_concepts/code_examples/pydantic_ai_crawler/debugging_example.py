@@ -30,7 +30,6 @@ async def main() -> None:
     # Build the distiller once so the extractor and the handler below share
     # the same instance.
     distiller = PydanticAiCleanHtmlDistiller()
-    # Create a direct extractor with your distiller.
     extractor = PydanticAiDirectExtractor(model, distiller=distiller)
     crawler = PydanticAiCrawler(
         max_requests_per_crawl=10,
