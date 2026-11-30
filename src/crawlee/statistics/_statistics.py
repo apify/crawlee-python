@@ -279,15 +279,14 @@ class Statistics(Generic[TStatisticsState]):
 
     def calculate(self) -> FinalStatistics:
         """Calculate the current statistics."""
-        total_minutes = self.state.crawler_runtime.total_seconds() / 60
         state = self._state.current_value
         serialized_state = state.model_dump(by_alias=False)
 
         return FinalStatistics(
             request_avg_failed_duration=state.request_avg_failed_duration,
             request_avg_succeeded_duration=state.request_avg_succeeded_duration,
-            requests_succeeded_per_minute=round(state.requests_succeeded / total_minutes) if total_minutes else 0,
-            requests_failed_per_minute=math.floor(state.requests_failed / total_minutes) if total_minutes else 0,
+            requests_succeeded_per_minute=state.requests_succeeded_per_minute,
+            requests_failed_per_minute=state.requests_failed_per_minute,
             request_total_duration=state.request_total_succeeded_duration + state.request_total_failed_duration,
             requests_total=state.requests_failed + state.requests_succeeded,
             crawler_runtime=state.crawler_runtime,

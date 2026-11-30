@@ -1670,7 +1670,7 @@ async def test_max_crawl_depth() -> None:
 
 
 @pytest.mark.parametrize(
-    ('total_requests', 'fail_at_request', 'expected_starts', 'expected_finished'),
+    ('total_requests', 'fail_at_request', 'expected_starts', 'expected_succeeded'),
     [
         (3, None, 3, 3),
         (3, 2, 2, 1),
@@ -1681,7 +1681,7 @@ async def test_max_crawl_depth() -> None:
     ],
 )
 async def test_abort_on_error(
-    total_requests: int, fail_at_request: int | None, expected_starts: int, expected_finished: int
+    total_requests: int, fail_at_request: int | None, expected_starts: int, expected_succeeded: int
 ) -> None:
     starts_urls = []
 
@@ -1705,7 +1705,7 @@ async def test_abort_on_error(
     )
 
     assert len(starts_urls) == expected_starts
-    assert stats.requests_succeeded == expected_finished
+    assert stats.requests_succeeded == expected_succeeded
 
 
 async def test_abort_on_error_applies_to_one_run() -> None:
@@ -2694,9 +2694,9 @@ async def test_migration_pauses_crawl_and_persists_statistics(
     run_task = asyncio.create_task(crawler.run(urls))
     assert await poll_until_condition(lambda: len(visited) == 1)
 
-    finished_when_persisted = list[int]()
+    succeeded_when_persisted = list[int]()
     persist_state = AsyncMock(
-        side_effect=lambda: finished_when_persisted.append(crawler.statistics.state.requests_succeeded)
+        side_effect=lambda: succeeded_when_persisted.append(crawler.statistics.state.requests_succeeded)
     )
     event_manager = service_locator.get_event_manager()
 
@@ -2708,7 +2708,7 @@ async def test_migration_pauses_crawl_and_persists_statistics(
         release.set()
         await event_manager.wait_for_all_listeners_to_complete()
 
-    assert finished_when_persisted == [1]
+    assert succeeded_when_persisted == [1]
     assert visited == urls[:1]
 
     crawler.resume()

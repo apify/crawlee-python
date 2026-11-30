@@ -1,11 +1,21 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, PlainValidator, computed_field, field_serializer
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    computed_field,
+    field_serializer,
+)
 from pydantic.alias_generators import to_camel
 from typing_extensions import override
 
@@ -64,19 +74,24 @@ class StatisticsState(BaseModel):
     # Statistics persisted by crawlee v1 store the ID as a number.
     stats_id: Annotated[str | None, Field(coerce_numbers_to_str=True)] = None
 
-    requests_succeeded: int = 0
+    # Statistics persisted by crawlee v1 use the `*Finished*` keys for the succeeded requests.
+    requests_succeeded: Annotated[
+        int, Field(validation_alias=AliasChoices('requestsSucceeded', 'requestsFinished'))
+    ] = 0
     requests_failed: int = 0
     requests_retries: int = 0
-    requests_failed_per_minute: float = 0
-    requests_succeeded_per_minute: float = 0
     request_min_duration: Annotated[timedelta_ms | None, Field(alias='requestMinDurationMillis')] = None
     request_max_duration: Annotated[timedelta_ms | None, Field(alias='requestMaxDurationMillis')] = None
     request_total_failed_duration: Annotated[timedelta_ms, Field(alias='requestTotalFailedDurationMillis')] = (
         timedelta()
     )
-    request_total_succeeded_duration: Annotated[timedelta_ms, Field(alias='requestTotalSucceededDurationMillis')] = (
-        timedelta()
-    )
+    request_total_succeeded_duration: Annotated[
+        timedelta_ms,
+        Field(
+            alias='requestTotalSucceededDurationMillis',
+            validation_alias=AliasChoices('requestTotalSucceededDurationMillis', 'requestTotalFinishedDurationMillis'),
+        ),
+    ] = timedelta()
     crawler_started_at: datetime | None = None
     crawler_last_started_at: Annotated[datetime | None, Field(alias='crawlerLastStartTimestamp')] = None
     crawler_finished_at: datetime | None = None
@@ -135,6 +150,18 @@ class StatisticsState(BaseModel):
     @property
     def request_avg_succeeded_duration(self) -> timedelta | None:
         return (self.request_total_succeeded_duration / self.requests_succeeded) if self.requests_succeeded else None
+
+    @computed_field
+    @property
+    def requests_succeeded_per_minute(self) -> float:
+        total_minutes = self.crawler_runtime.total_seconds() / 60
+        return round(self.requests_succeeded / total_minutes) if total_minutes else 0
+
+    @computed_field
+    @property
+    def requests_failed_per_minute(self) -> float:
+        total_minutes = self.crawler_runtime.total_seconds() / 60
+        return math.floor(self.requests_failed / total_minutes) if total_minutes else 0
 
     @computed_field
     @property

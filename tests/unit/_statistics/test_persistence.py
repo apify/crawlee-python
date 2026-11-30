@@ -293,6 +293,48 @@ async def test_persistence_loads_numeric_id() -> None:
     assert statistics.state.requests_failed == 42
 
 
+async def test_persistence_loads_v1_finished_keys() -> None:
+    """A persisted state with the v1 `*Finished*` keys loads into the succeeded request statistics."""
+    key = 'statistics_v1_finished'
+    kvs = await KeyValueStore.open()
+    await kvs.set_value(key, {'requestsFinished': 40, 'requestTotalFinishedDurationMillis': 4000, 'requestsFailed': 2})
+
+    async with Statistics.with_default_state(persistence_enabled=True, persist_state_key=key) as statistics:
+        pass
+
+    assert statistics.state.requests_succeeded == 40
+    assert statistics.state.request_total_succeeded_duration == timedelta(seconds=4)
+    assert statistics.state.requests_failed == 2
+
+
+async def test_persisted_state_uses_succeeded_keys() -> None:
+    """The persisted state names the succeeded request statistics with the `*Succeeded*` keys."""
+    key = 'statistics_succeeded_keys'
+    kvs = await KeyValueStore.open()
+
+    async with Statistics.with_default_state(persistence_enabled=True, persist_state_key=key) as statistics:
+        statistics.state.requests_succeeded = 4
+        statistics.state.request_total_succeeded_duration = timedelta(seconds=2)
+        await statistics.persist_state()
+        persisted = await kvs.get_value(key)
+
+    assert persisted is not None
+    assert persisted['requestsSucceeded'] == 4
+    assert persisted['requestTotalSucceededDurationMillis'] == 2000
+    assert persisted['requestAvgSucceededDurationMillis'] == 500
+    assert 'requestsSucceededPerMinute' in persisted
+    assert 'requestsFinished' not in persisted
+    assert 'requestTotalFinishedDurationMillis' not in persisted
+
+
+def test_per_minute_rates_follow_runtime() -> None:
+    """The per-minute rates of the state are computed from the request counts and the crawler runtime."""
+    state = StatisticsState(requests_succeeded=10, requests_failed=3, accumulated_runtime=timedelta(minutes=2))
+
+    assert state.requests_succeeded_per_minute == 5
+    assert state.requests_failed_per_minute == 1
+
+
 def test_id_defaults_to_counter() -> None:
     """Statistics without an ID take the next counter value, and statistics with an explicit ID don't advance it."""
     assert Statistics.with_default_state()._id == '0'

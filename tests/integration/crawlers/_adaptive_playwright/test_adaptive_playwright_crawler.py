@@ -568,7 +568,7 @@ async def test_adaptive_crawling_statistics(test_urls: list[str]) -> None:
     assert crawler.statistics.state.browser_request_handler_runs == 1
     assert crawler.statistics.state.rendering_type_mispredictions == 1
 
-    # Despite running both sub crawlers the top crawler statistics should count this as one request finished.
+    # Despite running both sub crawlers the top crawler statistics should count this as one request succeeded.
     assert crawler.statistics.state.requests_succeeded == 1
     assert crawler.statistics.state.requests_failed == 0
 
