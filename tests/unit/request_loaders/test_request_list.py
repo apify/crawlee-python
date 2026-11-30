@@ -511,8 +511,8 @@ async def test_close_persists_state_and_stops_listening() -> None:
         assert (await kvs.get_value('state'))['nextIndex'] == 1
 
 
-async def test_name_derives_persist_state_key() -> None:
-    """A list with a `name` and no `persist_state_key` persists its progress under a key derived from the name."""
+async def test_name_derives_persistence_keys() -> None:
+    """A list with a `name` and no explicit keys persists its progress and requests under keys derived from the name."""
     async with RequestList(URLS, name='my-list') as request_list:
         request = await request_list.fetch_next_request()
         assert request is not None
@@ -520,6 +520,17 @@ async def test_name_derives_persist_state_key() -> None:
 
     kvs = await KeyValueStore.open()
     assert (await kvs.get_value('CRAWLEE_REQUEST_LIST_STATE_my-list'))['nextIndex'] == 1
+    assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is not None
+
+
+async def test_explicit_persist_requests_key_overrides_name() -> None:
+    """An explicit `persist_requests_key` is used as it is, even when the list has a `name`."""
+    async with RequestList(URLS, name='my-list', persist_requests_key='my-requests') as request_list:
+        await request_list.fetch_next_request()
+
+    kvs = await KeyValueStore.open()
+    assert await kvs.get_value('my-requests') is not None
+    assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is None
 
 
 async def test_close_before_first_use_stops_listening() -> None:

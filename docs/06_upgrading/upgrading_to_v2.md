@@ -994,6 +994,10 @@ async def main() -> None:
 
 A `None` from `fetch_next_request` no longer means the loader is finished. It only means nothing is pending right now. `RequestManagerTandem` now moves a request from its loader only when the loader is ready, so a `SitemapRequestLoader` that's still loading sitemaps no longer holds up the requests already in the manager.
 
+### A named `RequestList` persists its requests
+
+A `RequestList` with a `name` and no `persist_requests_key` now also persists its requests under `CRAWLEE_REQUEST_LIST_REQUESTS_{name}`, the same as Crawlee JS. On a restart with `purge_on_start=False`, it reads the requests from that record and not from the `requests` iterator, so the restored progress matches the list it was saved for. To read the requests from the iterator on every run, pass `persist_state_key` in place of `name`.
+
 ### Request counts
 
 `RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
