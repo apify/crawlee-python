@@ -1,17 +1,39 @@
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import MutableMapping
 from datetime import datetime, timedelta
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, GetPydanticSchema, PlainSerializer, computed_field
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    GetPydanticSchema,
+    PlainSerializer,
+    WrapSerializer,
+    computed_field,
+)
 from pydantic.alias_generators import to_camel
 
 from crawlee._types import JsonSerializable
-from crawlee.proxy_configuration import ProxyInfo
+from crawlee.proxy_configuration import REDACTED_PROXY_PASSWORD, ProxyInfo, _redact_url
 
 from ._cookies import CookieParam
 from ._session import Session
+
+if TYPE_CHECKING:
+    from pydantic import SerializerFunctionWrapHandler
+
+
+def _serialize_proxy_info(proxy_info: ProxyInfo | None, handler: SerializerFunctionWrapHandler) -> Any:
+    """Serialize `proxy_info` with `'**********'` in place of its password, so that the persisted state hides it."""
+    if proxy_info is None:
+        return handler(proxy_info)
+
+    redacted_url = _redact_url(proxy_info.url)
+    redacted_password = REDACTED_PROXY_PASSWORD if proxy_info.password else ''
+    return handler(dataclasses.replace(proxy_info, url=redacted_url, password=redacted_password))
 
 
 class SessionModel(BaseModel):
@@ -30,7 +52,7 @@ class SessionModel(BaseModel):
     error_score: float
     retired: bool = False
     cookies: list[CookieParam]
-    proxy_info: ProxyInfo | None = None
+    proxy_info: Annotated[ProxyInfo | None, WrapSerializer(_serialize_proxy_info)] = None
 
 
 class SessionPoolModel(BaseModel):

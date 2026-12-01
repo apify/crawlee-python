@@ -108,7 +108,7 @@ class Session:
         """Compare two sessions for equality."""
         if not isinstance(other, Session):
             return NotImplemented
-        return self.get_state(as_dict=True) == other.get_state(as_dict=True)
+        return self.get_state(as_dict=False) == other.get_state(as_dict=False)
 
     def __hash__(self) -> int:
         """Return hash based on the session state."""

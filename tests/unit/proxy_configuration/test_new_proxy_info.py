@@ -93,6 +93,77 @@ async def test_returns_passed_proxy_info() -> None:
     assert info.url == 'http://proxy:1111'
 
 
+async def test_restored_proxy_info_gets_password() -> None:
+    """Test that a restored proxy without its password gets it from the matching URL, without advancing the rotation."""
+    config = ProxyConfiguration(proxy_urls=['http://user:pw-1@proxy:1111', 'http://user:pw-2@proxy:2222'])
+    restored_proxy_info = ProxyInfo(
+        url='http://user:**********@proxy:2222',
+        scheme='http',
+        hostname='proxy',
+        port=2222,
+        username='user',
+        password='**********',
+    )
+
+    info = await config.new_proxy_info(restored_proxy_info)
+    assert info is not None
+    assert info.url == 'http://user:pw-2@proxy:2222'
+    assert info.password == 'pw-2'
+
+    info = await config.new_proxy_info()
+    assert info is not None
+    assert info.url == 'http://user:pw-1@proxy:1111'
+
+
+async def test_restored_proxy_info_takes_first_match() -> None:
+    """Test that a restored proxy that matches several URLs, which differ only in the password, gets the first one."""
+    config = ProxyConfiguration(proxy_urls=['http://user:pw-1@proxy:1111', 'http://user:pw-2@proxy:1111'])
+    restored_proxy_info = ProxyInfo(
+        url='http://user:**********@proxy:1111',
+        scheme='http',
+        hostname='proxy',
+        port=1111,
+        username='user',
+        password='**********',
+    )
+    await config.new_proxy_info()
+
+    info = await config.new_proxy_info(restored_proxy_info)
+    assert info is not None
+    assert info.url == 'http://user:pw-1@proxy:1111'
+
+
+@pytest.mark.parametrize(
+    ('config', 'expected_url'),
+    [
+        pytest.param(
+            ProxyConfiguration(proxy_urls=['http://first:pw@proxy:1111', 'http://other:pw@proxy:2222']),
+            'http://first:pw@proxy:1111',
+            id='no proxy URL with the same username',
+        ),
+        pytest.param(
+            ProxyConfiguration(new_url_function=lambda: 'http://other:pw@proxy:2222'),
+            'http://other:pw@proxy:2222',
+            id='new_url_function',
+        ),
+    ],
+)
+async def test_restored_proxy_info_unmatched_gets_new(config: ProxyConfiguration, expected_url: str) -> None:
+    """Test that a restored proxy without its password is replaced by a new proxy when no URL matches it."""
+    restored_proxy_info = ProxyInfo(
+        url='http://user:**********@proxy:2222',
+        scheme='http',
+        hostname='proxy',
+        port=2222,
+        username='user',
+        password='**********',
+    )
+
+    info = await config.new_proxy_info(restored_proxy_info)
+    assert info is not None
+    assert info.url == expected_url
+
+
 @pytest.mark.parametrize(
     ('url', 'expected_port'),
     [

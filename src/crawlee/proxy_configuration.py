@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import AnyHttpUrl, TypeAdapter
@@ -14,13 +14,22 @@ if TYPE_CHECKING:
 
 __all__ = ['ProxyConfiguration', 'ProxyInfo']
 
+REDACTED_PROXY_PASSWORD = '**********'
+"""Stands in place of a proxy password in the persisted session state."""
+
 
 @dataclass
 @docs_group('Other')
 class ProxyInfo:
-    """Provides information about a proxy connection that is used for requests."""
+    """Provides information about a proxy connection that is used for requests.
 
-    url: str
+    The persisted session state keeps only the fields of `ProxyInfo`, with `'**********'` in place of the password. A
+    subclass restores its own fields in `ProxyConfiguration.new_proxy_info`. `repr` also shows `'**********'` in place
+    of the password.
+    """
+
+    # `repr=False` keeps the password out of the `repr` that a dataclass subclass generates for itself.
+    url: str = field(repr=False)
     """The URL of the proxy."""
 
     scheme: str
@@ -35,13 +44,23 @@ class ProxyInfo:
     username: str = ''
     """The username for the proxy."""
 
-    password: str = ''
+    password: str = field(default='', repr=False)
     """The password for the proxy."""
 
     ignore_tls_errors: bool = False
     """Whether the proxy intercepts HTTPS traffic, so that `HttpClient.send_request` and the browser contexts of
     `PlaywrightBrowserController` ignore TLS certificate errors for the requests sent through it. `ProxyConfiguration`
     never sets it, so a subclass that knows its proxy intercepts HTTPS sets it in `new_proxy_info`."""
+
+    @property
+    def has_redacted_password(self) -> bool:
+        """Whether `'**********'` stands in place of the password, as in a proxy restored from the persisted state."""
+        return REDACTED_PROXY_PASSWORD in (self.password, URL(self.url).password)
+
+    def __repr__(self) -> str:
+        """Get a string representation with `'**********'` in place of the password."""
+        values = [f'{item.name}={getattr(self, item.name)!r}' for item in fields(self) if item.repr]
+        return f'{type(self).__name__}(url={_redact_url(self.url)!r}, {", ".join(values)})'
 
 
 @docs_group('Configuration')
@@ -95,13 +114,17 @@ class ProxyConfiguration:
 
         Args:
             proxy_info: A previously created `ProxyInfo`, such as the one of a restored session. It's returned
-                unchanged. A subclass whose proxies depend on the environment returns an equivalent `ProxyInfo` that
-                works in the current one.
+                unchanged, unless it `has_redacted_password`. Such a proxy is replaced by the first URL in
+                `proxy_urls` with the same scheme, host, port and username, or by a new proxy when there's no such URL
+                or with `new_url_function`. A subclass whose proxies depend on the environment returns an
+                equivalent `ProxyInfo` that works in the current one.
         """
-        if proxy_info is not None:
+        if proxy_info is not None and not proxy_info.has_redacted_password:
             return proxy_info
 
-        url = await self._pick_url()
+        url = self._find_proxy_url(proxy_info) if proxy_info is not None else None
+        if url is None:
+            url = await self._pick_url()
 
         if url is None:
             return None
@@ -126,6 +149,18 @@ class ProxyConfiguration:
         proxy_info = await self.new_proxy_info()
         return proxy_info.url if proxy_info else None
 
+    def _find_proxy_url(self, proxy_info: ProxyInfo) -> URL | None:
+        """Find the first URL in `proxy_urls` with the scheme, host, port and username of `proxy_info`.
+
+        URLs that differ only in the password, such as sticky sessions of some providers, can't be told apart, so the
+        first of them is used.
+        """
+        proxy_key = (proxy_info.scheme, proxy_info.hostname, proxy_info.port, proxy_info.username)
+        for url in self._proxy_urls:
+            if url is not None and (url.scheme, url.host, url.port, url.user or '') == proxy_key:
+                return url
+        return None
+
     async def _pick_url(self) -> URL | None:
         if self._new_url_function:
             try:
@@ -144,6 +179,12 @@ class ProxyConfiguration:
         url = urls[self._next_custom_url_index % len(urls)]
         self._next_custom_url_index += 1
         return url
+
+
+def _redact_url(url: str) -> str:
+    """Put `'**********'` in place of the password of a proxy URL."""
+    parsed_url = URL(url)
+    return str(parsed_url.with_password(REDACTED_PROXY_PASSWORD)) if parsed_url.password else url
 
 
 class _NewUrlFunction(Protocol):

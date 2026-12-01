@@ -2098,11 +2098,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         """
         for attempt in range(1, self._ROBOTS_TXT_MAX_ATTEMPTS + 1):
             try:
-                # The fetch is not tied to a session, because all sessions that crawl the origin share the file. The
-                # proxy comes from the configuration of the session pool, since `run()` checks its requests before it
-                # enters the pool.
+                # The proxy comes from the configuration of the session pool rather than from a session, since `run()`
+                # checks its requests before it enters the pool.
                 # TODO: Decide how to guarantee that `self._session_pool` is usable here, so that robots.txt is fetched
-                # with a session, as in Crawlee JS.
+                # with a session, as in Crawlee JS. Until then, a proxy from `create_session_settings` or from
+                # `create_session_function` of the pool isn't used for robots.txt. The access to the private
+                # `_proxy_configuration` also has to go once the session pool becomes a protocol.
                 # https://github.com/apify/crawlee-python/issues/2137
                 proxy_configuration = self._session_pool._proxy_configuration  # noqa: SLF001
                 proxy_info = await proxy_configuration.new_proxy_info() if proxy_configuration else None

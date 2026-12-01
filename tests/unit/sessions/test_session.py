@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -118,40 +119,65 @@ def test_retirement_survives_serialization() -> None:
     assert not restored.is_usable
 
 
-def test_proxy_info_survives_serialization() -> None:
-    """Test that the proxy of a session survives a JSON round trip of its state."""
+@pytest.mark.parametrize(
+    ('password', 'redacted_password'),
+    [
+        pytest.param('s3cret', '**********', id='password in both fields'),
+        pytest.param('', '', id='password only in the URL'),
+    ],
+)
+def test_proxy_info_survives_serialization(password: str, redacted_password: str) -> None:
+    """Test that the proxy of a session survives a JSON round trip, and that the state and `repr` hide its password."""
     proxy_info = ProxyInfo(
-        url='http://user:pass@proxy.com:8000',
+        url='http://user:s3cret@proxy.com:8000',
         scheme='http',
         hostname='proxy.com',
         port=8000,
         username='user',
-        password='pass',
+        password=password,
         ignore_tls_errors=True,
     )
-    state = Session(proxy_info=proxy_info).get_state(as_dict=False).model_dump_json(by_alias=True)
+    session = Session(proxy_info=proxy_info)
+    state = session.get_state(as_dict=False).model_dump_json(by_alias=True)
     restored = Session.from_model(SessionModel.model_validate_json(state))
 
-    assert restored.proxy_info == proxy_info
+    assert 's3cret' not in state
+    assert 's3cret' not in repr(session)
+    assert "url='http://user:**********@proxy.com:8000'" in repr(session)
+    assert restored.proxy_info == replace(
+        proxy_info, url='http://user:**********@proxy.com:8000', password=redacted_password
+    )
+    assert restored.proxy_info is not None
+    assert restored.proxy_info.has_redacted_password
+    assert proxy_info.password == password
 
 
-def test_session_without_proxy_info_field_can_be_restored() -> None:
-    """Test that a saved session without a proxy field loads without a proxy."""
+def test_proxy_password_affects_equality() -> None:
+    """Test that two sessions whose proxies differ only in the password aren't equal."""
+    proxy_info = ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000, password='a')
+    state = Session(proxy_info=proxy_info).get_state(as_dict=False)
+
+    same = Session.from_model(state)
+    other_password = Session.from_model(state.model_copy(update={'proxy_info': replace(proxy_info, password='b')}))
+
+    assert same == Session.from_model(state)
+    assert other_password != same
+
+
+@pytest.mark.parametrize(
+    ('field', 'default'),
+    [
+        pytest.param('retired', False, id='retired'),
+        pytest.param('proxy_info', None, id='proxy_info'),
+    ],
+)
+def test_state_without_new_field_restores(field: str, default: object) -> None:
+    """Saved sessions without a field added in v2 remain loadable, with the field's default."""
     state = Session().get_state(as_dict=True)
-    del state['proxy_info']
+    del state[field]
     restored = Session.from_model(SessionModel.model_validate(state))
 
-    assert restored.proxy_info is None
-
-
-def test_session_without_retirement_field_can_be_restored() -> None:
-    """Saved sessions without a retirement field remain loadable."""
-    state = Session().get_state(as_dict=True)
-    del state['retired']
-    restored = Session.from_model(SessionModel.model_validate(state))
-
-    assert restored.is_usable
-    assert not restored.retired
+    assert getattr(restored, field) == default
 
 
 @pytest.mark.parametrize(

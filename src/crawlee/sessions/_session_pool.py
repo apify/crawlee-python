@@ -69,12 +69,16 @@ class SessionPool:
             create_session_function: A function, sync or async, that creates a session from the given options. The pool
                 calls it for every new session and for every session restored from the persisted state, with
                 `create_session_settings` merged with the state of the restored session. Build the session from these
-                options, so that a restored session keeps its state. Defaults to `Session(**options)`.
+                options, so that a restored session keeps its state. The persisted state doesn't store proxy passwords,
+                so put the password back into both `url` and `password` of a restored `proxy_info` that still
+                `has_redacted_password`, or the pool drops the restored session. Defaults to `Session(**options)`.
             proxy_configuration: Assigns proxies to the sessions that the pool creates or restores. Before calling
                 `create_session_function`, the pool sets `proxy_info` in the options to the result of
-                `proxy_configuration.new_proxy_info()` called with the `proxy_info` already in the options, such as the
-                proxy of a restored session. A session added with `add_session` keeps its own `proxy_info`, but one
-                without a proxy gets a new one when the pool restores it.
+                `proxy_configuration.new_proxy_info()`, called with the proxy of a restored session. A session added
+                with `add_session` keeps its own `proxy_info`. A restored session without a proxy, for example because
+                `new_url_function` returned `None` for it, gets a new one, and so does one whose password
+                `new_proxy_info()` can't recover, since the persisted state doesn't store it. The cookies of such a
+                session then go out through a new IP.
             event_manager: The event manager to handle events like persist state.
             persistence_enabled: Flag to enable or disable state persistence of the pool.
             persist_state_kvs_name: The name of the `KeyValueStore` used for state persistence.
@@ -82,7 +86,17 @@ class SessionPool:
                 Defaults to `CRAWLEE_SESSION_POOL_STATE_{id}`.
             persist_state_kvs_factory: A function that opens the `KeyValueStore` used for state persistence. Can't be
                 combined with `persist_state_kvs_name`.
+
+        Raises:
+            ValueError: If both `proxy_configuration` and a `proxy_info` in `create_session_settings` are passed.
         """
+        if proxy_configuration is not None and create_session_settings and 'proxy_info' in create_session_settings:
+            raise ValueError(
+                'Both `proxy_configuration` and a `proxy_info` in `create_session_settings` were passed to the session '
+                'pool, but every session would get that `proxy_info`, and the configuration would never be used. Pass '
+                'only one of them.'
+            )
+
         if id is not None:
             validate_id(id, type(self).__name__)
 
@@ -113,7 +127,8 @@ class SessionPool:
         self._proxy_configuration = proxy_configuration
         self._persistence_enabled = persistence_enabled
 
-        # Keeps concurrent `get_session` calls from overfilling the pool while a session is being created.
+        # Keeps concurrent `get_session` calls from overfilling the pool while a session is being created, and holds
+        # them and `get_session_by_id` calls until the pool is entered and its restored sessions are recreated.
         self._lock = asyncio.Lock()
 
         # Set once the sessions of the persisted record are recreated, so an entry that fails before that retries it.
@@ -157,25 +172,41 @@ class SessionPool:
 
         self._active = True
 
-        try:
-            state = await self._state.initialize()
-            state.max_pool_size = self._max_pool_size
-            self._remove_retired_sessions()
-
-            if not self._restored_sessions_recreated:
-                restored_sessions = dict[str, Session]()
-                for session in state.sessions.values():
-                    restored_session = await self._build_session(_get_session_options(session))
-                    restored_sessions[restored_session.id] = restored_session
-                state.sessions = restored_sessions
-                self._restored_sessions_recreated = True
-        except BaseException:
+        # A failed entry deactivates the pool before it releases the lock, so the lookups waiting for it raise.
+        async with self._lock:
             try:
-                if self._state.is_initialized:
-                    await self._state.teardown()
-            finally:
-                self._active = False
-            raise
+                state = await self._state.initialize()
+                state.max_pool_size = self._max_pool_size
+                self._remove_retired_sessions()
+
+                if not self._restored_sessions_recreated:
+                    restored_sessions = dict[str, Session]()
+                    dropped_session_count = 0
+                    for session in state.sessions.values():
+                        restored_session = await self._build_session(_get_session_options(session))
+                        # A proxy whose password neither `proxy_configuration` nor the factory restored fails auth.
+                        restored_proxy_info = restored_session.proxy_info
+                        if restored_proxy_info is not None and restored_proxy_info.has_redacted_password:
+                            dropped_session_count += 1
+                            continue
+                        restored_sessions[restored_session.id] = restored_session
+                    state.sessions = restored_sessions
+
+                    if dropped_session_count:
+                        logger.warning(
+                            'Dropped %s restored session(s) whose proxy passwords could not be recovered, since the '
+                            'persisted state does not store them. Pass a `proxy_configuration` with their proxy URLs '
+                            'to the session pool to keep them.',
+                            dropped_session_count,
+                        )
+                    self._restored_sessions_recreated = True
+            except BaseException:
+                try:
+                    if self._state.is_initialized:
+                        await self._state.teardown()
+                finally:
+                    self._active = False
+                raise
 
         return self
 
@@ -241,6 +272,8 @@ class SessionPool:
             The session object.
         """
         async with self._lock:
+            self._raise_if_deactivated()
+
             if self.session_count < self._max_pool_size:
                 return await self._create_new_session()
 
@@ -265,7 +298,9 @@ class SessionPool:
         Returns:
             The session object if found and usable, otherwise `None`.
         """
-        session = self._state.current_value.sessions.get(session_id)
+        async with self._lock:
+            self._raise_if_deactivated()
+            session = self._state.current_value.sessions.get(session_id)
 
         if not session:
             logger.warning('Session with ID %s not found.', session_id)
@@ -292,6 +327,11 @@ class SessionPool:
                 straight back.
         """
         await self._state.reset_store()
+
+    def _raise_if_deactivated(self) -> None:
+        """Raise if the pool was exited, or its entry failed, while the caller waited for the lock."""
+        if not self._active:
+            raise RuntimeError(f'The {self.__class__.__name__} is not active. Use it within the async context.')
 
     async def _build_session(self, options: SessionOptions) -> Session:
         """Build a session from `options` merged over `create_session_settings`."""
@@ -332,5 +372,7 @@ def _get_session_options(session: Session) -> SessionOptions:
     """Get the options that recreate the given session."""
     state = session.get_state(as_dict=False)
     options = cast('SessionOptions', state.model_dump(exclude={'proxy_info'}))
-    options['proxy_info'] = state.proxy_info
+    # A session saved without a proxy takes the one of `create_session_settings`, as a new session does.
+    if state.proxy_info is not None:
+        options['proxy_info'] = state.proxy_info
     return options
