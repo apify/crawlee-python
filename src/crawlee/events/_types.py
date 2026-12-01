@@ -98,11 +98,11 @@ class EventStatusMessageData(BaseModel):
     message: str
     """A message describing the current status of the crawler."""
 
-    is_status_message_terminal: bool | None = None
+    is_status_message_terminal: bool = False
     """Whether this is the final status message of the run."""
 
-    level: LogLevel | None = None
-    """The log level the message was logged with, or `None` if it was not logged."""
+    level: LogLevel
+    """The log level the message was logged with."""
 
 
 EventData = (

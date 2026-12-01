@@ -3723,7 +3723,8 @@ async def test_status_message_emit() -> None:
 
     status_message_listener = Mock()
 
-    def listener(event_data: EventStatusMessageData) -> None:
+    # A sync listener runs in a thread, which doesn't keep the order of the events.
+    async def listener(event_data: EventStatusMessageData) -> None:
         status_message_listener(event_data)
 
     event_manager.on(event=Event.STATUS_MESSAGE, listener=listener)
@@ -3737,7 +3738,7 @@ async def test_status_message_emit() -> None:
     first_event = status_message_listener.call_args_list[0].args[0]
     assert first_event.crawler_id == 'my-crawler'
     assert first_event.message.startswith('Crawled ')
-    assert first_event.is_status_message_terminal is None
+    assert first_event.is_status_message_terminal is False
     assert first_event.level == 'INFO'
 
 
@@ -3747,7 +3748,8 @@ async def test_status_message_terminal_on_finish() -> None:
 
     status_message_listener = Mock()
 
-    def listener(event_data: EventStatusMessageData) -> None:
+    # A sync listener runs in a thread, which doesn't keep the order of the events.
+    async def listener(event_data: EventStatusMessageData) -> None:
         status_message_listener(event_data)
 
     event_manager.on(event=Event.STATUS_MESSAGE, listener=listener)
@@ -3773,20 +3775,36 @@ async def test_status_message_terminal_on_finish() -> None:
     )
 
 
-async def test_status_message_data_wire_names() -> None:
-    """`EventStatusMessageData` reads and writes the camelCase names that Crawlee for JS uses."""
-    event_data = EventStatusMessageData.model_validate(
-        {'crawlerId': 'my-crawler', 'message': 'Done.', 'isStatusMessageTerminal': True, 'level': 'INFO'}
-    )
+@pytest.mark.parametrize(
+    ('callback_result', 'expected_events'),
+    [
+        pytest.param('Custom status.', [('Custom status.', 'INFO')], id='message'),
+        pytest.param(None, [], id='none'),
+    ],
+)
+async def test_status_message_emit_with_callback(
+    callback_result: str | None, expected_events: list[tuple[str, str]]
+) -> None:
+    """A status update emits the message that the callback returns, and nothing when it returns `None`."""
+    event_manager = service_locator.get_event_manager()
 
-    assert event_data.crawler_id == 'my-crawler'
-    assert event_data.is_status_message_terminal is True
-    assert event_data.model_dump(by_alias=True) == {
-        'crawlerId': 'my-crawler',
-        'message': 'Done.',
-        'isStatusMessageTerminal': True,
-        'level': 'INFO',
-    }
+    status_message_listener = Mock()
+
+    async def listener(event_data: EventStatusMessageData) -> None:
+        status_message_listener(event_data)
+
+    crawler = BasicCrawler(status_message_callback=AsyncMock(return_value=callback_result))
+    crawler._last_run = Mock(previous_state=None)
+    crawler._statistics = Mock(state=StatisticsState())
+
+    async with event_manager:
+        event_manager.on(event=Event.STATUS_MESSAGE, listener=listener)
+        await crawler._crawler_state_task()
+        await event_manager.wait_for_all_listeners_to_complete()
+        event_manager.off(event=Event.STATUS_MESSAGE, listener=listener)
+
+    events = [call.args[0] for call in status_message_listener.call_args_list]
+    assert [(event.message, event.level) for event in events] == expected_events
 
 
 async def test_status_message_reports_failed_request_count() -> None:

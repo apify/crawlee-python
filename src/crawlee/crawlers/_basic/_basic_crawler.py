@@ -2102,18 +2102,17 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self,
         message: str,
         *,
-        level: LogLevel | None = 'DEBUG',
-        is_terminal: bool | None = None,
+        level: LogLevel,
+        is_terminal: bool = False,
     ) -> None:
         """Log a status message for the crawler and emit it as a `STATUS_MESSAGE` event.
 
         Args:
             message: The status message.
-            level: The logging level for the message. With `None`, the message is only emitted, not logged.
+            level: The logging level for the message.
             is_terminal: Whether this is the final status message of the run.
         """
-        if level is not None:
-            self.log.log(string_to_log_level(level), message)
+        self.log.log(string_to_log_level(level), message)
 
         event_manager = self._service_locator.get_event_manager()
         event_data = EventStatusMessageData(
@@ -2154,8 +2153,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             new_message = await self._status_message_callback(current_state, self._run.previous_state, message)
             if new_message:
                 self._set_status_message(new_message, level='INFO')
-            else:
-                self._set_status_message(message, level=None)
         else:
             self._set_status_message(message, level='INFO')
 
