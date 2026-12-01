@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 from crawlee import service_locator
+from crawlee.configuration import Configuration
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.request_loaders import SitemapRequestLoader
 
@@ -13,8 +14,7 @@ logger = logging.getLogger(__name__)
 # This is necessary so that the state keys are not cleared at startup.
 # The recommended way to achieve this behavior is setting the environment variable
 # `CRAWLEE_PURGE_ON_START=0`
-configuration = service_locator.get_configuration()
-configuration.purge_on_start = False
+service_locator.set_configuration(Configuration(purge_on_start=False))
 
 
 async def main() -> None:

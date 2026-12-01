@@ -221,8 +221,6 @@ class AdaptivePlaywrightCrawler(
 
         adaptive_statistics = statistics or Statistics(
             state_model=AdaptivePlaywrightCrawlerStatisticState,
-            persistence_enabled=True,
-            persist_state_kvs_factory=self.get_key_value_store,
             periodic_message_logger=kwargs.get('logger')
             or logging.getLogger(f'crawlee.crawlers.{type(self).__name__}'),
             persist_state_kvs_factory=self.get_key_value_store,

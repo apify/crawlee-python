@@ -1,6 +1,7 @@
 import asyncio
 
 from crawlee import ConcurrencySettings, service_locator
+from crawlee.configuration import Configuration
 from crawlee.crawlers import (
     BeautifulSoupCrawler,
     BeautifulSoupCrawlingContext,
@@ -10,8 +11,7 @@ from crawlee.crawlers import (
 # This makes the scraper continue from where it left off in the previous run.
 # The recommended way to achieve this behavior is setting the environment variable
 # `CRAWLEE_PURGE_ON_START=0`
-configuration = service_locator.get_configuration()
-configuration.purge_on_start = False
+service_locator.set_configuration(Configuration(purge_on_start=False))
 
 
 async def main() -> None:
