@@ -1,4 +1,3 @@
-/* eslint-disable react/prop-types */
 import Link from '@docusaurus/Link';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import React from 'react';
