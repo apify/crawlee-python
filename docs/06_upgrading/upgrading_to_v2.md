@@ -115,6 +115,29 @@ async def main() -> None:
     await crawler.run(['https://crawlee.dev/'])
 ```
 
+## `Configuration` is immutable
+
+`Configuration` instances are frozen, as in Crawlee JS v4. Assigning to a setting raises a `ValidationError`. Pass the value to the constructor instead, and register the instance before you create a crawler or open a storage:
+
+**Before (v1):**
+
+```python
+from crawlee import service_locator
+
+service_locator.get_configuration().purge_on_start = False
+```
+
+**Now (v2):**
+
+```python
+from crawlee import service_locator
+from crawlee.configuration import Configuration
+
+service_locator.set_configuration(Configuration(purge_on_start=False))
+```
+
+To get a modified copy of an existing instance, use `model_copy(update=...)`. It takes field names, not the `CRAWLEE_` aliases, and doesn't validate the values.
+
 ## `Event` is a `StrEnum`
 
 `Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`. In v1, `str()` returned `'Event.SYSTEM_INFO'`, and so did an f-string on Python 3.11 and newer. Comparisons with plain strings work the same way as in v1.
