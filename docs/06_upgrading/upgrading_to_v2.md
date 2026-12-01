@@ -142,8 +142,10 @@ To get a modified copy of an existing instance, use `model_copy(update=...)`. It
 
 The `Event.CRAWLER_STATUS` event is replaced by `Event.STATUS_MESSAGE`, whose value is `'statusMessage'`, the same as in Crawlee JS. Its payload model `EventCrawlerStatusData` is replaced by `EventStatusMessageData`, which keeps `crawler_id` and `message` and adds two fields:
 
-- `is_status_message_terminal` is `True` for the final status message of a run, and `None` for the periodic ones.
-- `level` is the log level the message was logged with, or `None` when a `status_message_callback` returned no message and the default one was emitted without being logged.
+- `is_status_message_terminal` is `True` for the final status message of a run, and `False` for the periodic ones.
+- `level` is the log level the message was logged with.
+
+When a `status_message_callback` returns `None`, the crawler neither logs nor emits that status message. In v1, it still emitted the event with the default message. The terminal message is emitted with or without a callback.
 
 When a run finishes, the crawler logs and emits a terminal message at INFO, such as `Finished! Total 3 requests: 2 succeeded, 1 failed.` Integrations such as the Apify SDK can use it as the final status of the run.
 
