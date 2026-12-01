@@ -232,8 +232,8 @@ importers:
         version: 5.2.0
     devDependencies:
       '@apify/oxlint-config':
-        specifier: ^0.3.0
-        version: 0.3.0(oxlint@1.95.0(oxlint-tsgolint@7.0.2009))
+        specifier: ^0.4.0
+        version: 0.4.1(oxlint@1.95.0(oxlint-tsgolint@7.0.2009))
       '@apify/tsconfig':
         specifier: ^0.2.0
         version: 0.2.0
@@ -383,8 +383,8 @@ packages:
       react-dom: ^18.2.0 || >=19.0.0
       typescript: ^5.0.0
 
-  '@apify/oxlint-config@0.3.0':
-    resolution: {integrity: sha512-njNpYIfowurrM3+TDhhb/LLADAPzozs9+hTTMB/OiRAKrUHOqF6KIsUCYI8IGZAB1hl9vXQnFmKQzTysbAJ7mA==}
+  '@apify/oxlint-config@0.4.1':
+    resolution: {integrity: sha512-csmyWhgqAH4p3OYWA9AQbS5Nb5dEdJAb+dAxyTaWEXBeWE/avzUYa2y+eX2QtEYNdaaiSOZbaOxAbukiSZMq1Q==}
     peerDependencies:
       oxlint: ^1.61.0
 
@@ -6993,7 +6993,7 @@ snapshots:
       typescript: 6.0.3
       zx: 8.8.5
 
-  '@apify/oxlint-config@0.3.0(oxlint@1.95.0(oxlint-tsgolint@7.0.2009))':
+  '@apify/oxlint-config@0.4.1(oxlint@1.95.0(oxlint-tsgolint@7.0.2009))':
     dependencies:
       oxlint: 1.95.0(oxlint-tsgolint@7.0.2009)
 
