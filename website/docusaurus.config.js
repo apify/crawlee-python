@@ -1,4 +1,3 @@
-/* eslint-disable global-require */
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -397,12 +396,10 @@ module.exports = {
             additionalLanguages: ['docker', 'log', 'bash', 'diff', 'json'],
         },
         metadata: [
-            // eslint-disable-next-line max-len
             {
                 name: 'description',
                 content: `Crawlee helps you build and maintain your Python crawlers. It's open source and modern, with type hints for Python to help you catch bugs early.`,
             },
-            // eslint-disable-next-line max-len
             {
                 name: 'og:description',
                 content: `Crawlee helps you build and maintain your Python crawlers. It's open source and modern, with type hints for Python to help you catch bugs early.`,
