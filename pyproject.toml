@@ -46,7 +46,7 @@ dependencies = [
     "pydantic-settings>=2.12.0",
     "pydantic>=2.11.0",
     "typing-extensions>=4.10.0",
-    "yarl>=1.18.0",
+    "yarl>=1.24.2",
 ]
 
 [project.optional-dependencies]
