@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
+## 1.11.6 - **not yet released**
+
+### 🐛 Bug Fixes
+
+- Require `yarl>=1.24.2` for consistent URL parsing ([#2561](https://github.com/apify/crawlee-python/pull/2561)) ([9a8727b](https://github.com/apify/crawlee-python/commit/9a8727b6a805dbd0af8bb9831be85334e3222856)) by [@B4nan](https://github.com/B4nan)
+
 <!-- git-cliff-unreleased-end -->
 
 ## [1.11.5](https://github.com/apify/crawlee-python/releases/tag/v1.11.5) (2026-12-01)
