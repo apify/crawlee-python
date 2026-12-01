@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections import deque
+from collections import UserString, deque
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -286,15 +286,22 @@ async def test_get_data_descending_page(dataset: Dataset, offset: int, limit: in
     assert page.total == 5
 
 
-async def test_skip_empty_after_paging(dataset: Dataset) -> None:
-    """With `skip_empty`, `offset`, `limit` and `count` count the empty items too, as on the Apify platform."""
+@pytest.mark.parametrize(
+    'options',
+    [
+        pytest.param({'skip_empty': True}, id='skip_empty'),
+        pytest.param({'clean': True}, id='clean'),
+    ],
+)
+async def test_skip_empty_after_paging(dataset: Dataset, options: dict[str, Any]) -> None:
+    """With `skip_empty` or `clean`, `offset`, `limit` and `count` count the empty items too, as on Apify."""
     await dataset.push_data([{}, {'id': 1}, {}, {'id': 2}, {'id': 3}])
 
-    page = await dataset.get_data(offset=1, limit=2, skip_empty=True)
+    page = await dataset.get_data(offset=1, limit=2, **options)
     assert page.items == [{'id': 1}]
     assert page.count == 2
 
-    items = await dataset.list_items(offset=1, limit=2, skip_empty=True)
+    items = await dataset.list_items(offset=1, limit=2, **options)
     assert items == [{'id': 1}]
 
 
@@ -1298,6 +1305,7 @@ async def test_push_data_rejects_invalid_item(dataset: Dataset, item: Any, error
             {'range': [0, 1, 2], 'deque': [1, [2]]},
             id='sequence',
         ),
+        pytest.param({'name': UserString('abc')}, {'name': 'abc'}, id='UserString'),
     ],
 )
 async def test_push_data_converts_to_json(

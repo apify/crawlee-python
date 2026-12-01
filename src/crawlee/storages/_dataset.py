@@ -220,9 +220,9 @@ class Dataset(Storage):
             view=view,
         )
 
-        # The empty items are left out also when the backend doesn't skip them itself. `count` stays the number of
-        # stored items the page covers.
-        if skip_empty:
+        # The empty items are left out also when the backend doesn't skip them itself, and `clean` includes
+        # `skip_empty`. `count` stays the number of stored items the page covers.
+        if skip_empty or clean:
             page = page.model_copy(update={'items': [item for item in page.items if item]})
 
         return page
@@ -289,7 +289,7 @@ class Dataset(Storage):
 
         async for page_items in pages:
             for item in page_items:
-                if skip_empty and not item:
+                if (skip_empty or clean) and not item:
                     continue
                 yield item
 

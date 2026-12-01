@@ -202,7 +202,12 @@ class FileSystemDatasetBackend(DatasetBackend):
                     path_to_dataset=path_to_dataset,
                     lock=asyncio.Lock(),
                 )
-                await backend._update_metadata()
+
+                # Item files written without a metadata file, such as by Crawlee JS or by hand, are counted up to the
+                # highest number, so that they're read and a push doesn't overwrite them.
+                data_files = await backend._get_sorted_data_files()
+                item_numbers = [int(file.stem) for file in data_files if file.stem.isdigit()]
+                await backend._update_metadata(new_item_count=max(item_numbers, default=0))
 
         return backend
 

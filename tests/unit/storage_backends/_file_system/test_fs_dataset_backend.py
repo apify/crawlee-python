@@ -228,6 +228,22 @@ async def test_data_persistence_across_reopens() -> None:
     await reopened_backend.drop()
 
 
+async def test_open_counts_files_without_metadata(configuration: Configuration) -> None:
+    """Item files in a dataset directory without a metadata file are read, and a push appends after them."""
+    dataset_dir = Path(configuration.storage_dir) / 'datasets' / 'from-js'
+    dataset_dir.mkdir(parents=True)
+    for item_id in range(1, 4):
+        (dataset_dir / f'00000000{item_id}.json').write_text(json.dumps({'id': item_id}))
+
+    backend = await FileSystemStorageBackend().create_dataset_backend(name='from-js', configuration=configuration)
+
+    assert (await backend.get_data()).items == [{'id': 1}, {'id': 2}, {'id': 3}]
+
+    await backend.push_data([{'id': 4}])
+
+    assert (await backend.get_data()).items == [{'id': 1}, {'id': 2}, {'id': 3}, {'id': 4}]
+
+
 async def test_get_data_ignores_uncounted_file(dataset_backend: FileSystemDatasetBackend) -> None:
     """A page is read by the item numbers up to the item count, so an item file beyond the count isn't on it."""
     await dataset_backend.push_data([{'id': 1}, {'id': 2}])

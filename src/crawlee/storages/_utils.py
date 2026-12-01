@@ -4,6 +4,7 @@ import asyncio
 import codecs
 import json
 import re
+from collections import UserString
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -139,8 +140,9 @@ def snapshot_dataset_items(
     """Check the data pushed to a dataset, and return a JSON snapshot of each of its items as a dict.
 
     The data is a single item or a sequence of items. A string or bytes value counts as a single item. A mapping that
-    isn't a dict becomes a dict, a sequence that isn't a list becomes a list, `NaN` and infinite numbers become `None`
-    as with `JSON.stringify` in JavaScript, and dict keys that aren't strings become strings.
+    isn't a dict becomes a dict, a `UserString` becomes a string, another sequence that isn't a list becomes a list,
+    `NaN` and infinite numbers become `None` as with `JSON.stringify` in JavaScript, and dict keys that aren't strings
+    become strings.
 
     The snapshot runs in the calling thread. On a build with the GIL, the JSON encoder and decoder hold it while they
     run, so a worker thread wouldn't let the event loop run meanwhile.
@@ -186,6 +188,9 @@ def _json_round_trip(value: Any) -> Any:
 def _json_default(value: Any) -> Any:
     if isinstance(value, Mapping):
         return dict(value)
+    # Each character of a `UserString` is a `UserString` again, so it's turned into the text it wraps.
+    if isinstance(value, UserString):
+        return str(value)
     # Bytes are sequences of ints too, but a list of byte values is never what the caller meant.
     if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray, memoryview)):
         return list(value)

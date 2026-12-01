@@ -388,13 +388,15 @@ async def main() -> None:
 
 ### List options
 
-`Dataset` applies `skip_empty` to the items it reads, so `offset`, `limit` and the `count` of the page count the empty items too, the same as on the Apify platform, and fewer than `limit` items may be returned. In v1, `count` was the number of items returned.
+`Dataset` applies `skip_empty` to the items it reads, so `offset`, `limit` and the `count` of the page count the empty items too, the same as on the Apify platform, and fewer than `limit` items may be returned. In v1, `count` was the number of items returned. `clean` leaves out the empty items the same way, since it includes `skip_empty`. In v1, the built-in storage backends ignored `clean`.
 
 `Dataset` passes the other list options, such as `fields` and `unwind`, to the storage backend on every page, as in v1. The built-in storage backends don't support them and log a warning, and the Apify platform applies them.
 
 ### Items pushed in a request handler
 
 `context.push_data` checks and copies the items when you call it, the same way as `Dataset.push_data`. Changes made to an item afterwards aren't stored when the crawler commits the results of the handler. In v1, the crawler kept the items themselves until the commit, so those changes were stored. An item that can't be serialized now raises from `push_data` in the handler, so only that request fails. In v1, an item that the storage backend couldn't store raised during the commit and ended the crawler run.
+
+`RequestHandlerRunResult.push_data_calls`, which the `result_checker` and `result_comparator` of `AdaptivePlaywrightCrawler` receive, holds these copies in a list, also when the handler pushed a single dict. In v1, it held the data as it was passed.
 
 ### Custom dataset backends
 
@@ -411,7 +413,7 @@ A custom `DatasetBackend` no longer filters the items or iterates over them:
 
 ### `FileSystemStorageBackend` reads item files by number
 
-`FileSystemStorageBackend` reads the item files of a page by their numbers, up to the item count in the dataset metadata. In v1, it listed the item files in the directory, so an item file added by hand was read and a deleted one wasn't counted. Now an item file beyond the item count isn't read, and a missing one is skipped with a warning and counted in `total`.
+`FileSystemStorageBackend` reads the item files of a page by their numbers, up to the item count in the dataset metadata. In v1, it listed the item files in the directory, so an item file added by hand was read and a deleted one wasn't counted. Now an item file beyond the item count isn't read, and a missing one is skipped with a warning and counted in `total`. A dataset directory without a metadata file, such as one written by Crawlee JS, gets its item count from the highest item file number when it's opened.
 
 ## Key-value stores
 
