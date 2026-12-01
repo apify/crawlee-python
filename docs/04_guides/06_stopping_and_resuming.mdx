@@ -49,7 +49,7 @@ Now resume crawling after the pause to process the remaining 3 links.
 
 ![Resuming crawling](/img/resuming-paused-crawl/01.webp 'Resuming crawling.')
 
-Alternatively, set the environment variable `CRAWLEE_PURGE_ON_START=0` instead of `configuration.purge_on_start = False`:
+Alternatively, set the environment variable `CRAWLEE_PURGE_ON_START=0` instead of passing `purge_on_start=False` to `Configuration`:
 
 ```bash
 CRAWLEE_PURGE_ON_START=0 python your_crawler.py

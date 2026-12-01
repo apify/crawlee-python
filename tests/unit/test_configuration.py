@@ -45,3 +45,23 @@ def test_global_configuration_works_reversed() -> None:
         is Configuration.get_global_configuration()
         is Configuration.get_global_configuration()
     )
+
+
+def test_configuration_is_immutable() -> None:
+    """Assigning to a setting raises a `ValidationError` and leaves the value unchanged."""
+    configuration = Configuration(purge_on_start=True)
+
+    with pytest.raises(ValidationError, match='frozen'):
+        configuration.purge_on_start = False  # ty: ignore[invalid-assignment]
+
+    assert configuration.purge_on_start is True
+
+
+def test_configuration_model_copy_updates_setting() -> None:
+    """`model_copy(update=...)` returns a new configuration with the setting changed."""
+    configuration = Configuration(purge_on_start=True)
+
+    updated = configuration.model_copy(update={'purge_on_start': False})
+
+    assert updated.purge_on_start is False
+    assert configuration.purge_on_start is True
