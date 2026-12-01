@@ -649,6 +649,10 @@ async def parse_sitemap(
             successful_sources += 1
 
         elif source['type'] == 'url' and 'url' in source:
+            # A sitemap listed several times is queued once per listing, so skip the repeats.
+            if source['url'] in visited_sitemap_urls:
+                continue
+
             # Add to visited set before processing to avoid duplicates
             if http_client is None:
                 raise RuntimeError('HttpClient must be provided for URL-based sitemap sources.')

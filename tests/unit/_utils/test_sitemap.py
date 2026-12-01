@@ -478,6 +478,24 @@ async def test_nested_sitemaps_followed_only_to_default_max_depth() -> None:
     assert len(fetched) == DEFAULT_MAX_DEPTH + 1
 
 
+async def test_duplicate_nested_sitemaps_fetched_once() -> None:
+    """A nested sitemap listed several times, at several levels, is fetched only once."""
+    children = {'sitemap-a.xml': 'sitemap-b.xml', 'sitemap-b.xml': 'sitemap-c.xml'}
+
+    def body_for_url(url: str) -> bytes:
+        child = children.get(url.removeprefix(DEFAULT_URL))
+        if child is None:
+            return f'<urlset><url><loc>{DEFAULT_URL}page</loc></url></urlset>'.encode()
+        entry = f'<sitemap><loc>{DEFAULT_URL}{child}</loc></sitemap>'
+        return f'<sitemapindex>{entry * 5}</sitemapindex>'.encode()
+
+    client, fetched = _make_stream_client(body_for_url)
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap-a.xml'}], client)]
+
+    assert fetched == [f'{DEFAULT_URL}sitemap-a.xml', f'{DEFAULT_URL}sitemap-b.xml', f'{DEFAULT_URL}sitemap-c.xml']
+    assert [item.loc for item in items] == [f'{DEFAULT_URL}page']
+
+
 async def test_parse_sitemap_with_partial_options() -> None:
     """Test that missing keys in partial `ParseSitemapOptions` fall back to defaults."""
     options = ParseSitemapOptions(timeout=timedelta(seconds=10))
