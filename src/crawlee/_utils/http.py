@@ -20,6 +20,10 @@ _MAX_DRAINED_BODY_SIZE = 64 * 1024
 _MAX_DRAIN_SECONDS = 1
 """How long `drain_small_body` waits for the body."""
 
+_MAX_RETRY_AFTER = timedelta(days=1)
+"""The longest delay `parse_retry_after_header` returns. A server can send any number, and a large one overflows
+`timedelta`."""
+
 
 def parse_retry_after_header(value: str | None) -> timedelta | None:
     """Parse the Retry-After HTTP header value.
@@ -31,7 +35,8 @@ def parse_retry_after_header(value: str | None) -> timedelta | None:
         value: The raw Retry-After header value.
 
     Returns:
-        A timedelta representing the delay, or None if the header is missing, unparsable, or not a positive delay.
+        A timedelta representing the delay, capped at one day, or None if the header is missing, unparsable, or not a
+            positive delay.
     """
     if not value:
         return None
@@ -47,6 +52,9 @@ def parse_retry_after_header(value: str | None) -> timedelta | None:
             # apply its own backoff instead.
             logger.debug('Retry-After delay-seconds %r is not positive; ignoring.', value)
             return None
+        if seconds > _MAX_RETRY_AFTER.total_seconds():
+            logger.debug('Retry-After delay-seconds %r exceeds one day; capping.', value)
+            return _MAX_RETRY_AFTER
         return timedelta(seconds=seconds)
 
     # HTTP-date form, e.g. "Wed, 21 Oct 2015 07:28:00 GMT".
@@ -59,7 +67,7 @@ def parse_retry_after_header(value: str | None) -> timedelta | None:
 
         delay = retry_date - datetime.now(UTC)
         if delay.total_seconds() > 0:
-            return delay
+            return min(delay, _MAX_RETRY_AFTER)
         logger.debug('Retry-After HTTP-date %r is in the past; ignoring.', value)
     except (ValueError, TypeError):
         pass

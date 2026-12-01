@@ -4590,6 +4590,76 @@ async def test_robots_crawl_delay_reaches_throttler(
     assert not any('defines a crawl-delay' in record.message for record in caplog.records)
 
 
+@pytest.mark.parametrize(
+    ('delay_seconds', 'expected_warnings'),
+    [
+        pytest.param(86_400, 0, id='at-the-maximum'),
+        pytest.param(1e12, 2, id='over-the-maximum'),
+        pytest.param(1e18, 2, id='past-the-timedelta-range'),
+    ],
+)
+async def test_robots_crawl_delay_capped_at_one_day(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    delay_seconds: float,
+    expected_warnings: int,
+) -> None:
+    """A robots.txt crawl-delay over one day reaches the request manager as one day, with one warning per domain."""
+    request_manager = create_autospec(RequestManager, instance=True, spec_set=True)
+    request_manager.record_pacing_signal.return_value = True
+    crawler = BasicCrawler(configure_logging=False, request_manager=request_manager, respect_robots_txt_file=True)
+    robots_txt_file = Mock(spec=RobotsTxtFile)
+    robots_txt_file.get_crawl_delay.return_value = delay_seconds
+    robots_txt_file.is_allowed.return_value = True
+    monkeypatch.setattr(crawler, '_get_robots_txt_file_for_url', AsyncMock(return_value=robots_txt_file))
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        for url in ['https://a.example.com/page1', 'https://a.example.com/page2', 'https://b.example.com/page1']:
+            assert await crawler._is_allowed_based_on_robots_txt_file(url)
+
+    recorded = request_manager.record_pacing_signal.call_args_list
+    assert {pacing_call.args[0].interval for pacing_call in recorded} == {timedelta(days=1)}
+    matching = [r for r in caplog.records if 'exceeds the maximum' in r.getMessage()]
+    assert len(matching) == expected_warnings
+
+
+async def test_capped_crawl_delay_paces_real_throttler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capped robots.txt crawl-delay holds back the second request of a real throttler instead of overflowing."""
+    throttler = await open_throttler()
+    crawler = BasicCrawler(configure_logging=False, request_manager=throttler, respect_robots_txt_file=True)
+    robots_txt_file = Mock(spec=RobotsTxtFile)
+    robots_txt_file.get_crawl_delay.return_value = 1e12
+    robots_txt_file.is_allowed.return_value = True
+    monkeypatch.setattr(crawler, '_get_robots_txt_file_for_url', AsyncMock(return_value=robots_txt_file))
+
+    assert await crawler._is_allowed_based_on_robots_txt_file(THROTTLED_URL)
+    await throttler.add_requests([THROTTLED_URL, f'{THROTTLED_URL}/2'])
+
+    assert await throttler.fetch_next_request() is not None
+    assert await throttler.fetch_next_request() is None
+
+
+async def test_unpaced_crawl_delay_not_reported_as_capped(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A crawl-delay over one day that the request manager doesn't pace logs only the unpaced warning."""
+    request_manager = create_autospec(RequestManager, instance=True, spec_set=True)
+    request_manager.record_pacing_signal.return_value = False
+    crawler = BasicCrawler(configure_logging=False, request_manager=request_manager, respect_robots_txt_file=True)
+    robots_txt_file = Mock(spec=RobotsTxtFile)
+    robots_txt_file.get_crawl_delay.return_value = 1e12
+    robots_txt_file.is_allowed.return_value = True
+    monkeypatch.setattr(crawler, '_get_robots_txt_file_for_url', AsyncMock(return_value=robots_txt_file))
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        assert await crawler._is_allowed_based_on_robots_txt_file('https://a.example.com/page1')
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert not any('exceeds the maximum' in message for message in messages)
+    assert sum('defines a crawl-delay' in message for message in messages) == 1
+
+
 async def test_keep_alive_ignores_stall() -> None:
     """A crawler running with `keep_alive` keeps waiting on a stalled domain instead of raising."""
     throttler = await open_throttler()
