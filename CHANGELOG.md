@@ -4,7 +4,9 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
-## 1.11.5 - **not yet released**
+<!-- git-cliff-unreleased-end -->
+
+## [1.11.5](https://github.com/apify/crawlee-python/releases/tag/v1.11.5) (2026-12-01)
 
 ### 🐛 Bug Fixes
 
@@ -17,8 +19,6 @@ All notable changes to this project will be documented in this file.
 - **redis:** Keep request queue counts right and allow large adds ([#2535](https://github.com/apify/crawlee-python/pull/2535)) ([b5413f0](https://github.com/apify/crawlee-python/commit/b5413f0462b7274c506c7d2c09de7705cfcfb53d)) by [@Mantisus](https://github.com/Mantisus)
 - **redis:** Read key-value store records atomically ([#2523](https://github.com/apify/crawlee-python/pull/2523)) ([4b22cc6](https://github.com/apify/crawlee-python/commit/4b22cc62c060e18c9d586fdf5495a261dc84ff31)) by [@Mantisus](https://github.com/Mantisus)
 - **sql:** Retry adding requests after a database error ([#2522](https://github.com/apify/crawlee-python/pull/2522)) ([54bee5c](https://github.com/apify/crawlee-python/commit/54bee5c6bb7486a50bf13c07b458e379cf7f4314)) by [@Mantisus](https://github.com/Mantisus)
-
-<!-- git-cliff-unreleased-end -->
 
 ## [1.11.4](https://github.com/apify/crawlee-python/releases/tag/v1.11.4) (2026-11-27)
 
