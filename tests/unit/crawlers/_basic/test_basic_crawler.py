@@ -4340,7 +4340,7 @@ async def test_owner_exit_mid_run_persists_at_end(
     crawler = BasicCrawler(request_handler=handler)
     final_statistics = await crawler.run(['https://a.placeholder.com'])
 
-    assert final_statistics.requests_finished == 1
+    assert final_statistics.requests_succeeded == 1
     # One event comes from the owner's exit and one from the end of the run.
     assert persisted.call_count == 2
 
