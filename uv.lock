@@ -1475,7 +1475,7 @@ requires-dist = [
     { name = "typer", marker = "extra == 'cli'", specifier = ">=0.26.0" },
     { name = "typing-extensions", specifier = ">=4.10.0" },
     { name = "wrapt", marker = "extra == 'otel'", specifier = ">=1.17.0" },
-    { name = "yarl", specifier = ">=1.18.0" },
+    { name = "yarl", specifier = ">=1.24.2" },
 ]
 provides-extras = ["all", "adaptive-crawler", "pydantic-ai", "beautifulsoup", "cli", "curl-impersonate", "httpx", "parsel", "playwright", "otel", "sql-postgres", "stagehand", "sql-sqlite", "sql-mysql", "redis"]
 
