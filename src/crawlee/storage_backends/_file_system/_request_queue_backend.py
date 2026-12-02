@@ -261,7 +261,6 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                     created_at=now,
                     accessed_at=now,
                     modified_at=now,
-                    had_multiple_clients=False,
                     handled_request_count=0,
                     pending_request_count=0,
                     total_request_count=0,
@@ -670,7 +669,6 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         new_handled_request_count: int | None = None,
         new_pending_request_count: int | None = None,
         new_total_request_count: int | None = None,
-        update_had_multiple_clients: bool = False,
         update_accessed_at: bool = False,
         update_modified_at: bool = False,
     ) -> None:
@@ -680,7 +678,6 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             new_handled_request_count: If provided, update the handled_request_count to this value.
             new_pending_request_count: If provided, update the pending_request_count to this value.
             new_total_request_count: If provided, update the total_request_count to this value.
-            update_had_multiple_clients: If True, set had_multiple_clients to True.
             update_accessed_at: If True, update the `accessed_at` timestamp to the current time.
             update_modified_at: If True, update the `modified_at` timestamp to the current time.
         """
@@ -703,9 +700,6 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
 
         if new_total_request_count is not None:
             self._metadata.total_request_count = new_total_request_count
-
-        if update_had_multiple_clients:
-            self._metadata.had_multiple_clients = True
 
         # Ensure the parent directory for the metadata file exists.
         await asyncio.to_thread(self.path_to_metadata.parent.mkdir, parents=True, exist_ok=True)
