@@ -81,7 +81,9 @@ def _sanitize_filename(filename: str | None) -> str | None:
     if base_name.upper() in _WINDOWS_RESERVED_NAMES:
         filename = f'_{filename}'
 
-    return _truncate_filename(filename)
+    # Truncation can leave a trailing dot or space at the new end of the name.
+    filename = _truncate_filename(filename).rstrip('. ')
+    return filename or None
 
 
 def _truncate_filename(filename: str) -> str:

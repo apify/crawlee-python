@@ -120,11 +120,14 @@ def test_suggested_filename_sanitization(filename: str, expected: str | None) ->
         pytest.param('a' * 300 + '.pdf', 'a' * 251 + '.pdf', id='keeps-extension'),
         pytest.param('\u017e' * 200 + '.pdf', '\u017e' * 125 + '.pdf', id='multibyte-not-split'),
         pytest.param('a.' + 'b' * 300, 'a.' + 'b' * 253, id='long-extension'),
+        pytest.param('a' * 254 + ' ' + 'b' * 5, 'a' * 254, id='trailing-space-after-cut'),
+        pytest.param('a' * 254 + '.' + 'b' * 300, 'a' * 254, id='trailing-dot-after-cut'),
+        pytest.param('.' + ' ' * 300 + 'b', None, id='nothing-left-after-cut'),
     ],
 )
-def test_suggested_filename_truncation(filename: str, expected: str) -> None:
-    """Long names are shortened to 255 UTF-8 bytes, keeping the extension when it fits."""
+def test_suggested_filename_truncation(filename: str, expected: str | None) -> None:
+    """Long names are shortened to 255 UTF-8 bytes, keep the extension when it fits, and end without a dot or space."""
     content_disposition = f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
     result = get_suggested_filename(content_disposition=content_disposition, url='https://example.com/')
     assert result == expected
-    assert len(result.encode()) <= 255
+    assert result is None or len(result.encode()) <= 255
