@@ -272,3 +272,54 @@ async def test_navigation_hooks(server_url: URL) -> None:
         call('post_navigation', 200),
         call('handler'),
     ]
+
+
+@pytest.mark.parametrize(
+    ('content_disposition', 'path', 'expected'),
+    [
+        pytest.param(None, 'file/report.pdf', 'report.pdf', id='from-url'),
+        pytest.param('attachment; filename="report.pdf"', 'file', 'report.pdf', id='from-header'),
+        pytest.param(
+            "attachment; filename*=UTF-8''..%2F%C5%BElu%C5%A5.pdf",
+            'file',
+            '\u017elu\u0165.pdf',
+            id='from-extended-header',
+        ),
+        pytest.param(None, 'file/..%2F..%2Fsecret.txt', 'secret.txt', id='url-traversal'),
+    ],
+)
+async def test_suggested_filename(
+    server_url: URL, http_client: HttpClient, content_disposition: str | None, path: str, expected: str
+) -> None:
+    """The context has a safe file name from the `Content-Disposition` header or the URL."""
+    crawler = FileDownloadCrawler(stream=True, http_client=http_client)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: FileDownloadCrawlingContext) -> None:
+        handler_call(suggested_filename=context.suggested_filename)
+
+    query = {'size': 1024}
+    if content_disposition is not None:
+        query['content_disposition'] = content_disposition
+    url = server_url.with_path(path, encoded=True).with_query(query)
+    stats = await crawler.run([str(url)])
+
+    assert stats.requests_failed == 0
+    handler_call.assert_called_once_with(suggested_filename=expected)
+
+
+async def test_suggested_filename_after_redirect(server_url: URL) -> None:
+    """The file name comes from the final URL after redirects."""
+    crawler = FileDownloadCrawler()
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: FileDownloadCrawlingContext) -> None:
+        handler_call(suggested_filename=context.suggested_filename)
+
+    target_url = server_url.with_path('file/report.pdf').with_query(size=1024)
+    stats = await crawler.run([str(server_url.with_path('redirect').with_query(url=str(target_url)))])
+
+    assert stats.requests_failed == 0
+    handler_call.assert_called_once_with(suggested_filename='report.pdf')

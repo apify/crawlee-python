@@ -2,8 +2,6 @@ import asyncio
 from datetime import timedelta
 from pathlib import Path
 
-from yarl import URL
-
 from crawlee.crawlers import FileDownloadCrawler, FileDownloadCrawlingContext
 
 DOWNLOAD_DIR = Path('downloads')
@@ -25,10 +23,10 @@ async def main() -> None:
     async def request_handler(context: FileDownloadCrawlingContext) -> None:
         context.log.info('Downloading %s ...', context.request.url)
 
-        # The decoded URL name can contain path separators (e.g. from `%2F`), so keep
-        # only its last component.
-        file_name = Path(URL(context.request.url).name).name
-        if file_name in {'', '..'}:
+        # A name from the Content-Disposition header or the URL, safe to use as a file
+        # name. It is None when neither gives a usable name.
+        file_name = context.suggested_filename
+        if file_name is None:
             context.log.warning(f'Skipping {context.request.url}: no usable file name')
             return
 
