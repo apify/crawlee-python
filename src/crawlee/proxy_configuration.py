@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import AnyHttpUrl, TypeAdapter
@@ -12,17 +12,24 @@ from crawlee._utils.docs import docs_group
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
-    from crawlee import Request
-
 __all__ = ['ProxyConfiguration', 'ProxyInfo']
+
+REDACTED_PROXY_PASSWORD = '**********'
+"""Stands in place of a proxy password in the persisted session state."""
 
 
 @dataclass
 @docs_group('Other')
 class ProxyInfo:
-    """Provides information about a proxy connection that is used for requests."""
+    """Provides information about a proxy connection that is used for requests.
 
-    url: str
+    The persisted session state keeps only the fields of `ProxyInfo`, with `'**********'` in place of the password. A
+    subclass restores its own fields in `ProxyConfiguration.new_proxy_info`. `repr` also shows `'**********'` in place
+    of the password.
+    """
+
+    # `repr=False` keeps the password out of the `repr` that a dataclass subclass generates for itself.
+    url: str = field(repr=False)
     """The URL of the proxy."""
 
     scheme: str
@@ -37,17 +44,23 @@ class ProxyInfo:
     username: str = ''
     """The username for the proxy."""
 
-    password: str = ''
+    password: str = field(default='', repr=False)
     """The password for the proxy."""
-
-    session_id: str | None = None
-    """The identifier of the used proxy session, if used.
-    Using the same session ID guarantees getting the same proxy URL."""
 
     ignore_tls_errors: bool = False
     """Whether the proxy intercepts HTTPS traffic, so that `HttpClient.send_request` and the browser contexts of
     `PlaywrightBrowserController` ignore TLS certificate errors for the requests sent through it. `ProxyConfiguration`
     never sets it, so a subclass that knows its proxy intercepts HTTPS sets it in `new_proxy_info`."""
+
+    @property
+    def has_redacted_password(self) -> bool:
+        """Whether `'**********'` stands in place of the password, as in a proxy restored from the persisted state."""
+        return REDACTED_PROXY_PASSWORD in (self.password, URL(self.url).password)
+
+    def __repr__(self) -> str:
+        """Get a string representation with `'**********'` in place of the password."""
+        values = [f'{item.name}={getattr(self, item.name)!r}' for item in fields(self) if item.repr]
+        return f'{type(self).__name__}(url={_redact_url(self.url)!r}, {", ".join(values)})'
 
 
 @docs_group('Configuration')
@@ -75,11 +88,10 @@ class ProxyConfiguration:
 
         Args:
             proxy_urls: A list of URLs of proxies that will be rotated in a round-robin fashion
-            new_url_function: A function that returns a proxy URL for a given Request. This provides full control over
-                the proxy selection mechanism.
+            new_url_function: A function, sync or async, that returns a new proxy URL, or `None` to use no proxy. This
+                provides full control over the proxy selection mechanism.
         """
         self._next_custom_url_index = 0
-        self._used_proxy_urls = dict[str, URL | None]()
         self._url_validator = TypeAdapter(AnyHttpUrl)
 
         # Validation
@@ -97,17 +109,22 @@ class ProxyConfiguration:
         self._url_validator.validate_python(url)
         return URL(url)
 
-    async def new_proxy_info(
-        self, *, session_id: str | None = None, request: Request | None = None
-    ) -> ProxyInfo | None:
-        """Return a new ProxyInfo object based on the configured proxy rotation strategy.
+    async def new_proxy_info(self, proxy_info: ProxyInfo | None = None) -> ProxyInfo | None:
+        """Pick a `ProxyInfo` by the configured proxy rotation strategy, or return the passed one.
 
         Args:
-            session_id: Session identifier. If provided, same proxy URL will be returned for
-                subsequent calls with this ID.
-            request: Request object passed to `new_url_function`.
+            proxy_info: A previously created `ProxyInfo`, such as the one of a restored session. It's returned
+                unchanged, unless it `has_redacted_password`. Such a proxy is replaced by the first URL in
+                `proxy_urls` with the same scheme, host, port and username, or by a new proxy when there's no such URL
+                or with `new_url_function`. A subclass whose proxies depend on the environment returns an
+                equivalent `ProxyInfo` that works in the current one.
         """
-        url = await self._pick_url(session_id, request)
+        if proxy_info is not None and not proxy_info.has_redacted_password:
+            return proxy_info
+
+        url = self._find_proxy_url(proxy_info) if proxy_info is not None else None
+        if url is None:
+            url = await self._pick_url()
 
         if url is None:
             return None
@@ -118,7 +135,7 @@ class ProxyConfiguration:
         if url.host is None:
             raise ValueError(f'Host is None for URL: {url}')
 
-        info = ProxyInfo(
+        return ProxyInfo(
             url=str(url),
             scheme=url.scheme,
             hostname=url.host,
@@ -127,26 +144,27 @@ class ProxyConfiguration:
             password=url.password or '',
         )
 
-        if session_id is not None:
-            info.session_id = session_id
-
-        return info
-
-    async def new_url(self, *, session_id: str | None = None, request: Request | None = None) -> str | None:
-        """Return a proxy URL string based on the configured proxy rotation strategy.
-
-        Args:
-            session_id: Session identifier. If provided, same proxy URL will be returned for
-                subsequent calls with this ID.
-            request: Request object passed to `new_url_function`.
-        """
-        proxy_info = await self.new_proxy_info(session_id=session_id, request=request)
+    async def new_url(self) -> str | None:
+        """Return a proxy URL string based on the configured proxy rotation strategy."""
+        proxy_info = await self.new_proxy_info()
         return proxy_info.url if proxy_info else None
 
-    async def _pick_url(self, session_id: str | None, request: Request | None) -> URL | None:
+    def _find_proxy_url(self, proxy_info: ProxyInfo) -> URL | None:
+        """Find the first URL in `proxy_urls` with the scheme, host, port and username of `proxy_info`.
+
+        URLs that differ only in the password, such as sticky sessions of some providers, can't be told apart, so the
+        first of them is used.
+        """
+        proxy_key = (proxy_info.scheme, proxy_info.hostname, proxy_info.port, proxy_info.username)
+        for url in self._proxy_urls:
+            if url is not None and (url.scheme, url.host, url.port, url.user or '') == proxy_key:
+                return url
+        return None
+
+    async def _pick_url(self) -> URL | None:
         if self._new_url_function:
             try:
-                result = self._new_url_function(session_id, request)
+                result = self._new_url_function()
                 if inspect.isawaitable(result):
                     result = await result
 
@@ -158,22 +176,16 @@ class ProxyConfiguration:
             raise RuntimeError('Invalid state')
 
         urls = self._proxy_urls
+        url = urls[self._next_custom_url_index % len(urls)]
+        self._next_custom_url_index += 1
+        return url
 
-        if session_id is None:
-            url = urls[self._next_custom_url_index % len(urls)]
-            self._next_custom_url_index += 1
-            return url
 
-        if session_id not in self._used_proxy_urls:
-            self._used_proxy_urls[session_id] = urls[self._next_custom_url_index % len(urls)]
-            self._next_custom_url_index += 1
-
-        return self._used_proxy_urls[session_id]
+def _redact_url(url: str) -> str:
+    """Put `'**********'` in place of the password of a proxy URL."""
+    parsed_url = URL(url)
+    return str(parsed_url.with_password(REDACTED_PROXY_PASSWORD)) if parsed_url.password else url
 
 
 class _NewUrlFunction(Protocol):
-    def __call__(
-        self,
-        session_id: str | None = None,
-        request: Request | None = None,
-    ) -> str | Awaitable[str | None] | None: ...
+    def __call__(self) -> str | Awaitable[str | None] | None: ...
