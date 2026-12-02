@@ -313,6 +313,7 @@ async def _process_sitemap_item(
                     return
 
             # Add to processing queue
+            visited_sitemap_urls.add(sitemap_url)
             sources.append(SitemapSource(type='url', url=sitemap_url, depth=depth + 1))
 
             # Output the nested sitemap reference if requested
@@ -618,9 +619,17 @@ async def parse_sitemap(
     timeout = options.get('timeout', timedelta(seconds=30))
     enqueue_strategy = options.get('enqueue_strategy', 'same-hostname')
 
-    # Setup working state
-    sources = list(initial_sources)
+    # Setup working state. Sitemap URLs are marked as visited when they are queued, so a sitemap listed several times
+    # is queued and fetched once. The queue is breadth-first, so the queued copy is the shallowest one.
     visited_sitemap_urls: set[str] = set()
+    sources: list[SitemapSource] = []
+    for initial_source in initial_sources:
+        if initial_source['type'] == 'url' and 'url' in initial_source:
+            if initial_source['url'] in visited_sitemap_urls:
+                continue
+            visited_sitemap_urls.add(initial_source['url'])
+        sources.append(initial_source)
+
     successful_sources = 0
     source_errors: list[Exception] = []
 
@@ -649,11 +658,9 @@ async def parse_sitemap(
             successful_sources += 1
 
         elif source['type'] == 'url' and 'url' in source:
-            # Add to visited set before processing to avoid duplicates
             if http_client is None:
                 raise RuntimeError('HttpClient must be provided for URL-based sitemap sources.')
 
-            visited_sitemap_urls.add(source['url'])
             parsed_ok: list[bool] = []
 
             try:
