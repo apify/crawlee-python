@@ -66,6 +66,24 @@ from crawlee.crawlers._file_download._filename import get_suggested_filename
             'report.pdf',
             id='header-invalid-falls-back-to-url',
         ),
+        pytest.param(
+            'attachment; filename*',
+            'https://example.com/files/report.pdf',
+            'report.pdf',
+            id='header-parameter-without-value-falls-back-to-url',
+        ),
+        pytest.param(
+            'attachment; filename=x ' + '(' * 600,
+            'https://example.com/files/report.pdf',
+            'report.pdf',
+            id='header-deeply-nested-comment-falls-back-to-url',
+        ),
+        pytest.param(
+            'attachment; filename="' + 'a' * 5000 + '.pdf"',
+            'https://example.com/files/report.pdf',
+            'report.pdf',
+            id='header-too-long-falls-back-to-url',
+        ),
     ],
 )
 def test_get_suggested_filename(content_disposition: str | None, url: str, expected: str | None) -> None:

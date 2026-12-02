@@ -9,6 +9,10 @@ from yarl import URL
 
 _MAX_FILENAME_BYTES = 255
 
+# The stdlib header parser takes time quadratic in the header length and runs on the event loop, so longer headers
+# are not parsed. The limit fits a 255-byte name in both `filename*` and `filename`.
+_MAX_CONTENT_DISPOSITION_LENGTH = 4096
+
 # Characters that Windows does not allow in file names. A `:` would also make a drive-relative path or an NTFS
 # alternate data stream.
 _WINDOWS_INVALID_CHARS = re.compile(r'[<>:"|?*]')
@@ -37,12 +41,17 @@ def get_suggested_filename(*, content_disposition: str | None, url: str) -> str 
 
 def _parse_content_disposition_filename(content_disposition: str) -> str | None:
     """Get the `filename*` or `filename` parameter from a `Content-Disposition` header value."""
+    if len(content_disposition) > _MAX_CONTENT_DISPOSITION_LENGTH:
+        return None
+
+    # The header comes from the server, and the stdlib parser raises various exceptions on malformed values, such as
+    # `ValueError`, `IndexError`, or `RecursionError`.
     message = EmailMessage()
     try:
         message['content-disposition'] = content_disposition
-    except ValueError:
+        return message.get_filename()
+    except Exception:
         return None
-    return message.get_filename()
 
 
 def _sanitize_filename(filename: str | None) -> str | None:
