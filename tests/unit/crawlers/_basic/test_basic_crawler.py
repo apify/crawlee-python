@@ -3552,7 +3552,7 @@ async def test_bound_sessions_to_same_request() -> None:
     async with session_pool:
         # The pool creates sessions on demand, so the bound ones are added up front.
         for session_id in check_sessions:
-            session_pool.add_session(Session(id=session_id))
+            await session_pool.add_session(Session(id=session_id))
         await crawler.run(requests)
 
     assert len(used_sessions) == 10
@@ -4153,7 +4153,7 @@ async def test_request_and_session_mutations_persist() -> None:
         check_request = await request_queue.get_request(request.unique_key)
         assert check_request is not None
         assert check_request.user_data['request_state'] == ['initial', 'modified_0', 'error', 'modified_1']
-        session = await session_pool.get_session_by_id(session.id)
+        session = await session_pool.get_session(session.id)
         assert session is not None
         assert session.user_data['session_state'] == ['initial', 'modified_0', 'error', 'modified_1']
         assert session.cookies['initial'] == 'yes'
