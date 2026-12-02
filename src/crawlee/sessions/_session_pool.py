@@ -131,8 +131,8 @@ class SessionPool:
         # them until the pool is entered and its restored sessions are recreated.
         self._lock = asyncio.Lock()
 
-        # Set once an entry of the pool finishes or fails. `get_session_by_id` waits for it instead of for `_lock`, so
-        # a lookup doesn't wait while `get_session` creates a session.
+        # Set once an entry of the pool finishes or fails. `get_session_by_id` waits only for it, so a lookup doesn't
+        # wait for `_lock` while `get_session` creates a session.
         self._entry_finished = asyncio.Event()
 
         # Set once the sessions of the persisted record are recreated, so an entry that fails before that retries it.
@@ -178,7 +178,8 @@ class SessionPool:
         self._entry_finished.clear()
 
         try:
-            # A failed entry deactivates the pool before it releases the lock, so the lookups waiting for it raise.
+            # A failed entry deactivates the pool before it releases the lock and sets `_entry_finished`, so the
+            # lookups waiting for either raise.
             async with self._lock:
                 try:
                     state = await self._state.initialize()
@@ -213,6 +214,10 @@ class SessionPool:
                     finally:
                         self._active = False
                     raise
+        except BaseException:
+            # Also deactivates the pool when the entry fails before it gets the lock, such as when it's cancelled.
+            self._active = False
+            raise
         finally:
             self._entry_finished.set()
 
