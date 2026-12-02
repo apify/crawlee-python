@@ -17,7 +17,8 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from crawlee._types import JsonSerializable
-from crawlee.proxy_configuration import REDACTED_PROXY_PASSWORD, ProxyInfo, _redact_url
+from crawlee._utils.urls import REDACTED_PROXY_PASSWORD, redact_proxy_url
+from crawlee.proxy_configuration import ProxyInfo
 
 from ._cookies import CookieParam
 from ._session import Session
@@ -31,7 +32,7 @@ def _serialize_proxy_info(proxy_info: ProxyInfo | None, handler: SerializerFunct
     if proxy_info is None:
         return handler(proxy_info)
 
-    redacted_url = _redact_url(proxy_info.url)
+    redacted_url = redact_proxy_url(proxy_info.url)
     redacted_password = REDACTED_PROXY_PASSWORD if proxy_info.password else ''
     return handler(dataclasses.replace(proxy_info, url=redacted_url, password=redacted_password))
 
