@@ -27,7 +27,7 @@ async def main() -> None:
         # name. It is None when neither gives a usable name.
         file_name = context.suggested_filename
         if file_name is None:
-            context.log.warning(f'Skipping {context.request.url}: no usable file name')
+            context.log.warning('Skipping %s: no usable file name', context.request.url)
             return
 
         # Write each chunk to disk as it arrives, without buffering the whole file.
