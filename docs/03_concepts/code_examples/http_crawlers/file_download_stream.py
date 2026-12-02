@@ -23,8 +23,7 @@ async def main() -> None:
     async def request_handler(context: FileDownloadCrawlingContext) -> None:
         context.log.info('Downloading %s ...', context.request.url)
 
-        # A name from the Content-Disposition header or the URL, safe to use as a file
-        # name. It is None when neither gives a usable name.
+        # A safe file name from the Content-Disposition header or the URL.
         file_name = context.suggested_filename
         if file_name is None:
             context.log.warning('Skipping %s: no usable file name', context.request.url)
