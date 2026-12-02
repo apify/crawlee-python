@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug Fixes
 
 - Require `yarl>=1.24.2` for consistent URL parsing ([#2561](https://github.com/apify/crawlee-python/pull/2561)) ([9a8727b](https://github.com/apify/crawlee-python/commit/9a8727b6a805dbd0af8bb9831be85334e3222856)) by [@B4nan](https://github.com/B4nan)
+- **sitemap:** Fetch each nested sitemap only once ([#2560](https://github.com/apify/crawlee-python/pull/2560)) ([0f74a9e](https://github.com/apify/crawlee-python/commit/0f74a9ef5724360e1d7c8b662185a50a42eb000c)) by [@B4nan](https://github.com/B4nan)
 
 <!-- git-cliff-unreleased-end -->
 
