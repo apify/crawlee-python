@@ -17,6 +17,7 @@ from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import Defa
 from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.events import Event, EventManager, EventPersistStateData
 from crawlee.http_clients import ImpitHttpClient
+from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import MemoryStorageBackend
 from crawlee.storages import KeyValueStore
@@ -163,6 +164,14 @@ def test_sub_crawlers_log_errors_under_crawler_logger() -> None:
 
     assert logging.getLogger(f'{logger.name}.static').level == logging.ERROR
     assert logging.getLogger(f'{logger.name}.playwright').level == logging.ERROR
+
+
+def test_proxy_configuration_reaches_session_pool() -> None:
+    """Test that a `proxy_configuration` goes to the crawler's default session pool and not to its sub crawlers."""
+    proxy_configuration = ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(proxy_configuration=proxy_configuration)
+
+    assert crawler._session_pool._proxy_configuration is proxy_configuration
 
 
 def test_default_statistics_log_to_given_logger() -> None:

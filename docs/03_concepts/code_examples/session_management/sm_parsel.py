@@ -11,12 +11,11 @@ async def main() -> None:
         # options
     )
 
-    session_pool = SessionPool(max_pool_size=100)
+    session_pool = SessionPool(max_pool_size=100, proxy_configuration=proxy_configuration)
 
     # Initialize crawler with a custom SessionPool configuration
     # to manage concurrent sessions and proxy rotation
     crawler = ParselCrawler(
-        proxy_configuration=proxy_configuration,
         # Overrides default Session pool configuration.
         session_pool=session_pool,
     )
