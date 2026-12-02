@@ -60,7 +60,7 @@ class ProxyInfo:
     def __repr__(self) -> str:
         """Get a string representation with `'**********'` in place of the password."""
         values = [f'{item.name}={getattr(self, item.name)!r}' for item in fields(self) if item.repr]
-        return f'{type(self).__name__}(url={_redact_url(self.url)!r}, {", ".join(values)})'
+        return f'{type(self).__name__}(url={redact_proxy_url(self.url)!r}, {", ".join(values)})'
 
 
 @docs_group('Configuration')
@@ -181,7 +181,7 @@ class ProxyConfiguration:
         return url
 
 
-def _redact_url(url: str) -> str:
+def redact_proxy_url(url: str) -> str:
     """Put `'**********'` in place of the password of a proxy URL."""
     parsed_url = URL(url)
     return str(parsed_url.with_password(REDACTED_PROXY_PASSWORD)) if parsed_url.password else url
