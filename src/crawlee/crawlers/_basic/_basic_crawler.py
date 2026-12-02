@@ -11,7 +11,7 @@ import threading
 import traceback
 from asyncio import CancelledError
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from datetime import timedelta
 from functools import cached_property, partial
 from http import HTTPStatus
@@ -1719,6 +1719,38 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if request is None:
             return
 
+        try:
+            await self.__process_request(request)
+        except BaseException:
+            # A request left in progress would hold up any later `run()` on the same request manager. A request marked
+            # as handled isn't reclaimed, since some request managers, such as the Apify platform queue, would process
+            # it again. The reclaim runs as a task, since anyio cancel scopes keep cancelling every await.
+            if not request.was_already_handled:
+                # Once the run has failed, the pool starts no new task that could take the reclaimed request before the
+                # error ends the run. A task that is being cancelled doesn't end the run, so it doesn't fail it.
+                current_task = asyncio.current_task()
+                if current_task is not None and current_task.cancelling() == 0:
+                    self._run.fail()
+                reclaim = asyncio.create_task(self.__reclaim_request_after_failure(request_manager, request))
+                while not reclaim.done():
+                    with suppress(CancelledError):
+                        await asyncio.shield(reclaim)
+            raise
+
+    async def __reclaim_request_after_failure(self, request_manager: RequestManager, request: Request) -> None:
+        try:
+            await wait_for(
+                lambda: request_manager.reclaim_request(request),
+                timeout=self._internal_timeout,
+                timeout_message=f'Reclaiming request timed out after {self._internal_timeout.total_seconds()} seconds',
+                logger=self._logger,
+            )
+        except (Exception, CancelledError):
+            # The caller awaits this task through a shield, so only the reclaim itself or the shutdown of the event loop
+            # can raise a `CancelledError` here. The original exception is raised anyway, so this one is only logged.
+            self._logger.warning('Failed to reclaim the unfinished request %s', request.url, exc_info=True)
+
+    async def __process_request(self, request: Request) -> None:
         if not (await self._is_allowed_based_on_robots_txt_file(request.url)):
             self._logger.warning(
                 'Skipping request %s (%s) because it is disallowed based on robots.txt', request.url, request.unique_key
