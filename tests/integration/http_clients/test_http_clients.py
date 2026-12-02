@@ -247,6 +247,31 @@ async def test_body_headers_dropped(http_client: HttpClient, server_url: URL) ->
     assert headers['x-custom'] == 'kept'
 
 
+@pytest.mark.parametrize(
+    'http_client',
+    [
+        pytest.param('httpx', id='httpx'),
+        pytest.param('curl', id='curl'),
+        pytest.param(
+            'impit',
+            id='impit',
+            marks=pytest.mark.skip(reason='`impit` sends the passed headers in a random order of its own.'),
+        ),
+    ],
+    indirect=True,
+)
+async def test_headers_sent_in_given_order(http_client: HttpClient, server_url: URL) -> None:
+    """Test that the client sends custom headers in the order they were given."""
+    async with await http_client.send_request(
+        str(server_url / 'headers'),
+        headers={'x-zeta': '1', 'x-alpha': '2', 'x-mid': '3'},
+    ) as response:
+        headers = await read_json(response)
+
+    custom_headers = [name for name in headers if name.startswith('x-')]
+    assert custom_headers == ['x-zeta', 'x-alpha', 'x-mid']
+
+
 async def test_read_stream(http_client: HttpClient, server_url: URL) -> None:
     """Test that `read_stream` yields the whole body."""
     content_body: bytes = b''

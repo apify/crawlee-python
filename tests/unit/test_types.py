@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from crawlee import ConcurrencySettings
+from crawlee import ConcurrencySettings, HttpHeaders
 
 
 @pytest.mark.parametrize(
@@ -41,3 +41,9 @@ def test_concurrency_settings_explicit_desired_concurrency_out_of_bounds(kwargs:
     """Test that an explicitly passed `desired_concurrency` outside the min/max bounds raises `ValueError`."""
     with pytest.raises(ValueError, match=match):
         ConcurrencySettings(**kwargs)
+
+
+def test_http_headers_keep_insertion_order() -> None:
+    """Test that `HttpHeaders` keeps the headers in the order they were passed."""
+    headers = HttpHeaders({'User-Agent': 'agent', 'Accept': '*/*', 'Cookie': 'a=1'})
+    assert list(headers) == ['user-agent', 'accept', 'cookie']
