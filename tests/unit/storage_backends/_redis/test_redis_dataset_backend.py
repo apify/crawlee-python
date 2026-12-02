@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
-from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+import logging
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from redis.exceptions import RedisError
 
 from crawlee.storage_backends import RedisStorageBackend
-from crawlee.storage_backends._redis import _backend_mixin
 from crawlee.storage_backends._redis._utils import await_redis_response
 
 if TYPE_CHECKING:
@@ -60,7 +59,7 @@ async def test_base_keys_creation(dataset_backend: RedisDatasetBackend) -> None:
 async def test_record_and_content_verification(dataset_backend: RedisDatasetBackend) -> None:
     """Test that data is properly persisted to Redis with correct content."""
     item = {'key': 'value', 'number': 42}
-    await dataset_backend.push_data(item)
+    await dataset_backend.push_data([item])
 
     # Verify metadata record
     metadata = await dataset_backend.get_metadata()
@@ -91,7 +90,7 @@ async def test_record_and_content_verification(dataset_backend: RedisDatasetBack
 
 async def test_drop_removes_records(dataset_backend: RedisDatasetBackend) -> None:
     """Test that dropping a dataset removes all records from Redis."""
-    await dataset_backend.push_data({'test': 'data'})
+    await dataset_backend.push_data([{'test': 'data'}])
 
     metadata = await dataset_backend.get_metadata()
     name = await await_redis_response(dataset_backend.redis.hget('datasets:id_to_name', metadata.id))
@@ -172,29 +171,13 @@ async def test_metadata_record_updates(dataset_backend: RedisDatasetBackend) -> 
     await asyncio.sleep(0.01)
 
     # Perform an operation that updates modified_at
-    await dataset_backend.push_data({'new': 'item'})
+    await dataset_backend.push_data([{'new': 'item'}])
 
     # Verify timestamps again
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
     assert metadata.modified_at > initial_modified
     assert metadata.accessed_at > accessed_after_get
-
-
-async def test_push_data_empty_list(dataset_backend: RedisDatasetBackend, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test that pushing an empty list stores nothing, doesn't fail, and updates `modified_at`."""
-    await dataset_backend.push_data({'id': 1})
-    initial_modified = (await dataset_backend.get_metadata()).modified_at
-
-    later = initial_modified + timedelta(seconds=1)
-    monkeypatch.setattr(_backend_mixin, 'datetime', Mock(now=Mock(return_value=later)))
-    await dataset_backend.push_data([])
-
-    assert (await dataset_backend.get_metadata()).modified_at == later
-
-    result = await dataset_backend.get_data()
-    assert result.items == [{'id': 1}]
-    assert result.total == 1
 
 
 async def test_error_handling_on_push_failure(dataset_backend: RedisDatasetBackend) -> None:
@@ -211,7 +194,7 @@ async def test_error_handling_on_push_failure(dataset_backend: RedisDatasetBacke
         patch.object(dataset_backend.redis, 'pipeline', return_value=mock_pipeline_ctx),
         pytest.raises(RedisError),
     ):
-        await dataset_backend.push_data({'test': 'data'})
+        await dataset_backend.push_data([{'test': 'data'}])
 
     # Verify that retry logic was attempted
     assert mock_sleep.call_count == 2  # Assuming default max_attempts=3
@@ -231,7 +214,33 @@ async def test_push_data_does_not_retry_on_unexpected_exception(dataset_backend:
         patch.object(dataset_backend.redis, 'pipeline', return_value=mock_pipeline_ctx),
         pytest.raises(ValueError, match='unexpected error'),
     ):
-        await dataset_backend.push_data({'test': 'data'})
+        await dataset_backend.push_data([{'test': 'data'}])
 
     # Verify that retry logic was not attempted
     assert mock_sleep.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ('options', 'expected_items', 'expected_count'),
+    [
+        pytest.param({}, [{'id': 1}, {'id': 3}], 3, id='ascending'),
+        pytest.param({'desc': True, 'limit': 2}, [{'id': 3}], 2, id='descending'),
+    ],
+)
+async def test_get_data_skips_non_dict_item(
+    dataset_backend: RedisDatasetBackend,
+    caplog: pytest.LogCaptureFixture,
+    options: dict[str, Any],
+    expected_items: list[dict[str, int]],
+    expected_count: int,
+) -> None:
+    """A stored item that isn't a dict is skipped with a warning that names its number, and `count` counts it."""
+    await dataset_backend.push_data([{'id': 1}, 'text', {'id': 3}])  # ty: ignore[invalid-argument-type]
+
+    with caplog.at_level(logging.WARNING):
+        page = await dataset_backend.get_data(**options)
+
+    assert page.items == expected_items
+    assert page.count == expected_count
+    assert page.total == 3
+    assert 'Dataset item 2 in datasets:test_dataset:items is not a dict, skipping' in caplog.text

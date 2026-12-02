@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
 import pytest
 
@@ -83,7 +84,7 @@ async def test_open_rejects_invalid_name_or_alias(
 async def test_file_persistence_and_content_verification(dataset_backend: FileSystemDatasetBackend) -> None:
     """Test that data is properly persisted to files with correct content."""
     item = {'key': 'value', 'number': 42}
-    await dataset_backend.push_data(item)
+    await dataset_backend.push_data([item])
 
     # Verify files are created on disk
     all_files = list(dataset_backend.path_to_dataset.glob('*.json'))
@@ -108,9 +109,40 @@ async def test_file_persistence_and_content_verification(dataset_backend: FileSy
     assert len(data_files) == 4  # Original item + 3 new items
 
 
+@pytest.mark.parametrize(
+    ('content', 'warning'),
+    [
+        pytest.param(b'{corrupt', 'Corrupt JSON in', id='invalid JSON'),
+        pytest.param(b'{"text": "\xff"}', 'Corrupt JSON in', id='invalid UTF-8'),
+        pytest.param(b'"not a dict"', 'is not a dict, skipping', id='not a dict'),
+        pytest.param(None, 'File disappeared during get_data()', id='missing file'),
+    ],
+)
+async def test_get_data_skips_unreadable_file(
+    dataset_backend: FileSystemDatasetBackend,
+    caplog: pytest.LogCaptureFixture,
+    content: bytes | None,
+    warning: str,
+) -> None:
+    """An item file that can't be read is left out of the page with a warning, and `count` and `total` count it."""
+    await dataset_backend.push_data([{'id': 1}, {'id': 2}, {'id': 3}])
+    item_file = dataset_backend.path_to_dataset / '000000002.json'
+    if content is None:
+        item_file.unlink()
+    else:
+        item_file.write_bytes(content)
+
+    page = await dataset_backend.get_data()
+
+    assert page.items == [{'id': 1}, {'id': 3}]
+    assert page.count == 3
+    assert page.total == 3
+    assert warning in caplog.text
+
+
 async def test_drop_removes_files_from_disk(dataset_backend: FileSystemDatasetBackend) -> None:
     """Test that dropping a dataset removes the entire dataset directory from disk."""
-    await dataset_backend.push_data({'test': 'data'})
+    await dataset_backend.push_data([{'test': 'data'}])
 
     assert dataset_backend.path_to_dataset.exists()
 
@@ -118,6 +150,21 @@ async def test_drop_removes_files_from_disk(dataset_backend: FileSystemDatasetBa
     await dataset_backend.drop()
 
     assert not dataset_backend.path_to_dataset.exists()
+
+
+async def test_push_after_drop_starts_from_one(
+    dataset_backend: FileSystemDatasetBackend, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Items pushed after a drop are numbered from 1, so `total` counts only them."""
+    await dataset_backend.push_data([{'id': 1}, {'id': 2}, {'id': 3}])
+    await dataset_backend.drop()
+
+    await dataset_backend.push_data([{'id': 4}])
+    page = await dataset_backend.get_data()
+
+    assert (dataset_backend.path_to_dataset / '000000001.json').exists()
+    assert page.total == 1
+    assert 'File disappeared' not in caplog.text
 
 
 async def test_metadata_file_updates(dataset_backend: FileSystemDatasetBackend) -> None:
@@ -146,7 +193,7 @@ async def test_metadata_file_updates(dataset_backend: FileSystemDatasetBackend) 
     await asyncio.sleep(0.01)
 
     # Perform an operation that updates modified_at
-    await dataset_backend.push_data({'new': 'item'})
+    await dataset_backend.push_data([{'new': 'item'}])
 
     # Verify timestamps again
     metadata = await dataset_backend.get_metadata()
@@ -168,7 +215,7 @@ async def test_data_persistence_across_reopens() -> None:
     original_backend = await storage_backend.create_dataset_backend(name='persistence-test')
 
     test_data = {'test_item': 'test_value', 'id': 123}
-    await original_backend.push_data(test_data)
+    await original_backend.push_data([test_data])
 
     dataset_id = (await original_backend.get_metadata()).id
 
@@ -189,27 +236,33 @@ async def test_data_persistence_across_reopens() -> None:
         pytest.param(b'\xff', id='invalid-utf-8'),
     ],
 )
-async def test_get_data_and_iterate_items_skip_invalid_item_file(
+async def test_get_data_skips_invalid_item_file(
     dataset_backend: FileSystemDatasetBackend, item_content: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """An item file that cannot be parsed is logged and skipped by `get_data` and `iterate_items`."""
-    await dataset_backend.push_data({'id': 1})
-    (dataset_backend.path_to_dataset / '000000002.json').write_bytes(item_content)
-
-    assert (await dataset_backend.get_data()).items == [{'id': 1}]
-    assert [item async for item in dataset_backend.iterate_items()] == [{'id': 1}]
-    assert 'Corrupt JSON in' in caplog.text
-
-
-async def test_get_data_and_iterate_items_skip_directories(dataset_backend: FileSystemDatasetBackend) -> None:
-    """A directory named like an item file is skipped by `get_data` and `iterate_items`."""
-    await dataset_backend.push_data({'id': 1})
-    (dataset_backend.path_to_dataset / '000000002.json').mkdir()
+    """An item file that cannot be parsed is logged and omitted from the read items."""
+    await dataset_backend.push_data([{'id': 1}, {'id': 2}])
+    item_file = dataset_backend.path_to_dataset / '000000001.json'
+    item_file.write_bytes(item_content)
 
     page = await dataset_backend.get_data()
+
+    assert page.items == [{'id': 2}]
+    assert f'Corrupt JSON in {item_file}, skipping' in caplog.text
+
+
+async def test_open_without_metadata_skips_directories(configuration: Configuration) -> None:
+    """A directory named like an item file isn't counted when a dataset without a metadata file is opened."""
+    dataset_dir = Path(configuration.storage_dir) / 'datasets' / 'without-metadata'
+    dataset_dir.mkdir(parents=True)
+    (dataset_dir / '000000001.json').write_text('{"id": 1}')
+    (dataset_dir / '000000002.json').mkdir()
+
+    storage_backend = FileSystemStorageBackend()
+    backend = await storage_backend.create_dataset_backend(name='without-metadata', configuration=configuration)
+
+    page = await backend.get_data()
     assert page.items == [{'id': 1}]
     assert page.total == 1
-    assert [item async for item in dataset_backend.iterate_items()] == [{'id': 1}]
 
 
 @pytest.mark.parametrize(
@@ -276,66 +329,85 @@ async def test_open_by_name_raises_on_invalid_metadata(
         await storage_backend.create_dataset_backend(name='broken-dataset', configuration=configuration)
 
 
-async def test_unsupported_arguments_log_warning(
-    dataset_backend: FileSystemDatasetBackend, caplog: pytest.LogCaptureFixture
-) -> None:
-    """`get_data` and `iterate_items` ignore the arguments the backend does not support and log a warning."""
-    await dataset_backend.push_data({'a': 1, 'b': 2})
-
-    page = await dataset_backend.get_data(clean=True, fields=['a'])
-    items = [item async for item in dataset_backend.iterate_items(omit=['b'])]
-
-    assert page.items == [{'a': 1, 'b': 2}]
-    assert items == [{'a': 1, 'b': 2}]
-    assert "The arguments ['clean', 'fields'] of get_data are not supported" in caplog.text
-    assert "The arguments ['omit'] of iterate are not supported" in caplog.text
-
-
 async def test_read_from_missing_directory(
     dataset_backend: FileSystemDatasetBackend, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Reading a dataset whose directory was removed returns no items and logs a warning."""
-    await dataset_backend.push_data({'a': 1})
+    await dataset_backend.push_data([{'a': 1}])
     shutil.rmtree(dataset_backend.path_to_dataset)
 
     page = await dataset_backend.get_data()
-    items = [item async for item in dataset_backend.iterate_items()]
 
     assert page.items == []
     assert page.total == 0
-    assert items == []
-    assert caplog.text.count('Dataset directory not found') == 2
+    assert 'Dataset directory not found' in caplog.text
 
 
 async def test_read_skips_disappeared_item_file(
-    dataset_backend: FileSystemDatasetBackend, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An item file that disappears after the directory listing is logged and omitted from the read items."""
-    await dataset_backend.push_data({'a': 1})
-    item_file = next(path for path in dataset_backend.path_to_dataset.glob('*.json') if path.name != METADATA_FILENAME)
-    missing_file = dataset_backend.path_to_dataset / 'missing.json'
-    monkeypatch.setattr(dataset_backend, '_get_sorted_data_files', AsyncMock(return_value=[missing_file, item_file]))
-
-    page = await dataset_backend.get_data()
-    items = [item async for item in dataset_backend.iterate_items()]
-
-    assert page.items == [{'a': 1}]
-    assert items == [{'a': 1}]
-    assert caplog.text.count(f'File disappeared during iterate_items(): {missing_file}, skipping') == 2
-
-
-async def test_read_skips_corrupt_item_file(
     dataset_backend: FileSystemDatasetBackend, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """An item file with invalid JSON is logged and omitted from the read items."""
+    """An item file that was removed is logged and omitted from the read items."""
     await dataset_backend.push_data([{'a': 1}, {'a': 2}])
-    json_files = dataset_backend.path_to_dataset.glob('*.json')
-    item_files = sorted(path for path in json_files if path.name != METADATA_FILENAME)
-    item_files[0].write_text('{', encoding='utf-8')
+    missing_file = dataset_backend.path_to_dataset / '000000001.json'
+    missing_file.unlink()
 
     page = await dataset_backend.get_data()
-    items = [item async for item in dataset_backend.iterate_items()]
 
     assert page.items == [{'a': 2}]
-    assert items == [{'a': 2}]
-    assert caplog.text.count(f'Corrupt JSON in {item_files[0]}, skipping') == 2
+    assert f'File disappeared during get_data(): {missing_file}, skipping' in caplog.text
+
+
+async def test_open_counts_files_without_metadata(configuration: Configuration) -> None:
+    """Item files in a dataset directory without a metadata file are read, and a push appends after them."""
+    dataset_dir = Path(configuration.storage_dir) / 'datasets' / 'from-js'
+    dataset_dir.mkdir(parents=True)
+    for item_id in range(1, 4):
+        (dataset_dir / f'00000000{item_id}.json').write_text(json.dumps({'id': item_id}))
+
+    backend = await FileSystemStorageBackend().create_dataset_backend(name='from-js', configuration=configuration)
+
+    assert (await backend.get_data()).items == [{'id': 1}, {'id': 2}, {'id': 3}]
+
+    await backend.push_data([{'id': 4}])
+
+    assert (await backend.get_data()).items == [{'id': 1}, {'id': 2}, {'id': 3}, {'id': 4}]
+
+
+async def test_get_data_ignores_uncounted_file(dataset_backend: FileSystemDatasetBackend) -> None:
+    """A page is read by the item numbers up to the item count, so an item file beyond the count isn't on it."""
+    await dataset_backend.push_data([{'id': 1}, {'id': 2}])
+    (dataset_backend.path_to_dataset / '000000003.json').write_text('{"id": 3}')
+
+    page = await dataset_backend.get_data(desc=True)
+
+    assert page.items == [{'id': 2}, {'id': 1}]
+    assert page.total == 2
+
+
+async def test_drop_waits_for_page_read(
+    dataset_backend: FileSystemDatasetBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drop during a page read waits for the read, so the read doesn't write the dropped dataset's metadata again."""
+    await dataset_backend.push_data([{'id': 1}])
+    reading = threading.Event()
+    proceed = threading.Event()
+    read_items = dataset_backend._read_items
+
+    def read_items_after_drop_started(files: list[Path]) -> list:
+        reading.set()
+        proceed.wait(timeout=5)
+        return read_items(files)
+
+    monkeypatch.setattr(dataset_backend, '_read_items', Mock(side_effect=read_items_after_drop_started))
+
+    read_task = asyncio.create_task(dataset_backend.get_data())
+    await asyncio.to_thread(reading.wait, 5)
+    drop_task = asyncio.create_task(dataset_backend.drop())
+    await asyncio.sleep(0.1)
+    proceed.set()
+    page = await read_task
+    await drop_task
+
+    assert page.items == [{'id': 1}]
+    assert not dataset_backend.path_to_dataset.exists()

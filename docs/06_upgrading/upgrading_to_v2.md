@@ -245,14 +245,6 @@ The storage backends now write their JSON data with camelCase keys, the same as 
 
 Data written by v1 still loads, so an existing storage directory, Redis instance or database keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
 
-### `MemoryStorageBackend` stores copies
-
-`MemoryStorageBackend` stores a JSON snapshot of each dataset item, serialized the same way as by `FileSystemStorageBackend`. Changing an object after you push it doesn't change the stored data, and pushing the same object twice stores two independent items. Reads return fresh copies too, so changing a returned item doesn't change the dataset. In a request handler, `context.push_data()` pushes the item when the handler finishes, so changes made to it before then are still stored.
-
-It raises on an item that the file-system backend can't serialize, such as one with a circular reference or a tuple as a dict key. Values that JSON doesn't support, such as a `datetime`, are stored as their `str()` form, and number, boolean and `None` dict keys become strings, such as `'1'`, `'true'` and `'null'`.
-
-Key-value store values are serialized by `KeyValueStore` itself, the same way for every storage backend. For details, see [Key-value stores](#key-value-stores).
-
 ### Each SQL and Redis backend opens its own storages
 
 In v1, all `SqlStorageClient` instances in a process shared the storages opened through any of them, even when they connected to different databases, and all `RedisStorageClient` instances did the same. Now each `SqlStorageBackend` and `RedisStorageBackend` instance opens its own storages. With `purge_on_start` enabled, a new instance purges the unnamed storages, such as the default dataset, when it opens them. When it connects to the same database as an earlier instance, the data the earlier one wrote to these storages is lost. To read what a crawler stored in them, open them through the crawler's backend.
@@ -354,6 +346,97 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 ### `RequestQueueBackend.is_finished` is abstract
 
 `RequestQueueBackend.is_finished` is now an abstract method. In v1, it fell back to `is_empty`, which ignores requests still being processed and could report the queue as finished too early. A subclass that doesn't implement it raises `TypeError` on instantiation. If you have a custom request queue backend, implement `is_finished` so that it returns `True` only when the queue is empty and no requests are in progress. The built-in backends already implement it.
+
+## Datasets
+
+`Dataset` now checks each pushed item and passes a JSON copy of it to the storage backend, and reads the items from the backend a page at a time. In v1, each storage backend did both on its own. The rules are the same for every storage backend.
+
+### Pushed items are checked and copied
+
+Changing an object after you push it doesn't change the stored data, and pushing the same object twice stores two independent items. `MemoryStorageBackend` returns fresh copies too, so changing a returned item doesn't change the dataset. In v1, `MemoryStorageClient` kept the objects themselves.
+
+The items are copied as JSON:
+
+- A value that JSON doesn't support, such as a `datetime`, a `set` or `bytes`, raises `TypeError`. In v1, the file-system backend stored such a value as its `str()` form, `MemoryStorageClient` kept it as it was, the SQL backend raised `StatementError` after three attempts, and the Redis backend raised `TypeError`.
+- A mapping that isn't a dict, such as a `MappingProxyType`, is stored as a dict, and a sequence that isn't a list, such as a `deque`, as a list, also when they're nested in an item. Number, boolean and `None` dict keys become strings, such as `'1'`, `'true'` and `'null'`.
+- `NaN` and infinite numbers are stored as `None`, the same as in Crawlee JS. In v1, the memory, file-system and SQLite backends kept `NaN`, and the Redis, PostgreSQL, MySQL and MariaDB backends raised an error.
+- A circular reference raises `ValueError`, and a dict key that JSON can't represent, such as a tuple, raises `TypeError`.
+- A string with an unpaired surrogate, such as an emoji cut in half, raises `UnicodeEncodeError`, since it can't be stored as UTF-8.
+- Data that isn't a dict or another mapping raises `TypeError`, including a string or bytes value. In v1, the storage backends stored such an item as it was, and split a string or bytes value into one item per character or byte. The file-system, SQL and Redis backends now skip such a stored item with a warning when they read it. In v1, `get_data` raised `ValidationError` for it with the memory, file-system and SQL backends, the Redis backend left it out, and `iterate_items` yielded it.
+- Pushing an empty list does nothing. In v1, it updated `modified_at` in the dataset metadata.
+
+Convert such a value before you push the item, for example a `datetime` with `isoformat()`, or a Pydantic model with `model_dump(mode='json')` instead of `model_dump()`:
+
+**Before (v1):**
+
+```python
+from datetime import UTC, datetime
+from typing import Any
+
+from crawlee.storages import Dataset
+
+
+async def main() -> None:
+    dataset = await Dataset.open()
+
+    # highlight-next-line
+    item: dict[str, Any] = {'scraped_at': datetime.now(UTC)}
+    await dataset.push_data(item)
+```
+
+**Now (v2):**
+
+```python
+from datetime import UTC, datetime
+from typing import Any
+
+from crawlee.storages import Dataset
+
+
+async def main() -> None:
+    dataset = await Dataset.open()
+
+    # highlight-next-line
+    item: dict[str, Any] = {'scraped_at': datetime.now(UTC).isoformat()}
+    await dataset.push_data(item)
+```
+
+### Iteration reads the items a page at a time
+
+`Dataset.iterate_items`, `Dataset.list_items`, `Dataset.export_to`, `BasicCrawler.export_data` and `async for` over a dataset read the items from the storage backend a page at a time. In v1, an iteration yielded only the items the dataset held when it started. An item pushed while the iteration is in progress may now be yielded. With `desc=True`, such an item shifts the following pages, so an item already yielded may be yielded again. With `SqlStorageBackend` on PostgreSQL, MySQL or MariaDB, the items of pushes running at the same time may become visible out of order, so an item may also be yielded twice and another one skipped. A page holds 1000 items by default, and the new `chunk_size` argument of `iterate_items` and `list_items` changes that. With a `chunk_size` larger than the dataset, the items are read in a single page, so the iteration yields only the items the dataset held when it started, as in v1. To keep your own pushes out of an iteration, read the items first, for example with `items = await dataset.list_items()`, and push after that.
+
+`Dataset.get_data`, `Dataset.iterate_items` and `Dataset.list_items` raise `ValueError` for a negative `offset` or `limit`. In v1, each storage backend handled them differently.
+
+`Dataset.get_data` on a dropped dataset returns an empty page with every storage backend, and the iteration yields nothing. In v1, `get_data` raised `ValueError` with the SQL and Redis backends, and so did the iteration with the Redis backend.
+
+### List options
+
+`Dataset` applies `skip_empty` to the items it reads, so `offset`, `limit` and the `count` of the page count the empty items too, the same as on the Apify platform, and fewer than `limit` items may be returned. In v1, `count` was the number of items returned. `clean` leaves out the empty items the same way, since it includes `skip_empty`. In v1, the built-in storage backends ignored `clean`.
+
+`Dataset` passes the other list options, such as `fields` and `unwind`, to the storage backend on every page, as in v1. The built-in storage backends don't support them and log a warning, and the Apify platform applies them.
+
+### Items pushed in a request handler
+
+`context.push_data` checks and copies the items when you call it, the same way as `Dataset.push_data`. Changes made to an item afterwards aren't stored when the crawler commits the results of the handler. In v1, the crawler kept the items themselves until the commit, so those changes were stored. An item that can't be serialized now raises from `push_data` in the handler, so only that request fails. In v1, an item that the storage backend couldn't store raised during the commit and ended the crawler run.
+
+`RequestHandlerRunResult.push_data_calls`, which the `result_checker` and `result_comparator` of `AdaptivePlaywrightCrawler` receive, holds these copies in a list, also when the handler pushed a single dict. In v1, it held the data as it was passed.
+
+### Custom dataset backends
+
+A custom `DatasetBackend` no longer filters the items or iterates over them:
+
+- `push_data(items)` always receives a sequence of items, never an empty one. Each item is a new dict that holds only JSON data.
+- `get_data(*, offset, limit, desc, ...)` returns a single `DatasetItemsListPage`:
+  - The page holds `limit` items from position `offset`, counted from the last item pushed when `desc` is set. A `limit` of `None` means all the remaining items, and the page then reports their number as `limit`.
+  - It holds fewer items only at the end of the dataset, or when the backend skips an item it can't read. `Dataset` keeps reading after a short page until `offset + limit` reaches `total`, the number of items in the dataset. `count` is the number of stored items the page covers, including the skipped ones.
+  - It also receives the other list options of `Dataset.get_data`, such as `fields` and `unwind`, to apply them if it can. `Dataset` leaves out the empty items itself when `skip_empty` is set.
+  - For a dataset that no longer exists, the page is empty.
+- `iterate_items` is removed. `Dataset` iterates over the items by calling `get_data`.
+- The `_is_sequence_of_items` helper is removed.
+
+### `FileSystemStorageBackend` reads item files by number
+
+`FileSystemStorageBackend` reads the item files of a page by their numbers, up to the item count in the dataset metadata. In v1, it listed the item files in the directory, so an item file added by hand was read and a deleted one wasn't counted. Now an item file beyond the item count isn't read, and a missing one is skipped with a warning and counted in `total`. A dataset directory without a metadata file, such as one written by Crawlee JS, gets its item count from the highest item file number when it's opened.
 
 ## Key-value stores
 
@@ -1442,6 +1525,8 @@ The periodic and final statistics logs name the renamed fields, for example `req
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 
 Messages that mentioned a storage client name the storage backend instead. The DEBUG message about the implicit default backend now reads `No storage backend set, implicitly creating and using default FileSystemStorageBackend.` The warning about unsupported arguments of a dataset backend ends with the backend class name, for example `... of get_data are not supported by MemoryDatasetBackend.`
+
+Each dataset logs the warning about unsupported arguments once for each set of arguments, where v1 logged it on every call. For `iterate_items` and `list_items`, it reads `... of get_data are not supported by ...` with every backend, where v1 logged `of iterate` with the memory and file-system backends and `of iterate_items` with the Redis backend. `FileSystemStorageBackend` logs `File disappeared during get_data(): ...` where v1 logged `File disappeared during iterate_items(): ...`. The file-system, SQL and Redis backends log a new warning, `Dataset item ... in ... is not a dict, skipping`, for a stored dataset item that isn't a dict, which they skip. For details, see [Iteration reads the items a page at a time](#iteration-reads-the-items-a-page-at-a-time) and [Pushed items are checked and copied](#pushed-items-are-checked-and-copied).
 
 `RequestQueue.purge()` no longer logs the `Storage client "..." does not support purging the request queue.` warnings. It raises `NotImplementedError` instead. For details, see [`RequestQueue.purge` raises when the storage backend can't purge](#requestqueuepurge-raises-when-the-storage-backend-cant-purge).
 

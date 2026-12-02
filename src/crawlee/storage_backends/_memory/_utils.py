@@ -5,10 +5,9 @@ from typing import Any
 
 
 def json_snapshot(value: Any) -> Any:
-    """Return an independent copy of `value`, round-tripped through JSON as the file-system backend serializes it.
+    """Return an independent copy of `value`, round-tripped through JSON.
 
-    A value the file-system backend can't serialize, such as one with a circular reference or a tuple as a dict key,
-    raises the same error here. Other objects JSON doesn't support become `str(value)`, and dict keys that aren't
-    strings are converted to strings, matching what reading the value back from the file-system backend returns.
+    The memory backend copies the items it returns with it, so that changing a returned item doesn't change the stored
+    one.
     """
-    return json.loads(json.dumps(value, ensure_ascii=False, default=str))
+    return json.loads(json.dumps(value, ensure_ascii=False))

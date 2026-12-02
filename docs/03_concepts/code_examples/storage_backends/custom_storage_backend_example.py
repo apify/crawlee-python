@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 class CustomDatasetBackend(DatasetBackend):
-    # Implement methods like push_data, get_data, iterate_items, etc.
+    # Implement methods like push_data, get_data, etc.
     pass
 
 
