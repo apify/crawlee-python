@@ -128,8 +128,12 @@ class SessionPool:
         self._persistence_enabled = persistence_enabled
 
         # Keeps concurrent `get_session` calls from overfilling the pool while a session is being created, and holds
-        # them and `get_session_by_id` calls until the pool is entered and its restored sessions are recreated.
+        # them until the pool is entered and its restored sessions are recreated.
         self._lock = asyncio.Lock()
+
+        # Set once an entry of the pool finishes or fails. `get_session_by_id` waits for it instead of for `_lock`, so
+        # a lookup doesn't wait while `get_session` creates a session.
+        self._entry_finished = asyncio.Event()
 
         # Set once the sessions of the persisted record are recreated, so an entry that fails before that retries it.
         self._restored_sessions_recreated = False
@@ -171,42 +175,46 @@ class SessionPool:
             raise RuntimeError(f'The {self.__class__.__name__} is already active.')
 
         self._active = True
+        self._entry_finished.clear()
 
-        # A failed entry deactivates the pool before it releases the lock, so the lookups waiting for it raise.
-        async with self._lock:
-            try:
-                state = await self._state.initialize()
-                state.max_pool_size = self._max_pool_size
-                self._remove_retired_sessions()
-
-                if not self._restored_sessions_recreated:
-                    restored_sessions = dict[str, Session]()
-                    dropped_session_count = 0
-                    for session in state.sessions.values():
-                        restored_session = await self._build_session(_get_session_options(session))
-                        # A proxy whose password neither `proxy_configuration` nor the factory restored fails auth.
-                        restored_proxy_info = restored_session.proxy_info
-                        if restored_proxy_info is not None and restored_proxy_info.has_redacted_password:
-                            dropped_session_count += 1
-                            continue
-                        restored_sessions[restored_session.id] = restored_session
-                    state.sessions = restored_sessions
-
-                    if dropped_session_count:
-                        logger.warning(
-                            'Dropped %s restored session(s) whose proxy passwords could not be recovered, since the '
-                            'persisted state does not store them. Pass a `proxy_configuration` with their proxy URLs '
-                            'to the session pool to keep them.',
-                            dropped_session_count,
-                        )
-                    self._restored_sessions_recreated = True
-            except BaseException:
+        try:
+            # A failed entry deactivates the pool before it releases the lock, so the lookups waiting for it raise.
+            async with self._lock:
                 try:
-                    if self._state.is_initialized:
-                        await self._state.teardown()
-                finally:
-                    self._active = False
-                raise
+                    state = await self._state.initialize()
+                    state.max_pool_size = self._max_pool_size
+                    self._remove_retired_sessions()
+
+                    if not self._restored_sessions_recreated:
+                        restored_sessions = dict[str, Session]()
+                        dropped_session_count = 0
+                        for session in state.sessions.values():
+                            restored_session = await self._build_session(_get_session_options(session))
+                            # A proxy whose password neither `proxy_configuration` nor the factory restored fails auth.
+                            restored_proxy_info = restored_session.proxy_info
+                            if restored_proxy_info is not None and restored_proxy_info.has_redacted_password:
+                                dropped_session_count += 1
+                                continue
+                            restored_sessions[restored_session.id] = restored_session
+                        state.sessions = restored_sessions
+
+                        if dropped_session_count:
+                            logger.warning(
+                                'Dropped %s restored session(s) whose proxy passwords could not be recovered, since '
+                                'the persisted state does not store them. Pass a `proxy_configuration` with their '
+                                'proxy URLs to the session pool to keep them.',
+                                dropped_session_count,
+                            )
+                        self._restored_sessions_recreated = True
+                except BaseException:
+                    try:
+                        if self._state.is_initialized:
+                            await self._state.teardown()
+                    finally:
+                        self._active = False
+                    raise
+        finally:
+            self._entry_finished.set()
 
         return self
 
@@ -298,9 +306,9 @@ class SessionPool:
         Returns:
             The session object if found and usable, otherwise `None`.
         """
-        async with self._lock:
-            self._raise_if_deactivated()
-            session = self._state.current_value.sessions.get(session_id)
+        await self._entry_finished.wait()
+        self._raise_if_deactivated()
+        session = self._state.current_value.sessions.get(session_id)
 
         if not session:
             logger.warning('Session with ID %s not found.', session_id)
@@ -329,7 +337,7 @@ class SessionPool:
         await self._state.reset_store()
 
     def _raise_if_deactivated(self) -> None:
-        """Raise if the pool was exited, or its entry failed, while the caller waited for the lock."""
+        """Raise if the pool was exited, or its entry failed, while the caller waited for the lock or the entry."""
         if not self._active:
             raise RuntimeError(f'The {self.__class__.__name__} is not active. Use it within the async context.')
 
