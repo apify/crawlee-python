@@ -515,6 +515,17 @@ async def test_duplicate_nested_sitemap_emitted_once() -> None:
     assert [item.loc for item in items if isinstance(item, NestedSitemap)] == [child_url]
 
 
+async def test_duplicate_initial_sources_fetched_once() -> None:
+    """A sitemap URL given several times in the initial sources is fetched only once."""
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, fetched = _make_stream_client(lambda _url: get_basic_sitemap().encode())
+    sources: list[SitemapSource] = [{'type': 'url', 'url': sitemap_url}, {'type': 'url', 'url': sitemap_url}]
+    items = [item async for item in parse_sitemap(sources, client)]
+
+    assert fetched == [sitemap_url]
+    assert len(items) == len(get_basic_results())
+
+
 async def test_parse_sitemap_with_partial_options() -> None:
     """Test that missing keys in partial `ParseSitemapOptions` fall back to defaults."""
     options = ParseSitemapOptions(timeout=timedelta(seconds=10))
