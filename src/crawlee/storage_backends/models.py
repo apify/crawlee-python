@@ -70,9 +70,6 @@ class RequestQueueMetadata(StorageMetadata):
         alias_generator=to_camel, validate_by_name=True, validate_by_alias=True, from_attributes=True
     )
 
-    had_multiple_clients: bool
-    """Indicates whether the queue has been accessed by multiple clients (consumers)."""
-
     handled_request_count: int
     """The number of requests that have been handled from the queue."""
 

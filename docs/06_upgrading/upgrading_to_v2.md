@@ -207,7 +207,7 @@ In the error handler, `context.request.retry_count` is the number of retries bef
 
 The storage backends now write their JSON data with camelCase keys, the same as Crawlee JS. The change covers the metadata, request and record metadata files of `FileSystemStorageBackend`, the request and record metadata JSON stored by `RedisStorageBackend`, and the request JSON stored by `SqlStorageBackend`. For example, `item_count` in a dataset's `__metadata__.json` becomes `itemCount`. The storage metadata documents and request locks of `RedisStorageBackend` keep their snake_case keys. So does the `CRAWLEE_REQUEST_QUEUE_STATE_<id>` record that `FileSystemStorageBackend` keeps for each request queue in the default key-value store.
 
-Data written by v1 still loads, so an existing storage directory, Redis instance or database keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
+Data written by v1 still loads, so an existing storage directory or Redis instance keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
 
 ### Each SQL and Redis backend opens its own storages
 
@@ -310,6 +310,10 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 ### `RequestQueueBackend.is_finished` is abstract
 
 `RequestQueueBackend.is_finished` is now an abstract method. In v1, it fell back to `is_empty`, which ignores requests still being processed and could report the queue as finished too early. A subclass that doesn't implement it raises `TypeError` on instantiation. If you have a custom request queue backend, implement `is_finished` so that it returns `True` only when the queue is empty and no requests are in progress. The built-in backends already implement it.
+
+### `RequestQueueMetadata.had_multiple_clients` is removed
+
+`RequestQueueMetadata` no longer has the `had_multiple_clients` field, the same as in Crawlee JS. In v1, only `SqlStorageClient` set it to `True`, and the other built-in storage clients always reported `False`. A custom request queue backend can stop setting it. `SqlStorageBackend` no longer creates the `had_multiple_clients` column of the `request_queues` table and the `client_id` column of the `request_queue_metadata_buffer` table, so request queues don't work in a database created by v1. Datasets and key-value stores in such a database keep working.
 
 ## Datasets
 
