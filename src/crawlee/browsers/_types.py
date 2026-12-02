@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -16,5 +16,3 @@ class CrawleePage:
     id: str
     browser_type: BrowserType
     page: Page
-    context_headers: dict[str, str] = field(default_factory=dict)
-    """Extra HTTP headers that the page's browser context sends with every request."""
