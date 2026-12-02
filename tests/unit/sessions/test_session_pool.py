@@ -393,6 +393,64 @@ async def test_concurrent_get_session_no_overfill() -> None:
         assert sessions[0] is sessions[1]
 
 
+async def test_get_session_by_id_does_not_wait_for_session_creation() -> None:
+    """Test that `get_session_by_id` returns a session while `get_session` waits for a slow factory."""
+    creation_started = asyncio.Event()
+    release_creation = asyncio.Event()
+
+    async def create_session(options: SessionOptions) -> Session:
+        creation_started.set()
+        await release_creation.wait()
+        return Session(**options)
+
+    async with SessionPool(max_pool_size=2, create_session_function=create_session) as sp:
+        existing_session = Session(id='existing')
+        sp.add_session(existing_session)
+
+        create_task = asyncio.create_task(sp.get_session())
+        await creation_started.wait()
+
+        try:
+            async with asyncio.timeout(5):
+                found_session = await sp.get_session_by_id(existing_session.id)
+        finally:
+            release_creation.set()
+            await create_task
+
+    assert found_session is existing_session
+
+
+async def test_entry_cancelled_while_waiting_for_lock_deactivates_pool() -> None:
+    """Test that an entry cancelled while it waits for the lock held by `get_session` leaves the pool inactive."""
+    creation_started = asyncio.Event()
+    release_creation = asyncio.Event()
+
+    async def create_session(options: SessionOptions) -> Session:
+        creation_started.set()
+        await release_creation.wait()
+        return Session(**options)
+
+    session_pool = SessionPool(max_pool_size=1, create_session_function=create_session)
+    async with session_pool:
+        create_task = asyncio.create_task(session_pool.get_session())
+        await creation_started.wait()
+
+    enter_task = asyncio.create_task(session_pool.__aenter__())
+    await asyncio.sleep(0)
+    enter_task.cancel()
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await enter_task
+        assert not session_pool.active
+    finally:
+        release_creation.set()
+        await create_task
+
+    async with session_pool:
+        assert session_pool.active
+
+
 @pytest.mark.parametrize(
     'by_id',
     [pytest.param(False, id='get_session'), pytest.param(True, id='get_session_by_id')],

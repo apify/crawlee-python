@@ -21,6 +21,9 @@ _ALLOWED_SCHEMES: frozenset[str] = frozenset({'http', 'https'})
 UNSUPPORTED_SCHEME_MESSAGE = 'unsupported URL scheme (only http and https are allowed).'
 """Reusable suffix for log messages explaining why a non-`http(s)` URL was rejected."""
 
+REDACTED_PROXY_PASSWORD = '**********'
+"""Stands in place of a proxy password in the persisted session state."""
+
 _HTTP_URL_ADAPTER: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 """Pydantic validator for HTTP and HTTPS URLs."""
 
@@ -108,6 +111,12 @@ def filter_url(
         return False, f'does not match enqueue strategy {strategy!r}'
 
     return True, None
+
+
+def redact_proxy_url(url: str) -> str:
+    """Put `'**********'` in place of the password of a proxy URL."""
+    parsed_url = URL(url)
+    return str(parsed_url.with_password(REDACTED_PROXY_PASSWORD)) if parsed_url.password else url
 
 
 def _is_supported_url_scheme(url: str | URL) -> bool:
