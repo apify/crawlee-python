@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from logging import getLogger
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Self
 
 from pydantic import ValidationError
 from typing_extensions import override
@@ -16,12 +16,14 @@ from crawlee._consts import METADATA_FILENAME
 from crawlee._types import JsonSerializable
 from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.file import atomic_write, json_dumps, validate_subdirectory
+from crawlee._utils.log import LoggerOnce
 from crawlee._utils.raise_if_too_many_kwargs import raise_if_too_many_kwargs
 from crawlee.storage_backends._base import DatasetBackend
+from crawlee.storage_backends._utils import slice_dataset_page, warn_unsupported_list_options
 from crawlee.storage_backends.models import DatasetItemsListPage, DatasetMetadata
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import Sequence
 
     from crawlee.configuration import Configuration
 
@@ -39,8 +41,7 @@ class FileSystemDatasetBackend(DatasetBackend):
     ```
 
     Each item is stored as a separate file, which allows for durability and the ability to
-    recover after process termination. Dataset operations like filtering, sorting, and pagination are
-    implemented by processing the stored files according to the requested parameters.
+    recover after process termination.
 
     This implementation is ideal for long-running crawlers where data persistence is important,
     and for development environments where you want to easily inspect the collected data between runs.
@@ -73,6 +74,9 @@ class FileSystemDatasetBackend(DatasetBackend):
 
         self._lock = lock
         """A lock to ensure that only one operation is performed at a time."""
+
+        self._logger_once = LoggerOnce(logger)
+        """Logs the warning about each set of unsupported list options once for this dataset."""
 
     @override
     async def get_metadata(self) -> DatasetMetadata:
@@ -198,7 +202,12 @@ class FileSystemDatasetBackend(DatasetBackend):
                     path_to_dataset=path_to_dataset,
                     lock=asyncio.Lock(),
                 )
-                await backend._update_metadata()
+
+                # Item files written without a metadata file, such as by Crawlee JS or by hand, are counted up to the
+                # highest number, so that they're read and a push doesn't overwrite them.
+                data_files = await backend._get_sorted_data_files()
+                item_numbers = [int(file.stem) for file in data_files if file.stem.isdigit()]
+                await backend._update_metadata(new_item_count=max(item_numbers, default=0))
 
         return backend
 
@@ -207,6 +216,9 @@ class FileSystemDatasetBackend(DatasetBackend):
         async with self._lock:
             if self.path_to_dataset.exists():
                 await asyncio.to_thread(shutil.rmtree, self.path_to_dataset)
+
+            # The item files are numbered by the item count, so a push after the drop starts again from 1.
+            self._metadata.item_count = 0
 
     @override
     async def purge(self) -> None:
@@ -221,10 +233,9 @@ class FileSystemDatasetBackend(DatasetBackend):
             )
 
     @override
-    async def push_data(self, data: Sequence[Mapping[str, JsonSerializable]] | Mapping[str, JsonSerializable]) -> None:
+    async def push_data(self, items: Sequence[Mapping[str, JsonSerializable]]) -> None:
         async with self._lock:
             new_item_count = self._metadata.item_count
-            items = data if isinstance(data, Sequence) else [data]
             for item in items:
                 new_item_count += 1
                 await self._push_item(item, new_item_count)
@@ -241,7 +252,7 @@ class FileSystemDatasetBackend(DatasetBackend):
         self,
         *,
         offset: int = 0,
-        limit: int | None = 999_999_999_999,
+        limit: int | None = None,
         clean: bool = False,
         desc: bool = False,
         fields: list[str] | None = None,
@@ -252,164 +263,69 @@ class FileSystemDatasetBackend(DatasetBackend):
         flatten: list[str] | None = None,
         view: str | None = None,
     ) -> DatasetItemsListPage:
-        # Check for unsupported arguments and log a warning if found.
-        unsupported_args: dict[str, Any] = {
-            'clean': clean,
-            'fields': fields,
-            'omit': omit,
-            'unwind': unwind,
-            'skip_hidden': skip_hidden,
-            'flatten': flatten,
-            'view': view,
-        }
-        unsupported = {k: v for k, v in unsupported_args.items() if v not in (False, None)}
+        warn_unsupported_list_options(
+            self._logger_once,
+            self,
+            clean=clean,
+            fields=fields,
+            omit=omit,
+            unwind=unwind,
+            skip_hidden=skip_hidden,
+            flatten=flatten,
+            view=view,
+        )
 
-        if unsupported:
-            logger.warning(
-                'The arguments %s of get_data are not supported by %s.',
-                list(unsupported.keys()),
-                self.__class__.__name__,
-            )
-
-        # If the dataset directory does not exist, log a warning and return an empty page.
-        if not self.path_to_dataset.exists():
-            logger.warning('Dataset directory not found: %s', self.path_to_dataset)
-            return DatasetItemsListPage(
-                count=0,
-                offset=offset,
-                limit=limit or 0,
-                total=0,
-                desc=desc,
-                items=[],
-            )
-
-        # Get the list of sorted data files.
+        # Read under the lock, so that a purge or drop of this dataset waits until the page is read and the metadata
+        # is written.
         async with self._lock:
-            try:
-                data_files = await self._get_sorted_data_files()
-            except FileNotFoundError:
-                # directory was dropped mid-check
+            # If the dataset directory does not exist, log a warning and return an empty page.
+            if not self.path_to_dataset.exists():
+                logger.warning('Dataset directory not found: %s', self.path_to_dataset)
                 return DatasetItemsListPage(count=0, offset=offset, limit=limit or 0, total=0, desc=desc, items=[])
 
-        total = len(data_files)
+            total = self._metadata.item_count
+            page_limit = limit if limit is not None else max(total - offset, 0)
 
-        # Reverse the order if descending order is requested.
-        if desc:
-            data_files.reverse()
+            # The item files are numbered from 1 in the order the items were pushed, so a page is read by its numbers.
+            item_numbers = slice_dataset_page(range(1, total + 1), offset=offset, limit=page_limit, desc=desc)
+            item_files = [self._get_item_file_path(item_number) for item_number in item_numbers]
+            items = await asyncio.to_thread(self._read_items, item_files)
 
-        # Apply offset and limit slicing.
-        selected_files = data_files[offset:]
-        if limit is not None:
-            selected_files = selected_files[:limit]
-
-        # Read and parse each data file.
-        items = list[Mapping[str, JsonSerializable]]()
-        for file_path in selected_files:
-            try:
-                file_content = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
-            except FileNotFoundError:
-                logger.warning('File disappeared during iterate_items(): %s, skipping', file_path)
-                continue
-
-            try:
-                item = json.loads(file_content)
-            except json.JSONDecodeError:
-                logger.exception('Corrupt JSON in %s, skipping', file_path)
-                continue
-
-            # Skip empty items if requested.
-            if skip_empty and not item:
-                continue
-
-            items.append(item)
-
-        async with self._lock:
             await self._update_metadata(update_accessed_at=True)
 
         # Return a paginated list page of dataset items.
         return DatasetItemsListPage(
-            count=len(items),
+            count=len(item_numbers),
             offset=offset,
-            limit=limit or total - offset,
+            limit=page_limit,
             total=total,
             desc=desc,
             items=items,
         )
 
-    @override
-    async def iterate_items(
-        self,
-        *,
-        offset: int = 0,
-        limit: int | None = None,
-        clean: bool = False,
-        desc: bool = False,
-        fields: list[str] | None = None,
-        omit: list[str] | None = None,
-        unwind: list[str] | None = None,
-        skip_empty: bool = False,
-        skip_hidden: bool = False,
-    ) -> AsyncIterator[Mapping[str, JsonSerializable]]:
-        # Check for unsupported arguments and log a warning if found.
-        unsupported_args: dict[str, Any] = {
-            'clean': clean,
-            'fields': fields,
-            'omit': omit,
-            'unwind': unwind,
-            'skip_hidden': skip_hidden,
-        }
-        unsupported = {k: v for k, v in unsupported_args.items() if v not in (False, None)}
+    @staticmethod
+    def _read_items(files: list[Path]) -> list[Mapping[str, JsonSerializable]]:
+        """Read and parse the item files, skipping the ones that disappeared, can't be parsed or don't hold a dict."""
+        items = list[Mapping[str, JsonSerializable]]()
 
-        if unsupported:
-            logger.warning(
-                'The arguments %s of iterate are not supported by %s.',
-                list(unsupported.keys()),
-                self.__class__.__name__,
-            )
-
-        # If the dataset directory does not exist, log a warning and return immediately.
-        if not self.path_to_dataset.exists():
-            logger.warning('Dataset directory not found: %s', self.path_to_dataset)
-            return
-
-        # Get the list of sorted data files.
-        async with self._lock:
+        for file_path in files:
             try:
-                data_files = await self._get_sorted_data_files()
+                item = json.loads(file_path.read_bytes())
             except FileNotFoundError:
-                return
-
-        # Reverse the order if descending order is requested.
-        if desc:
-            data_files.reverse()
-
-        # Apply offset and limit slicing.
-        selected_files = data_files[offset:]
-        if limit is not None:
-            selected_files = selected_files[:limit]
-
-        # Iterate over each data file, reading and yielding its parsed content.
-        for file_path in selected_files:
-            try:
-                file_content = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
-            except FileNotFoundError:
-                logger.warning('File disappeared during iterate_items(): %s, skipping', file_path)
+                logger.warning('File disappeared during get_data(): %s, skipping', file_path)
                 continue
-
-            try:
-                item = json.loads(file_content)
-            except json.JSONDecodeError:
+            except ValueError:
+                # Invalid JSON and text that isn't UTF-8.
                 logger.exception('Corrupt JSON in %s, skipping', file_path)
                 continue
 
-            # Skip empty items if requested.
-            if skip_empty and not item:
+            if not isinstance(item, dict):
+                logger.warning('Dataset item %s in %s is not a dict, skipping', file_path.name, file_path.parent)
                 continue
 
-            yield item
+            items.append(item)
 
-        async with self._lock:
-            await self._update_metadata(update_accessed_at=True)
+        return items
 
     async def _update_metadata(
         self,
@@ -451,9 +367,7 @@ class FileSystemDatasetBackend(DatasetBackend):
             item: The data item to add to the dataset.
             item_id: The sequential ID to use for this item's filename.
         """
-        # Generate the filename for the new item using zero-padded numbering.
-        filename = f'{str(item_id).zfill(self._ITEM_FILENAME_DIGITS)}.json'
-        file_path = self.path_to_dataset / filename
+        file_path = self._get_item_file_path(item_id)
 
         # Ensure the dataset directory exists.
         await asyncio.to_thread(self.path_to_dataset.mkdir, parents=True, exist_ok=True)
@@ -461,6 +375,10 @@ class FileSystemDatasetBackend(DatasetBackend):
         # Dump the serialized item to the file.
         data = await json_dumps(item)
         await atomic_write(file_path, data)
+
+    def _get_item_file_path(self, item_id: int) -> Path:
+        """Return the path of the file of the item with the given sequential ID, zero-padded to a fixed width."""
+        return self.path_to_dataset / f'{str(item_id).zfill(self._ITEM_FILENAME_DIGITS)}.json'
 
     async def _get_sorted_data_files(self) -> list[Path]:
         """Retrieve and return a sorted list of data files in the dataset directory.
