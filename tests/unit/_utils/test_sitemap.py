@@ -10,6 +10,7 @@ import pytest
 
 from crawlee._utils.sitemap import (
     DEFAULT_MAX_DEPTH,
+    NestedSitemap,
     ParseSitemapOptions,
     Sitemap,
     SitemapSource,
@@ -494,6 +495,24 @@ async def test_duplicate_nested_sitemaps_fetched_once() -> None:
 
     assert fetched == [f'{DEFAULT_URL}sitemap-a.xml', f'{DEFAULT_URL}sitemap-b.xml', f'{DEFAULT_URL}sitemap-c.xml']
     assert [item.loc for item in items] == [f'{DEFAULT_URL}page']
+
+
+async def test_duplicate_nested_sitemap_emitted_once() -> None:
+    """A nested sitemap listed several times is emitted as a `NestedSitemap` only once."""
+    index_url = f'{DEFAULT_URL}sitemap-index.xml'
+    child_url = f'{DEFAULT_URL}sitemap-child.xml'
+
+    def body_for_url(url: str) -> bytes:
+        if url == child_url:
+            return f'<urlset><url><loc>{DEFAULT_URL}page</loc></url></urlset>'.encode()
+        entry = f'<sitemap><loc>{child_url}</loc></sitemap>'
+        return f'<sitemapindex>{entry * 5}</sitemapindex>'.encode()
+
+    client, _ = _make_stream_client(body_for_url)
+    options = ParseSitemapOptions(emit_nested_sitemaps=True)
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': index_url}], client, options=options)]
+
+    assert [item.loc for item in items if isinstance(item, NestedSitemap)] == [child_url]
 
 
 async def test_parse_sitemap_with_partial_options() -> None:
