@@ -66,6 +66,7 @@ from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
+from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
 if TYPE_CHECKING:
@@ -1310,22 +1311,76 @@ async def test_context_kv_store_keeps_value_as_it_was_set() -> None:
 
 async def test_context_kv_store_unstorable_value_fails_request() -> None:
     """A value that can't be stored raises in the handler, so only the request fails and the crawl goes on."""
-    crawler = BasicCrawler(max_request_retries=0)
+    crawler = BasicCrawler(
+        max_request_retries=0,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+    )
     failed_request_handler = Mock()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         store = await context.get_key_value_store()
-        await store.set_value('foo', 5, content_type='text/plain')
+        if context.request.url == 'https://a.com':
+            await store.set_value('foo', 5, content_type='text/plain')
+        else:
+            await store.set_value('bar', 'stored')
 
     @crawler.failed_request_handler
     async def on_failed_request(context: BasicCrawlingContext, error: Exception) -> None:
         failed_request_handler(type(error))
 
-    stats = await crawler.run(['https://hello.world'])
+    stats = await crawler.run(['https://a.com', 'https://b.com'])
 
     failed_request_handler.assert_called_once_with(TypeError)
     assert stats.requests_failed == 1
+    store = await crawler.get_key_value_store()
+    assert await store.get_value('bar') == 'stored'
+
+
+async def test_context_push_data_keeps_item_as_it_was_pushed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An item pushed in a handler is copied once, at the push, so changing it afterwards doesn't change the commit."""
+    round_trip = Mock(wraps=storages_utils._json_round_trip)
+    monkeypatch.setattr(storages_utils, '_json_round_trip', round_trip)
+    crawler = BasicCrawler()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        item = {'value': 'pushed'}
+        await context.push_data(item)
+        item['value'] = 'changed'
+
+    await crawler.run(['https://hello.world'])
+
+    dataset = await crawler.get_dataset()
+    assert (await dataset.get_data()).items == [{'value': 'pushed'}]
+    assert round_trip.call_count == 1
+
+
+async def test_context_push_data_invalid_item_fails_request() -> None:
+    """An item that can't be serialized raises in the handler, so only the request fails and the crawl goes on."""
+    crawler = BasicCrawler(
+        max_request_retries=0,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+    )
+    failed_request_handler = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        if context.request.url == 'https://a.com':
+            await context.push_data({'created_at': datetime.now(UTC)})  # ty: ignore[invalid-argument-type]
+        else:
+            await context.push_data({'value': 'stored'})
+
+    @crawler.failed_request_handler
+    async def on_failed_request(context: BasicCrawlingContext, error: Exception) -> None:
+        failed_request_handler(type(error))
+
+    stats = await crawler.run(['https://a.com', 'https://b.com'])
+
+    failed_request_handler.assert_called_once_with(TypeError)
+    assert stats.requests_failed == 1
+    dataset = await crawler.get_dataset()
+    assert (await dataset.get_data()).items == [{'value': 'stored'}]
 
 
 async def test_context_kv_store_unparsable_pending_value_names_key() -> None:

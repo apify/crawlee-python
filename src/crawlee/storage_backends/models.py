@@ -151,7 +151,7 @@ class DatasetItemsListPage(BaseModel):
     model_config = ConfigDict(validate_by_name=True, validate_by_alias=True, from_attributes=True)
 
     count: Annotated[int, Field(default=0)]
-    """The number of objects returned on this page."""
+    """The number of stored items the page covers. Options such as `skip_empty` can leave fewer of them in `items`."""
 
     offset: Annotated[int, Field(default=0)]
     """The starting position of the first object returned, as specified in the API call."""

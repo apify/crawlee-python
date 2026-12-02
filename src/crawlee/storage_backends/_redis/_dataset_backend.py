@@ -1,26 +1,27 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, NotRequired, cast
 
 from redis.exceptions import RedisError
 from typing_extensions import override
 
+from crawlee._types import JsonSerializable
+from crawlee._utils.log import LoggerOnce
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import DatasetBackend
+from crawlee.storage_backends._utils import warn_unsupported_list_options
 from crawlee.storage_backends.models import DatasetItemsListPage, DatasetMetadata
 
 from ._backend_mixin import MetadataUpdateParams, RedisBackendMixin
 from ._utils import await_redis_response
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import Sequence
 
     from redis.asyncio.client import Pipeline
     from redis.commands.json._util import JsonType
-
-    from crawlee._types import JsonSerializable
 
     from ._storage_backend import RedisStorageBackend
 
@@ -37,16 +38,14 @@ class _DatasetMetadataUpdateParams(MetadataUpdateParams):
 class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
     """Redis implementation of the dataset backend.
 
-    This backend persists dataset items to Redis using JSON arrays for efficient storage and retrieval.
-    Items are stored as JSON objects with automatic ordering preservation through Redis list operations.
+    This backend persists dataset items to Redis as a RedisJSON array, in the order they were pushed.
 
     The dataset data is stored in Redis using the following key pattern:
     - `datasets:{name}:items` - Redis JSON array containing all dataset items.
     - `datasets:{name}:metadata` - Redis JSON object containing dataset metadata.
 
-    Items must be JSON-serializable dictionaries. Single items or lists of items can be pushed to the dataset.
-    The item ordering is preserved through Redis JSON array operations. All operations provide atomic consistency
-    through Redis transactions and pipeline operations.
+    A push appends the items and updates the metadata in one transaction. A page is read together with the item count
+    in one transaction.
     """
 
     _DEFAULT_NAME = 'default'
@@ -69,6 +68,9 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
             storage_backend: The storage backend providing the Redis client.
         """
         super().__init__(storage_name=storage_name, storage_id=storage_id, storage_backend=storage_backend)
+
+        self._logger_once = LoggerOnce(logger)
+        """Logs the warning about each set of unsupported list options once for this dataset."""
 
     @property
     def _items_key(self) -> str:
@@ -131,15 +133,11 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
 
     @retry_on_error(RedisError)
     @override
-    async def push_data(self, data: Sequence[Mapping[str, JsonSerializable]] | Mapping[str, JsonSerializable]) -> None:
-        items = data if isinstance(data, Sequence) else [data]
-
+    async def push_data(self, items: Sequence[Mapping[str, JsonSerializable]]) -> None:
         async with self._get_pipeline() as pipe:
-            # `JSON.ARRAPPEND` fails without values, so an empty push only updates the metadata.
-            if items:
-                # redis' `JsonType` types arrays as `list`, although `arrappend` only encodes them.
-                redis_items = cast('list[JsonType]', items)
-                pipe.json().arrappend(self._items_key, '$', *redis_items)
+            # redis' `JsonType` types arrays as `list`, although `arrappend` only encodes them.
+            redis_items = cast('list[JsonType]', items)
+            pipe.json().arrappend(self._items_key, '$', *redis_items)
             await self._update_metadata(
                 pipe,
                 **_DatasetMetadataUpdateParams(
@@ -153,7 +151,7 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
         self,
         *,
         offset: int = 0,
-        limit: int | None = 999_999_999_999,
+        limit: int | None = None,
         clean: bool = False,
         desc: bool = False,
         fields: list[str] | None = None,
@@ -164,162 +162,59 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
         flatten: list[str] | None = None,
         view: str | None = None,
     ) -> DatasetItemsListPage:
-        # Check for unsupported arguments and log a warning if found
-        unsupported_args: dict[str, Any] = {
-            'clean': clean,
-            'fields': fields,
-            'omit': omit,
-            'unwind': unwind,
-            'skip_hidden': skip_hidden,
-            'flatten': flatten,
-            'view': view,
-        }
-        unsupported = {k: v for k, v in unsupported_args.items() if v not in (False, None)}
-
-        if unsupported:
-            logger.warning(
-                'The arguments %s of get_data are not supported by %s.',
-                list(unsupported.keys()),
-                self.__class__.__name__,
-            )
-
-        metadata = await self.get_metadata()
-
-        total = metadata.item_count
-        json_path = '$'
-
-        # Apply sorting and pagination
-        match (desc, offset, limit):
-            case (_, _, 0):
-                # The descending slice `[-0:]` would select every item.
-                json_path += '[0:0]'
-            case (True, 0, int()):
-                json_path += f'[-{limit}:]'
-            case (True, 0, None):
-                json_path += '[:]'
-            case (True, int(), None):
-                json_path += f'[:-{offset}]'
-            case (True, int(), int()):
-                # ty lacks support for advanced pattern matching, see https://github.com/astral-sh/ty/issues/887.
-                json_path += f'[-{offset + limit}:-{offset}]'
-            case (False, 0, int()):
-                json_path += f'[:{limit}]'
-            case (False, int(), None):
-                json_path += f'[{offset}:]'
-            case (False, int(), int()):
-                # ty lacks support for advanced pattern matching, see https://github.com/astral-sh/ty/issues/887.
-                json_path += f'[{offset}:{offset + limit}]'
-
-        if json_path == '$':
-            json_path = '$[*]'
-
-        data = await await_redis_response(self.redis.json().get(self._items_key, json_path))
-
-        if not isinstance(data, list):
-            data = []
-
-        data = [item for item in data if isinstance(item, dict)]
-
-        if skip_empty:
-            data = [item for item in data if item]
-
-        if desc:
-            data = list(reversed(data))
-
-        async with self._get_pipeline() as pipe:
-            await self._update_metadata(pipe, **_DatasetMetadataUpdateParams(update_accessed_at=True))
-
-        return DatasetItemsListPage(
-            count=len(data),
-            offset=offset,
-            limit=limit or (total - offset),
-            total=total,
-            desc=desc,
-            items=data,
+        warn_unsupported_list_options(
+            self._logger_once,
+            self,
+            clean=clean,
+            fields=fields,
+            omit=omit,
+            unwind=unwind,
+            skip_hidden=skip_hidden,
+            flatten=flatten,
+            view=view,
         )
 
-    @override
-    async def iterate_items(
-        self,
-        *,
-        offset: int = 0,
-        limit: int | None = None,
-        clean: bool = False,
-        desc: bool = False,
-        fields: list[str] | None = None,
-        omit: list[str] | None = None,
-        unwind: list[str] | None = None,
-        skip_empty: bool = False,
-        skip_hidden: bool = False,
-    ) -> AsyncIterator[Mapping[str, JsonSerializable]]:
-        """Iterate over dataset items one by one.
+        json_path = _get_page_json_path(offset=offset, limit=limit, desc=desc)
 
-        This method yields items individually instead of loading all items at once,
-        which is more memory efficient for large datasets.
-        """
-        # Log warnings for unsupported arguments
-        unsupported_args: dict[str, Any] = {
-            'clean': clean,
-            'fields': fields,
-            'omit': omit,
-            'unwind': unwind,
-            'skip_hidden': skip_hidden,
-        }
-        unsupported = {k: v for k, v in unsupported_args.items() if v not in (False, None)}
-
-        if unsupported:
-            logger.warning(
-                'The arguments %s of iterate_items are not supported by %s.',
-                list(unsupported.keys()),
-                self.__class__.__name__,
-            )
-
-        metadata = await self.get_metadata()
-        total_items = metadata.item_count
-
-        # Calculate actual range based on parameters
-        start_idx = offset
-        end_idx = min(total_items, offset + limit) if limit is not None else total_items
-
-        # Update accessed_at timestamp
-        async with self._get_pipeline() as pipe:
+        async with self._get_pipeline(with_execute=False) as pipe:
+            await await_redis_response(pipe.json().get(self.metadata_key, '$.item_count'))
+            if json_path is not None:
+                await await_redis_response(pipe.json().get(self._items_key, json_path))
             await self._update_metadata(pipe, **_DatasetMetadataUpdateParams(update_accessed_at=True))
+            results = await pipe.execute()
 
-        # Process items in batches for better network efficiency
-        batch_size = 100
+        item_counts = results[0]
+        values = results[1] if json_path is not None else []
 
-        for batch_start in range(start_idx, end_idx, batch_size):
-            batch_end = min(batch_start + batch_size, end_idx)
+        # The dataset was dropped.
+        if not item_counts or values is None:
+            return DatasetItemsListPage(count=0, offset=offset, limit=limit or 0, total=0, desc=desc, items=[])
 
-            # Build JsonPath for batch slice
-            if desc:
-                # For descending order, we need to reverse the slice calculation
-                desc_batch_start = total_items - batch_end
-                desc_batch_end = total_items - batch_start
-                json_path = f'$[{desc_batch_start}:{desc_batch_end}]'
+        total = int(item_counts[0])
+
+        # The slice holds the values in push order, and the items are numbered from 1 in that order.
+        first_number = offset + 1
+        if desc:
+            first_number = 1 if limit is None else max(total - offset - limit, 0) + 1
+
+        items = list[Mapping[str, JsonSerializable]]()
+        for number, value in enumerate(values, start=first_number):
+            if isinstance(value, dict):
+                items.append(value)
             else:
-                json_path = f'$[{batch_start}:{batch_end}]'
+                logger.warning('Dataset item %s in %s is not a dict, skipping', number, self._items_key)
 
-            # Get batch of items
-            batch_items = await await_redis_response(self.redis.json().get(self._items_key, json_path))
+        if desc:
+            items.reverse()
 
-            # Handle case where batch_items might be None or not a list
-            if batch_items is None or not isinstance(batch_items, list):
-                continue
-
-            # Reverse batch if desc order (since we got items in normal order but need desc)
-            items_iter = reversed(batch_items) if desc else iter(batch_items)
-
-            # Yield items from batch
-            for item in items_iter:
-                # Apply skip_empty filter
-                if skip_empty and not item:
-                    continue
-
-                yield cast('Mapping[str, JsonSerializable]', item)
-
-        async with self._get_pipeline() as pipe:
-            await self._update_metadata(pipe, **_DatasetMetadataUpdateParams(update_accessed_at=True))
+        return DatasetItemsListPage(
+            count=len(values),
+            offset=offset,
+            limit=limit if limit is not None else max(total - offset, 0),
+            total=total,
+            desc=desc,
+            items=items,
+        )
 
     @override
     async def _create_storage(self, pipeline: Pipeline) -> None:
@@ -349,3 +244,21 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
             )
         elif delta_item_count is not None:
             await await_redis_response(pipeline.json().numincrby(self.metadata_key, '$.item_count', delta_item_count))
+
+
+def _get_page_json_path(*, offset: int, limit: int | None, desc: bool) -> str | None:
+    """Return the JSONPath of the array slice that holds a page, in array order, or `None` for a page without items.
+
+    With `desc`, the slice is counted from the end of the array with negative indexes, so that it doesn't depend on the
+    item count. A negative index of zero would mean the start of the array, so the open end is left empty instead.
+    """
+    if limit == 0:
+        return None
+
+    if not desc:
+        stop = '' if limit is None else offset + limit
+        return f'$[{offset}:{stop}]'
+
+    start = 0 if limit is None else -(offset + limit)
+    stop = '' if offset == 0 else -offset
+    return f'$[{start}:{stop}]'

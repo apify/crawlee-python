@@ -1,30 +1,30 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Self
 
-from sqlalchemy import Select, insert, select
 from sqlalchemy import func as sql_func
+from sqlalchemy import insert, select
 from sqlalchemy.exc import SQLAlchemyError
 from typing_extensions import override
 
+from crawlee._types import JsonSerializable
+from crawlee._utils.log import LoggerOnce
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import DatasetBackend
+from crawlee.storage_backends._utils import warn_unsupported_list_options
 from crawlee.storage_backends.models import DatasetItemsListPage, DatasetMetadata
 
 from ._backend_mixin import MetadataUpdateParams, SqlBackendMixin
 from ._db_models import DatasetItemDb, DatasetMetadataBufferDb, DatasetMetadataDb
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import Sequence
     from typing import NotRequired
 
-    from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
-
-    from crawlee._types import JsonSerializable
 
     from ._storage_backend import SqlStorageBackend
 
@@ -81,6 +81,9 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
         Preferably use the `SqlDatasetBackend.open` class method to create a new instance.
         """
         super().__init__(id=id, storage_backend=storage_backend)
+
+        self._logger_once = LoggerOnce(logger)
+        """Logs the warning about each set of unsupported list options once for this dataset."""
 
     @classmethod
     async def open(
@@ -147,74 +150,19 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
 
     @retry_on_error(SQLAlchemyError)
     @override
-    async def push_data(self, data: Sequence[Mapping[str, JsonSerializable]] | Mapping[str, JsonSerializable]) -> None:
-        items = data if isinstance(data, Sequence) else [data]
-
+    async def push_data(self, items: Sequence[Mapping[str, JsonSerializable]]) -> None:
         db_items = [{'dataset_id': self._id, 'data': item} for item in items]
 
         async with self.get_session(with_simple_commit=True) as session:
-            # An insert without rows fails, so an empty push only updates the metadata.
-            if db_items:
-                # Rows passed as parameters run as an executemany, so a large push stays under the database's limit on
-                # bind parameters per statement.
-                await session.execute(insert(self._ITEM_TABLE), db_items)
+            # Rows passed as parameters run as an executemany, so a large push stays under the database's limit on bind
+            # parameters per statement.
+            await session.execute(insert(self._ITEM_TABLE), db_items)
 
             await self._add_buffer_record(session, update_modified_at=True, delta_item_count=len(items))
 
     @retry_on_error(SQLAlchemyError)
     @override
     async def get_data(
-        self,
-        *,
-        offset: int = 0,
-        limit: int | None = 999_999_999_999,
-        clean: bool = False,
-        desc: bool = False,
-        fields: list[str] | None = None,
-        omit: list[str] | None = None,
-        unwind: list[str] | None = None,
-        skip_empty: bool = False,
-        skip_hidden: bool = False,
-        flatten: list[str] | None = None,
-        view: str | None = None,
-    ) -> DatasetItemsListPage:
-        stmt = self._prepare_get_stmt(
-            offset=offset,
-            limit=limit,
-            clean=clean,
-            desc=desc,
-            fields=fields,
-            omit=omit,
-            unwind=unwind,
-            skip_hidden=skip_hidden,
-            flatten=flatten,
-            view=view,
-        )
-
-        async with self.get_session(with_simple_commit=True) as session:
-            result = await session.execute(stmt)
-            db_items = result.scalars().all()
-
-            await self._add_buffer_record(session)
-
-        items = [db_item.data for db_item in db_items]
-
-        # Empty items are dropped from the page that `offset` and `limit` select, so a page can hold fewer items.
-        if skip_empty:
-            items = [item for item in items if item]
-
-        metadata = await self.get_metadata()
-        return DatasetItemsListPage(
-            items=items,
-            count=len(items),
-            desc=desc,
-            limit=limit if limit is not None else max(metadata.item_count - offset, 0),
-            offset=offset or 0,
-            total=metadata.item_count,
-        )
-
-    @override
-    async def iterate_items(
         self,
         *,
         offset: int = 0,
@@ -226,69 +174,69 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
         unwind: list[str] | None = None,
         skip_empty: bool = False,
         skip_hidden: bool = False,
-    ) -> AsyncIterator[Mapping[str, JsonSerializable]]:
-        stmt = self._prepare_get_stmt(
-            offset=offset,
-            limit=limit,
+        flatten: list[str] | None = None,
+        view: str | None = None,
+    ) -> DatasetItemsListPage:
+        warn_unsupported_list_options(
+            self._logger_once,
+            self,
             clean=clean,
-            desc=desc,
             fields=fields,
             omit=omit,
             unwind=unwind,
             skip_hidden=skip_hidden,
+            flatten=flatten,
+            view=view,
+        )
+
+        await self._process_buffers()
+
+        # `item_count` lacks the pushes whose buffered update hasn't been applied yet, so their deltas are added.
+        pending_delta_stmt = (
+            select(sql_func.coalesce(sql_func.sum(self._BUFFER_TABLE.delta_item_count), 0))
+            .where(self._BUFFER_TABLE.storage_id == self._id)
+            .scalar_subquery()
+        )
+        total_stmt = select(self._METADATA_TABLE.item_count + pending_delta_stmt).where(
+            self._METADATA_TABLE.id == self._id
         )
 
         async with self.get_session(with_simple_commit=True) as session:
-            db_items = await session.stream_scalars(stmt)
+            total_result = await session.execute(total_stmt)
+            total = total_result.scalar_one_or_none()
 
-            async for db_item in db_items:
-                # As in `get_data`, empty items are dropped after `offset` and `limit` are applied.
-                if skip_empty and not db_item.data:
-                    continue
+            # The dataset was dropped.
+            if total is None:
+                return DatasetItemsListPage(count=0, offset=offset, limit=limit or 0, total=0, desc=desc, items=[])
 
-                yield db_item.data
+            order_by = self._ITEM_TABLE.item_id.desc() if desc else self._ITEM_TABLE.item_id.asc()
+            items_stmt = (
+                select(self._ITEM_TABLE.item_id, self._ITEM_TABLE.data)
+                .where(self._ITEM_TABLE.dataset_id == self._id)
+                .order_by(order_by)
+                .offset(offset)
+                .limit(limit)
+            )
+            items_result = await session.execute(items_stmt)
+            rows = items_result.all()
 
             await self._add_buffer_record(session)
 
-    def _prepare_get_stmt(
-        self,
-        *,
-        offset: int = 0,
-        limit: int | None = 999_999_999_999,
-        clean: bool = False,
-        desc: bool = False,
-        fields: list[str] | None = None,
-        omit: list[str] | None = None,
-        unwind: list[str] | None = None,
-        skip_hidden: bool = False,
-        flatten: list[str] | None = None,
-        view: str | None = None,
-    ) -> Select:
-        # Check for unsupported arguments and log a warning if found.
-        unsupported_args: dict[str, Any] = {
-            'clean': clean,
-            'fields': fields,
-            'omit': omit,
-            'unwind': unwind,
-            'skip_hidden': skip_hidden,
-            'flatten': flatten,
-            'view': view,
-        }
-        unsupported = {k: v for k, v in unsupported_args.items() if v not in (False, None)}
+        items = list[Mapping[str, JsonSerializable]]()
+        for row in rows:
+            if isinstance(row.data, dict):
+                items.append(row.data)
+            else:
+                logger.warning('Dataset item %s in %s is not a dict, skipping', row.item_id, self._id)
 
-        if unsupported:
-            logger.warning(
-                'The arguments %s of get_data are not supported by %s.',
-                list(unsupported.keys()),
-                self.__class__.__name__,
-            )
-
-        stmt = select(self._ITEM_TABLE).where(self._ITEM_TABLE.dataset_id == self._id)
-
-        # Apply ordering by insertion order (item_id)
-        stmt = stmt.order_by(self._ITEM_TABLE.item_id.desc()) if desc else stmt.order_by(self._ITEM_TABLE.item_id.asc())
-
-        return stmt.offset(offset).limit(limit)
+        return DatasetItemsListPage(
+            items=items,
+            count=len(rows),
+            desc=desc,
+            limit=limit if limit is not None else max(total - offset, 0),
+            offset=offset,
+            total=total,
+        )
 
     @override
     def _specific_update_metadata(

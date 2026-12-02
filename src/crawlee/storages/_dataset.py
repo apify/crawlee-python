@@ -12,7 +12,7 @@ from crawlee._utils.file import export_csv_to_stream, export_json_to_stream
 
 from ._base import Storage
 from ._key_value_store import KeyValueStore
-from ._utils import validate_storage_name
+from ._utils import DatasetItemSnapshots, snapshot_dataset_items, validate_storage_name
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping, Sequence
@@ -140,10 +140,24 @@ class Dataset(Storage):
         whose JSON representation is smaller than 9MB, and each item of a passed array is subject to the
         same per-item limit (the array itself may be of any size).
 
+        Each item is stored as a copy, so changing it after the push doesn't change the dataset. `NaN` and infinite
+        numbers are stored as `None`, and dict keys that aren't strings become strings.
+
         Args:
             data: A JSON serializable data structure to be stored in the dataset.
+
+        Raises:
+            TypeError: If an item isn't a dict or another mapping, holds a value JSON doesn't support, such as a
+                `datetime`, or has a key JSON can't represent, such as a tuple.
+            ValueError: If an item contains a circular reference, or a string with an unpaired surrogate.
         """
-        await self._backend.push_data(data=data)
+        # Items pushed from a request handler were checked and copied there already.
+        snapshots = data if isinstance(data, DatasetItemSnapshots) else snapshot_dataset_items(data)
+
+        if not snapshots:
+            return
+
+        await self._backend.push_data(snapshots)
 
     async def get_data(
         self,
@@ -166,6 +180,10 @@ class Dataset(Storage):
         when listed. Each parameter modifies the result set according to its purpose. The method also
         supports pagination through 'offset' and 'limit' parameters.
 
+        The options are passed to the storage backend, which applies the ones it supports, as the Apify platform does.
+        The built-in storage backends apply only `offset`, `limit` and `desc`, and log a warning for the other options
+        except `skip_empty`, which `Dataset` applies itself.
+
         Args:
             offset: Skips the specified number of items at the start.
             limit: The maximum number of items to retrieve. Unlimited if None.
@@ -174,15 +192,21 @@ class Dataset(Storage):
             fields: Fields to include in each item. Sorts fields as specified if provided.
             omit: Fields to exclude from each item.
             unwind: Unwinds items by a specified array field, turning each element into a separate item.
-            skip_empty: Excludes empty items from the results if True.
+            skip_empty: Excludes empty items from the results if True. `offset` and `limit` count them too, so fewer
+                than `limit` items may be returned.
             skip_hidden: Excludes fields starting with '#' if True.
             flatten: Fields to be flattened in returned items.
             view: Specifies the dataset view to be used.
 
         Returns:
             An object with filtered, sorted, and paginated dataset items plus pagination details.
+
+        Raises:
+            ValueError: If `offset` or `limit` is negative.
         """
-        return await self._backend.get_data(
+        _check_offset_and_limit(offset=offset, limit=limit)
+
+        page = await self._backend.get_data(
             offset=offset,
             limit=limit,
             clean=clean,
@@ -196,6 +220,13 @@ class Dataset(Storage):
             view=view,
         )
 
+        # The empty items are left out also when the backend doesn't skip them itself, and `clean` includes
+        # `skip_empty`. `count` stays the number of stored items the page covers.
+        if skip_empty or clean:
+            page = page.model_copy(update={'items': [item for item in page.items if item]})
+
+        return page
+
     async def iterate_items(
         self,
         *,
@@ -208,6 +239,7 @@ class Dataset(Storage):
         unwind: list[str] | None = None,
         skip_empty: bool = False,
         skip_hidden: bool = False,
+        chunk_size: int = 1000,
     ) -> AsyncIterator[Mapping[str, JsonSerializable]]:
         """Iterate over items in the dataset according to specified filters and sorting.
 
@@ -215,6 +247,12 @@ class Dataset(Storage):
         skipping empty items, hiding specific fields, and sorting. It supports pagination via `offset` and `limit`
         parameters, and can modify the appearance of dataset items using `fields`, `omit`, `unwind`, `skip_empty`, and
         `skip_hidden` parameters.
+
+        The items are read page by page, `chunk_size` items at a time, so an item pushed while the iteration is in
+        progress may be yielded. With `desc`, such an item shifts the following pages, so an item already yielded may be
+        yielded again. With `SqlStorageBackend` on PostgreSQL, MySQL or MariaDB, the items of pushes running at the same
+        time may become visible out of order, so an item may also be yielded twice and another one skipped. The options
+        are passed to the storage backend the same way as by `get_data`.
 
         Args:
             offset: Skips the specified number of items at the start.
@@ -224,25 +262,36 @@ class Dataset(Storage):
             fields: Fields to include in each item. Sorts fields as specified if provided.
             omit: Fields to exclude from each item.
             unwind: Unwinds items by a specified array field, turning each element into a separate item.
-            skip_empty: Excludes empty items from the results if True.
+            skip_empty: Excludes empty items from the results if True. `offset` and `limit` count them too, so fewer
+                than `limit` items may be returned.
             skip_hidden: Excludes fields starting with '#' if True.
+            chunk_size: Maximum number of items read with a single storage backend call.
+
+        Raises:
+            ValueError: If `offset` or `limit` is negative, or `chunk_size` is less than 1.
 
         Yields:
             An asynchronous iterator of dictionary objects, each representing a dataset item after applying
             the specified filters and transformations.
         """
-        async for item in self._backend.iterate_items(
+        pages = self._iterate_pages(
             offset=offset,
             limit=limit,
-            clean=clean,
             desc=desc,
+            chunk_size=chunk_size,
+            clean=clean,
             fields=fields,
             omit=omit,
             unwind=unwind,
             skip_empty=skip_empty,
             skip_hidden=skip_hidden,
-        ):
-            yield item
+        )
+
+        async for page_items in pages:
+            for item in page_items:
+                if (skip_empty or clean) and not item:
+                    continue
+                yield item
 
     def __aiter__(self) -> AsyncIterator[Mapping[str, JsonSerializable]]:
         """Iterate over all items in the dataset.
@@ -271,6 +320,7 @@ class Dataset(Storage):
         unwind: list[str] | None = None,
         skip_empty: bool = False,
         skip_hidden: bool = False,
+        chunk_size: int = 1000,
     ) -> list[Mapping[str, JsonSerializable]]:
         """Retrieve a list of all items from the dataset according to specified filters and sorting.
 
@@ -287,12 +337,17 @@ class Dataset(Storage):
             fields: Fields to include in each item. Sorts fields as specified if provided.
             omit: Fields to exclude from each item.
             unwind: Unwinds items by a specified array field, turning each element into a separate item.
-            skip_empty: Excludes empty items from the results if True.
+            skip_empty: Excludes empty items from the results if True. `offset` and `limit` count them too, so fewer
+                than `limit` items may be returned.
             skip_hidden: Excludes fields starting with '#' if True.
+            chunk_size: Maximum number of items read with a single storage backend call.
 
         Returns:
             A list of dictionary objects, each representing a dataset item after applying
             the specified filters and transformations.
+
+        Raises:
+            ValueError: If `offset` or `limit` is negative, or `chunk_size` is less than 1.
         """
         return [
             item
@@ -306,6 +361,7 @@ class Dataset(Storage):
                 unwind=unwind,
                 skip_empty=skip_empty,
                 skip_hidden=skip_hidden,
+                chunk_size=chunk_size,
             )
         ]
 
@@ -384,3 +440,39 @@ class Dataset(Storage):
             await kvs.set_value(key, dst.getvalue(), content_type='application/json')
         else:
             raise ValueError('Unsupported content type, expecting CSV or JSON')
+
+    async def _iterate_pages(
+        self,
+        *,
+        offset: int,
+        limit: int | None,
+        desc: bool,
+        chunk_size: int,
+        **list_options: Any,
+    ) -> AsyncIterator[Sequence[Mapping[str, JsonSerializable]]]:
+        """Iterate over the pages of items read from the storage backend, up to `limit` positions in total."""
+        _check_offset_and_limit(offset=offset, limit=limit)
+
+        if chunk_size < 1:
+            raise ValueError(f'`chunk_size` must be at least 1, got {chunk_size}.')
+
+        end = None if limit is None else offset + limit
+
+        while end is None or offset < end:
+            page_limit = chunk_size if end is None else min(chunk_size, end - offset)
+            page = await self._backend.get_data(offset=offset, limit=page_limit, desc=desc, **list_options)
+            offset += page_limit
+
+            yield page.items
+
+            # A short page is the last one, unless the backend skipped items it couldn't read before the end.
+            if len(page.items) < page_limit and offset >= page.total:
+                return
+
+
+def _check_offset_and_limit(*, offset: int, limit: int | None) -> None:
+    """Raise `ValueError` for a negative `offset` or `limit`, which each storage backend would treat differently."""
+    if offset < 0:
+        raise ValueError(f'`offset` must be at least 0, got {offset}.')
+    if limit is not None and limit < 0:
+        raise ValueError(f'`limit` must be at least 0, got {limit}.')
