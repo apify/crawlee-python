@@ -55,6 +55,7 @@ Secondary arguments of the public API are now keyword-only. The main argument of
 - `KeyValueStore.iterate_keys`, `iterate_values`, `iterate_entries` and `list_keys`, which take `exclusive_start_key` and `limit` by keyword only.
 - `Dataset.export_to(key, *, content_type, to_kvs_id, ...)`.
 - `ConcurrencySettings(*, min_concurrency, max_concurrency, max_tasks_per_minute, desired_concurrency)`.
+- `ServiceLocator(*, configuration, storage_backend)`.
 - `RequestList(requests, *, name, persist_state_key, persist_requests_key, ...)`.
 - `AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(*, ...)` and `with_parsel_static_parser(*, ...)`.
 - `AdaptivePlaywrightCrawlingContext.wait_for_selector`, `query_selector_one`, `query_selector_all` and `parse_with_static_parser`, which take `timeout` by keyword only.
@@ -136,10 +137,6 @@ service_locator.set_configuration(Configuration(purge_on_start=False))
 ```
 
 To get a modified copy of an existing instance, use `model_copy(update=...)`. It takes field names, not the `CRAWLEE_` aliases, and doesn't validate the values.
-
-## `Event` is a `StrEnum`
-
-`Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`. In v1, `str()` returned `'Event.SYSTEM_INFO'`, and so did an f-string on Python 3.11 and newer. Comparisons with plain strings work the same way as in v1.
 
 ## A zero timeout cancels right away
 
@@ -630,7 +627,7 @@ A crawler without an `id` gets its creation index, such as `'0'`, and crawlers w
 
 ### Crawlers manage only what they create
 
-A crawler now enters and exits only the objects it creates, the same as Crawlee JS. An object you pass is yours to enter and exit. The `Statistics` and the event managers are the exceptions, since the crawler enters them on every run. You can enter an event manager yourself as well. In v1, the crawler entered a passed object that wasn't active yet and exited it when its run finished, even while another crawler still used it.
+A crawler now enters and exits only the objects it creates, the same as Crawlee JS. An object you pass is yours to enter and exit. `Statistics` is the exception, since the crawler enters it on every run. In v1, the crawler entered a passed object that wasn't active yet and exited it when its run finished, even while another crawler still used it.
 
 What you do with an object you pass depends on its type:
 
@@ -1276,6 +1273,69 @@ The `inner` argument of `ThrottlingRequestManager` is now optional, the same as 
 
 Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Each throttler opens its per-domain queues under the alias `throttled-{id}-{domain}`, with both parts percent-encoded, where `{id}` is its new `id` argument or a per-process counter, so throttlers that list the same domain no longer share its queue. v2 doesn't open the `throttled-{domain}` queues that a v1 run left, so their requests are neither crawled nor purged. To keep them, add them to the new per-domain queues, or crawl them with a v1 run first.
 
+## Events
+
+### One event manager per process
+
+The whole process shares a single event manager. The `event_manager` argument is removed from `BasicCrawler` and its subclasses, from `SessionPool` and from `ServiceLocator`. In v1, a crawler could get an event manager of its own, but statistics, storages and autoscaling kept listening to the global one. To use a custom event manager, register it with `service_locator.set_event_manager()` before anything uses the event manager.
+
+**Before (v1):**
+
+```python
+from datetime import timedelta
+
+from crawlee.crawlers import ParselCrawler
+from crawlee.events import LocalEventManager
+
+event_manager = LocalEventManager(persist_state_interval=timedelta(seconds=30))
+crawler = ParselCrawler(event_manager=event_manager)
+```
+
+**Now (v2):**
+
+```python
+from datetime import timedelta
+
+from crawlee import service_locator
+from crawlee.crawlers import ParselCrawler
+from crawlee.events import LocalEventManager
+
+event_manager = LocalEventManager(persist_state_interval=timedelta(seconds=30))
+service_locator.set_event_manager(event_manager)
+crawler = ParselCrawler()
+```
+
+### The event manager starts on first use
+
+The event manager starts by itself on the first `on()` call in a running event loop, and keeps running until the event loop shuts down. `emit()` never starts it. In v1, it ran only while a crawler or your own `async with` block held it, so a request queue, a `RequestList` or a `use_state` dictionary used outside of them didn't save its state. Note that:
+
+- A crawler no longer enters the event manager. It emits a `PERSIST_STATE` event at the end of every run and waits for the listeners that event invokes, up to the `close_timeout` of the event manager.
+- Listeners stay registered until `off()` removes them or the event loop shuts down. In v1, all of them were removed when the event manager stopped.
+- A `use_state` dictionary keeps listening until the event loop shuts down. If its storage backend is closed before that, such as a `SqlStorageBackend` or `RedisStorageBackend` used with `async with`, the final `PERSIST_STATE` event at the shutdown logs a warning that the state failed to persist. The state saved at the end of the crawler run stays in the store.
+- The event manager runs in one event loop at a time, and using it from another one while it runs raises a `RuntimeError`. That goes for anything that listens to events, such as a crawler, a request queue on the file system or a `use_state` dictionary. Run them in one event loop or in separate processes, not in threads with their own event loops.
+- The event manager stops when its event loop cancels the remaining tasks on shutdown, as `asyncio.run()` does. Cancelling all tasks of an event loop that keeps running stops it the same way, for the rest of that loop. It emits no more periodic events there, and `on()` in that loop registers nothing and logs a warning.
+- An event loop driven by `loop.run_until_complete()` that never shuts down leaves the tasks of the event manager pending. No final `PERSIST_STATE` event comes, and Python logs `Task was destroyed but it is pending!` for them at exit.
+- A process killed by a signal that `asyncio.run()` doesn't handle, such as `SIGTERM`, gets no final `PERSIST_STATE` event either.
+
+Other changes:
+
+- The first `PERSIST_STATE` event comes one `persist_state_interval` after the event manager starts, where v1 emitted one right away.
+- The `LocalEventManager` emits `SYSTEM_INFO` events only while something listens to them.
+- `emit()` returns the tasks of the listeners it starts.
+- A stop waits for the listeners in two rounds, each limited by `close_timeout`, so it can take up to twice as long.
+
+### Entering the event manager takes over its lifecycle
+
+Entering the event manager with `async with` takes over its lifecycle, also when it already started by itself, so it stops when the block exits. After the exit, the next `on()` starts it again. Entering it again while someone has entered it raises a `RuntimeError`, where v1 counted the entries.
+
+### Custom event managers and `supports_lazy_start`
+
+A custom event manager that has to await something to start, such as a connection, sets the `supports_lazy_start` class attribute to `False`. Whoever enters it with `async with` owns it, and calling `on()` while nobody has entered it raises a `RuntimeError`. A crawler no longer enters the event manager, so enter such a manager yourself around every `run()`. A subclass that starts its work in `__aenter__()` doesn't get that work on a lazy start, so it needs `supports_lazy_start = False` too.
+
+### `Event` is a `StrEnum`
+
+`Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`. In v1, `str()` returned `'Event.SYSTEM_INFO'`, and so did an f-string on Python 3.11 and newer. Comparisons with plain strings work the same way as in v1.
+
 ## Statistics and persisted state
 
 ### Persistence is on by default
@@ -1512,6 +1572,8 @@ Every crawler logs to a logger named after its class under `crawlee.crawlers`, s
 
 The autoscaled pool of a crawler logs to the `autoscaled_pool` child of the crawler's logger, for example `crawlee.crawlers.ParselCrawler.autoscaled_pool`. A standalone `AutoscaledPool` logs to `crawlee.autoscaling._autoscaled_pool` unless you pass it a `logger`.
 
+When the wait for the `PERSIST_STATE` listeners at the end of a run is cancelled, the warning `Asyncio wait was cancelled; canceling unfinished tasks.` comes from the crawler's logger, and so does `Waiting timeout reached; canceling unfinished tasks.` when that wait reaches the `close_timeout` of the event manager. In v1, both came from `crawlee.events._event_manager`, which ran that wait when the crawler exited the event manager.
+
 ### Custom crawler logger
 
 The private `_logger` argument of the crawlers is replaced by a public `logger` argument. The crawler logs to it, and so do the periodic statistics when the crawler creates its default `Statistics`. Its autoscaled pool logs to the `autoscaled_pool` child of that logger.
@@ -1579,6 +1641,8 @@ A component logs the DEBUG message `Persisting RecoverableState (model=..., even
 The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tasks, such as `Not scheduling new tasks - system is overloaded`, `Scheduling a new task` and `Worker task finished`, are removed. The `ConcurrencySystem` logs the new DEBUG messages `Scaled up the desired concurrency to ...` and `Scaled down the desired concurrency to ...`.
 
 The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
+
+The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now starts with `Implicit creation of the event manager will implicitly set the global configuration as side effect.` It comes when something first uses the event manager, such as a crawler run, where v1 logged it when a crawler was created.
 
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 
