@@ -90,6 +90,10 @@ class ProxyConfiguration:
                 provides full control over the proxy selection mechanism.
         """
         self._next_custom_url_index = 0
+
+        # The next index into the URLs that match a restored proxy, by its scheme, host, port and username.
+        self._next_matching_url_indexes = dict[tuple[str, str, int, str], int]()
+
         self._url_validator = TypeAdapter(AnyHttpUrl)
 
         # Validation
@@ -112,10 +116,10 @@ class ProxyConfiguration:
 
         Args:
             proxy_info: A previously created `ProxyInfo`, such as the one of a restored session. It's returned
-                unchanged, unless it `has_redacted_password`. Such a proxy is replaced by the first URL in
-                `proxy_urls` with the same scheme, host, port and username, or by a new proxy when there's no such URL
-                or with `new_url_function`. A subclass whose proxies depend on the environment returns an
-                equivalent `ProxyInfo` that works in the current one.
+                unchanged, unless it `has_redacted_password`. Such a proxy is replaced by a URL in `proxy_urls` with
+                the same scheme, host, port and username, or by a new proxy when there's no such URL or with
+                `new_url_function`. URLs that differ only in the password are used in turn. A subclass whose proxies
+                depend on the environment returns an equivalent `ProxyInfo` that works in the current one.
         """
         if proxy_info is not None and not proxy_info.has_redacted_password:
             return proxy_info
@@ -148,16 +152,23 @@ class ProxyConfiguration:
         return proxy_info.url if proxy_info else None
 
     def _find_proxy_url(self, proxy_info: ProxyInfo) -> URL | None:
-        """Find the first URL in `proxy_urls` with the scheme, host, port and username of `proxy_info`.
+        """Find a URL in `proxy_urls` with the scheme, host, port and username of `proxy_info`.
 
         URLs that differ only in the password, such as sticky sessions of some providers, can't be told apart, so the
-        first of them is used.
+        restored proxies get them in turn and spread over them.
         """
         proxy_key = (proxy_info.scheme, proxy_info.hostname, proxy_info.port, proxy_info.username)
-        for url in self._proxy_urls:
-            if url is not None and (url.scheme, url.host, url.port, url.user or '') == proxy_key:
-                return url
-        return None
+        matching_urls = [
+            url
+            for url in self._proxy_urls
+            if url is not None and (url.scheme, url.host, url.port, url.user or '') == proxy_key
+        ]
+        if not matching_urls:
+            return None
+
+        index = self._next_matching_url_indexes.get(proxy_key, 0)
+        self._next_matching_url_indexes[proxy_key] = index + 1
+        return matching_urls[index % len(matching_urls)]
 
     async def _pick_url(self) -> URL | None:
         if self._new_url_function:
