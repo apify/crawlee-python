@@ -8,14 +8,12 @@ from pydantic import AnyHttpUrl, TypeAdapter
 from yarl import URL
 
 from crawlee._utils.docs import docs_group
+from crawlee._utils.urls import REDACTED_PROXY_PASSWORD, redact_proxy_url
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
 __all__ = ['ProxyConfiguration', 'ProxyInfo']
-
-REDACTED_PROXY_PASSWORD = '**********'
-"""Stands in place of a proxy password in the persisted session state."""
 
 
 @dataclass
@@ -179,12 +177,6 @@ class ProxyConfiguration:
         url = urls[self._next_custom_url_index % len(urls)]
         self._next_custom_url_index += 1
         return url
-
-
-def redact_proxy_url(url: str) -> str:
-    """Put `'**********'` in place of the password of a proxy URL."""
-    parsed_url = URL(url)
-    return str(parsed_url.with_password(REDACTED_PROXY_PASSWORD)) if parsed_url.password else url
 
 
 class _NewUrlFunction(Protocol):
