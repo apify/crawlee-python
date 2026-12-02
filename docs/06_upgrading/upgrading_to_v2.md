@@ -984,6 +984,10 @@ In v1, `ImpitHttpClient` and `CurlImpersonateHttpClient` disabled the timeout wh
 
 The `headers` argument of a client still applies to every request. Its `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped when a redirect leaves the origin, the same as the headers passed with a request. With `HttpxHttpClient`, the headers of the client now win over the generated browser headers. In v1, the generated browser headers replaced them.
 
+### Headers keep their order
+
+`HttpHeaders` keeps the headers in the order they were passed. In v1, it sorted them by name. `HttpxHttpClient` sends the headers passed with a request in that order after the generated browser headers, and a passed header that is also generated keeps the generated header's position. `CurlImpersonateHttpClient` sends them in that order after the headers of the impersonated browser, and a passed header that the browser also sends keeps the browser's position. `ImpitHttpClient` sends the passed headers in an order of its own.
+
 ### A `Cookie` header is merged with the session cookies
 
 A `Cookie` header passed with a request or set on the client is merged with the session cookies while the redirect chain stays on its origin. A cookie in the header wins over a session cookie of the same name and isn't stored in the session. In v1, a `Cookie` header passed with a request replaced the session cookies with `ImpitHttpClient`, `HttpxHttpClient` and `context.send_request` of `PlaywrightCrawler`, so an empty `Cookie` header kept them out. `CurlImpersonateHttpClient` sent the session cookies in a second `Cookie` header.
