@@ -17,6 +17,12 @@ _MAX_CONTENT_DISPOSITION_LENGTH = 4096
 # alternate data stream.
 _WINDOWS_INVALID_CHARS = re.compile(r'[<>:"|?*]')
 
+# Names that Windows maps to devices, such as the null device, with or without an extension.
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {'CON', 'PRN', 'AUX', 'NUL'}
+    | {f'{prefix}{digit}' for prefix in ('COM', 'LPT') for digit in '0123456789\u00b9\u00b2\u00b3'}
+)
+
 
 def get_suggested_filename(*, content_disposition: str | None, url: str) -> str | None:
     """Get a file name for a downloaded file that is safe to use as a single path component.
@@ -70,6 +76,10 @@ def _sanitize_filename(filename: str | None) -> str | None:
     filename = filename.strip().rstrip('. ')
     if not filename:
         return None
+
+    base_name = filename.split('.', 1)[0].rstrip(' ')
+    if base_name.upper() in _WINDOWS_RESERVED_NAMES:
+        filename = f'_{filename}'
 
     return _truncate_filename(filename)
 

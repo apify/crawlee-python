@@ -101,6 +101,11 @@ def test_get_suggested_filename(content_disposition: str | None, url: str, expec
         pytest.param('.hidden', '.hidden', id='leading-dot-kept'),
         pytest.param('...', None, id='only-dots'),
         pytest.param(' ', None, id='only-whitespace'),
+        pytest.param('CON', '_CON', id='windows-reserved-name'),
+        pytest.param('nul.txt', '_nul.txt', id='windows-reserved-name-with-extension'),
+        pytest.param('COM1 .tar.gz', '_COM1 .tar.gz', id='windows-reserved-name-with-space'),
+        pytest.param('LPT\u00b9.txt', '_LPT\u00b9.txt', id='windows-reserved-name-with-superscript'),
+        pytest.param('CONSOLE.txt', 'CONSOLE.txt', id='windows-reserved-name-as-prefix'),
     ],
 )
 def test_suggested_filename_sanitization(filename: str, expected: str | None) -> None:
