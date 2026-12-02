@@ -99,9 +99,6 @@ class RequestQueueMetadataDb(StorageMetadataDb, Base):
     request_queue_id: Mapped[str] = mapped_column(String(20), nullable=False, primary_key=True)
     """Unique identifier for the request queue."""
 
-    had_multiple_clients: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    """Flag indicating if multiple clients have accessed this queue."""
-
     handled_request_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     """Number of requests processed."""
 
@@ -325,14 +322,9 @@ class RequestQueueMetadataBufferDb(MetadataBufferDb, Base):
 
     __tablename__ = 'request_queue_metadata_buffer'
 
-    __table_args__ = (Index('idx_rq_client', 'request_queue_id', 'client_id'),)
-
     # Don't use foreign key constraint to avoid DB locks on high concurrency.
     request_queue_id: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     """ID of the request queue being updated."""
-
-    client_id: Mapped[str] = mapped_column(String(32), nullable=False)
-    """Identifier of the client making this update."""
 
     # Counter deltas - use SUM when aggregating.
     delta_handled_count: Mapped[int | None] = mapped_column(Integer, nullable=True)

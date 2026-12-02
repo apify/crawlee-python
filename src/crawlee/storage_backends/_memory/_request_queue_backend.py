@@ -103,7 +103,6 @@ class MemoryRequestQueueBackend(RequestQueueBackend):
             created_at=now,
             accessed_at=now,
             modified_at=now,
-            had_multiple_clients=False,
             handled_request_count=0,
             pending_request_count=0,
             total_request_count=0,
