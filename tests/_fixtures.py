@@ -73,6 +73,7 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
         KeyValueStore._autosaved_values = {}
         Statistics._Statistics__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         BasicCrawler._BasicCrawler__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
+        BasicCrawler._BasicCrawler__explicit_ids.clear()  # ty:ignore[missing-attribute] # Mangled attribute
 
     return _prepare_test_env
 

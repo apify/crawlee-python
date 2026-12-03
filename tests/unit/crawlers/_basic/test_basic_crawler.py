@@ -22,6 +22,7 @@ from unittest.mock import ANY, AsyncMock, Mock, call, patch
 import pytest
 
 from crawlee import ConcurrencySettings, Glob, service_locator
+from crawlee._autoscaling import Snapshotter
 from crawlee._log_config import CrawleeLogFormatter
 from crawlee._request import Request, RequestState
 from crawlee._types import BasicCrawlingContext, EnqueueLinksKwargs
@@ -1105,23 +1106,25 @@ async def test_crawler_use_state() -> None:
     await crawler.run(['https://hello.world'])
 
 
-async def test_context_use_state_crawlers_share_state() -> None:
-    async def handler(context: BasicCrawlingContext) -> None:
-        state = await context.use_state({'urls': []})
-        assert isinstance(state['urls'], list)
-        state['urls'].append(context.request.url)
+def test_duplicate_explicit_id_is_rejected() -> None:
+    """A crawler with an explicit id that another crawler already uses fails, while a distinct id is accepted."""
+    BasicCrawler(id=1)
 
-    crawler_1 = BasicCrawler(id=0, request_handler=handler)
-    crawler_2 = BasicCrawler(id=0, request_handler=handler)
+    with pytest.raises(ValueError, match='Crawler id 1 is already in use'):
+        BasicCrawler(id=1)
 
-    await crawler_1.run(['https://a.com'])
-    await crawler_2.run(['https://b.com'])
+    BasicCrawler(id=2)
 
-    kvs = await KeyValueStore.open()
-    assert crawler_1._id == crawler_2._id == 0
-    assert await kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_{crawler_1._id}') == {
-        'urls': ['https://a.com', 'https://b.com']
-    }
+
+def test_explicit_id_is_released_when_construction_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicit id can be reused after a constructor that used it raised."""
+    with monkeypatch.context() as patch_context:
+        patch_context.setattr(Snapshotter, 'from_config', Mock(side_effect=RuntimeError('construction failed')))
+
+        with pytest.raises(RuntimeError, match='construction failed'):
+            BasicCrawler(id=1)
+
+    BasicCrawler(id=1)
 
 
 async def test_crawlers_share_stats() -> None:
@@ -1129,7 +1132,7 @@ async def test_crawlers_share_stats() -> None:
         await context.use_state({'urls': []})
 
     crawler_1 = BasicCrawler(id=0, request_handler=handler)
-    crawler_2 = BasicCrawler(id=0, request_handler=handler, statistics=crawler_1.statistics)
+    crawler_2 = BasicCrawler(id=1, request_handler=handler, statistics=crawler_1.statistics)
 
     result1 = await crawler_1.run(['https://a.com'])
     result2 = await crawler_2.run(['https://b.com'])
