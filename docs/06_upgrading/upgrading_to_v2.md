@@ -718,7 +718,7 @@ async def main() -> None:
 
 The `use_session_pool` option is removed from the crawlers. Every crawler processes its requests with sessions from its `SessionPool`, the same as Crawlee JS v4. To configure the pool, pass your own `SessionPool` as `session_pool`.
 
-`context.session` is now a `Session` instead of `Session | None`, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
+`context.session` is no longer optional, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
 
 Without the session pool, a 401, 403 or 429 response failed the request without a retry. Now it retires the session, and the request is retried with another one, up to `max_request_retries` times. A `ThrottlingRequestManager` still defers a 429 from a domain it paces. To fail the request without a retry, as in v1, pass `retry_on_blocked=False`. This option also turns off the check of the response content for blocking. With `proxy_urls`, a session keeps its proxy, so the proxy changes when the session does, not on every request.
 
@@ -803,7 +803,7 @@ Session state, including the persisted session pool state, has a new `retired` f
 
 ### The session pool creates sessions on demand
 
-`SessionPool` no longer fills itself up to `max_pool_size` when you enter it. `get_session()` creates a new session while the pool has fewer than `max_pool_size` sessions, and picks a random one after that. `get_session_by_id()` no longer creates sessions, so a request bound by `session_id` to a session that the pool hasn't created yet fails with a `RequestCollisionError`. To bind requests to sessions up front, create the sessions with `get_session()` before you run the crawler.
+`SessionPool` no longer fills itself up to `max_pool_size` when you enter it. `get_session()` creates a new session while the pool has fewer than `max_pool_size` sessions, and picks a random one after that. `get_session()` with a session ID doesn't create sessions, so a request bound by `session_id` to a session that the pool hasn't created yet fails with a `RequestCollisionError`. To bind requests to sessions up front, add the sessions with `add_session()` before you run the crawler.
 
 ### Sessions carry their proxy
 
@@ -856,6 +856,8 @@ async def main() -> None:
 
 A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler. A `context.send_request` call there goes without a proxy.
 
+The crawler fetches robots.txt with a session from its session pool, through the proxy and with the cookies of the session. So a proxy from `create_session_settings` or `create_session_function` applies to it too. The cookies of the robots.txt response are saved to the session, even with `save_response_cookies=False`. In v1, the crawler took the proxy from its own `proxy_configuration` and sent no cookies. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
+
 ### `create_session_function` gets the session options
 
 The `create_session_function` of `SessionPool` now gets a `SessionOptions` dict, the keyword arguments of `Session`, and can be sync or async. The options hold `create_session_settings` and the proxy that the pool's `proxy_configuration` picked, so you can pass `create_session_settings` together with `create_session_function`. The pool also calls the function for every session it restores from the persisted state, with the saved state in the options. Build the session from the options, so that a restored session keeps its state:
@@ -894,6 +896,93 @@ def create_session(options: SessionOptions) -> Session:
 
 session_pool = SessionPool(create_session_function=create_session)
 ```
+
+### `get_session()` takes the session ID
+
+`SessionPool.get_session_by_id()` is removed. Pass the ID to `get_session()` instead. With an ID, `get_session()` returns the usable session with this ID or `None`, and doesn't create a session.
+
+### `add_session()` is async and takes session options
+
+`SessionPool.add_session()` is a coroutine and returns the added session. Besides a `Session`, it takes the options of a new session and builds the session from them the same way as the sessions the pool creates: merged over `create_session_settings`, with a proxy from `proxy_configuration`, by `create_session_function`. A passed `Session` is added as it is.
+
+When the pool already holds a usable session with the same ID, `add_session()` raises a `ValueError`. A session with the same ID that's no longer usable is replaced. In v1, `add_session()` logged a warning and kept the old session in both cases.
+
+**Before (v1):**
+
+```python
+session_pool.add_session(Session(id='login'))
+session = await session_pool.get_session_by_id('login')
+```
+
+**Now (v2):**
+
+```python
+# highlight-next-line
+await session_pool.add_session({'id': 'login'})
+# highlight-next-line
+session = await session_pool.get_session('login')
+```
+
+When `add_session()` has grown the pool beyond `max_pool_size`, `get_session()` creates a new session only if removing the retired sessions leaves room for it. Otherwise, it returns one of the remaining sessions. In v1, it created a new session every time it removed retired sessions.
+
+### A session ID is unique in the pool
+
+The pool holds one usable session per ID. It raises a `ValueError` when:
+
+- `get_session()` gets a session from `create_session_function` with the ID of a usable session already in the pool. Such a function includes one that returns the same `Session` object on every call, so with a `max_pool_size` over 1 the second `get_session()` raises.
+- The pool is entered, and the function gives two restored sessions the same ID.
+- `create_session_settings` holds an `id`, and `max_pool_size` is over 1.
+
+In v1, a new session silently replaced the session with its ID, so a pool with a fixed session ID and a `max_pool_size` over 1 created new sessions, without the cookies of the old one, on every `get_session()` call. To share one session, pass `max_pool_size=1`. To use several sessions with fixed IDs, add them with `add_session()`.
+
+`get_session()` and `add_session()` also raise a `ValueError` when the session they build is no longer usable, such as a shared session that `create_session_function` returns after it was retired. In v1, the pool returned such a session. When the pool is entered, it drops a restored session that the function recreates unusable.
+
+In a crawler, a `ValueError` from `get_session()` ends the crawl: `run()` raises it after the crawler has tried to get a session three times.
+
+### A crawler takes any session pool
+
+The `session_pool` option of a crawler takes any session pool, not only a `SessionPool`. Such a pool is an async context manager with an `active` property and a `get_session()` method. Without an ID, `get_session()` returns a session. With an ID, it returns the usable session with this ID or `None`. To pass a type checker, declare `get_session()` with these two overloads:
+
+```python
+from typing import overload
+
+from crawlee.sessions import Session
+
+
+class MySessionPool:
+    @overload
+    async def get_session(self, session_id: None = None) -> Session: ...
+
+    @overload
+    async def get_session(self, session_id: str) -> Session | None: ...
+
+    async def get_session(self, session_id: str | None = None) -> Session | None: ...
+```
+
+The sessions need `id`, `cookies`, `proxy_info`, `is_usable`, `mark_good()`, `mark_bad()` and `retire()`. The crawler sends the requests of a session through its `proxy_info`. A crawler with a passed pool doesn't take a `proxy_configuration`, so such a pool picks the proxies of its sessions itself, for example with `ProxyConfiguration.new_proxy_info()`. As with a `SessionPool`, enter the pool before you run the crawler. A request bound by `session_id` to a session that such a pool doesn't return gets a retired session in its failed request handler, even while the pool still holds the session.
+
+`context.session` is typed by these members, so a type checker flags any other `Session` attribute read through it, such as `user_data` or `error_score`. With a `SessionPool`, `context.session` is a `Session`, so cast it:
+
+```python
+from typing import cast
+
+from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
+from crawlee.sessions import Session
+
+crawler = ParselCrawler()
+
+
+@crawler.router.default_handler
+async def request_handler(context: ParselCrawlingContext) -> None:
+    session = cast('Session', context.session)
+    session.user_data['logged_in'] = True
+```
+
+### A crawler takes any proxy configuration
+
+The `proxy_configuration` option of a crawler and of a `SessionPool` takes any proxy configuration, not only a `ProxyConfiguration`. Such a configuration has an async `new_proxy_info()` method, which takes the current proxy of the session or `None`, and returns a `ProxyInfo`, or `None` for no proxy. For how it handles the proxy of a restored session, see [Proxy configuration](../concepts/proxy-management#proxy-configuration).
+
+`BasicCrawlerOptions.proxy_configuration` is typed by this method, so a type checker flags any other `ProxyConfiguration` method called through it, such as `new_url()`, and a `new_proxy_info()` call without an argument.
 
 ### `max_session_rotations` is removed
 
@@ -983,6 +1072,10 @@ In v1, `ImpitHttpClient` and `CurlImpersonateHttpClient` disabled the timeout wh
 ### Client headers follow the redirect rules
 
 The `headers` argument of a client still applies to every request. Its `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped when a redirect leaves the origin, the same as the headers passed with a request. With `HttpxHttpClient`, the headers of the client now win over the generated browser headers. In v1, the generated browser headers replaced them.
+
+### `send_request` goes through the proxy of the session
+
+`send_request` with a `session` sends the request through the proxy of the session, unless you pass another one in `proxy_info`. In v1, it took the proxy only from `proxy_info`. To send the cookies of a session without its proxy, pass `cookies=session.cookies` instead of `session`.
 
 ### A `Cookie` header is merged with the session cookies
 
@@ -1605,6 +1698,8 @@ The warnings about an HTTP 429 that the request manager doesn't pace are reworde
 The `ThrottlingRequestManager` warning about capping a delay now calls it a "requested wait" delay instead of a "Retry-After header" delay. Its DEBUG messages about a 429 ignored during an active backoff and about resetting a domain's rate limit state are removed. Its DEBUG message about a domain's crawl-delay shows the delay with one decimal place, and it's logged again when a longer delay replaces a shorter one. A new DEBUG message is logged when a signal scoped to a hostname applies to the whole registrable domain.
 
 The WARNING `Encountered "<error>", rotating session and retrying...` is removed. Session errors log the same `Retrying request to <url> due to: <error>. <location>` WARNING as other errors. For the other session error changes, see [`max_session_rotations` is removed](#max_session_rotations-is-removed).
+
+`SessionPool.add_session()` no longer logs the `Session with ID ... already exists in the pool.` warning. It raises a `ValueError` for a usable session with the same ID and replaces one that's no longer usable. For details, see [`add_session()` is async and takes session options](#add_session-is-async-and-takes-session-options).
 
 The `Retrying request to ...` WARNING is now logged after the `error_handler` runs, and only when the request is retried. In v1, it was logged before the error handler, so it also appeared when the handler then raised.
 

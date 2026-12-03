@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from crawlee._types import EnqueueStrategy
     from crawlee.http_clients import HttpClient
     from crawlee.proxy_configuration import ProxyInfo
+    from crawlee.sessions._types import SessionInterface
 
 
 logger = getLogger(__name__)
@@ -46,16 +47,26 @@ class RobotsTxtFile:
         return cls(url, robots)
 
     @classmethod
-    async def load(cls, url: str, http_client: HttpClient, proxy_info: ProxyInfo | None = None) -> Self:
+    async def load(
+        cls,
+        url: str,
+        http_client: HttpClient,
+        proxy_info: ProxyInfo | None = None,
+        *,
+        session: SessionInterface | None = None,
+    ) -> Self:
         """Load the robots.txt file for a given URL.
 
         Args:
             url: The direct URL of the robots.txt file to be loaded.
             http_client: The `HttpClient` instance used to perform the network request for fetching the robots.txt file.
-            proxy_info: Optional `ProxyInfo` to be used when fetching the robots.txt file. If None, no proxy is used.
+            proxy_info: The proxy to fetch the robots.txt file and its sitemaps through, instead of the proxy of
+                `session`.
+            session: The session whose cookies the robots.txt request sends and stores, and whose proxy it goes through.
+                The sitemaps of the file are loaded without the cookies and proxy of the session.
         """
         try:
-            response = await http_client.send_request(url, proxy_info=proxy_info)
+            response = await http_client.send_request(url, session=session, proxy_info=proxy_info)
 
             async with response:
                 status_code = response.status_code
@@ -81,16 +92,26 @@ class RobotsTxtFile:
         return cls(url, robots, http_client=http_client, proxy_info=proxy_info)
 
     @classmethod
-    async def find(cls, url: str, http_client: HttpClient, proxy_info: ProxyInfo | None = None) -> Self:
+    async def find(
+        cls,
+        url: str,
+        http_client: HttpClient,
+        proxy_info: ProxyInfo | None = None,
+        *,
+        session: SessionInterface | None = None,
+    ) -> Self:
         """Determine the location of a robots.txt file for a URL and fetch it.
 
         Args:
             url: The URL whose domain will be used to find the corresponding robots.txt file.
             http_client: The `HttpClient` instance used to perform the network request for fetching the robots.txt file.
-            proxy_info: Optional `ProxyInfo` to be used when fetching the robots.txt file. If None, no proxy is used.
+            proxy_info: The proxy to fetch the robots.txt file and its sitemaps through, instead of the proxy of
+                `session`.
+            session: The session whose cookies the robots.txt request sends and stores, and whose proxy it goes through.
+                The sitemaps of the file are loaded without the cookies and proxy of the session.
         """
         robots_url = URL(url).with_path('/robots.txt')
-        return await cls.load(str(robots_url), http_client, proxy_info)
+        return await cls.load(str(robots_url), http_client, proxy_info, session=session)
 
     def is_allowed(self, url: str, user_agent: str = '*') -> bool:
         """Check if the given URL is allowed for the given user agent.

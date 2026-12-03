@@ -25,7 +25,8 @@ if TYPE_CHECKING:
 
     from crawlee._types import HttpMethod, HttpPayload
     from crawlee.proxy_configuration import ProxyInfo
-    from crawlee.sessions import Session, SessionCookies
+    from crawlee.sessions import SessionCookies
+    from crawlee.sessions._types import SessionInterface
 
 logger = getLogger(__name__)
 
@@ -140,9 +141,9 @@ class HttpxHttpClient(HttpClient):
                 kept in sessions, so `cookies` is ignored. The `auth` and `params` arguments would reach every request
                 of a redirect chain, so pass credentials in the `Authorization` header and the query in the URL instead.
                 Redirects are followed by `send_request`, so `max_redirects` is ignored. Use `ignore_tls_errors`
-                instead of `verify`. The `proxy` argument covers only the requests made without a `ProxyInfo`, a
-                `ProxyConfiguration` takes precedence over it. The `limits` argument applies per proxy and TLS setting,
-                because each combination gets a connection pool of its own.
+                instead of `verify`. The `proxy` argument covers only the requests made without a `ProxyInfo`. The
+                `limits` argument applies per proxy and TLS setting, because each combination gets a connection pool
+                of its own.
         """
         super().__init__(
             follow_redirects=follow_redirects,
@@ -197,7 +198,7 @@ class HttpxHttpClient(HttpClient):
         method: HttpMethod = 'GET',
         headers: HttpHeaders | dict[str, str] | None = None,
         payload: HttpPayload | None = None,
-        session: Session | None = None,
+        session: SessionInterface | None = None,
         cookies: SessionCookies | None = None,
         proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',

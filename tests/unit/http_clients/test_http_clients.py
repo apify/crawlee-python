@@ -314,6 +314,46 @@ async def test_ignore_tls_errors_reaches_fetch(
     assert fetch.call_args.kwargs['ignore_tls_errors'] is expected_flag
 
 
+@pytest.mark.parametrize(
+    'client_class',
+    [
+        pytest.param(ImpitHttpClient, id='impit'),
+        pytest.param(HttpxHttpClient, id='httpx'),
+        pytest.param(CurlImpersonateHttpClient, id='curl'),
+    ],
+)
+@pytest.mark.parametrize(
+    'passed_proxy_info',
+    [
+        pytest.param(None, id='proxy of the session'),
+        pytest.param(
+            ProxyInfo(url='http://passed.com:8000', scheme='http', hostname='passed.com', port=8000),
+            id='passed proxy wins',
+        ),
+    ],
+)
+async def test_session_proxy_reaches_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+    client_class: type[HttpClient],
+    passed_proxy_info: ProxyInfo | None,
+) -> None:
+    """Test that `send_request` goes through the proxy of the session, with its TLS flag, unless a proxy is passed."""
+    url = 'https://example.com/'
+    response = Mock(spec=HttpResponse, status_code=200, headers={}, url=url, headers_set_cookie=[])
+    fetch = AsyncMock(return_value=response)
+    client = client_class()
+    monkeypatch.setattr(client, '_fetch', fetch)
+    session_proxy_info = ProxyInfo(
+        url='http://session.com:8000', scheme='http', hostname='session.com', port=8000, ignore_tls_errors=True
+    )
+    expected_proxy_info = passed_proxy_info or session_proxy_info
+
+    await client.send_request(url, session=Session(proxy_info=session_proxy_info), proxy_info=passed_proxy_info)
+
+    assert fetch.call_args.kwargs['proxy_info'] is expected_proxy_info
+    assert fetch.call_args.kwargs['ignore_tls_errors'] is expected_proxy_info.ignore_tls_errors
+
+
 async def test_enter_during_exit_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     """A client can't be entered again until its exit has cleaned it up."""
     http_client = ImpitHttpClient()
