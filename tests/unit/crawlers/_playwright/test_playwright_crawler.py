@@ -17,8 +17,9 @@ from crawlee.crawlers import (
     BasicCrawler,
     PlaywrightCrawler,
 )
-from crawlee.http_clients import ImpitHttpClient
+from crawlee.http_clients import HttpResponse, ImpitHttpClient
 from crawlee.proxy_configuration import ProxyConfiguration
+from crawlee.sessions import SessionPool
 
 if TYPE_CHECKING:
     from crawlee.crawlers import PlaywrightCrawlingContext
@@ -100,7 +101,29 @@ async def test_robots_txt_fetched_through_proxy(monkeypatch: pytest.MonkeyPatch)
 
     send_request.assert_awaited_once()
     assert send_request.call_args.args == ('https://site.placeholder.com/robots.txt',)
-    assert send_request.call_args.kwargs['proxy_info'].url == proxy_url
+    assert send_request.call_args.kwargs['session'].proxy_info.url == proxy_url
+
+
+async def test_robots_txt_cookies_reach_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cookies of the robots.txt response are stored in the session, even with `save_response_cookies=False`."""
+    robots_url = 'https://site.placeholder.com/robots.txt'
+    response = mock.MagicMock(
+        spec=HttpResponse,
+        status_code=200,
+        headers={},
+        url=robots_url,
+        headers_set_cookie=['sid=1'],
+        read=mock.AsyncMock(return_value=b'User-agent: *\nDisallow: /private'),
+    )
+    monkeypatch.setattr(ImpitHttpClient, '_fetch', mock.AsyncMock(return_value=response))
+    session_pool = SessionPool(max_pool_size=1)
+    crawler = PlaywrightCrawler(session_pool=session_pool, save_response_cookies=False, respect_robots_txt_file=True)
+
+    async with session_pool:
+        await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private')
+        session = await session_pool.get_session()
+
+    assert session.cookies['sid'] == '1'
 
 
 def test_robots_txt_http_client_is_cleaned_up_with_crawler() -> None:

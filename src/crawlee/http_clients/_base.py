@@ -242,15 +242,15 @@ class HttpClient(ABC):
             method: The HTTP method to use.
             headers: The headers to include in the request.
             payload: The data to be sent as the request body.
-            session: The session whose cookies are sent and stored. Without a session or `cookies`, the response
-                cookies are kept only for the redirect chain of this request.
+            session: The session whose cookies are sent and stored, and whose proxy the request goes through. Without a
+                session or `cookies`, the response cookies are kept only for the redirect chain of this request.
             cookies: The cookies to send and store instead of the cookies of `session`.
-            proxy_info: The information about the proxy to be used.
+            proxy_info: The proxy to send the request through instead of the proxy of `session`.
             timeout: Maximum time allowed to receive the response, including all redirects, and to read its body.
                 With `'default'`, the default timeout of the HTTP client applies. `None` disables the timeout, so the
                 request runs until it's cancelled.
             ignore_tls_errors: Whether to ignore TLS certificate errors for this request. TLS errors are also ignored
-                when the client or `proxy_info` sets `ignore_tls_errors`.
+                when the client or the proxy of the request sets `ignore_tls_errors`.
 
         Raises:
             ProxyError: Raised if a proxy-related error occurs.
@@ -271,6 +271,9 @@ class HttpClient(ABC):
 
         if cookies is None:
             cookies = session.cookies if session is not None else SessionCookies()
+
+        if proxy_info is None and session is not None:
+            proxy_info = session.proxy_info
 
         if proxy_info is not None and proxy_info.ignore_tls_errors:
             ignore_tls_errors = True

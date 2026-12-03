@@ -4980,17 +4980,7 @@ async def test_robots_txt_fetched_through_proxy(create_proxy_kwargs: Callable[[]
 
     http_client.send_request.assert_awaited_once()
     assert http_client.send_request.call_args.args == ('https://site.placeholder.com/robots.txt',)
-    assert http_client.send_request.call_args.kwargs['proxy_info'].url == 'http://proxy.placeholder.com:8000'
-
-
-async def test_robots_txt_fetched_without_proxy_when_not_configured() -> None:
-    """Without a proxy configuration, the robots.txt file is fetched directly."""
-    http_client = _create_robots_txt_http_client()
-    crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True)
-
-    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is False
-
-    http_client.send_request.assert_awaited_once()
+    assert http_client.send_request.call_args.kwargs['session'].proxy_info.url == 'http://proxy.placeholder.com:8000'
     assert http_client.send_request.call_args.kwargs['proxy_info'] is None
 
 
@@ -5024,7 +5014,7 @@ async def test_robots_txt_fetch_retried_with_new_proxy() -> None:
 
     assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is False
 
-    assert [call.kwargs['proxy_info'].url for call in http_client.send_request.call_args_list] == proxy_urls
+    assert [call.kwargs['session'].proxy_info.url for call in http_client.send_request.call_args_list] == proxy_urls
 
 
 async def test_robots_txt_failed_fetch_allows_all_urls() -> None:

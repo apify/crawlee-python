@@ -856,7 +856,7 @@ async def main() -> None:
 
 A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler. A `context.send_request` call there goes without a proxy.
 
-The crawler fetches robots.txt through the proxy of a session from its session pool, so a proxy from `create_session_settings` or `create_session_function` applies to it too. In v1, the crawler took the proxy from its own `proxy_configuration`. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
+The crawler fetches robots.txt with a session from its session pool, through the proxy and with the cookies of the session. So a proxy from `create_session_settings` or `create_session_function` applies to it too. The cookies of the robots.txt response are saved to the session, even with `save_response_cookies=False`. In v1, the crawler took the proxy from its own `proxy_configuration` and sent no cookies. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
 
 ### `create_session_function` gets the session options
 
@@ -1072,6 +1072,10 @@ In v1, `ImpitHttpClient` and `CurlImpersonateHttpClient` disabled the timeout wh
 ### Client headers follow the redirect rules
 
 The `headers` argument of a client still applies to every request. Its `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped when a redirect leaves the origin, the same as the headers passed with a request. With `HttpxHttpClient`, the headers of the client now win over the generated browser headers. In v1, the generated browser headers replaced them.
+
+### `send_request` goes through the proxy of the session
+
+`send_request` with a `session` sends the request through the proxy of the session, unless you pass another one in `proxy_info`. In v1, it took the proxy only from `proxy_info`. To send the cookies of a session without its proxy, pass `cookies=session.cookies` instead of `session`.
 
 ### A `Cookie` header is merged with the session cookies
 

@@ -2114,8 +2114,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     async def _find_txt_file_for_url(self, url: str) -> RobotsTxtFile:
         """Find the robots.txt file for a given URL.
 
-        Every attempt fetches the file through the proxy of a session from the session pool. When all attempts fail,
-        the error of the last one is raised.
+        Every attempt fetches the file with the cookies and through the proxy of a session from the session pool. When
+        all attempts fail, the error of the last one is raised.
 
         Args:
             url: The URL whose domain will be used to locate and fetch the corresponding robots.txt file.
@@ -2123,7 +2123,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         for attempt in range(1, self._ROBOTS_TXT_MAX_ATTEMPTS + 1):
             try:
                 session = await self._session_pool.get_session()
-                return await RobotsTxtFile.find(url, self._robots_txt_http_client, proxy_info=session.proxy_info)
+                return await RobotsTxtFile.find(url, self._robots_txt_http_client, session=session)
             except Exception:
                 if attempt == self._ROBOTS_TXT_MAX_ATTEMPTS:
                     raise
