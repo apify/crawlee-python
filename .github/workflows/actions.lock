@@ -14,7 +14,7 @@ workflows:
         - 'rhysd/actionlint@v1.7.12'
         - 'tj-actions/changed-files@v47.0.6'
     '.github/workflows/factory_review.yaml':
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.10.0'
     '.github/workflows/manual_release_beta.yaml':
         - 'apify/actions@v1.9.0'
     '.github/workflows/manual_release_docs.yaml':
@@ -183,6 +183,11 @@ dependencies:
         repo_id: 1238646352
         uses:
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
+    'apify/actions@v1.10.0':
+        ref: 'v1.10.0'
+        commit: 'sha1-62f09e2456d6bfab33891dc37a604c67aeb98298'
+        owner_id: 24586296
+        repo_id: 1238646352
     'apify/actions@v1.9.0':
         ref: 'v1.9.0'
         commit: 'sha1-994a3e5ec79a5575ac4d81365bab7549c9687c32'

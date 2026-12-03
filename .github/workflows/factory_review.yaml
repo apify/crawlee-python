@@ -45,4 +45,4 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: apify/actions/factory-review@62f09e2456d6bfab33891dc37a604c67aeb98298 # v1.10.0
+      - uses: apify/actions/factory-review@v1.10.0
