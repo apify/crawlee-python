@@ -731,31 +731,157 @@ async def test_failed_reclaim_after_crash_logged(
 
 
 @pytest.mark.parametrize(
-    ('owner', 'method'),
+    'method',
     [
-        pytest.param('request_manager', 'fetch_next_request', id='fetch'),
-        pytest.param('request_manager', 'mark_request_as_handled', id='mark'),
-        pytest.param('session_pool', 'get_session', id='session'),
+        pytest.param('fetch_next_request', id='fetch'),
+        pytest.param('mark_request_as_handled', id='mark'),
     ],
 )
-async def test_failed_internal_call_not_retried(owner: str, method: str) -> None:
-    """A failing call to the request manager or the session pool ends the run without another attempt."""
-    async with SessionPool() as session_pool:
-        crawler = BasicCrawler(
-            session_pool=session_pool,
-            configure_logging=False,
-            concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
-            request_handler=AsyncMock(),
-        )
-        owners = {'request_manager': await crawler.get_request_manager(), 'session_pool': session_pool}
+async def test_failed_internal_call_not_retried(method: str) -> None:
+    """A failing fetch of a request, or mark of a failed one, ends the run without another attempt."""
+    crawler = BasicCrawler(
+        configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        max_request_retries=0,
+        request_handler=AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')),
+    )
+    request_manager = await crawler.get_request_manager()
 
-        with (
-            patch.object(owners[owner], method, side_effect=RuntimeError('Internal call failed')) as call_mock,
-            pytest.raises(RuntimeError, match='Internal call failed'),
-        ):
-            await crawler.run(['https://a.placeholder.com'])
+    with (
+        patch.object(request_manager, method, side_effect=RuntimeError('Internal call failed')) as call_mock,
+        pytest.raises(RuntimeError, match='Internal call failed'),
+    ):
+        await crawler.run(['https://a.placeholder.com'])
 
     assert call_mock.await_count == 1
+
+
+@pytest.mark.parametrize(
+    ('method', 'bound'),
+    [
+        pytest.param('get_session', False, id='session'),
+        pytest.param('get_session_by_id', True, id='bound-session'),
+    ],
+)
+async def test_failed_session_lookup_retried(method: str, *, bound: bool) -> None:
+    """A failed session lookup retries the request, and the error handler gets a retired session without a proxy."""
+    request_handler = AsyncMock()
+    error_handler = AsyncMock()
+    lookup_error = RuntimeError('Session lookup failed')
+    session_pool = SessionPool(proxy_configuration=ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']))
+    crawler = BasicCrawler(session_pool=session_pool, configure_logging=False, request_handler=request_handler)
+    crawler.error_handler(error_handler)
+
+    async with session_pool:
+        session = await session_pool.get_session()
+        request = Request.from_url('https://a.placeholder.com', session_id=session.id if bound else None)
+        lookup = getattr(session_pool, method)
+
+        async def fail_first_lookup(*args: Any) -> Session | None:
+            if lookup_mock.await_count == 1:
+                raise lookup_error
+            return await lookup(*args)
+
+        with patch.object(session_pool, method, side_effect=fail_first_lookup) as lookup_mock:
+            await crawler.run([request])
+
+    request_handler.assert_awaited_once()
+    error_handler.assert_awaited_once()
+    context, error = error_handler.call_args.args
+    assert error is lookup_error
+    assert context.session.retired
+    assert context.proxy_info is None
+
+
+async def test_lookup_in_exited_pool_ends_crawl() -> None:
+    """A session lookup in a session pool that was exited during the run ends the crawl."""
+    session_pool = SessionPool()
+    crawler = BasicCrawler(
+        session_pool=session_pool,
+        configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+    )
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        await session_pool.__aexit__(None, None, None)
+
+    await session_pool.__aenter__()
+
+    with pytest.raises(RuntimeError, match='is not active'):
+        await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com'])
+
+
+@pytest.mark.parametrize(
+    ('step', 'pushed_items'),
+    [
+        pytest.param('_commit_key_value_store_changes', 1, id='kvs'),
+        pytest.param('_add_requests', 1, id='rq'),
+        pytest.param('_mark_request_as_handled', 2, id='mark'),
+    ],
+)
+async def test_failed_storage_step_retried(monkeypatch: pytest.MonkeyPatch, step: str, pushed_items: int) -> None:
+    """A failed commit or mark retries the request without `mark_bad`, and only a failed mark pushes items twice."""
+    crawler = BasicCrawler(
+        configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+    )
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        if context.request.url == 'https://a.placeholder.com':
+            await context.add_requests(['https://b.placeholder.com'])
+            await context.push_data({'url': context.request.url})
+
+    commit_step = getattr(crawler, step)
+
+    async def fail_first_step(*args: Any, **kwargs: Any) -> None:
+        if step_mock.await_count == 1:
+            raise RuntimeError('Storage failed')
+        await commit_step(*args, **kwargs)
+
+    step_mock = AsyncMock(side_effect=fail_first_step)
+    monkeypatch.setattr(crawler, step, step_mock)
+
+    with patch.object(Session, 'mark_bad') as mark_bad_mock:
+        async with asyncio.timeout(10):
+            stats = await crawler.run(['https://a.placeholder.com'])
+
+    data = await crawler.get_data()
+    assert data.items == [{'url': 'https://a.placeholder.com'}] * pushed_items
+    assert stats.requests_succeeded == 2
+    mark_bad_mock.assert_not_called()
+
+
+async def test_commit_timeout_retries_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A commit that times out retries the request."""
+    crawler = BasicCrawler(
+        configuration=Configuration(internal_timeout=timedelta(seconds=1)),
+        configure_logging=False,
+        request_handler=AsyncMock(),
+    )
+    commit_key_value_store_changes = crawler._commit_key_value_store_changes
+
+    async def stall_first_commit(*args: Any, **kwargs: Any) -> None:
+        if commit_mock.await_count == 1:
+            await asyncio.sleep(5)
+        await commit_key_value_store_changes(*args, **kwargs)
+
+    commit_mock = AsyncMock(side_effect=stall_first_commit)
+    monkeypatch.setattr(crawler, '_commit_key_value_store_changes', commit_mock)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        stats = await crawler.run(['https://a.placeholder.com'])
+
+    expected_warning = (
+        'Retrying request to https://a.placeholder.com due to: '
+        'Committing the request handler result timed out after 1.0 seconds'
+    )
+    messages = [record.getMessage() for record in caplog.records]
+    assert len([message for message in messages if message.startswith(expected_warning)]) == 1
+    assert stats.requests_succeeded == 1
 
 
 @pytest.mark.parametrize(
