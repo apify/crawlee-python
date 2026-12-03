@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, call, create_autospec, patch
+from unittest.mock import AsyncMock, Mock, call, create_autospec, patch
 
 import pytest
 
@@ -826,6 +826,25 @@ async def test_purge(
 
     # Clean up
     await rq.drop()
+
+
+async def test_purge_updates_timestamps_at_once(storage_backend: StorageBackend, metadata_clock: Mock) -> None:
+    """A purge updates both timestamps at once, also on an empty queue right after another purge."""
+    rq = await RequestQueue.open(name='purge-timestamps', storage_backend=storage_backend)
+    start = metadata_clock.now.return_value
+    await rq.add_request('https://example.com')
+
+    metadata_clock.now.return_value = start + timedelta(seconds=1)
+    await rq.purge()
+
+    # The second purge finds the queue empty, so it changes no count.
+    purge_time = start + timedelta(seconds=2)
+    metadata_clock.now.return_value = purge_time
+    await rq.purge()
+
+    metadata = await rq.get_metadata()
+    assert metadata.accessed_at == purge_time
+    assert metadata.modified_at == purge_time
 
 
 @pytest.mark.parametrize(

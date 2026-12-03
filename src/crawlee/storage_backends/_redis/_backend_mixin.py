@@ -7,6 +7,7 @@ from logging import getLogger
 from typing import TYPE_CHECKING, Any, ClassVar, TypedDict, overload
 
 from crawlee._utils.crypto import crypto_random_object_id
+from crawlee.storage_backends._utils import TimestampThrottle
 
 from ._utils import await_redis_response, read_lua_script
 
@@ -54,6 +55,9 @@ class RedisBackendMixin:
         self._storage_backend = storage_backend
 
         self._scripts_loaded = False
+
+        self._timestamp_throttle = TimestampThrottle()
+        """Spares the metadata writes of timestamps alone that aren't due yet."""
 
     @property
     def redis(self) -> Redis:
@@ -197,13 +201,19 @@ class RedisBackendMixin:
     @asynccontextmanager
     async def _get_pipeline(self, *, with_execute: bool = True) -> AsyncGenerator[Pipeline]:
         """Create a new Redis pipeline."""
-        async with self.redis.pipeline() as pipe:
-            try:
-                pipe.multi()
-                yield pipe
-            finally:
-                if with_execute:
-                    await pipe.execute()
+        try:
+            async with self.redis.pipeline() as pipe:
+                try:
+                    pipe.multi()
+                    yield pipe
+                finally:
+                    if with_execute:
+                        await pipe.execute()
+        except BaseException:
+            # The timestamps of a failed or cancelled transaction never reach Redis, so the next write, such as a retry,
+            # writes them at once.
+            self._timestamp_throttle.reset()
+            raise
 
     async def _create_storage(self, pipeline: Pipeline) -> None:
         """Create the actual storage structure in Redis."""
@@ -250,6 +260,8 @@ class RedisBackendMixin:
         async with self._get_pipeline() as pipe:
             for key in extra_keys:
                 await pipe.delete(key)
+            # A purge writes its timestamps at once.
+            self._timestamp_throttle.reset()
             await self._update_metadata(pipe, **metadata_kwargs)
             await self._create_storage(pipe)
 
@@ -294,11 +306,16 @@ class RedisBackendMixin:
 
         Args:
             pipeline: The Redis pipeline to use for the update.
-            update_accessed_at: Whether to update accessed_at timestamp.
-            update_modified_at: Whether to update modified_at timestamp.
+            update_accessed_at: Whether to update accessed_at timestamp when it's due.
+            update_modified_at: Whether to update modified_at timestamp when it's due.
             **kwargs: Additional arguments for _specific_update_metadata.
         """
         now = datetime.now(UTC)
+
+        if update_accessed_at or update_modified_at:
+            update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
+                now, modified=update_modified_at, with_other_changes=bool(kwargs)
+            )
 
         if update_accessed_at:
             await await_redis_response(
