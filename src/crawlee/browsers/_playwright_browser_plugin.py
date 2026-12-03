@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from logging import getLogger
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from playwright.async_api import Playwright, async_playwright
@@ -17,7 +18,6 @@ from crawlee.browsers._playwright_browser_controller import PlaywrightBrowserCon
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
     from types import TracebackType
 
     from playwright.async_api._generated import Browser
@@ -111,6 +111,13 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
         self._active = False
 
         self._fingerprint_generator = fingerprint_generator
+
+    @property
+    def _persistent_profile(self) -> Path | None:
+        """Return the explicit directory shared by this plugin's persistent browsers."""
+        if not self._use_incognito_pages and self._user_data_dir:
+            return Path(self._user_data_dir).resolve()
+        return None
 
     @property
     @override
