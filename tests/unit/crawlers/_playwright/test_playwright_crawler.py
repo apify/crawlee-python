@@ -19,6 +19,7 @@ from crawlee.crawlers import (
 )
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.proxy_configuration import ProxyConfiguration
+from crawlee.sessions import SessionPool
 
 if TYPE_CHECKING:
     from crawlee.crawlers import PlaywrightCrawlingContext
@@ -109,6 +110,16 @@ def test_robots_txt_http_client_is_cleaned_up_with_crawler() -> None:
 
     assert isinstance(crawler._robots_txt_http_client, ImpitHttpClient)
     assert crawler._robots_txt_http_client in crawler._owned_collaborators
+
+
+def test_robots_txt_http_client_sized_to_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The HTTP client for robots.txt keeps as many clients as the session pool keeps sessions."""
+    http_client_class = mock.Mock(wraps=ImpitHttpClient)
+    monkeypatch.setattr(sys.modules[PlaywrightCrawler.__module__], 'ImpitHttpClient', http_client_class)
+
+    PlaywrightCrawler(session_pool=SessionPool(max_pool_size=5), respect_robots_txt_file=True)
+
+    http_client_class.assert_called_once_with(client_cache_size=5)
 
 
 def test_robots_txt_uses_custom_http_client() -> None:
