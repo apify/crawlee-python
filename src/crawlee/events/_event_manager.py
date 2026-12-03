@@ -14,11 +14,11 @@ from crawlee._utils.wait import wait_for_all_tasks_to_finish
 from crawlee.events._types import (
     Event,
     EventAbortingData,
-    EventCrawlerStatusData,
     EventExitData,
     EventListener,
     EventMigratingData,
     EventPersistStateData,
+    EventStatusMessageData,
     EventSystemInfoData,
 )
 
@@ -157,7 +157,7 @@ class EventManager:
     @overload
     def on(self, *, event: Literal[Event.EXIT], listener: EventListener[EventExitData]) -> None: ...
     @overload
-    def on(self, *, event: Literal[Event.CRAWLER_STATUS], listener: EventListener[EventCrawlerStatusData]) -> None: ...
+    def on(self, *, event: Literal[Event.STATUS_MESSAGE], listener: EventListener[EventStatusMessageData]) -> None: ...
     @overload
     def on(self, *, event: Event, listener: EventListener[None]) -> None: ...
 
@@ -198,7 +198,7 @@ class EventManager:
     @overload
     def emit(self, *, event: Literal[Event.EXIT], event_data: EventExitData) -> None: ...
     @overload
-    def emit(self, *, event: Literal[Event.CRAWLER_STATUS], event_data: EventCrawlerStatusData) -> None: ...
+    def emit(self, *, event: Literal[Event.STATUS_MESSAGE], event_data: EventStatusMessageData) -> None: ...
     @overload
     def emit(self, *, event: Event, event_data: Any) -> None: ...
 
