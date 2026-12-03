@@ -812,8 +812,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             timeout=self._internal_timeout,
             timeout_message='Fetching a session from the pool timed out after '
             f'{self._internal_timeout.total_seconds()} seconds',
-            max_retries=3,
-            logger=self._logger,
         )
 
     async def _get_session_by_id(self, session_id: str) -> Session | None:
@@ -823,8 +821,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             timeout=self._internal_timeout,
             timeout_message='Fetching a session from the pool timed out after '
             f'{self._internal_timeout.total_seconds()} seconds',
-            max_retries=3,
-            logger=self._logger,
         )
 
     async def get_request_manager(self) -> RequestManager:
@@ -1499,7 +1495,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         context: TCrawlingContext | BasicCrawlingContext,
         error: Exception,
     ) -> None:
-        request_manager = await self.get_request_manager()
         request = context.request
         # The session is retired before the request goes back to the queue, so that its retry can't get the same one.
         retire_session = isinstance(error, SessionError)
@@ -1525,27 +1520,49 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 )
                 if retire_session:
                     context.session.retire()
-                await request_manager.reclaim_request(request)
+                await self._reclaim_request(request)
                 return
 
         if retire_session:
             context.session.retire()
         request.state = RequestState.ERROR
         await self._mark_request_as_handled(request)
-        await self._handle_failed_request(context, error)
         self._statistics.record_request_processing_failure(request.unique_key)
+        await self._handle_failed_request(context, error)
 
     async def _handle_request_error(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:
+        request = context.request
+        retry_count_before = request.retry_count
+        can_retry = self._should_retry_request(context, error)
         try:
             context.request.state = RequestState.ERROR_HANDLER
 
-            await wait_for_extendable(
-                partial(self._handle_request_retries, context, error),
-                timeout=self._internal_timeout,
-                timeout_message=lambda timeout: (
-                    f'Handling request failure timed out after {timeout.total_seconds()} seconds'
-                ),
-            )
+            try:
+                await wait_for_extendable(
+                    partial(self._handle_request_retries, context, error),
+                    timeout=self._internal_timeout,
+                    timeout_message=lambda timeout: (
+                        f'Handling request failure timed out after {timeout.total_seconds()} seconds'
+                    ),
+                )
+            except TimeoutError as timeout_error:
+                request.state = RequestState.ERROR
+                # A request that has already failed keeps its failure. One that can still be retried is retried, and
+                # the retry is counted, so that an error handler that always times out can't retry it forever. Any
+                # other timeout ends the crawl, as any other error here does.
+                if request.was_already_handled:
+                    self._logger.warning(
+                        'The failed request handler of %s was cancelled: %s', request.url, timeout_error
+                    )
+                elif can_retry:
+                    self._logger.warning('Retrying request to %s due to: %s', request.url, timeout_error)
+                    if request.retry_count == retry_count_before:
+                        request.retry_count += 1
+                    if isinstance(error, SessionError):
+                        context.session.retire()
+                    await self._reclaim_request(request)
+                else:
+                    raise
         except UserDefinedErrorHandlerError:
             context.request.state = RequestState.ERROR
             raise
@@ -1833,8 +1850,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             request_manager.fetch_next_request,
             timeout=self._internal_timeout,
             timeout_message=f'Fetching next request failed after {self._internal_timeout.total_seconds()} seconds',
-            logger=self._logger,
-            max_retries=3,
         )
 
         if request is None:
@@ -1856,7 +1871,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             # as handled isn't reclaimed, since some request managers, such as the Apify platform queue, would process
             # it again. The reclaim runs as a task, since anyio cancel scopes keep cancelling every await.
             if not request.was_already_handled:
-                reclaim = asyncio.create_task(self.__reclaim_request_after_failure(request_manager, request))
+                reclaim = asyncio.create_task(self.__reclaim_request_after_failure(request))
                 while not reclaim.done():
                     with suppress(CancelledError):
                         await asyncio.shield(reclaim)
@@ -1872,14 +1887,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                         raise
                     self._logger.exception('Error in deferred cleanup', exc_info=stray_error)
 
-    async def __reclaim_request_after_failure(self, request_manager: RequestManager, request: Request) -> None:
+    async def __reclaim_request_after_failure(self, request: Request) -> None:
         try:
-            await wait_for(
-                lambda: request_manager.reclaim_request(request),
-                timeout=self._internal_timeout,
-                timeout_message=f'Reclaiming request timed out after {self._internal_timeout.total_seconds()} seconds',
-                logger=self._logger,
-            )
+            await self._reclaim_request(request)
         except (Exception, CancelledError):
             # The caller awaits this task through a shield, so only the reclaim itself or the shutdown of the event loop
             # can raise a `CancelledError` here. The original exception is raised anyway, so this one is only logged.
@@ -2046,8 +2056,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self._logger.debug(
             'Deferring request because its domain is rate-limiting us. %s', error, extra=request_log_extra(request)
         )
-        request_manager = await self.get_request_manager()
-        await request_manager.reclaim_request(request, forefront=True)
+        await self._reclaim_request(request, forefront=True)
         self._statistics.record_request_processing_deferral(request.unique_key)
 
     async def _run_request_handler(self, context: BasicCrawlingContext) -> None:
@@ -2359,7 +2368,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             timeout=self._internal_timeout,
             timeout_message='Marking request as handled timed out after '
             f'{self._internal_timeout.total_seconds()} seconds',
-            logger=self._logger,
-            max_retries=3,
         )
         self._run.handled_request = True
+
+    async def _reclaim_request(self, request: Request, *, forefront: bool = False) -> None:
+        request_manager = await self.get_request_manager()
+        await wait_for(
+            lambda: request_manager.reclaim_request(request, forefront=forefront),
+            timeout=self._internal_timeout,
+            timeout_message=f'Reclaiming request timed out after {self._internal_timeout.total_seconds()} seconds',
+        )
