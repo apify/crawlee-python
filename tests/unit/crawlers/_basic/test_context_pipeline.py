@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -208,3 +209,87 @@ async def test_handles_exceptions_in_middleware_finalization() -> None:
 
     assert consumer.called
     assert not cleanup.called
+
+
+@pytest.mark.parametrize(
+    ('in_middleware', 'expected_error'),
+    [
+        pytest.param(False, RequestHandlerError, id='consumer'),
+        pytest.param(True, ContextPipelineInitializationError, id='middleware initialization'),
+    ],
+)
+async def test_wraps_stray_cancelled_error(
+    *, in_middleware: bool, expected_error: type[RequestHandlerError | ContextPipelineInitializationError]
+) -> None:
+    """A `CancelledError` raised while nothing cancels the task is wrapped like any other error."""
+    consumer = AsyncMock(side_effect=asyncio.CancelledError)
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        if in_middleware:
+            raise asyncio.CancelledError
+        yield context
+
+    pipeline = ContextPipeline().compose(step)
+    context = BasicCrawlingContext(
+        request=Request.from_url(url='https://test.io/'),
+        send_request=AsyncMock(),
+        add_requests=AsyncMock(),
+        session=Session(),
+        proxy_info=AsyncMock(),
+        push_data=AsyncMock(),
+        use_state=AsyncMock(),
+        get_key_value_store=AsyncMock(),
+        log=logging.getLogger(),
+        register_deferred_cleanup=lambda _: None,
+        extend_timeout=AsyncMock(),
+    )
+
+    with pytest.raises(expected_error) as exc_info:
+        await pipeline(context, consumer)
+
+    wrapped = exc_info.value.wrapped_exception
+    assert isinstance(wrapped, RuntimeError)
+    assert isinstance(wrapped.__cause__, asyncio.CancelledError)
+
+
+@pytest.mark.parametrize(
+    'in_middleware',
+    [
+        pytest.param(False, id='consumer'),
+        pytest.param(True, id='middleware initialization'),
+    ],
+)
+async def test_task_cancellation_propagates(*, in_middleware: bool) -> None:
+    """The `CancelledError` of a task that is being cancelled propagates unwrapped."""
+    started = asyncio.Event()
+
+    async def wait_forever(_context: BasicCrawlingContext) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        if in_middleware:
+            await wait_forever(context)
+        yield context
+
+    pipeline = ContextPipeline().compose(step)
+    context = BasicCrawlingContext(
+        request=Request.from_url(url='https://test.io/'),
+        send_request=AsyncMock(),
+        add_requests=AsyncMock(),
+        session=Session(),
+        proxy_info=AsyncMock(),
+        push_data=AsyncMock(),
+        use_state=AsyncMock(),
+        get_key_value_store=AsyncMock(),
+        log=logging.getLogger(),
+        register_deferred_cleanup=lambda _: None,
+        extend_timeout=AsyncMock(),
+    )
+
+    pipeline_task = asyncio.create_task(pipeline(context, wait_forever))
+    await started.wait()
+    pipeline_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await pipeline_task
