@@ -220,7 +220,7 @@ class _BasicCrawlerOptions(TypedDict):
 
     id: NotRequired[int]
     """Identifier used for crawler state tracking. Two crawler instances in the same process cannot use the same
-    explicit id."""
+    explicit id. To share state between crawlers, use `crawlee.storages.use_state` with an explicit key."""
 
 
 class _BasicCrawlerOptionsGeneric(TypedDict, Generic[TCrawlingContext, TStatisticsState]):
@@ -368,7 +368,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             status_message_callback: Allows overriding the default status message. The default status message is
                 provided in the parameters. Returning `None` suppresses the status message.
             id: Identifier used for crawler state tracking. Two crawler instances in the same process cannot use the
-                same explicit id.
+                same explicit id. To share state between crawlers, use `crawlee.storages.use_state` with an explicit
+                key.
             _context_pipeline: Enables extending the request lifecycle and modifying the crawling context.
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
             _additional_context_managers: Additional context managers used throughout the crawler lifecycle.

@@ -43,7 +43,7 @@ from crawlee.request_loaders import RequestList, RequestManagerTandem, Throttlin
 from crawlee.sessions import Session, SessionPool
 from crawlee.statistics import FinalStatistics, StatisticsState
 from crawlee.storage_clients import FileSystemStorageClient, MemoryStorageClient
-from crawlee.storages import Dataset, KeyValueStore, RequestQueue
+from crawlee.storages import Dataset, KeyValueStore, RequestQueue, use_state
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
 if TYPE_CHECKING:
@@ -1125,6 +1125,24 @@ def test_explicit_id_is_released_when_construction_fails(monkeypatch: pytest.Mon
             BasicCrawler(id=1)
 
     BasicCrawler(id=1)
+
+
+async def test_crawlers_share_state_through_standalone_use_state() -> None:
+    """Crawlers with distinct ids share state through the standalone `use_state` with an explicit key."""
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        state = await use_state('shared-state', {'urls': []})
+        assert isinstance(state['urls'], list)
+        state['urls'].append(context.request.url)
+
+    crawler_1 = BasicCrawler(id=0, request_handler=handler)
+    crawler_2 = BasicCrawler(id=1, request_handler=handler)
+
+    await crawler_1.run(['https://a.com'])
+    await crawler_2.run(['https://b.com'])
+
+    kvs = await KeyValueStore.open()
+    assert await kvs.get_value('shared-state') == {'urls': ['https://a.com', 'https://b.com']}
 
 
 async def test_crawlers_share_stats() -> None:
