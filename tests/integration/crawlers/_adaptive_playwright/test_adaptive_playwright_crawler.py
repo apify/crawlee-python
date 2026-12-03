@@ -32,7 +32,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
 from crawlee.errors import RequestThrottledError
 from crawlee.http_clients import HttpClient, HttpResponse, ImpitHttpClient
-from crawlee.sessions import SessionPool
+from crawlee.sessions import Session, SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import SqlStorageBackend
 from crawlee.storages import KeyValueStore, RequestQueue
@@ -1083,7 +1083,7 @@ async def test_change_context_state_after_handling(
             nonlocal used_session_id
 
             used_session_id = context.session.id
-            context.session.user_data['session_state'] = True
+            cast('Session', context.session).user_data['session_state'] = True
 
             try:
                 # `page` is only available in the browser sub crawler, static crawling raises here.

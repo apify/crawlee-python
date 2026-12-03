@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
@@ -181,7 +181,7 @@ async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeyp
     failed_request_handler.assert_not_called()
     request = handled[0].request
     assert request.retry_count == 0
-    session = handled[0].session
+    session = cast('Session', handled[0].session)
     assert session.error_score == 0
     assert session.is_usable
 

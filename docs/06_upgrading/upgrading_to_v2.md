@@ -718,7 +718,7 @@ async def main() -> None:
 
 The `use_session_pool` option is removed from the crawlers. Every crawler processes its requests with sessions from its `SessionPool`, the same as Crawlee JS v4. To configure the pool, pass your own `SessionPool` as `session_pool`.
 
-`context.session` is now a `Session` instead of `Session | None`, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
+`context.session` is no longer optional, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
 
 Without the session pool, a 401, 403 or 429 response failed the request without a retry. Now it retires the session, and the request is retried with another one, up to `max_request_retries` times. A `ThrottlingRequestManager` still defers a 429 from a domain it paces. To fail the request without a retry, as in v1, pass `retry_on_blocked=False`. This option also turns off the check of the response content for blocking. With `proxy_urls`, a session keeps its proxy, so the proxy changes when the session does, not on every request.
 
@@ -856,6 +856,8 @@ async def main() -> None:
 
 A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler. A `context.send_request` call there goes without a proxy.
 
+The crawler fetches robots.txt through the proxy of a session from its session pool, so a proxy from `create_session_settings` or `create_session_function` applies to it too. In v1, the crawler took the proxy from its own `proxy_configuration`. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
+
 ### `create_session_function` gets the session options
 
 The `create_session_function` of `SessionPool` now gets a `SessionOptions` dict, the keyword arguments of `Session`, and can be sync or async. The options hold `create_session_settings` and the proxy that the pool's `proxy_configuration` picked, so you can pass `create_session_settings` together with `create_session_function`. The pool also calls the function for every session it restores from the persisted state, with the saved state in the options. Build the session from the options, so that a restored session keeps its state:
@@ -936,6 +938,45 @@ In v1, a new session silently replaced the session with its ID, so a pool with a
 `get_session()` and `add_session()` also raise a `ValueError` when the session they build is no longer usable, such as a shared session that `create_session_function` returns after it was retired. In v1, the pool returned such a session. When the pool is entered, it drops a restored session that the function recreates unusable.
 
 In a crawler, a `ValueError` from `get_session()` ends the crawl: `run()` raises it after the crawler has tried to get a session three times.
+
+### A crawler takes any session pool
+
+The `session_pool` option of a crawler takes any session pool, not only a `SessionPool`. Such a pool is an async context manager with an `active` property and a `get_session()` method. Without an ID, `get_session()` returns a session. With an ID, it returns the usable session with this ID or `None`. To pass a type checker, declare `get_session()` with these two overloads:
+
+```python
+from typing import overload
+
+from crawlee.sessions import Session
+
+
+class MySessionPool:
+    @overload
+    async def get_session(self, session_id: None = None) -> Session: ...
+
+    @overload
+    async def get_session(self, session_id: str) -> Session | None: ...
+
+    async def get_session(self, session_id: str | None = None) -> Session | None: ...
+```
+
+The sessions need `id`, `cookies`, `proxy_info`, `is_usable`, `mark_good()`, `mark_bad()` and `retire()`. The crawler sends the requests of a session through its `proxy_info`. A crawler with a passed pool doesn't take a `proxy_configuration`, so such a pool picks the proxies of its sessions itself, for example with `ProxyConfiguration.new_proxy_info()`. As with a `SessionPool`, enter the pool before you run the crawler. A request bound by `session_id` to a session that such a pool doesn't return gets a retired session in its failed request handler, even while the pool still holds the session.
+
+`context.session` is typed by these members, so a type checker flags any other `Session` attribute read through it, such as `user_data` or `error_score`. With a `SessionPool`, `context.session` is a `Session`, so cast it:
+
+```python
+from typing import cast
+
+from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
+from crawlee.sessions import Session
+
+crawler = ParselCrawler()
+
+
+@crawler.router.default_handler
+async def request_handler(context: ParselCrawlingContext) -> None:
+    session = cast('Session', context.session)
+    session.user_data['logged_in'] = True
+```
 
 ### `max_session_rotations` is removed
 
