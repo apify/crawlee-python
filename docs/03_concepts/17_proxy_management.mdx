@@ -41,6 +41,8 @@ All our proxy needs are managed by the <ApiLink to="class/ProxyConfiguration">`P
 
 Instead of `proxy_urls`, you can pass a `new_url_function`. It takes no arguments and returns a proxy URL, or `None` to use no proxy. It can be sync or async.
 
+The crawler and the <ApiLink to="class/SessionPool">`SessionPool`</ApiLink> also take another proxy configuration implementation, such as a client of your proxy provider. It needs an async `new_proxy_info()` method, which takes the current proxy of the session or `None`, and returns a `ProxyInfo`, or `None` for no proxy. The pool calls it for every session it creates or restores. Return the saved proxy of a restored session, so that the session keeps its IP address. The persisted state doesn't store proxy passwords, so if the proxy <ApiLink to="class/ProxyInfo#has_redacted_password">`has_redacted_password`</ApiLink>, put the password back into its `url` and `password`, or return another proxy. Otherwise, the pool drops the session.
+
 ### Crawler integration
 
 `ProxyConfiguration` integrates seamlessly into <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> and <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>.

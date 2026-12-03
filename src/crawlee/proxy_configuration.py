@@ -22,8 +22,8 @@ class ProxyInfo:
     """Provides information about a proxy connection that is used for requests.
 
     The persisted session state keeps only the fields of `ProxyInfo`, with `'**********'` in place of the password. A
-    subclass restores its own fields in `ProxyConfiguration.new_proxy_info`. `repr` also shows `'**********'` in place
-    of the password.
+    proxy configuration that returns a subclass restores the extra fields of the subclass in `new_proxy_info`. `repr`
+    also shows `'**********'` in place of the password.
     """
 
     # `repr=False` keeps the password out of the `repr` that a dataclass subclass generates for itself.
@@ -48,7 +48,8 @@ class ProxyInfo:
     ignore_tls_errors: bool = False
     """Whether the proxy intercepts HTTPS traffic, so that `HttpClient.send_request` and the browser contexts of
     `PlaywrightBrowserController` ignore TLS certificate errors for the requests sent through it. `ProxyConfiguration`
-    never sets it, so a subclass that knows its proxy intercepts HTTPS sets it in `new_proxy_info`."""
+    never sets it, so a subclass or another proxy configuration that knows its proxy intercepts HTTPS sets it in
+    `new_proxy_info`."""
 
     @property
     def has_redacted_password(self) -> bool:
@@ -62,16 +63,39 @@ class ProxyInfo:
 
 
 @docs_group('Configuration')
+class ProxyConfigurationInterface(Protocol):
+    """The contract between a session pool and the source of the proxies of its sessions.
+
+    `ProxyConfiguration` is the built-in implementation. Anything matching this contract can take its place, such as a
+    client of a proxy provider.
+    """
+
+    async def new_proxy_info(self, proxy_info: ProxyInfo | None, /) -> ProxyInfo | None:
+        """Get the proxy of a session that the pool creates or restores.
+
+        Args:
+            proxy_info: The proxy that the session already has, such as the saved proxy of a restored session, or `None`
+                for a session without one. The persisted state doesn't store proxy passwords, so a restored proxy that
+                had a password `has_redacted_password`.
+
+        Returns:
+            The proxy of the session, or `None` for no proxy. For a passed proxy, return it or an equivalent one that
+            works in the current environment, so that the session keeps its IP address. If it `has_redacted_password`,
+            put its password back into both `url` and `password`, or return another proxy, since the pool drops a
+            restored session whose proxy still `has_redacted_password`.
+        """
+
+
+@docs_group('Configuration')
 class ProxyConfiguration:
     """Configures connection to a proxy server with the provided options.
 
     Proxy servers are used to prevent target websites from blocking your crawlers based on IP address rate limits or
     blacklists. Setting proxy configuration in your crawlers automatically configures them to use the selected proxies
-    for all connections. You can get information about the currently used proxy by inspecting the {@apilink ProxyInfo}
-    property in your crawler's page function. There, you can inspect the proxy's URL and other attributes.
+    for all connections. The request handler gets the proxy of the current request in `context.proxy_info`, with its URL
+    and other attributes.
 
-    If you want to use your own proxies, use the {@apilink ProxyConfigurationOptions.proxyUrls} option. Your list of
-    proxy URLs will be rotated by the configuration if this option is provided.
+    To use your own proxies, pass their URLs in `proxy_urls`, and the configuration rotates them.
     """
 
     def __init__(

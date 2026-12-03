@@ -102,7 +102,7 @@ if TYPE_CHECKING:
     from crawlee.configuration import Configuration
     from crawlee.events import EventManager
     from crawlee.http_clients import HttpClient, HttpResponse
-    from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
+    from crawlee.proxy_configuration import ProxyConfigurationInterface, ProxyInfo
     from crawlee.request_loaders import RequestManager
     from crawlee.sessions import SessionCookies
     from crawlee.sessions._types import SessionInterface, SessionPoolInterface
@@ -140,9 +140,9 @@ class _BasicCrawlerOptions(TypedDict):
     """A custom `SessionPool` instance, allowing the use of non-default configuration, or another session pool
     implementation. Keep it open with `async with` until every crawler using it has finished."""
 
-    proxy_configuration: NotRequired[ProxyConfiguration | None]
-    """Assigns proxies to the sessions of the crawler's default session pool. With a custom `session_pool`, pass it to
-    the pool instead."""
+    proxy_configuration: NotRequired[ProxyConfigurationInterface | None]
+    """A `ProxyConfiguration`, or another proxy configuration implementation, that assigns proxies to the sessions of
+    the crawler's default session pool. With a custom `session_pool`, pass it to the pool instead."""
 
     http_client: NotRequired[HttpClient]
     """HTTP client used by `BasicCrawlingContext.send_request` method. Keep it open with `async with` until every
@@ -314,7 +314,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         storage_backend: StorageBackend | None = None,
         request_manager: RequestManager | None = None,
         session_pool: SessionPoolInterface | None = None,
-        proxy_configuration: ProxyConfiguration | None = None,
+        proxy_configuration: ProxyConfigurationInterface | None = None,
         http_client: HttpClient | None = None,
         request_handler: Callable[[TCrawlingContext], Awaitable[None]] | None = None,
         max_request_retries: int = 3,
@@ -349,8 +349,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             request_manager: Manager of requests that should be processed by the crawler.
             session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration, or another
                 session pool implementation. Keep it open with `async with` until every crawler using it has finished.
-            proxy_configuration: Assigns proxies to the sessions of the crawler's default session pool. With a custom
-                `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
+            proxy_configuration: A `ProxyConfiguration`, or another proxy configuration implementation, that assigns
+                proxies to the sessions of the crawler's default session pool. With a custom `session_pool`, pass it to
+                the pool instead, since the crawler doesn't accept both.
             http_client: HTTP client used by `BasicCrawlingContext.send_request` method. Keep it open with `async with`
                 until every crawler using it has finished.
             request_handler: A callable responsible for handling requests.

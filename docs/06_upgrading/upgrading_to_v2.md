@@ -978,6 +978,12 @@ async def request_handler(context: ParselCrawlingContext) -> None:
     session.user_data['logged_in'] = True
 ```
 
+### A crawler takes any proxy configuration
+
+The `proxy_configuration` option of a crawler and of a `SessionPool` takes any proxy configuration, not only a `ProxyConfiguration`. Such a configuration has an async `new_proxy_info()` method, which takes the current proxy of the session or `None`, and returns a `ProxyInfo`, or `None` for no proxy. For how it handles the proxy of a restored session, see [Proxy configuration](../concepts/proxy-management#proxy-configuration).
+
+`BasicCrawlerOptions.proxy_configuration` is typed by this method, so a type checker flags any other `ProxyConfiguration` method called through it, such as `new_url()`, and a `new_proxy_info()` call without an argument.
+
 ### `max_session_rotations` is removed
 
 Session errors no longer have their own retry budget, the same as in Crawlee JS v4. The `max_session_rotations` crawler option and the `Request.session_rotation_count` property are removed. A `SessionError`, which includes a `ProxyError` and a blocked response, retires the session and counts towards `max_request_retries` like any other error. With the defaults, a request that keeps failing with session errors gets 4 attempts instead of 10. To allow more attempts on blocked requests, raise `max_request_retries`.

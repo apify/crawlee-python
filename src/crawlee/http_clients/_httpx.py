@@ -141,9 +141,9 @@ class HttpxHttpClient(HttpClient):
                 kept in sessions, so `cookies` is ignored. The `auth` and `params` arguments would reach every request
                 of a redirect chain, so pass credentials in the `Authorization` header and the query in the URL instead.
                 Redirects are followed by `send_request`, so `max_redirects` is ignored. Use `ignore_tls_errors`
-                instead of `verify`. The `proxy` argument covers only the requests made without a `ProxyInfo`, a
-                `ProxyConfiguration` takes precedence over it. The `limits` argument applies per proxy and TLS setting,
-                because each combination gets a connection pool of its own.
+                instead of `verify`. The `proxy` argument covers only the requests made without a `ProxyInfo`. The
+                `limits` argument applies per proxy and TLS setting, because each combination gets a connection pool
+                of its own.
         """
         super().__init__(
             follow_redirects=follow_redirects,
