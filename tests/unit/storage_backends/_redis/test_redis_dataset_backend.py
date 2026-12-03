@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from redis.exceptions import RedisError
 
 from crawlee.storage_backends import RedisStorageBackend
+from crawlee.storage_backends._redis import _backend_mixin
 from crawlee.storage_backends._redis._utils import await_redis_response
 
 if TYPE_CHECKING:
@@ -145,39 +146,38 @@ async def test_drop_preserves_sibling_index_entries(
     assert (await reopened.get_metadata()).id == sibling_metadata.id
 
 
-async def test_metadata_record_updates(dataset_backend: RedisDatasetBackend) -> None:
-    """Test that metadata record is updated correctly after operations."""
-    # Record initial timestamps
+async def test_metadata_record_updates(dataset_backend: RedisDatasetBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read stamps `accessed_at` at most every 5 s, and a push stamps both times at once."""
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+
+    # Opening the storage stamps an access too, so the clock starts after its interval. `get_metadata()` reads the
+    # record before stamping its own access, so it reports the earlier stamps.
+    read_time = datetime.now(UTC) + timedelta(seconds=5)
+    clock.now.return_value = read_time
     metadata = await dataset_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform an operation that updates accessed_at
+    clock.now.return_value = read_time + timedelta(seconds=4)
     await dataset_backend.get_data()
 
-    # Verify timestamps
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
+    assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    accessed_after_get = metadata.accessed_at
-
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform an operation that updates modified_at
+    # The second push comes within the interval of the first, but it updates the item count anyway.
+    clock.now.return_value = read_time + timedelta(seconds=4)
+    await dataset_backend.push_data([{'new': 'item'}])
+    push_time = read_time + timedelta(seconds=5)
+    clock.now.return_value = push_time
     await dataset_backend.push_data([{'new': 'item'}])
 
-    # Verify timestamps again
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_get
+    assert metadata.accessed_at == push_time
+    assert metadata.modified_at == push_time
 
 
 async def test_error_handling_on_push_failure(dataset_backend: RedisDatasetBackend) -> None:

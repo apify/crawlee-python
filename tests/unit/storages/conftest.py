@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from importlib.util import find_spec
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
@@ -18,6 +20,22 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
     from fakeredis import FakeAsyncRedis
+
+
+_METADATA_TIMESTAMP_MODULES = [
+    'crawlee.storage_backends._memory._dataset_backend',
+    'crawlee.storage_backends._memory._key_value_store_backend',
+    'crawlee.storage_backends._memory._request_queue_backend',
+    'crawlee.storage_backends._file_system._dataset_backend',
+    'crawlee.storage_backends._file_system._key_value_store_backend',
+    'crawlee.storage_backends._file_system._request_queue_backend',
+    'crawlee.storage_backends._sql._backend_mixin',
+    'crawlee.storage_backends._sql._dataset_backend',
+    'crawlee.storage_backends._sql._key_value_store_backend',
+    'crawlee.storage_backends._sql._request_queue_backend',
+    'crawlee.storage_backends._redis._backend_mixin',
+    'crawlee.storage_backends._redis._request_queue_backend',
+]
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -53,3 +71,13 @@ async def storage_backend(
 
     if isinstance(storage_backend, SqlStorageBackend):
         await storage_backend.close()
+
+
+@pytest.fixture
+def metadata_clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """A clock, starting now, that the built-in storage backends take their metadata timestamps from."""
+    clock = Mock()
+    clock.now.return_value = datetime.now(UTC)
+    for module in _METADATA_TIMESTAMP_MODULES:
+        monkeypatch.setattr(f'{module}.datetime', clock)
+    return clock
