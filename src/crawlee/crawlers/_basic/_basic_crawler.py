@@ -17,7 +17,7 @@ from functools import partial
 from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, ParamSpec, cast
 from weakref import WeakKeyDictionary
 
 from cachetools import LRUCache
@@ -219,8 +219,8 @@ class _BasicCrawlerOptions(TypedDict):
     Returning `None` suppresses the status message."""
 
     id: NotRequired[int]
-    """Identifier used for crawler state tracking. Use the same id across multiple crawlers to share state between
-    them."""
+    """Identifier used for crawler state tracking. Two crawler instances in the same process cannot use the same
+    explicit id. To share state between crawlers, use `crawlee.storages.use_state` with an explicit key."""
 
 
 class _BasicCrawlerOptionsGeneric(TypedDict, Generic[TCrawlingContext, TStatisticsState]):
@@ -280,6 +280,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     _ROBOTS_TXT_MAX_ATTEMPTS = 3
     _request_handler_timeout_text = 'Request handler timed out after'
     __next_id = 0
+    __explicit_ids: ClassVar[set[int]] = set()
 
     def __init__(
         self,
@@ -366,8 +367,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             status_message_logging_interval: Interval for logging the crawler status messages.
             status_message_callback: Allows overriding the default status message. The default status message is
                 provided in the parameters. Returning `None` suppresses the status message.
-            id: Identifier used for crawler state tracking. Use the same id across multiple crawlers to share state
-                between them.
+            id: Identifier used for crawler state tracking. Two crawler instances in the same process cannot use the
+                same explicit id. To share state between crawlers, use `crawlee.storages.use_state` with an explicit
+                key.
             _context_pipeline: Enables extending the request lifecycle and modifying the crawling context.
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
             _additional_context_managers: Additional context managers used throughout the crawler lifecycle.
@@ -378,6 +380,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if id is None:
             self._id = BasicCrawler.__next_id
             BasicCrawler.__next_id += 1
+        elif id in BasicCrawler.__explicit_ids:
+            raise ValueError(f'Crawler id {id} is already in use')
         else:
             self._id = id
 
@@ -521,6 +525,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self._failed = False
         self._unexpected_stop = False
         self._logger_once = LoggerOnce(self._logger)
+
+        # Registered last, so that a constructor that fails earlier leaves the id free for a retry.
+        if id is not None:
+            BasicCrawler.__explicit_ids.add(id)
 
     @property
     def log(self) -> logging.Logger:
