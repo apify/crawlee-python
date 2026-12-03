@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import asyncio
 import json
+from datetime import UTC, datetime, timedelta
+from itertools import chain, repeat
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import DEFAULT, AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from fakeredis import FakeAsyncRedis
@@ -12,7 +13,7 @@ from redis.exceptions import RedisError
 
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import RedisStorageBackend
-from crawlee.storage_backends._redis import RedisKeyValueStoreBackend
+from crawlee.storage_backends._redis import RedisKeyValueStoreBackend, _backend_mixin
 from crawlee.storage_backends._redis._utils import await_redis_response
 
 if TYPE_CHECKING:
@@ -170,39 +171,60 @@ async def test_drop_removes_keys(kvs_backend: RedisKeyValueStoreBackend) -> None
     assert await await_redis_response(kvs_backend.redis.exists('key_value_stores:test_kvs:keys')) == 0
 
 
-async def test_metadata_record_updates(kvs_backend: RedisKeyValueStoreBackend) -> None:
-    """Test that read/write operations properly update metadata file timestamps."""
-    # Record initial timestamps
+async def test_metadata_record_updates(kvs_backend: RedisKeyValueStoreBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read stamps `accessed_at` at most every 5 s, and a write both times at most every 5 s."""
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+
+    # Opening the storage stamps an access too, so the clock starts after its interval. `get_metadata()` reads the
+    # record before stamping its own access, so it reports the earlier stamps.
+    read_time = datetime.now(UTC) + timedelta(seconds=5)
+    clock.now.return_value = read_time
     metadata = await kvs_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform a read operation
+    clock.now.return_value = read_time + timedelta(seconds=4)
     await kvs_backend.get_value(key='nonexistent')
 
-    # Verify accessed timestamp was updated
     metadata = await kvs_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
+    assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    accessed_after_read = metadata.accessed_at
-
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform a write operation
+    write_time = read_time + timedelta(seconds=4)
+    clock.now.return_value = write_time
     await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
+    clock.now.return_value = write_time + timedelta(seconds=1)
+    await kvs_backend.set_value(key='test', value=b'new-value', content_type='text/plain')
 
-    # Verify modified timestamp was updated
     metadata = await kvs_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_read
+    assert metadata.accessed_at == write_time
+    assert metadata.modified_at == write_time
+
+
+async def test_retried_write_records_timestamps(
+    kvs_backend: RedisKeyValueStoreBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write retried after a failed transaction stamps both timestamps."""
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+
+    # Opening the storage stamps an access too, so the clock starts after its interval.
+    write_time = datetime.now(UTC) + timedelta(seconds=5)
+    clock.now.return_value = write_time
+
+    execute_effects = chain([RedisError('connection lost')], repeat(DEFAULT))
+    with (
+        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
+        patch.object(Pipeline, 'execute', autospec=True, side_effect=execute_effects, wraps=Pipeline.execute),
+    ):
+        await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
+
+    metadata = await kvs_backend.get_metadata()
+    assert metadata.accessed_at == write_time
+    assert metadata.modified_at == write_time
 
 
 async def test_error_handling_on_set_failure(kvs_backend: RedisKeyValueStoreBackend) -> None:
