@@ -195,6 +195,27 @@ async def test_malformed_sitemap_keeps_urls() -> None:
     assert sitemap.urls == [f'{DEFAULT_URL}first', f'{DEFAULT_URL}second']
 
 
+@pytest.mark.parametrize(
+    'unparsable_url',
+    [
+        pytest.param('http://not-exists.com:99999/page', id='port_out_of_range'),
+        pytest.param('http://[::1', id='unclosed_ipv6_bracket'),
+        pytest.param('http://xn--a.com/', id='invalid_idna_host'),
+    ],
+)
+async def test_unparsable_url_does_not_drop_rest_of_sitemap(unparsable_url: str) -> None:
+    """A URL that cannot be parsed is skipped, and the sitemap is fetched once with all its other URLs kept."""
+    urls = ['http://not-exists.com/a', unparsable_url, 'http://not-exists.com/b']
+    entries = ''.join(f'<url><loc>{url}</loc></url>' for url in urls)
+    content = f'<?xml version="1.0" encoding="UTF-8"?><urlset>{entries}</urlset>'
+    client, fetched = _make_stream_client(lambda _url: content.encode())
+
+    sitemap = await Sitemap.load('http://not-exists.com/sitemap.xml', client)
+
+    assert sitemap.urls == ['http://not-exists.com/a', 'http://not-exists.com/b']
+    assert fetched == ['http://not-exists.com/sitemap.xml']
+
+
 async def test_sitemap_fetch_retries_on_transient_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Transient fetch errors are retried up to `sitemap_retries` times before giving up."""
     monkeypatch.setattr('crawlee._utils.sitemap.SITEMAP_RETRY_DELAY', 0)
