@@ -22,7 +22,8 @@ if TYPE_CHECKING:
     from crawlee.configuration import Configuration
     from crawlee.http_clients import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
-    from crawlee.sessions import Session, SessionCookies
+    from crawlee.sessions import SessionCookies
+    from crawlee.sessions._types import SessionInterface
     from crawlee.storage_backends import StorageBackend
     from crawlee.storages import KeyValueStore
     from crawlee.storages._utils import DatasetItemSnapshots
@@ -720,7 +721,7 @@ class BasicCrawlingContext:
     request: Request
     """Request object for the current page being processed."""
 
-    session: Session
+    session: SessionInterface
     """Session object for the current page being processed."""
 
     proxy_info: ProxyInfo | None

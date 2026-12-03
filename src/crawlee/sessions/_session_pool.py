@@ -74,11 +74,11 @@ class SessionPool:
                 `has_redacted_password`, or the pool drops the restored session. Defaults to `Session(**options)`.
             proxy_configuration: Assigns proxies to the sessions that the pool creates or restores. Before calling
                 `create_session_function`, the pool sets `proxy_info` in the options to the result of
-                `proxy_configuration.new_proxy_info()`, called with the proxy of a restored session. A session added
-                with `add_session` keeps its own `proxy_info`. A restored session without a proxy, for example because
-                `new_url_function` returned `None` for it, gets a new one, and so does one whose password
-                `new_proxy_info()` can't recover, since the persisted state doesn't store it. The cookies of such a
-                session then go out through a new IP.
+                `proxy_configuration.new_proxy_info()`, called with the proxy of a restored session or of the options
+                passed to `add_session`. A `Session` passed to `add_session` keeps its own `proxy_info`. A restored
+                session without a proxy, for example because `new_url_function` returned `None` for it, gets a new one,
+                and so does one whose password `new_proxy_info()` can't recover, since the persisted state doesn't store
+                it. The cookies of such a session then go out through a new IP.
             event_manager: The event manager to handle events like persist state.
             persistence_enabled: Flag to enable or disable state persistence of the pool.
             persist_state_kvs_name: The name of the `KeyValueStore` used for state persistence.
@@ -88,13 +88,21 @@ class SessionPool:
                 combined with `persist_state_kvs_name`.
 
         Raises:
-            ValueError: If both `proxy_configuration` and a `proxy_info` in `create_session_settings` are passed.
+            ValueError: If both `proxy_configuration` and a `proxy_info` in `create_session_settings` are passed, or if
+                `create_session_settings` has an `id` and `max_pool_size` is over 1.
         """
         if proxy_configuration is not None and create_session_settings and 'proxy_info' in create_session_settings:
             raise ValueError(
                 'Both `proxy_configuration` and a `proxy_info` in `create_session_settings` were passed to the session '
                 'pool, but every session would get that `proxy_info`, and the configuration would never be used. Pass '
                 'only one of them.'
+            )
+
+        if max_pool_size > 1 and create_session_settings and create_session_settings.get('id') is not None:
+            raise ValueError(
+                'An `id` in `create_session_settings` gives every session of the pool the same ID, but the pool holds '
+                'only one usable session per ID. Pass `max_pool_size=1`, or add the sessions with their own IDs with '
+                '`add_session`.'
             )
 
         if id is not None:
@@ -128,11 +136,11 @@ class SessionPool:
         self._persistence_enabled = persistence_enabled
 
         # Keeps concurrent `get_session` calls from overfilling the pool while a session is being created, and holds
-        # them until the pool is entered and its restored sessions are recreated.
+        # them and `add_session` calls until the pool is entered and its restored sessions are recreated.
         self._lock = asyncio.Lock()
 
-        # Set once an entry of the pool finishes or fails. `get_session_by_id` waits only for it, so a lookup doesn't
-        # wait for `_lock` while `get_session` creates a session.
+        # Set once an entry of the pool finishes or fails. A lookup by ID waits only for it, so it doesn't wait for
+        # `_lock` while a session is being created.
         self._entry_finished = asyncio.Event()
 
         # Set once the sessions of the persisted record are recreated, so an entry that fails before that retries it.
@@ -191,12 +199,14 @@ class SessionPool:
                         dropped_session_count = 0
                         for session in state.sessions.values():
                             restored_session = await self._build_session(_get_session_options(session))
+                            if not restored_session.is_usable:
+                                continue
                             # A proxy whose password neither `proxy_configuration` nor the factory restored fails auth.
                             restored_proxy_info = restored_session.proxy_info
                             if restored_proxy_info is not None and restored_proxy_info.has_redacted_password:
                                 dropped_session_count += 1
                                 continue
-                            restored_sessions[restored_session.id] = restored_session
+                            _add_restored_session(restored_sessions, restored_session)
                         state.sessions = restored_sessions
 
                         if dropped_session_count:
@@ -237,6 +247,11 @@ class SessionPool:
         if not self._active:
             raise RuntimeError(f'The {self.__class__.__name__} is not active.')
 
+        # An exit during an entry waits for it, so that it doesn't tear the state down while the sessions are restored.
+        await self._entry_finished.wait()
+        if not self._active:
+            raise RuntimeError(f'The {self.__class__.__name__} is not active.')
+
         try:
             await self._state.teardown()
         finally:
@@ -257,33 +272,79 @@ class SessionPool:
         return model
 
     @ensure_context
-    def add_session(self, session: Session) -> None:
-        """Add an externally created session to the pool.
+    async def add_session(self, session: Session | SessionOptions | None = None) -> Session:
+        """Add a session to the pool, even beyond `max_pool_size`.
 
-        This is intended only for the cases when you want to add a session that was created outside of the pool.
-        Otherwise, the pool will create new sessions automatically.
+        The pool creates sessions as needed, so add only a session that needs specific options, such as a fixed `id`.
+        The pool builds a session from options the same way as the sessions it creates, and adds a `Session` instance as
+        it is. A session with the same `id` that's no longer usable is replaced. A full pool first removes its retired
+        sessions.
 
         Args:
-            session: The session to add to the pool.
-        """
-        state = self._state.current_value
-
-        if session.id in state.sessions:
-            logger.warning('Session with ID %s already exists in the pool.', session.id)
-            return
-        state.sessions[session.id] = session
-
-    @ensure_context
-    async def get_session(self) -> Session:
-        """Retrieve a session from the pool.
-
-        While the pool has fewer than `max_pool_size` sessions, this method creates a new one. Once the pool is full,
-        it picks a random session. If the random session is not usable, retired sessions are removed and a new session
-        is created and returned.
+            session: The `Session` to add, or the options of the session to create.
 
         Returns:
-            The session object.
+            The added session.
+
+        Raises:
+            ValueError: If the pool already holds a usable session with the same `id`, or if the session built from the
+                options is no longer usable.
         """
+        async with self._lock:
+            self._raise_if_deactivated()
+
+            if isinstance(session, Session):
+                new_session = session
+            else:
+                options = session or SessionOptions()
+                # A duplicate `id` in the options or the settings is rejected before the factory and the proxy
+                # configuration run.
+                options_id = options.get('id', self._session_settings.get('id'))
+                if self._holds_usable_session(options_id):
+                    raise ValueError(f'The session pool already holds a usable session with ID {options_id}.')
+                new_session = await self._build_usable_session(options)
+
+            # Covers a passed `Session` and an ID set by the factory.
+            if self._holds_usable_session(new_session.id):
+                raise ValueError(f'The session pool already holds a usable session with ID {new_session.id}.')
+
+            # A replaced session doesn't count toward a full pool.
+            self._state.current_value.sessions.pop(new_session.id, None)
+            if self.session_count >= self._max_pool_size:
+                self._remove_retired_sessions()
+
+            self._state.current_value.sessions[new_session.id] = new_session
+            return new_session
+
+    @overload
+    async def get_session(self, session_id: None = None) -> Session: ...
+
+    @overload
+    async def get_session(self, session_id: str) -> Session | None: ...
+
+    @ensure_context
+    async def get_session(self, session_id: str | None = None) -> Session | None:
+        """Retrieve a session from the pool.
+
+        Without `session_id`, the pool creates a new session while it has fewer than `max_pool_size` sessions. Once
+        it's full, it picks a random session. If the random session is not usable, retired sessions are removed, and
+        the pool creates a new session if it has room, or picks a random one of the remaining sessions otherwise.
+
+        With `session_id`, the pool returns the usable session with this ID and doesn't create one.
+
+        Args:
+            session_id: The ID of the session to retrieve.
+
+        Returns:
+            The session. With `session_id`, `None` if the pool has no usable session with this ID.
+
+        Raises:
+            ValueError: If the new session is no longer usable, or if `create_session_function` gives it the ID of a
+                usable session already in the pool.
+        """
+        if session_id is not None:
+            return await self._get_session_by_id(session_id)
+
         async with self._lock:
             self._raise_if_deactivated()
 
@@ -295,22 +356,15 @@ class SessionPool:
             if session.is_usable:
                 return session
 
-            # If the random session is not usable, clean up and create a new session
+            # If the random session is not usable, clean up and create a new session. A pool that `add_session` grew
+            # beyond `max_pool_size` can still be full after the cleanup, so it picks one of the remaining sessions.
             self._remove_retired_sessions()
-            return await self._create_new_session()
+            if self.session_count < self._max_pool_size:
+                return await self._create_new_session()
+            return self._get_random_session()
 
-    @ensure_context
-    async def get_session_by_id(self, session_id: str) -> Session | None:
-        """Retrieve a session by ID from the pool.
-
-        It doesn't create sessions. If the session is not found or not usable, `None` is returned.
-
-        Args:
-            session_id: The ID of the session to retrieve.
-
-        Returns:
-            The session object if found and usable, otherwise `None`.
-        """
+    async def _get_session_by_id(self, session_id: str) -> Session | None:
+        """Get the usable session with the given ID, without waiting for a session that's being created."""
         await self._entry_finished.wait()
         self._raise_if_deactivated()
         session = self._state.current_value.sessions.get(session_id)
@@ -362,11 +416,35 @@ class SessionPool:
 
         return session
 
+    async def _build_usable_session(self, options: SessionOptions) -> Session:
+        """Build a session like `_build_session`, and raise if it's no longer usable."""
+        session = await self._build_session(options)
+        if not session.is_usable:
+            raise ValueError(
+                f'The session pool built the session {session.id}, which is no longer usable. Check that '
+                '`create_session_settings`, the options passed to `add_session` and `create_session_function` give a '
+                'usable session, for example a new session instead of a retired one returned on every call.'
+            )
+        return session
+
     async def _create_new_session(self) -> Session:
         """Create a new session, add it to the pool and return it."""
-        new_session = await self._build_session(SessionOptions())
+        new_session = await self._build_usable_session(SessionOptions())
+        if self._holds_usable_session(new_session.id):
+            raise ValueError(
+                f'`create_session_function` returned a session with the ID {new_session.id} of a usable session '
+                'already in the pool. Give every new session its own ID, pass `max_pool_size=1` to use a single '
+                'session, or add the sessions with fixed IDs with `add_session`.'
+            )
         self._state.current_value.sessions[new_session.id] = new_session
         return new_session
+
+    def _holds_usable_session(self, session_id: str | None) -> bool:
+        """Check whether the pool holds a usable session with the given ID."""
+        if session_id is None:
+            return False
+        existing_session = self._state.current_value.sessions.get(session_id)
+        return existing_session is not None and existing_session.is_usable
 
     def _get_random_session(self) -> Session:
         """Get a random session from the pool."""
@@ -379,6 +457,16 @@ class SessionPool:
         """Remove all sessions from the pool that are no longer usable."""
         state = self._state.current_value
         state.sessions = {session.id: session for session in state.sessions.values() if session.is_usable}
+
+
+def _add_restored_session(restored_sessions: dict[str, Session], session: Session) -> None:
+    """Add a recreated session to `restored_sessions`, unless the factory gave another restored session its ID."""
+    if session.id in restored_sessions:
+        raise ValueError(
+            f'`create_session_function` gave two restored sessions the ID {session.id}. Build the session from the '
+            'options it gets, so that a restored session keeps its ID.'
+        )
+    restored_sessions[session.id] = session
 
 
 def _get_session_options(session: Session) -> SessionOptions:

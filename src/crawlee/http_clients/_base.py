@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from crawlee._types import HttpMethod, HttpPayload
     from crawlee.proxy_configuration import ProxyInfo
-    from crawlee.sessions import Session
+    from crawlee.sessions._types import SessionInterface
 
 _MAX_REDIRECTS = 10
 
@@ -222,7 +222,7 @@ class HttpClient(ABC):
         method: HttpMethod = 'GET',
         headers: HttpHeaders | dict[str, str] | None = None,
         payload: HttpPayload | None = None,
-        session: Session | None = None,
+        session: SessionInterface | None = None,
         cookies: SessionCookies | None = None,
         proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',

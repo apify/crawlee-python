@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
     from crawlee.request_loaders import RequestManager
     from crawlee.sessions import SessionCookies
+    from crawlee.sessions._types import SessionInterface, SessionPoolInterface
     from crawlee.statistics import FinalStatistics
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends.models import DatasetItemsListPage
@@ -135,9 +136,9 @@ class _BasicCrawlerOptions(TypedDict):
     request_manager: NotRequired[RequestManager]
     """Manager of requests that should be processed by the crawler."""
 
-    session_pool: NotRequired[SessionPool]
-    """A custom `SessionPool` instance, allowing the use of non-default configuration. Keep it open with `async with`
-    until every crawler using it has finished."""
+    session_pool: NotRequired[SessionPoolInterface]
+    """A custom `SessionPool` instance, allowing the use of non-default configuration, or another session pool
+    implementation. Keep it open with `async with` until every crawler using it has finished."""
 
     proxy_configuration: NotRequired[ProxyConfiguration | None]
     """Assigns proxies to the sessions of the crawler's default session pool. With a custom `session_pool`, pass it to
@@ -281,7 +282,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     """
 
     _CRAWLEE_STATE_KEY = 'CRAWLEE_STATE'
-    # Limits the whole robots.txt fetch, including the proxy lookup. The fetch holds a lock that every robots.txt
+    # Limits the whole robots.txt fetch, including the session lookup. The fetch holds a lock that every robots.txt
     # lookup waits for, so a stalled origin must not hold it for long.
     _ROBOTS_TXT_TIMEOUT = timedelta(seconds=30)
     _ROBOTS_TXT_MAX_ATTEMPTS = 3
@@ -312,7 +313,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         event_manager: EventManager | None = None,
         storage_backend: StorageBackend | None = None,
         request_manager: RequestManager | None = None,
-        session_pool: SessionPool | None = None,
+        session_pool: SessionPoolInterface | None = None,
         proxy_configuration: ProxyConfiguration | None = None,
         http_client: HttpClient | None = None,
         request_handler: Callable[[TCrawlingContext], Awaitable[None]] | None = None,
@@ -346,8 +347,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             event_manager: The event manager for managing events for the crawler and all its components.
             storage_backend: The storage backend for managing storages for the crawler and all its components.
             request_manager: Manager of requests that should be processed by the crawler.
-            session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration. Keep it open
-                with `async with` until every crawler using it has finished.
+            session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration, or another
+                session pool implementation. Keep it open with `async with` until every crawler using it has finished.
             proxy_configuration: Assigns proxies to the sessions of the crawler's default session pool. With a custom
                 `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
             http_client: HTTP client used by `BasicCrawlingContext.send_request` method. Keep it open with `async with`
@@ -447,7 +448,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         # Core components
         self._request_manager = request_manager
-        self._session_pool = self._own_or_borrow(
+        self._session_pool: SessionPoolInterface = self._own_or_borrow(
             session_pool,
             lambda: SessionPool(
                 id=id, persist_state_kvs_factory=self.get_key_value_store, proxy_configuration=proxy_configuration
@@ -578,7 +579,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     @cached_property
     def _owned_collaborators(self) -> list[Collaborator]:
-        """The collaborators the crawler owns, which it enters and exits on every run."""
+        """The collaborators the crawler owns, which it enters and exits on every run.
+
+        A robots.txt check before the run can enter the session pool, which the next run exits.
+        """
         return []
 
     @cached_property
@@ -727,7 +731,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 reason=f'The crawler has reached its limit of {self._max_requests_per_crawl} requests per crawl. '
             )
 
-    async def _get_session(self) -> Session:
+    async def _get_session(self) -> SessionInterface:
         """Take a session from the session pool."""
         return await wait_for(
             self._session_pool.get_session,
@@ -738,10 +742,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             logger=self._logger,
         )
 
-    async def _get_session_by_id(self, session_id: str) -> Session | None:
+    async def _get_session_by_id(self, session_id: str) -> SessionInterface | None:
         """Take the session with the given id from the session pool."""
         return await wait_for(
-            partial(self._session_pool.get_session_by_id, session_id),
+            partial(self._session_pool.get_session, session_id),
             timeout=self._internal_timeout,
             timeout_message='Fetching a session from the pool timed out after '
             f'{self._internal_timeout.total_seconds()} seconds',
@@ -1061,7 +1065,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         async with AsyncExitStack() as exit_stack:
             for context in contexts_to_enter:
-                await exit_stack.enter_async_context(context)
+                # A robots.txt check before the run can enter the crawler's own session pool.
+                if context is self._session_pool and self._session_pool.active:
+                    exit_stack.push_async_exit(context)
+                else:
+                    await exit_stack.enter_async_context(context)
 
             event_manager = self._service_locator.get_event_manager()
             event_manager.on(event=Event.MIGRATING, listener=self._pause_by_event)
@@ -1107,6 +1115,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             wait_for_all_requests_to_be_added: If True, wait for all requests to be added before returning.
             wait_for_all_requests_to_be_added_timeout: Timeout for waiting for all requests to be added. `None` waits
                 without a limit, zero cancels the requests still being added right away.
+
+        Raises:
+            RuntimeError: If it has to fetch a robots.txt file while a session pool passed to the crawler isn't entered.
         """
         allowed_requests = []
         skipped = list[Request]()
@@ -1516,7 +1527,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     def _prepare_send_request_function(
         self,
-        session: Session,
+        session: SessionInterface,
         proxy_info: ProxyInfo | None,
         register_deferred_cleanup: Callable[[DeferredCleanupCallback], None],
     ) -> SendRequestFunction:
@@ -1737,8 +1748,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             session = await self._get_session_by_id(request.session_id)
             if session is None:
                 bound_session_unusable = True
-                # The failed request handler gets the pool's unusable session, or a retired stand-in once it's dropped.
-                session = self._session_pool._state.current_value.sessions.get(request.session_id)  # noqa: SLF001
+                # The failed request handler gets the unusable session from the built-in pool, or a retired stand-in.
+                if isinstance(self._session_pool, SessionPool):
+                    session = self._session_pool._state.current_value.sessions.get(request.session_id)  # noqa: SLF001
                 if session is None:
                     session = Session(id=request.session_id, retired=True)
         else:
@@ -2073,6 +2085,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             if robots_txt_file:
                 return robots_txt_file
 
+            # `add_requests()` checks robots.txt before `run()` enters the session pool. The crawler enters its own pool
+            # here, and a passed pool has to be entered by then, as for `run()`.
+            if not self._session_pool.active:
+                if self._session_pool not in self._owned_collaborators:
+                    raise RuntimeError(
+                        f'The {type(self._session_pool).__name__} passed to the crawler is not active. Enter it with '
+                        '`async with` before adding requests to the crawler.'
+                    )
+                await self._session_pool.__aenter__()
+
             # If not cached, fetch the robots.txt file
             try:
                 robots_txt_file = await asyncio.wait_for(
@@ -2091,24 +2113,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     async def _find_txt_file_for_url(self, url: str) -> RobotsTxtFile:
         """Find the robots.txt file for a given URL.
 
-        A failed attempt is repeated with a new proxy. When all attempts fail, the error of the last one is raised.
+        Every attempt fetches the file through the proxy of a session from the session pool. When all attempts fail,
+        the error of the last one is raised.
 
         Args:
             url: The URL whose domain will be used to locate and fetch the corresponding robots.txt file.
         """
         for attempt in range(1, self._ROBOTS_TXT_MAX_ATTEMPTS + 1):
             try:
-                # The proxy comes from the configuration of the session pool rather than from a session, since `run()`
-                # checks its requests before it enters the pool.
-                # TODO: Decide how to guarantee that `self._session_pool` is usable here, so that robots.txt is fetched
-                # with a session, as in Crawlee JS. Until then, a proxy from `create_session_settings` or from
-                # `create_session_function` of the pool isn't used for robots.txt. The access to the private
-                # `_proxy_configuration` also has to go once the session pool becomes a protocol.
-                # https://github.com/apify/crawlee-python/issues/2137
-                proxy_configuration = self._session_pool._proxy_configuration  # noqa: SLF001
-                proxy_info = await proxy_configuration.new_proxy_info() if proxy_configuration else None
-
-                return await RobotsTxtFile.find(url, self._robots_txt_http_client, proxy_info=proxy_info)
+                session = await self._session_pool.get_session()
+                return await RobotsTxtFile.find(url, self._robots_txt_http_client, proxy_info=session.proxy_info)
             except Exception:
                 if attempt == self._ROBOTS_TXT_MAX_ATTEMPTS:
                     raise
