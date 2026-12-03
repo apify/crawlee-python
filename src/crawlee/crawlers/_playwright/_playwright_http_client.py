@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from crawlee._types import HttpHeaders, HttpMethod, HttpPayload
     from crawlee.http_clients import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
-    from crawlee.sessions import Session
+    from crawlee.sessions._types import SessionInterface
 
 
 _browser_page_context_var: contextvars.ContextVar[Page | None] = contextvars.ContextVar('browser_context', default=None)
@@ -57,7 +57,7 @@ class PlaywrightHttpClient(HttpClient):
         method: HttpMethod = 'GET',
         headers: HttpHeaders | dict[str, str] | None = None,
         payload: HttpPayload | None = None,
-        session: Session | None = None,
+        session: SessionInterface | None = None,
         cookies: SessionCookies | None = None,
         proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',

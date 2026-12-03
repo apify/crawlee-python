@@ -451,7 +451,7 @@ async def test_isolation_cookies(*, use_incognito_pages: bool, server_url: URL) 
         @crawler.router.default_handler
         async def handler(context: PlaywrightCrawlingContext) -> None:
             sessions_ids.append(context.session.id)
-            sessions[context.session.id] = context.session
+            sessions[context.session.id] = cast('Session', context.session)
             response_data = json.loads(await context.response.text())
             response_cookies[context.session.id] = response_data.get('cookies')
 
@@ -1052,7 +1052,7 @@ async def test_send_request_cookie_update_survives_handler(server_url: URL) -> N
     @crawler.router.default_handler
     async def request_handler(context: PlaywrightCrawlingContext) -> None:
         assert context.session is not None
-        sessions.append(context.session)
+        sessions.append(cast('Session', context.session))
         await context.send_request(str(server_url.with_path('set_cookies').extend_query(token='B')))
 
     async with http_client:
@@ -1658,5 +1658,5 @@ async def test_throttled_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> Non
     failed_request_handler.assert_not_called()
     record_pacing_signal.assert_called_once()
     assert handled[0].request.retry_count == 0
-    session = handled[0].session
+    session = cast('Session', handled[0].session)
     assert session.error_score == 0
