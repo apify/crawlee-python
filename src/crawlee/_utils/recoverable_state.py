@@ -331,5 +331,4 @@ class RecoverableState(Generic[TStateModel]):
             timeout=self._persistence_timeout,
             timeout_message=f"{description} under key '{self._persist_state_key}' timed out after "
             f'{self._persistence_timeout.total_seconds():g} seconds.',
-            logger=self._log,
         )
