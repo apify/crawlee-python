@@ -2797,6 +2797,62 @@ async def test_migration_pauses_crawl_and_persists_statistics(
     await asyncio.wait_for(run_task, timeout=30)
 
 
+@pytest.mark.parametrize(
+    ('event', 'event_data'),
+    [
+        pytest.param(Event.MIGRATING, EventMigratingData(), id='migrating'),
+        pytest.param(Event.ABORTING, EventAbortingData(), id='aborting'),
+    ],
+)
+async def test_migration_pauses_crawl_and_persists_session_pool(
+    event: Event, event_data: EventMigratingData | EventAbortingData
+) -> None:
+    """A migration or an abort persists session pool changes made while in-flight requests finish."""
+    crawler = BasicCrawler(
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        storage_backend=MemoryStorageBackend(),
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+    session_id = ''
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        nonlocal session_id
+        assert context.session is not None
+        session_id = context.session.id
+        started.set()
+        await release.wait()
+        context.session.cookies.set('migrated_cookie', '1', domain='a.placeholder.com')
+        context.session.retire()
+
+    run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com']))
+    await asyncio.wait_for(started.wait(), timeout=30)
+
+    event_manager = service_locator.get_event_manager()
+    persist_state = AsyncMock(wraps=crawler._session_pool.persist_state)
+
+    with patch.object(crawler._session_pool, 'persist_state', persist_state):
+        event_manager.emit(event=event, event_data=event_data)
+        await asyncio.sleep(0)
+        persist_state.assert_not_called()
+
+        release.set()
+        await event_manager.wait_for_all_listeners_to_complete()
+
+    persist_state.assert_awaited_once()
+
+    kvs = await crawler.get_key_value_store()
+    persisted = await kvs.get_value(f'CRAWLEE_SESSION_POOL_STATE_{crawler._session_pool._id}')
+    assert persisted is not None
+    persisted_session = next(item for item in persisted['sessions'] if item['id'] == session_id)
+    assert persisted_session['retired'] is True
+    assert any(cookie['name'] == 'migrated_cookie' for cookie in persisted_session['cookies'])
+
+    crawler.resume()
+    await asyncio.wait_for(run_task, timeout=30)
+
+
 async def test_migration_timeout_logs_error(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """A migration that the request in progress outlasts logs an error."""
     monkeypatch.setattr(BasicCrawler, '_SAFE_MIGRATION_WAIT', timedelta(milliseconds=50))

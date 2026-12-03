@@ -308,6 +308,11 @@ class AdaptivePlaywrightCrawler(
         """The predictor that decides which sub crawler processes a request."""
         return self._rendering_type_predictor
 
+    @override
+    async def _persist_state(self) -> None:
+        await super()._persist_state()
+        await self._rendering_type_predictor.persist_state()
+
     @classmethod
     def with_beautifulsoup_static_parser(
         cls,

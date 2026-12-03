@@ -314,3 +314,32 @@ async def test_enter_during_exit_raises(monkeypatch: pytest.MonkeyPatch) -> None
 
     release_teardown.set()
     await exit_task
+
+
+async def test_persist_state_writes_state_in_progress() -> None:
+    """`persist_state()` writes the current predictor state while it is still active."""
+    key = 'predictor_persist_state'
+    kvs = await KeyValueStore.open()
+
+    async with DefaultRenderingTypePredictor(persistence_enabled=True, persist_state_key=key) as predictor:
+        predictor.store_result(
+            Request.from_url(url='http://www.aaa.com/some/stuff', label='some label'), rendering_type='static'
+        )
+        await predictor.persist_state()
+        persisted = await kvs.get_value(key)
+
+    assert persisted is not None
+    assert persisted['model']['is_fitted'] is True
+
+
+async def test_persist_state_does_nothing_when_persistence_disabled() -> None:
+    """`persist_state()` writes nothing when persistence is disabled."""
+    key = 'predictor_persist_disabled'
+    kvs = await KeyValueStore.open()
+
+    async with DefaultRenderingTypePredictor(persistence_enabled=False, persist_state_key=key) as predictor:
+        predictor.store_result(
+            Request.from_url(url='http://www.aaa.com/some/stuff', label='some label'), rendering_type='static'
+        )
+        await predictor.persist_state()
+        assert await kvs.get_value(key) is None

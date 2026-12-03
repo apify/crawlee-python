@@ -325,6 +325,10 @@ class SessionPool:
 
         return session
 
+    async def persist_state(self) -> None:
+        """Persist the current session pool state, if persistence is enabled."""
+        await self._state.persist_state()
+
     def reset(self) -> None:
         """Discard all sessions in the pool, leaving the persisted record alone.
 

@@ -806,3 +806,36 @@ async def test_enter_during_exit_raises(monkeypatch: pytest.MonkeyPatch) -> None
 
     release_teardown.set()
     await exit_task
+
+
+async def test_persist_state_writes_state_in_progress(kvs: KeyValueStore) -> None:
+    """`persist_state()` writes the current session pool state while the pool is still active."""
+    async with SessionPool(
+        max_pool_size=1,
+        persistence_enabled=True,
+        persist_state_kvs_name=KVS_NAME,
+        persist_state_key=PERSIST_STATE_KEY,
+    ) as sp:
+        session = await sp.get_session()
+        session.cookies.set('session_cookie', 'value', domain='example.com')
+        session.retire()
+        await sp.persist_state()
+        persisted = await kvs.get_value(PERSIST_STATE_KEY)
+
+    assert persisted is not None
+    persisted_session = next(item for item in persisted['sessions'] if item['id'] == session.id)
+    assert persisted_session['retired'] is True
+    assert any(cookie['name'] == 'session_cookie' for cookie in persisted_session['cookies'])
+
+
+async def test_persist_state_does_nothing_when_persistence_disabled(kvs: KeyValueStore) -> None:
+    """`persist_state()` writes nothing when persistence is disabled."""
+    async with SessionPool(
+        max_pool_size=1,
+        persistence_enabled=False,
+        persist_state_kvs_name=KVS_NAME,
+        persist_state_key=PERSIST_STATE_KEY,
+    ) as sp:
+        await sp.get_session()
+        await sp.persist_state()
+        assert await kvs.get_value(PERSIST_STATE_KEY) is None

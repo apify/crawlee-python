@@ -1,20 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import create_autospec, patch
+from unittest.mock import AsyncMock, create_autospec, patch
 
 import pytest
 
-from crawlee import service_locator
+from crawlee import ConcurrencySettings, service_locator
+from crawlee._types import RequestHandlerRunResult
 from crawlee.autoscaling import ConcurrencySystem
 from crawlee.browsers import BrowserPool
 from crawlee.crawlers import AdaptivePlaywrightCrawler, AdaptivePlaywrightCrawlerStatisticState, BasicCrawler
-from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler import _NonPersistentStatistics
+from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler import SubCrawlerRun, _NonPersistentStatistics
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
-from crawlee.events import Event, EventManager, EventPersistStateData
+from crawlee.events import Event, EventAbortingData, EventManager, EventMigratingData, EventPersistStateData
 from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import MemoryStorageBackend
@@ -254,3 +256,56 @@ def test_one_shot_status_codes_reach_sub_crawlers(monkeypatch: pytest.MonkeyPatc
     assert len(crawlers) == 3
     assert all(crawler._blocked_status_codes == frozenset({402}) for crawler in crawlers)
     assert all(crawler._ignore_http_error_status_codes == {418} for crawler in crawlers)
+
+
+@pytest.mark.parametrize(
+    ('event', 'event_data'),
+    [
+        pytest.param(Event.MIGRATING, EventMigratingData(), id='migrating'),
+        pytest.param(Event.ABORTING, EventAbortingData(), id='aborting'),
+    ],
+)
+async def test_migration_pauses_crawl_and_persists_predictor(
+    event: Event, event_data: EventMigratingData | EventAbortingData
+) -> None:
+    """A migration or an abort persists predictor updates learned while in-flight requests finish."""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        storage_backend=MemoryStorageBackend(),
+    )
+    predictor = crawler.rendering_type_predictor
+    assert isinstance(predictor, DefaultRenderingTypePredictor)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake_crawl_one(*_args: object, **_kwargs: object) -> SubCrawlerRun:
+        if not started.is_set():
+            started.set()
+            await release.wait()
+        return SubCrawlerRun(result=RequestHandlerRunResult(key_value_store_getter=crawler.get_key_value_store))
+
+    with patch.object(crawler, '_crawl_one', side_effect=fake_crawl_one):
+        run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com']))
+        await asyncio.wait_for(started.wait(), timeout=30)
+
+        event_manager = service_locator.get_event_manager()
+        persist_state = AsyncMock(wraps=predictor.persist_state)
+
+        with patch.object(predictor, 'persist_state', persist_state):
+            event_manager.emit(event=event, event_data=event_data)
+            await asyncio.sleep(0)
+            persist_state.assert_not_called()
+
+            release.set()
+            await event_manager.wait_for_all_listeners_to_complete()
+
+        persist_state.assert_awaited_once()
+
+        kvs = await crawler.get_key_value_store()
+        persisted = await kvs.get_value(f'CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_{predictor._id}')
+        assert persisted is not None
+        assert persisted['model']['is_fitted'] is True
+
+        crawler.resume()
+        await asyncio.wait_for(run_task, timeout=30)

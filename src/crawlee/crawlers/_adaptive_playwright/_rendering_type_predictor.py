@@ -105,6 +105,9 @@ class RenderingTypePredictor(ABC):
             raise RuntimeError(f'The {self.__class__.__name__} is not active.')
         self._active = False
 
+    async def persist_state(self) -> None:  # noqa: B027
+        """Persist the predictor's state, if it supports persistence."""
+
     async def __aenter__(self) -> RenderingTypePredictor:
         """Initialize the predictor upon entering the context manager."""
         await self.initialize()
@@ -204,6 +207,11 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
                 await self._state.teardown()
         finally:
             await super().clear()
+
+    @override
+    async def persist_state(self) -> None:
+        """Persist the current predictor state, if persistence is enabled."""
+        await self._state.persist_state()
 
     @override
     def predict(self, request: Request) -> RenderingTypePrediction:

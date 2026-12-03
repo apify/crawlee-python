@@ -1085,7 +1085,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 )
 
         # The persist state event that comes with a migration doesn't wait for the requests drained above.
+        await self._persist_state()
+
+    async def _persist_state(self) -> None:
+        """Persist the crawler's state after a migration or abort pause."""
         await self._statistics.persist_state()
+        await self._session_pool.persist_state()
 
     async def add_requests(
         self,
