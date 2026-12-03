@@ -782,16 +782,36 @@ async def test_propagates_exceptions_after_finished(make_concurrency_system: typ
     is_finished.assert_not_awaited()
 
 
-async def test_propagates_task_timeout_error(
+@pytest.mark.parametrize(
+    ('raised', 'expected_error', 'match'),
+    [
+        pytest.param(
+            TimeoutError('Fetching a session from the pool timed out after 10 seconds'),
+            TimeoutError,
+            r'Fetching a session from the pool timed out',
+            id='timeout-error-propagates',
+        ),
+        pytest.param(
+            asyncio.CancelledError(),
+            RuntimeError,
+            r'nothing cancelled the task',
+            id='cancelled-error-fails-run',
+        ),
+    ],
+)
+async def test_propagates_task_function_error(
     make_concurrency_system: type[ConcurrencySystem],
+    raised: BaseException,
+    expected_error: type[Exception],
+    match: str,
 ) -> None:
-    """A `TimeoutError` raised by the task function propagates instead of being swallowed by the pool."""
+    """A `TimeoutError` or `CancelledError` raised by the task function fails the run instead of being swallowed."""
     started_count = 0
 
     async def run(_task_id: str) -> None:
         nonlocal started_count
         started_count += 1
-        raise TimeoutError('Fetching a session from the pool timed out after 10 seconds')
+        raise raised
 
     async with make_concurrency_system(
         ConcurrencySettings(min_concurrency=1, max_concurrency=1, desired_concurrency=1)
@@ -804,7 +824,7 @@ async def test_propagates_task_timeout_error(
             is_finished_function=lambda: future(started_count > 0),
         )
 
-        with pytest.raises(TimeoutError, match=r'Fetching a session from the pool timed out'):
+        with pytest.raises(expected_error, match=match):
             await pool.run()
 
 

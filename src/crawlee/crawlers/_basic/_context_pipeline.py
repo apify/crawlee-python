@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, Generic, cast
 
 from typing_extensions import TypeVar
@@ -18,6 +19,21 @@ if TYPE_CHECKING:
 
 TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, default=BasicCrawlingContext)
 TMiddlewareCrawlingContext = TypeVar('TMiddlewareCrawlingContext', bound=BasicCrawlingContext)
+
+
+def _as_error_unless_cancelled(exc: asyncio.CancelledError) -> RuntimeError | None:
+    """Turn a `CancelledError` that no cancellation of the current task explains into an ordinary error.
+
+    Code raises one when it awaits a future that something else cancelled, and the request is then retried and failed
+    like on any other error. Returns `None` when the task is being cancelled.
+    """
+    task = asyncio.current_task()
+    if task is None or task.cancelling() > 0:
+        return None
+
+    error = RuntimeError('`CancelledError` was raised, although nothing cancelled the task')
+    error.__cause__ = exc
+    return error
 
 
 class _Middleware(Generic[TMiddlewareCrawlingContext, TCrawlingContext]):
@@ -103,6 +119,10 @@ class ContextPipeline(Generic[TCrawlingContext]):
                         raise
                     except Exception as e:
                         raise ContextPipelineInitializationError(e, crawling_context) from e
+                    except asyncio.CancelledError as e:
+                        if (error := _as_error_unless_cancelled(e)) is None:
+                            raise
+                        raise ContextPipelineInitializationError(error, crawling_context) from error
 
                     crawling_context = result
                     cleanup_stack.append(middleware_instance)
@@ -112,6 +132,11 @@ class ContextPipeline(Generic[TCrawlingContext]):
             except Exception as e:
                 final_consumer_exception = e
                 raise RequestHandlerError(e, crawling_context) from e
+            except asyncio.CancelledError as e:
+                if (error := _as_error_unless_cancelled(e)) is None:
+                    raise
+                final_consumer_exception = error
+                raise RequestHandlerError(error, crawling_context) from error
         finally:
             for middleware_instance in reversed(cleanup_stack):
                 await middleware_instance.cleanup(final_consumer_exception)
