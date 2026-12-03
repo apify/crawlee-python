@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, TypeVar
 
@@ -274,13 +274,21 @@ class RequestQueue(Storage, RequestManager):
         Once marked as handled, the request will be removed from the queue and will
         not be returned in subsequent calls to `fetch_next_request` method.
 
+        The given request gets its `handled_at` only once the backend has marked it, so a call that fails or is
+        cancelled midway doesn't leave it looking handled.
+
         Args:
             request: The request to mark as handled.
 
         Returns:
             Information about the queue operation.
         """
-        return await self._backend.mark_request_as_handled(request)
+        handled_at = request.handled_at or datetime.now(UTC)
+        request_copy = request.model_copy(update={'handled_at': handled_at})
+        processed_request = await self._backend.mark_request_as_handled(request_copy)
+        if processed_request is not None:
+            request.handled_at = handled_at
+        return processed_request
 
     async def reclaim_request(
         self,
