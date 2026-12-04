@@ -1,7 +1,11 @@
 import traceback
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from crawlee.statistics import Statistics
+from crawlee.statistics._error_snapshotter import ErrorSnapshotter
 from crawlee.statistics._error_tracker import ErrorTracker
 
 
@@ -70,7 +74,7 @@ async def test_error_tracker_similar_messages_full_stack(
             await error_tracker.add(e)
             line = traceback.extract_tb(e.__traceback__)[0].lineno
 
-    file_name = __file__.split('/')[-1]
+    file_name = Path(__file__).name
     errors = error_tracker.get_most_common_errors()
     assert errors[0][0] == f'{file_name}:{line}:KeyError:{message_1}'
     assert errors[0][1] == 3
@@ -78,6 +82,19 @@ async def test_error_tracker_similar_messages_full_stack(
     assert errors[1][1] == 2
     assert errors[2][0] == f'{file_name}:{line}:RuntimeError:{message_2}'
     assert errors[2][1] == 1
+
+
+async def test_error_tracker_shows_file_name_without_directories() -> None:
+    """Test that the error group shows the file name only, whatever separator the platform puts in the path."""
+    error_tracker = ErrorTracker()
+    path = str(Path('some_directory', 'nested', 'failing_module.py'))
+
+    try:
+        exec(compile('raise ValueError("Some value error")', path, 'exec'))
+    except Exception as e:
+        await error_tracker.add(e)
+
+    assert error_tracker.get_most_common_errors()[0][0] == 'failing_module.py:1:ValueError:Some value error'
 
 
 @pytest.mark.parametrize(
@@ -127,3 +144,32 @@ async def test_error_tracker_error_without_traceback() -> None:
     assert error_tracker.unique_error_count == 1
     # With no traceback there is no file and line, so the group has just the name and message.
     assert error_tracker.get_most_common_errors()[0][0] == 'ValueError:Some value error'
+
+
+async def test_reset_keeps_options() -> None:
+    """Resetting the tracker forgets the errors and keeps its options."""
+    error_tracker = ErrorTracker(show_error_name=False, save_error_snapshots=True)
+    await error_tracker.add(ValueError('Some value error'))
+
+    error_tracker.reset()
+    assert error_tracker.total == 0
+
+    # Without the error name in the group, two errors with the same message share one group.
+    await error_tracker.add(ValueError('Some error'))
+    await error_tracker.add(TypeError('Some error'))
+    assert error_tracker.total == 2
+    assert error_tracker.unique_error_count == 1
+
+
+async def test_statistics_reset_keeps_error_snapshots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resetting the statistics forgets the errors and keeps saving error snapshots."""
+    capture_snapshot = AsyncMock()
+    monkeypatch.setattr(ErrorSnapshotter, 'capture_snapshot', capture_snapshot)
+    statistics = Statistics.with_default_state(save_error_snapshots=True)
+    await statistics.error_tracker.add(ValueError('Some value error'), context=Mock())
+
+    await statistics.reset()
+    await statistics.error_tracker.add(ValueError('Some value error'), context=Mock())
+
+    assert statistics.error_tracker.total == 1
+    assert capture_snapshot.await_count == 2

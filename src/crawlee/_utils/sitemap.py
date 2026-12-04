@@ -178,7 +178,7 @@ class _SitemapExpatParser(ExpatParser):
     @override
     def reset(self) -> None:
         super().reset()
-        self._parser.EntityDeclHandler = self._reject_entity_declaration  # ty: ignore[unresolved-attribute]
+        self._parser.EntityDeclHandler = self._reject_entity_declaration  # ty: ignore[missing-attribute]
 
     def _reject_entity_declaration(self, name: str, *_args: object) -> None:
         raise ValueError(f'Entity declarations are not allowed in sitemaps, found {name!r}')
@@ -313,6 +313,7 @@ async def _process_sitemap_item(
                     return
 
             # Add to processing queue
+            visited_sitemap_urls.add(sitemap_url)
             sources.append(SitemapSource(type='url', url=sitemap_url, depth=depth + 1))
 
             # Output the nested sitemap reference if requested
@@ -429,7 +430,9 @@ async def _fetch_and_process_sitemap(
                 # Determine content type and compression
                 content_type = response.headers.get('content-type', '')
 
-                decoder = getincrementaldecoder('utf-8')(errors='replace')
+                # `utf-8-sig` drops a leading byte order mark, which would otherwise stick to the first line of a text
+                # sitemap and make its first URL fail the scheme check.
+                decoder = getincrementaldecoder('utf-8-sig')(errors='replace')
 
                 # Create appropriate parser
                 parser = _get_parser(content_type, sitemap_url)
@@ -616,9 +619,17 @@ async def parse_sitemap(
     timeout = options.get('timeout', timedelta(seconds=30))
     enqueue_strategy = options.get('enqueue_strategy', 'same-hostname')
 
-    # Setup working state
-    sources = list(initial_sources)
+    # Setup working state. Sitemap URLs are marked as visited when they are queued, so a sitemap listed several times
+    # is queued and fetched once. The queue is breadth-first, so the queued copy is the shallowest one.
     visited_sitemap_urls: set[str] = set()
+    sources: list[SitemapSource] = []
+    for initial_source in initial_sources:
+        if initial_source['type'] == 'url' and 'url' in initial_source:
+            if initial_source['url'] in visited_sitemap_urls:
+                continue
+            visited_sitemap_urls.add(initial_source['url'])
+        sources.append(initial_source)
+
     successful_sources = 0
     source_errors: list[Exception] = []
 
@@ -647,11 +658,9 @@ async def parse_sitemap(
             successful_sources += 1
 
         elif source['type'] == 'url' and 'url' in source:
-            # Add to visited set before processing to avoid duplicates
             if http_client is None:
                 raise RuntimeError('HttpClient must be provided for URL-based sitemap sources.')
 
-            visited_sitemap_urls.add(source['url'])
             parsed_ok: list[bool] = []
 
             try:
@@ -733,10 +742,15 @@ async def _discover_for_hostname(
         return True
 
     # Try getting sitemaps from robots.txt first
-    robots = await RobotsTxtFile.find(url=hostname_urls[0], http_client=http_client, proxy_info=proxy_info)
-    for sitemap_url in robots.get_sitemaps(enqueue_strategy='same-hostname'):
-        if _check_and_add(sitemap_url):
-            yield sitemap_url
+    try:
+        robots = await RobotsTxtFile.find(url=hostname_urls[0], http_client=http_client, proxy_info=proxy_info)
+    except Exception:  # noqa: S110
+        # `RobotsTxtFile.load` already logged the error, and discovery goes on with the other sources.
+        pass
+    else:
+        for sitemap_url in robots.get_sitemaps(enqueue_strategy='same-hostname'):
+            if _check_and_add(sitemap_url):
+                yield sitemap_url
 
     # Check maybe provided URLs have sitemap url
     matching_sitemap_urls = [url for url in hostname_urls if SITEMAP_URL_PATTERN.search(url)]

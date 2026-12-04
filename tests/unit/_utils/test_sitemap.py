@@ -10,6 +10,7 @@ import pytest
 
 from crawlee._utils.sitemap import (
     DEFAULT_MAX_DEPTH,
+    NestedSitemap,
     ParseSitemapOptions,
     Sitemap,
     SitemapSource,
@@ -73,8 +74,13 @@ def _make_flaky_stream_client(body: bytes, *, fail_times: int) -> tuple[AsyncMoc
     return client, attempts
 
 
-def _make_stream_client(body_for_url: 'Callable[[str], bytes]') -> tuple[AsyncMock, list[str]]:
-    """Create a mock client whose `stream` serves `body_for_url(url)` in a single chunk and records fetched URLs."""
+def _make_stream_client(
+    body_for_url: 'Callable[[str], bytes]', *, chunk_size: int | None = None
+) -> tuple[AsyncMock, list[str]]:
+    """Create a mock client whose `stream` serves `body_for_url(url)` and records fetched URLs.
+
+    The body is served in chunks of `chunk_size` bytes, or in a single chunk when `chunk_size` is `None`.
+    """
     fetched: list[str] = []
 
     @asynccontextmanager
@@ -82,7 +88,12 @@ def _make_stream_client(body_for_url: 'Callable[[str], bytes]') -> tuple[AsyncMo
         fetched.append(url)
 
         async def read_stream() -> 'AsyncIterator[bytes]':
-            yield body_for_url(url)
+            body = body_for_url(url)
+            if chunk_size is None:
+                yield body
+                return
+            for start in range(0, len(body), chunk_size):
+                yield body[start : start + chunk_size]
 
         response = MagicMock(spec=HttpResponse)
         response.status_code = 200
@@ -428,6 +439,29 @@ async def test_gzip_text_sitemap_parsed_by_extension_when_served_as_gzip() -> No
     assert {item.loc for item in items} == urls
 
 
+@pytest.mark.parametrize(
+    ('compressed', 'chunk_size'),
+    [
+        pytest.param(False, None, id='plain'),
+        pytest.param(True, None, id='gzip'),
+        pytest.param(False, 1, id='split across chunks'),
+    ],
+)
+async def test_text_sitemap_ignores_utf8_byte_order_mark(*, compressed: bool, chunk_size: int | None) -> None:
+    """A UTF-8 byte order mark at the start of a text sitemap must not end up in the first URL."""
+    urls = [f'{DEFAULT_URL}page-{i}' for i in range(3)]
+    body = b'\xef\xbb\xbf' + '\n'.join(urls).encode()
+    sitemap_url = f'{DEFAULT_URL}sitemap.txt{".gz" if compressed else ""}'
+    client, _ = _make_stream_client(
+        lambda _url: gzip.compress(body) if compressed else body,
+        chunk_size=chunk_size,
+    )
+
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': sitemap_url}], client)]
+
+    assert [item.loc for item in items] == urls
+
+
 async def test_nested_sitemaps_followed_only_to_default_max_depth() -> None:
     """A chain of unique nested sitemap URLs is followed only up to the default max depth."""
     chain_length = 3 * DEFAULT_MAX_DEPTH
@@ -443,6 +477,53 @@ async def test_nested_sitemaps_followed_only_to_default_max_depth() -> None:
     _ = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap-0.xml'}], client)]
 
     assert len(fetched) == DEFAULT_MAX_DEPTH + 1
+
+
+async def test_duplicate_nested_sitemaps_fetched_once() -> None:
+    """A nested sitemap listed several times, at several levels, is fetched only once."""
+    children = {'sitemap-a.xml': 'sitemap-b.xml', 'sitemap-b.xml': 'sitemap-c.xml'}
+
+    def body_for_url(url: str) -> bytes:
+        child = children.get(url.removeprefix(DEFAULT_URL))
+        if child is None:
+            return f'<urlset><url><loc>{DEFAULT_URL}page</loc></url></urlset>'.encode()
+        entry = f'<sitemap><loc>{DEFAULT_URL}{child}</loc></sitemap>'
+        return f'<sitemapindex>{entry * 5}</sitemapindex>'.encode()
+
+    client, fetched = _make_stream_client(body_for_url)
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap-a.xml'}], client)]
+
+    assert fetched == [f'{DEFAULT_URL}sitemap-a.xml', f'{DEFAULT_URL}sitemap-b.xml', f'{DEFAULT_URL}sitemap-c.xml']
+    assert [item.loc for item in items] == [f'{DEFAULT_URL}page']
+
+
+async def test_duplicate_nested_sitemap_emitted_once() -> None:
+    """A nested sitemap listed several times is emitted as a `NestedSitemap` only once."""
+    index_url = f'{DEFAULT_URL}sitemap-index.xml'
+    child_url = f'{DEFAULT_URL}sitemap-child.xml'
+
+    def body_for_url(url: str) -> bytes:
+        if url == child_url:
+            return f'<urlset><url><loc>{DEFAULT_URL}page</loc></url></urlset>'.encode()
+        entry = f'<sitemap><loc>{child_url}</loc></sitemap>'
+        return f'<sitemapindex>{entry * 5}</sitemapindex>'.encode()
+
+    client, _ = _make_stream_client(body_for_url)
+    options = ParseSitemapOptions(emit_nested_sitemaps=True)
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': index_url}], client, options=options)]
+
+    assert [item.loc for item in items if isinstance(item, NestedSitemap)] == [child_url]
+
+
+async def test_duplicate_initial_sources_fetched_once() -> None:
+    """A sitemap URL given several times in the initial sources is fetched only once."""
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, fetched = _make_stream_client(lambda _url: get_basic_sitemap().encode())
+    sources: list[SitemapSource] = [{'type': 'url', 'url': sitemap_url}, {'type': 'url', 'url': sitemap_url}]
+    items = [item async for item in parse_sitemap(sources, client)]
+
+    assert fetched == [sitemap_url]
+    assert len(items) == len(get_basic_results())
 
 
 async def test_parse_sitemap_with_partial_options() -> None:
@@ -461,6 +542,23 @@ async def test_discover_sitemap_from_robots_txt() -> None:
     urls = [url async for url in discover_valid_sitemaps(['http://example.com/page'], http_client=http_client)]
 
     assert urls == ['http://example.com/custom-sitemap.xml']
+
+
+async def test_discover_sitemap_continues_after_robots_txt_fetch_error() -> None:
+    """A failed robots.txt fetch does not stop the discovery, and common paths are still checked."""
+    http_client = _make_mock_client({'/sitemap.xml': (200, b'')})
+    common_paths_send_request = http_client.send_request.side_effect
+
+    async def send_request(url: str, **kwargs: Any) -> HttpResponse:
+        if url.endswith('/robots.txt'):
+            raise RuntimeError('The proxy failed.')
+        return await common_paths_send_request(url, **kwargs)
+
+    http_client.send_request.side_effect = send_request
+
+    urls = [url async for url in discover_valid_sitemaps(['http://example.com/page'], http_client=http_client)]
+
+    assert urls == ['http://example.com/sitemap.xml']
 
 
 async def test_discover_sitemap_from_common_paths() -> None:

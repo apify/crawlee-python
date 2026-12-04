@@ -155,6 +155,20 @@ async def test_send_request_with_proxy_disabled(
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Skipped on Windows')
+async def test_stream_with_proxy_disabled(
+    http_client: HttpClient,
+    disabled_proxy: ProxyInfo,
+) -> None:
+    url = 'https://apify.com/'
+
+    with pytest.raises(ProxyError) as exc_info:
+        async with http_client.stream(url, proxy_info=disabled_proxy):
+            pass
+
+    assert str(exc_info.value)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Skipped on Windows')
 async def test_session_cookies_sent_through_proxy(
     http_client: HttpClient,
     proxy: ProxyInfo,
@@ -373,7 +387,7 @@ async def test_sessions_share_one_client(http_client: HttpClient, server_url: UR
     for _ in range(3):
         await http_client.send_request(str(server_url / 'cookies'), session=Session())
 
-    assert len(http_client._client_by_proxy_url) == 1  # ty: ignore[unresolved-attribute]
+    assert len(http_client._client_by_proxy_url) == 1  # ty: ignore[missing-attribute]
 
 
 async def test_cookies_isolated_per_session(http_client: HttpClient, server_url: URL) -> None:

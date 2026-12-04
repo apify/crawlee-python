@@ -67,12 +67,13 @@ class RobotsTxtFile:
             else:
                 body = await response.read()
             # `utf-8-sig` drops a leading byte order mark, which would otherwise hide the first rule line from Protego.
-            robots = Protego.parse(body.decode('utf-8-sig'))
+            # Bytes that are not UTF-8 become U+FFFD. Protego decodes the same bytes in a URL to U+FFFD too, so a rule
+            # path that holds such a byte matches the URL it is written for.
+            robots = Protego.parse(body.decode('utf-8-sig', errors='replace'))
 
         except Exception as e:
             logger.warning(f'Failed to fetch from robots.txt from "{url}" with error: "{e}"')
-
-            robots = Protego.parse('User-agent: *\nAllow: /')
+            raise
 
         return cls(url, robots, http_client=http_client, proxy_info=proxy_info)
 
@@ -82,8 +83,8 @@ class RobotsTxtFile:
 
         Args:
             url: The URL whose domain will be used to find the corresponding robots.txt file.
-            http_client: Optional `ProxyInfo` to be used when fetching the robots.txt file. If None, no proxy is used.
-            proxy_info: The `HttpClient` instance used to perform the network request for fetching the robots.txt file.
+            http_client: The `HttpClient` instance used to perform the network request for fetching the robots.txt file.
+            proxy_info: Optional `ProxyInfo` to be used when fetching the robots.txt file. If None, no proxy is used.
         """
         robots_url = URL(url).with_path('/robots.txt')
         return await cls.load(str(robots_url), http_client, proxy_info)
@@ -96,7 +97,8 @@ class RobotsTxtFile:
             user_agent: The user-agent string to check permissions for. Defaults to '*' which matches any user-agent.
         """
         check_url = URL(url)
-        if check_url.origin() != self._original_url:
+        # Compare string forms, because `URL` equality treats an explicit default port as another origin.
+        if str(check_url.origin()) != str(self._original_url):
             return True
         return bool(self._robots.can_fetch(str(check_url), user_agent))
 
