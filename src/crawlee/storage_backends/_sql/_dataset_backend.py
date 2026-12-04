@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Self
@@ -39,6 +40,23 @@ class _DatasetMetadataUpdateParams(MetadataUpdateParams):
     delta_item_count: NotRequired[int]
 
 
+@dataclass(frozen=True)
+class _PageEnd:
+    """Where a page read from the dataset ended."""
+
+    desc: bool
+    """Whether the page was read in descending order."""
+
+    offset: int
+    """Offset of the page that follows."""
+
+    item_id: int
+    """ID of the last item of the page."""
+
+    total: int
+    """Number of items in the dataset when the page was read."""
+
+
 class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, DatasetMetadataBufferDb, DatasetItemDb]):
     """SQL implementation of the dataset backend.
 
@@ -51,7 +69,9 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
     - `dataset_metadata_buffer` table: Buffers metadata updates for performance optimization
 
     Items are stored as a JSON object in SQLite and as JSONB in PostgreSQL. These objects must be JSON-serializable.
-    The `item_id` auto-increment primary key ensures insertion order is preserved.
+    The `item_id` auto-increment primary key ensures insertion order is preserved. A page skips `offset` entries of the
+    `(dataset_id, item_id)` index, and a read of the page after the previous one continues after its last item while
+    the dataset holds the same number of items.
     All operations are wrapped in database transactions with CASCADE deletion support.
     """
 
@@ -84,6 +104,9 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
 
         self._logger_once = LoggerOnce(logger)
         """Logs the warning about each set of unsupported list options once for this dataset."""
+
+        self._last_page_end: _PageEnd | None = None
+        """Where the last page read ended, so that a read of the next page doesn't skip `offset` items again."""
 
     @classmethod
     async def open(
@@ -139,6 +162,9 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
 
         Resets item_count to 0 and deletes all records from dataset_records table.
         """
+        # The positions start from 0 again, so the next read can't continue after an item read before the purge. Reset
+        # before the purge, so that a purge cancelled after its commit doesn't keep the old page end.
+        self._last_page_end = None
         now = datetime.now(UTC)
         await self._purge(
             metadata_kwargs=_DatasetMetadataUpdateParams(
@@ -209,18 +235,43 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
             if total is None:
                 return DatasetItemsListPage(count=0, offset=offset, limit=limit or 0, total=0, desc=desc, items=[])
 
-            order_by = self._ITEM_TABLE.item_id.desc() if desc else self._ITEM_TABLE.item_id.asc()
-            items_stmt = (
-                select(self._ITEM_TABLE.item_id, self._ITEM_TABLE.data)
-                .where(self._ITEM_TABLE.dataset_id == self._id)
-                .order_by(order_by)
-                .offset(offset)
-                .limit(limit)
-            )
+            item_id = self._ITEM_TABLE.item_id
+            order_by = item_id.desc() if desc else item_id.asc()
+            page_end = self._last_page_end
+
+            # A push shifts the positions in descending order, and so does an earlier item committed late in ascending
+            # order, so the page continues only while the number of items stays the same.
+            if page_end is not None and page_end.desc == desc and page_end.offset == offset and page_end.total == total:
+                after_page_end = item_id < page_end.item_id if desc else item_id > page_end.item_id
+                items_stmt = (
+                    select(item_id, self._ITEM_TABLE.data)
+                    .where(self._ITEM_TABLE.dataset_id == self._id, after_page_end)
+                    .order_by(order_by)
+                    .limit(limit)
+                )
+            else:
+                # The offset skips entries of the index, and only the items of the page are read from the table.
+                page_item_ids = (
+                    select(item_id)
+                    .where(self._ITEM_TABLE.dataset_id == self._id)
+                    .order_by(order_by)
+                    .offset(offset)
+                    .limit(limit)
+                    .subquery()
+                )
+                items_stmt = (
+                    select(item_id, self._ITEM_TABLE.data)
+                    .join(page_item_ids, item_id == page_item_ids.c.item_id)
+                    .order_by(order_by)
+                )
+
             items_result = await session.execute(items_stmt)
             rows = items_result.all()
 
             await self._add_buffer_record(session)
+
+        if rows:
+            self._last_page_end = _PageEnd(desc=desc, offset=offset + len(rows), item_id=rows[-1].item_id, total=total)
 
         items = list[Mapping[str, JsonSerializable]]()
         for row in rows:

@@ -1,17 +1,18 @@
 from __future__ import annotations
 
-import asyncio
 import logging
-from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, patch
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any, Literal
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from sqlalchemy import func, inspect, select
+from sqlalchemy import event, func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
+from crawlee.storage_backends._sql import _backend_mixin
 from crawlee.storage_backends._sql._db_models import DatasetItemDb, DatasetMetadataBufferDb, DatasetMetadataDb
 
 if TYPE_CHECKING:
@@ -169,48 +170,38 @@ async def test_drop_removes_records(dataset_backend: SqlDatasetBackend) -> None:
         assert metadata is None
 
 
-async def test_metadata_record_updates(dataset_backend: SqlDatasetBackend) -> None:
-    """Test that metadata record is updated correctly after operations."""
-    # Record initial timestamps
+async def test_metadata_record_updates(dataset_backend: SqlDatasetBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read records `accessed_at` at most every 5 s, and a push records both times at once."""
     metadata = await dataset_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
 
-    # Perform an operation that updates accessed_at
+    read_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = read_time
+    await dataset_backend.get_data()
+    clock.now.return_value = read_time + timedelta(seconds=4)
     await dataset_backend.get_data()
 
-    # Verify timestamps
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
+    assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    accessed_after_get = metadata.accessed_at
-
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform an operation that updates modified_at
+    # The second push comes within the interval of the first, but it records the item count anyway.
+    clock.now.return_value = read_time + timedelta(seconds=4)
+    await dataset_backend.push_data([{'new': 'item'}])
+    push_time = read_time + timedelta(seconds=5)
+    clock.now.return_value = push_time
     await dataset_backend.push_data([{'new': 'item'}])
 
-    # Verify timestamps again
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_get
-
-    # Verify metadata record is updated in db
-    async with dataset_backend.get_session() as session:
-        orm_metadata = await session.get(DatasetMetadataDb, metadata.id)
-        assert orm_metadata is not None
-        orm_metadata.item_count = 1
-        assert orm_metadata.created_at == initial_created
-        assert orm_metadata.accessed_at == metadata.accessed_at
-        assert orm_metadata.modified_at == metadata.modified_at
+    assert metadata.accessed_at == push_time
+    assert metadata.modified_at == push_time
+    assert metadata.item_count == 2
 
 
 async def test_data_persistence_across_reopens(configuration: Configuration) -> None:
@@ -335,3 +326,51 @@ async def test_get_data_skips_non_dict_item(
     assert page.count == 3
     assert page.total == 3
     assert f'Dataset item 2 in {dataset_id} is not a dict, skipping' in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('first_read_desc', 'change', 'read_kwargs', 'expected_ids', 'statement_part'),
+    [
+        pytest.param(False, None, {'offset': 2, 'limit': 2}, [2, 3], 'dataset_records.item_id >', id='next-page'),
+        pytest.param(False, None, {'offset': 3, 'limit': 2}, [3, 4], 'JOIN', id='other-offset'),
+        pytest.param(False, None, {'offset': 2, 'limit': 2, 'desc': True}, [3, 2], 'JOIN', id='other-order'),
+        pytest.param(True, 'push', {'offset': 2, 'limit': 2, 'desc': True}, [4, 3], 'JOIN', id='after-push'),
+        pytest.param(False, 'purge', {'offset': 2, 'limit': 2}, [2, 3], 'JOIN', id='after-purge'),
+    ],
+)
+async def test_get_data_continues_only_next_page(
+    configuration: Configuration,
+    read_kwargs: dict[str, Any],
+    *,
+    first_read_desc: bool,
+    change: Literal['push', 'purge'] | None,
+    expected_ids: list[int],
+    statement_part: str,
+) -> None:
+    """A read of the next page of unchanged items continues after the previous one, any other read skips `offset`."""
+    async with SqlStorageBackend() as storage_backend:
+        backend = await storage_backend.create_dataset_backend(name='pages', configuration=configuration)
+        other_backend = await storage_backend.create_dataset_backend(name='other', configuration=configuration)
+        # The items of the other dataset come between the items of this one.
+        for i in range(6):
+            await backend.push_data([{'id': i}])
+            await other_backend.push_data([{'id': -1}])
+        await backend.get_data(offset=0, limit=2, desc=first_read_desc)
+        if change == 'push':
+            await backend.push_data([{'id': 6}])
+        elif change == 'purge':
+            await backend.purge()
+            # As many items as before the purge, so that the number of items stays the same.
+            await backend.push_data([{'id': i} for i in range(6)])
+
+        listener = Mock()
+        event.listen(storage_backend.engine.sync_engine, 'before_cursor_execute', listener)
+        page = await backend.get_data(**read_kwargs)
+        event.remove(storage_backend.engine.sync_engine, 'before_cursor_execute', listener)
+
+    statements = [call.args[2] for call in listener.call_args_list]
+    [items_statement] = [statement for statement in statements if 'dataset_records.data' in statement]
+    assert [item['id'] for item in page.items] == expected_ids
+    # A read of the next page filters by the last item ID, and any other read skips `offset` in a subquery joined with
+    # the items.
+    assert statement_part in items_statement

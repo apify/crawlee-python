@@ -20,6 +20,7 @@ from crawlee._utils.file import atomic_write, json_dumps, validate_subdirectory
 from crawlee._utils.raise_if_too_many_kwargs import raise_if_too_many_kwargs
 from crawlee._utils.recoverable_state import RecoverableState
 from crawlee.storage_backends._base import RequestQueueBackend
+from crawlee.storage_backends._utils import TimestampThrottle
 from crawlee.storage_backends.models import (
     AddRequestsResponse,
     ProcessedRequest,
@@ -118,6 +119,9 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
 
         self._state = recoverable_state
         """Recoverable state to maintain request ordering, in-progress status, and handled status."""
+
+        self._timestamp_throttle = TimestampThrottle()
+        """Spares the metadata file writes of timestamps alone that aren't due yet."""
 
     @override
     async def get_metadata(self) -> RequestQueueMetadata:
@@ -306,6 +310,8 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             self._request_cache.clear()
             self._request_cache_needs_refresh = True
 
+            # A purge writes its timestamps at once, also when the queue was empty already.
+            self._timestamp_throttle.reset()
             await self._update_metadata(
                 update_modified_at=True,
                 update_accessed_at=True,
@@ -678,11 +684,26 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             new_handled_request_count: If provided, update the handled_request_count to this value.
             new_pending_request_count: If provided, update the pending_request_count to this value.
             new_total_request_count: If provided, update the total_request_count to this value.
-            update_accessed_at: If True, update the `accessed_at` timestamp to the current time.
-            update_modified_at: If True, update the `modified_at` timestamp to the current time.
+            update_accessed_at: If True, update the `accessed_at` timestamp to the current time when it's due.
+            update_modified_at: If True, update the `modified_at` timestamp to the current time when it's due.
         """
-        # Always create a new timestamp to ensure it's truly updated
         now = datetime.now(UTC)
+
+        # An add of known requests only sets the counts to their current values.
+        counts_changed = any(
+            [
+                new_handled_request_count not in (None, self._metadata.handled_request_count),
+                new_pending_request_count not in (None, self._metadata.pending_request_count),
+                new_total_request_count not in (None, self._metadata.total_request_count),
+            ]
+        )
+
+        if update_accessed_at or update_modified_at:
+            update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
+                now, modified=update_modified_at, with_other_changes=counts_changed
+            )
+            if not update_accessed_at:
+                return
 
         # Update timestamps according to parameters
         if update_accessed_at:
@@ -701,12 +722,17 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         if new_total_request_count is not None:
             self._metadata.total_request_count = new_total_request_count
 
-        # Ensure the parent directory for the metadata file exists.
-        await asyncio.to_thread(self.path_to_metadata.parent.mkdir, parents=True, exist_ok=True)
+        try:
+            # Ensure the parent directory for the metadata file exists.
+            await asyncio.to_thread(self.path_to_metadata.parent.mkdir, parents=True, exist_ok=True)
 
-        # Dump the serialized metadata to the file.
-        data = await json_dumps(self._metadata.model_dump(by_alias=True))
-        await atomic_write(self.path_to_metadata, data)
+            # Dump the serialized metadata to the file.
+            data = await json_dumps(self._metadata.model_dump(by_alias=True))
+            await atomic_write(self.path_to_metadata, data)
+        except BaseException:
+            # The file keeps the timestamps of the last write that went through, so the next write updates it at once.
+            self._timestamp_throttle.reset()
+            raise
 
     async def _refresh_cache(self) -> None:
         """Refresh the request cache from the filesystem.

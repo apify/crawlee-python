@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-import asyncio
+from datetime import timedelta
+from itertools import chain, repeat
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, patch
+from unittest.mock import DEFAULT, AsyncMock, Mock, patch
 
 import pytest
 from sqlalchemy import inspect, select
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
+from crawlee.storage_backends._sql import _backend_mixin
 from crawlee.storage_backends._sql._db_models import KeyValueStoreMetadataDb, KeyValueStoreRecordDb
 from crawlee.storage_backends.models import KeyValueStoreMetadata
 
@@ -202,46 +204,59 @@ async def test_drop_removes_records(kvs_backend: SqlKeyValueStoreBackend) -> Non
         assert metadata is None
 
 
-async def test_metadata_record_updates(kvs_backend: SqlKeyValueStoreBackend) -> None:
-    """Test that read/write operations properly update metadata record timestamps."""
-    # Record initial timestamps
+async def test_metadata_record_updates(kvs_backend: SqlKeyValueStoreBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read records `accessed_at` at most every 5 s, and a write both times at most every 5 s."""
     metadata = await kvs_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
 
-    # Perform a read operation
+    read_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = read_time
+    await kvs_backend.get_value(key='nonexistent')
+    clock.now.return_value = read_time + timedelta(seconds=4)
     await kvs_backend.get_value(key='nonexistent')
 
-    # Verify accessed timestamp was updated
     metadata = await kvs_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
+    assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    accessed_after_read = metadata.accessed_at
-
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform a write operation
+    write_time = read_time + timedelta(seconds=4)
+    clock.now.return_value = write_time
     await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
+    clock.now.return_value = write_time + timedelta(seconds=1)
+    await kvs_backend.set_value(key='test', value=b'new-value', content_type='text/plain')
 
-    # Verify modified timestamp was updated
     metadata = await kvs_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_read
+    assert metadata.accessed_at == write_time
+    assert metadata.modified_at == write_time
 
-    async with kvs_backend.get_session() as session:
-        orm_metadata = await session.get(KeyValueStoreMetadataDb, metadata.id)
-        assert orm_metadata is not None
-        assert orm_metadata.created_at == metadata.created_at
-        assert orm_metadata.accessed_at == metadata.accessed_at
-        assert orm_metadata.modified_at == metadata.modified_at
+
+async def test_retried_write_records_timestamps(
+    kvs_backend: SqlKeyValueStoreBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write retried after a failed commit records both timestamps."""
+    metadata = await kvs_backend.get_metadata()
+
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+    write_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = write_time
+
+    commit_effects = chain([OperationalError('COMMIT', None, Exception('database is locked'))], repeat(DEFAULT))
+    with (
+        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
+        patch.object(AsyncSession, 'commit', autospec=True, side_effect=commit_effects, wraps=AsyncSession.commit),
+    ):
+        await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
+
+    metadata = await kvs_backend.get_metadata()
+    assert metadata.accessed_at == write_time
+    assert metadata.modified_at == write_time
 
 
 async def test_data_persistence_across_reopens(configuration: Configuration) -> None:

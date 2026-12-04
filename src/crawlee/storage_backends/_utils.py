@@ -3,15 +3,60 @@ from __future__ import annotations
 import bisect
 import itertools
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
+    from datetime import datetime
 
     from crawlee._utils.log import LoggerOnce
     from crawlee.storage_backends.models import KeyValueStoreRecordMetadata
 
 T = TypeVar('T')
+
+_TIMESTAMP_WRITE_INTERVAL = timedelta(seconds=5)
+
+
+class TimestampThrottle:
+    """Decide which of the `accessed_at` and `modified_at` metadata timestamps a storage backend writes.
+
+    A timestamp that goes into a metadata write made anyway, such as a changed counter, is always written. On its own,
+    each timestamp is written at most once per interval, so the stored one trails the last access or modification by a
+    few seconds. Writing `modified_at` also writes `accessed_at` and restarts its interval.
+    """
+
+    def __init__(self) -> None:
+        self._accessed_at: datetime | None = None
+        self._modified_at: datetime | None = None
+
+    def to_write(self, now: datetime, *, modified: bool, with_other_changes: bool = False) -> tuple[bool, bool]:
+        """Return whether to write `accessed_at` and `modified_at` for an access at `now`, and count them as written.
+
+        Args:
+            now: The time to write.
+            modified: Whether the access modifies the storage.
+            with_other_changes: Whether the metadata is written anyway.
+        """
+        write_modified_at = modified and (with_other_changes or self._is_due(self._modified_at, now))
+        write_accessed_at = write_modified_at or with_other_changes or self._is_due(self._accessed_at, now)
+
+        if write_modified_at:
+            self._modified_at = now
+        if write_accessed_at:
+            self._accessed_at = now
+
+        return write_accessed_at, write_modified_at
+
+    def reset(self) -> None:
+        """Forget the earlier writes, so that the next timestamps are written at once."""
+        self._accessed_at = None
+        self._modified_at = None
+
+    @staticmethod
+    def _is_due(last_written: datetime | None, now: datetime) -> bool:
+        # A clock set back makes the earlier write look as if it came from the future.
+        return last_written is None or now < last_written or now - last_written >= _TIMESTAMP_WRITE_INTERVAL
 
 
 def batch_records_by_size(
