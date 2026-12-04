@@ -15,6 +15,7 @@ from crawlee.browsers._types import CrawleePage
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
     from typing import Any
 
     from playwright.async_api import BrowserContext
@@ -261,6 +262,53 @@ async def test_browser_pool_retire_browser_after_page_count(
             assert first_browser is second_browser
         else:
             assert first_browser is not second_browser
+
+
+async def test_browser_pool_retires_and_reuses_persistent_profile(tmp_path: Path, server_url: URL) -> None:
+    """Pages keep loading when their persistent browser is retired and replaced."""
+    async with BrowserPool.with_default_plugin(
+        user_data_dir=tmp_path / 'profile',
+        headless=True,
+        browser_launch_options={'channel': 'chromium'},
+        retire_browser_after_page_count=2,
+        close_inactive_browsers_interval=timedelta(minutes=1),
+    ) as browser_pool:
+        contexts: list[BrowserContext] = []
+        for _ in range(6):
+            page = (await browser_pool.new_page()).page
+            contexts.append(page.context)
+            await page.goto(str(server_url))
+            await page.close()
+
+        assert contexts[0] is contexts[1]
+        assert contexts[2] is contexts[3]
+        assert contexts[4] is contexts[5]
+        assert len(set(contexts)) == 3
+
+
+async def test_browser_pool_waits_for_open_page_in_retired_persistent_profile(
+    tmp_path: Path, server_url: URL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Allocation can time out without destroying a page or leaving the profile stuck."""
+    async with BrowserPool.with_default_plugin(
+        user_data_dir=tmp_path / 'profile',
+        headless=True,
+        browser_launch_options={'channel': 'chromium'},
+        retire_browser_after_page_count=1,
+    ) as browser_pool:
+        first = (await browser_pool.new_page()).page
+        await first.goto(str(server_url))
+        with monkeypatch.context() as patch:
+            patch.setattr(browser_pool, '_operation_timeout', timedelta(milliseconds=100))
+            with pytest.raises(TimeoutError, match='Creating a new page'):
+                await browser_pool.new_page()
+
+        assert not first.is_closed()
+        await first.close()
+        second = (await browser_pool.new_page()).page
+        await second.goto(str(server_url))
+        assert second.context is not first.context
+        await second.close()
 
 
 async def test_pre_page_create_hook_is_called() -> None:
