@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ctypes
 import logging
+import mmap
 import sys
 from multiprocessing import get_context, resource_tracker, synchronize
 from multiprocessing.shared_memory import SharedMemory
@@ -12,13 +14,17 @@ import proclimits
 import psutil
 import pytest
 
-from crawlee._utils import system
+from crawlee._utils import _macos_memory, system
 from crawlee._utils.byte_size import ByteSize
 from crawlee._utils.log import LoggerOnce
 from crawlee._utils.system import get_cpu_info, get_memory_info
 
+if sys.platform == 'win32':
+    from crawlee._utils import _windows_memory
+
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from ctypes import Array
     from multiprocessing.context import ForkContext, ForkServerContext, SpawnContext
 
 HOST_TOTAL_BYTES = 8 * 1024**3
@@ -98,6 +104,10 @@ def measured_current_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the real current process report a fixed memory usage of 100 bytes, whichever metric is used."""
     monkeypatch.setattr(psutil.Process, 'memory_full_info', lambda _process: SimpleNamespace(pss=100))
     monkeypatch.setattr(psutil.Process, 'memory_info', lambda _process: SimpleNamespace(rss=100))
+    if sys.platform == 'win32':
+        monkeypatch.setattr(system, 'get_proportional_memory', lambda _pid, rss: rss)
+    elif sys.platform == 'darwin':
+        monkeypatch.setattr(_macos_memory, '_get_memory_footprint', lambda _pid: 0)
 
 
 @pytest.fixture
@@ -124,7 +134,7 @@ def test_get_memory_info_returns_valid_values() -> None:
     assert memory_info.current_size < memory_info.total_size
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='PSS is read only on Linux, elsewhere RSS is used directly')
+@pytest.mark.skipif(sys.platform != 'linux', reason='This test covers Linux PSS readings from psutil')
 @pytest.mark.parametrize(
     ('memory_full_info', 'expected_size', 'expected_warning', 'pss_stays_available'),
     [
@@ -159,7 +169,7 @@ def test_get_used_memory_falls_back_to_rss_when_pss_is_unavailable(
     assert system._PssAvailability.is_available == pss_stays_available
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='PSS is read only on Linux, elsewhere RSS is used directly')
+@pytest.mark.skipif(sys.platform != 'linux', reason='This test covers Linux PSS readings from psutil')
 def test_get_used_memory_does_not_report_a_vanished_process_as_a_pss_denial(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -174,7 +184,7 @@ def test_get_used_memory_does_not_report_a_vanished_process_as_a_pss_denial(
     assert not [record.getMessage() for record in caplog.records if 'PSS' in record.getMessage()]
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='PSS is read only on Linux, elsewhere RSS is used directly')
+@pytest.mark.skipif(sys.platform != 'linux', reason='This test covers Linux PSS readings from psutil')
 def test_get_used_memory_stops_asking_for_pss_once_it_is_known_to_be_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -187,6 +197,105 @@ def test_get_used_memory_stops_asking_for_pss_once_it_is_known_to_be_missing(
         assert system._get_used_memory(psutil.Process()) == 1024
 
     memory_full_info.assert_called_once()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows working set API')
+@pytest.mark.parametrize(
+    'working_set_grows',
+    [pytest.param(False, id='fits'), pytest.param(True, id='grows')],
+)
+def test_windows_working_set_counts_only_a_share_of_each_shared_page(
+    monkeypatch: pytest.MonkeyPatch, *, working_set_grows: bool
+) -> None:
+    """Private pages count in full and shared pages count according to their share count."""
+    working_set = [4, 0, 0x100 | (2 << 5), 0x100 | (4 << 5), 0x100]
+    rss_pages = 1 if working_set_grows else 4
+
+    def read_working_set(_handle: int, entries: Array[ctypes.c_size_t], _size: int) -> int:
+        if len(entries) < len(working_set):
+            entries[0] = working_set[0]
+            return 0
+        entries[: len(working_set)] = working_set
+        return 1
+
+    monkeypatch.setattr(_windows_memory, '_open_process', Mock(return_value=42))
+    query_working_set = Mock(side_effect=read_working_set)
+    monkeypatch.setattr(_windows_memory, '_query_working_set', query_working_set)
+    monkeypatch.setattr(ctypes, 'get_last_error', Mock(return_value=24))
+    close_handle = Mock()
+    monkeypatch.setattr(_windows_memory, '_close_handle', close_handle)
+    process = Mock(spec=psutil.Process)
+    process.pid = 1234
+    process.memory_info.return_value.rss = rss_pages * mmap.PAGESIZE
+
+    assert system._get_used_memory(process) == 11 * mmap.PAGESIZE // 4
+    assert query_working_set.call_count == (2 if working_set_grows else 1)
+    close_handle.assert_called_once_with(42)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows working set API')
+@pytest.mark.parametrize(
+    'working_set_result',
+    [
+        pytest.param(Mock(side_effect=PermissionError), id='access denied'),
+        pytest.param(Mock(return_value=0), id='empty working set'),
+    ],
+)
+def test_windows_memory_falls_back_to_rss(monkeypatch: pytest.MonkeyPatch, working_set_result: Mock) -> None:
+    """An unreadable or empty working set falls back to the process's RSS."""
+    monkeypatch.setattr(system, 'get_proportional_memory', working_set_result)
+    process = Mock(spec=psutil.Process)
+    process.pid = 1234
+    process.memory_info.return_value.rss = 2048
+
+    assert system._get_used_memory(process) == 2048
+
+
+@pytest.mark.parametrize(
+    ('result', 'footprint', 'exit_time', 'expected_size'),
+    [
+        pytest.param(0, 2048, 0, 2048, id='footprint available'),
+        pytest.param(0, 0, 0, 4096, id='empty footprint'),
+        pytest.param(-1, 2048, 0, 4096, id='read failed'),
+        pytest.param(0, 2048, 1, 4096, id='process exited'),
+    ],
+)
+def test_macos_memory_uses_the_footprint_when_available(
+    monkeypatch: pytest.MonkeyPatch, result: int, footprint: int, exit_time: int, expected_size: int
+) -> None:
+    """Use the live process footprint and fall back to RSS if the reading cannot be used."""
+    process = Mock(spec=psutil.Process)
+    process.pid = 1234
+    process.memory_info.return_value.rss = 4096
+
+    def read_usage(pid: int, flavor: int, buffer: ctypes.c_void_p) -> int:
+        assert pid == process.pid
+        assert flavor == 0
+        usage = ctypes.cast(buffer, ctypes.POINTER(_macos_memory._RUsageInfoV0)).contents
+        usage.ri_phys_footprint = footprint
+        usage.ri_proc_exit_abstime = exit_time
+        return result
+
+    monkeypatch.setattr(_macos_memory, '_load_libproc', lambda: SimpleNamespace(proc_pid_rusage=read_usage))
+
+    assert _macos_memory.get_used_memory(process) == expected_size
+    assert process.memory_info.called == (expected_size == 4096)
+
+
+def test_macos_memory_falls_back_to_rss_if_libproc_cannot_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RSS remains available when the macOS process accounting library cannot be loaded."""
+    process = Mock(spec=psutil.Process)
+    process.pid = 1234
+    process.memory_info.return_value.rss = 4096
+    monkeypatch.setattr(_macos_memory, '_load_libproc', Mock(side_effect=OSError))
+
+    assert _macos_memory.get_used_memory(process) == 4096
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS process accounting API')
+def test_macos_reads_the_current_process_footprint() -> None:
+    """The native call returns the memory footprint of a live process."""
+    assert _macos_memory._get_memory_footprint(psutil.Process().pid) > 0
 
 
 @pytest.mark.parametrize(
