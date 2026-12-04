@@ -61,10 +61,12 @@ from crawlee.errors import (
     ContextPipelineInterruptedError,
     HttpClientStatusCodeError,
     HttpStatusCodeError,
+    NonRetryableError,
     PersistentRateLimitError,
     RequestCollisionError,
     RequestHandlerError,
     RequestThrottledError,
+    RetryRequestError,
     SessionError,
     UserDefinedErrorHandlerError,
     UserHandlerTimeoutError,
@@ -150,7 +152,8 @@ class _BasicCrawlerOptions(TypedDict):
     max_request_retries: NotRequired[int]
     """Specifies the maximum number of retries allowed for a request if its processing fails.
     This includes retries due to navigation errors, session and proxy errors, or errors thrown from user-supplied
-    functions (`request_handler`, `pre_navigation_hooks` etc.)."""
+    functions (`request_handler`, `pre_navigation_hooks` etc.). A `RetryRequestError` retries the request even past
+    this limit."""
 
     max_requests_per_crawl: NotRequired[int | None]
     """Maximum number of pages to open during a crawl. The crawl stops upon reaching this limit.
@@ -357,7 +360,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             request_handler: A callable responsible for handling requests.
             max_request_retries: Specifies the maximum number of retries allowed for a request if its processing fails.
                 This includes retries due to navigation errors, session and proxy errors, or errors thrown from
-                user-supplied functions (`request_handler`, `pre_navigation_hooks` etc.).
+                user-supplied functions (`request_handler`, `pre_navigation_hooks` etc.). A `RetryRequestError` retries
+                the request even past this limit.
             max_requests_per_crawl: Maximum number of pages to open during a crawl. The crawl stops upon reaching
                 this limit. Setting this value can help avoid infinite loops in misconfigured crawlers. `None` means
                 no limit. Due to concurrency settings, the actual number of pages visited may slightly exceed
@@ -1254,12 +1258,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         await dataset.push_data(data, **kwargs)
 
     def _should_retry_request(self, context: BasicCrawlingContext, error: Exception) -> bool:
-        if context.request.no_retry:
+        if context.request.no_retry or isinstance(error, NonRetryableError):
             return False
 
-        # Do not retry on client errors.
-        if isinstance(error, HttpClientStatusCodeError):
-            return False
+        # The user asked for this retry, so the retry limit doesn't apply.
+        if isinstance(error, RetryRequestError):
+            return True
 
         max_request_retries = context.request.max_retries
         if max_request_retries is None:
@@ -1457,8 +1461,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             except TimeoutError as timeout_error:
                 request.state = RequestState.ERROR
                 # A request that has already failed keeps its failure. One that can still be retried is retried, and
-                # the retry is counted, so that an error handler that always times out can't retry it forever. Any
-                # other timeout ends the crawl, as any other error here does.
+                # the retry is counted, so that an error handler that always times out can't retry it forever, unless
+                # the error is a `RetryRequestError`. Any other timeout ends the crawl, as any other error here does.
                 if request.was_already_handled:
                     self._logger.warning(
                         'The failed request handler of %s was cancelled: %s', request.url, timeout_error

@@ -13,11 +13,13 @@ __all__ = [
     'ContextPipelineInterruptedError',
     'HttpClientStatusCodeError',
     'HttpStatusCodeError',
+    'NonRetryableError',
     'PersistentRateLimitError',
     'ProxyError',
     'RequestCollisionError',
     'RequestHandlerError',
     'RequestThrottledError',
+    'RetryRequestError',
     'ServiceConflictError',
     'SessionError',
     'UserDefinedErrorHandlerError',
@@ -33,6 +35,27 @@ class UserDefinedErrorHandlerError(Exception):
 
 class UserHandlerTimeoutError(UserDefinedErrorHandlerError):
     """Raised when a router fails due to user raised timeout. This is different from user-defined handler timing out."""
+
+
+@docs_group('Errors')
+class NonRetryableError(Exception):
+    """Raise it from the request handler to fail the request without a retry.
+
+    The crawler skips the error handler and passes the request to the failed request handler right away.
+    """
+
+
+@docs_group('Errors')
+class RetryRequestError(Exception):
+    """Raise it from the request handler to retry the request even when it has no retries left.
+
+    The retry increments `retry_count`, but neither `max_request_retries` nor the request's `max_retries` limits it, so
+    a request handler that raises it on every attempt retries the request forever. A request with `no_retry` set isn't
+    retried.
+    """
+
+    def __init__(self, message: str = "Request is being retried at the user's request") -> None:
+        super().__init__(message)
 
 
 @docs_group('Errors')
@@ -76,8 +99,8 @@ class HttpStatusCodeError(Exception):
 
 
 @docs_group('Errors')
-class HttpClientStatusCodeError(HttpStatusCodeError):
-    """Raised when the response status code indicates an client error."""
+class HttpClientStatusCodeError(HttpStatusCodeError, NonRetryableError):
+    """Raised when the response status code indicates a client error, which fails the request without a retry."""
 
 
 @docs_group('Errors')

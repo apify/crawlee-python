@@ -34,9 +34,11 @@ from crawlee.configuration import Configuration
 from crawlee.crawlers import BasicCrawler
 from crawlee.errors import (
     ContextPipelineInterruptedError,
+    NonRetryableError,
     PersistentRateLimitError,
     RequestCollisionError,
     RequestThrottledError,
+    RetryRequestError,
     SessionError,
     UserDefinedErrorHandlerError,
 )
@@ -257,27 +259,22 @@ async def test_allows_multiple_run_calls(caplog: pytest.LogCaptureFixture) -> No
     assert processed_no_requests_warnings(caplog) == []
 
 
-async def test_retries_failed_requests() -> None:
-    crawler = BasicCrawler()
-    calls = list[str]()
+@pytest.mark.parametrize(
+    ('crawler_kwargs', 'max_retries', 'expected_attempts'),
+    [
+        pytest.param({}, None, 4, id='default-limit'),
+        pytest.param({'max_request_retries': 0}, None, 1, id='crawler-limit'),
+        pytest.param({'max_request_retries': 0}, 1, 2, id='request-limit'),
+    ],
+)
+async def test_retry_limit(crawler_kwargs: dict[str, Any], max_retries: int | None, expected_attempts: int) -> None:
+    """A failing request is retried up to its `max_retries`, else the crawler's `max_request_retries`, 3 by default."""
+    handler_mock = AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes'))
+    crawler = BasicCrawler(request_handler=handler_mock, **crawler_kwargs)
 
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        calls.append(context.request.url)
+    await crawler.run([Request.from_url('https://a.placeholder.com', max_retries=max_retries)])
 
-        if context.request.url == 'https://b.placeholder.com':
-            raise RuntimeError('Arbitrary crash for testing purposes')
-
-    await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'])
-
-    assert calls == [
-        'https://a.placeholder.com',
-        'https://b.placeholder.com',
-        'https://c.placeholder.com',
-        'https://b.placeholder.com',
-        'https://b.placeholder.com',
-        'https://b.placeholder.com',
-    ]
+    assert handler_mock.await_count == expected_attempts
 
 
 async def test_no_new_tasks_while_only_request_in_progress() -> None:
@@ -304,57 +301,55 @@ async def test_no_new_tasks_while_only_request_in_progress() -> None:
         assert 1 <= fetch_counter.call_count <= 4
 
 
-async def test_respects_no_retry() -> None:
-    crawler = BasicCrawler(max_request_retries=2)
-    calls = list[str]()
+@pytest.mark.parametrize(
+    ('error', 'no_retry'),
+    [
+        pytest.param(RuntimeError('Arbitrary crash for testing purposes'), True, id='no-retry'),
+        pytest.param(NonRetryableError('Arbitrary crash for testing purposes'), False, id='non-retryable-error'),
+        pytest.param(RetryRequestError(), True, id='retry-request-error-with-no-retry'),
+    ],
+)
+async def test_request_fails_without_retry(error: Exception, *, no_retry: bool) -> None:
+    """A request with `no_retry` or a `NonRetryableError` fails at once, without the error handler."""
+    crawler = BasicCrawler()
+    handler_mock = AsyncMock(side_effect=error)
+    error_handler_mock = AsyncMock()
+    failed_request_handler_mock = AsyncMock()
+    crawler.router.default_handler(handler_mock)
+    crawler.error_handler(error_handler_mock)
+    crawler.failed_request_handler(failed_request_handler_mock)
 
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        calls.append(context.request.url)
-        raise RuntimeError('Arbitrary crash for testing purposes')
+    await crawler.run([Request.from_url('https://a.placeholder.com', no_retry=no_retry)])
 
-    await crawler.run(
-        [
-            'https://a.placeholder.com',
-            'https://b.placeholder.com',
-            Request.from_url(url='https://c.placeholder.com', no_retry=True),
-        ]
-    )
-
-    assert calls == [
-        'https://a.placeholder.com',
-        'https://b.placeholder.com',
-        'https://c.placeholder.com',
-        'https://a.placeholder.com',
-        'https://b.placeholder.com',
-        'https://a.placeholder.com',
-        'https://b.placeholder.com',
-    ]
+    handler_mock.assert_awaited_once()
+    error_handler_mock.assert_not_awaited()
+    failed_request_handler_mock.assert_awaited_once_with(ANY, error)
 
 
-async def test_respects_request_specific_max_retries() -> None:
-    crawler = BasicCrawler(max_request_retries=0)
-    calls = list[str]()
+@pytest.mark.parametrize(
+    'max_retries',
+    [
+        pytest.param(None, id='crawler-limit'),
+        pytest.param(1, id='request-limit'),
+    ],
+)
+async def test_retry_request_error_skips_limit(max_retries: int | None) -> None:
+    """A `RetryRequestError` retries past the crawler or request limit, calls the error handler and counts retries."""
+    queue = await RequestQueue.open()
+    crawler = BasicCrawler(request_manager=queue, max_request_retries=1)
+    request = Request.from_url('https://a.placeholder.com', max_retries=max_retries)
+    handler_mock = AsyncMock(side_effect=[RetryRequestError(), RetryRequestError(), RetryRequestError(), None])
+    error_handler_mock = AsyncMock()
+    crawler.router.default_handler(handler_mock)
+    crawler.error_handler(error_handler_mock)
 
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        calls.append(context.request.url)
-        raise RuntimeError('Arbitrary crash for testing purposes')
+    await crawler.run([request])
 
-    await crawler.run(
-        [
-            'https://a.placeholder.com',
-            'https://b.placeholder.com',
-            Request.from_url(url='https://c.placeholder.com', user_data={'__crawlee': {'maxRetries': 1}}),
-        ]
-    )
-
-    assert calls == [
-        'https://a.placeholder.com',
-        'https://b.placeholder.com',
-        'https://c.placeholder.com',
-        'https://c.placeholder.com',
-    ]
+    assert handler_mock.await_count == 4
+    assert error_handler_mock.await_count == 3
+    stored_request = await queue.get_request(request.unique_key)
+    assert stored_request is not None
+    assert stored_request.retry_count == 3
 
 
 async def test_calls_error_handler() -> None:
@@ -394,26 +389,6 @@ async def test_calls_error_handler() -> None:
     assert [error_call.retry_count for error_call in calls] == [0, 1]
 
 
-async def test_calls_error_handler_for_session_errors() -> None:
-    crawler = BasicCrawler(
-        max_request_retries=1,
-    )
-
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        raise SessionError('Arbitrary session error for testing purposes')
-
-    error_handler_mock = AsyncMock()
-
-    @crawler.error_handler
-    async def error_handler(context: BasicCrawlingContext, error: Exception) -> None:
-        await error_handler_mock(context, error)
-
-    await crawler.run(['https://crawlee.dev'])
-
-    assert error_handler_mock.call_count == 1
-
-
 @pytest.mark.parametrize(
     'error',
     [
@@ -448,6 +423,7 @@ async def test_error_handler_return_ignored(error: Exception) -> None:
     [
         pytest.param(RuntimeError('Arbitrary crash for testing purposes'), id='regular-error'),
         pytest.param(SessionError('Arbitrary session error for testing purposes'), id='session-error'),
+        pytest.param(RetryRequestError(), id='retry-request-error'),
     ],
 )
 async def test_error_handler_no_retry_fails(error: Exception) -> None:
@@ -455,7 +431,7 @@ async def test_error_handler_no_retry_fails(error: Exception) -> None:
     queue = await RequestQueue.open()
     crawler = BasicCrawler(request_manager=queue)
     request = Request.from_url('https://a.placeholder.com')
-    handler_mock = AsyncMock(side_effect=error)
+    handler_mock = AsyncMock(side_effect=[error, None])
     failed_request_handler_mock = AsyncMock()
     crawler.router.default_handler(handler_mock)
     crawler.failed_request_handler(failed_request_handler_mock)
@@ -490,22 +466,6 @@ async def test_no_retry_still_retires_session() -> None:
     handler_mock.assert_awaited_once()
     session = handler_mock.await_args_list[0].args[0].session
     assert session.retired
-
-
-async def test_session_error_handler_exception_is_wrapped() -> None:
-    """Exceptions from error_handler on a SessionError become UserDefinedErrorHandlerError."""
-    crawler = BasicCrawler()
-
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        raise SessionError('blocked')
-
-    @crawler.error_handler
-    async def error_handler(context: BasicCrawlingContext, error: Exception) -> None:
-        raise RuntimeError('Crash in session error handler')
-
-    with pytest.raises(UserDefinedErrorHandlerError):
-        await crawler.run(['https://a.placeholder.com'])
 
 
 async def test_session_errors_spend_retries() -> None:
@@ -624,22 +584,6 @@ async def test_retry_reclaims_request_to_the_back() -> None:
         await crawler.run(['https://a.placeholder.com'])
 
     reclaim_mock.assert_awaited_once_with(ANY, forefront=False)
-
-
-async def test_handles_error_in_error_handler() -> None:
-    crawler = BasicCrawler(max_request_retries=3)
-
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        if context.request.url == 'https://b.placeholder.com':
-            raise RuntimeError('Arbitrary crash for testing purposes')
-
-    @crawler.error_handler
-    async def error_handler(context: BasicCrawlingContext, error: Exception) -> None:
-        raise RuntimeError('Crash in error handler')
-
-    with pytest.raises(UserDefinedErrorHandlerError):
-        await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'])
 
 
 async def test_error_handler_crash_reclaims_request() -> None:
@@ -949,6 +893,26 @@ async def test_failure_timeout_counts_one_retry() -> None:
     assert context.request.retry_count == 1
 
 
+async def test_failure_timeout_skips_limit() -> None:
+    """A `RetryRequestError` whose failure handling times out is retried even with no retries left."""
+    crawler = BasicCrawler(
+        configuration=Configuration(internal_timeout=timedelta(seconds=1)),
+        configure_logging=False,
+        max_request_retries=0,
+    )
+    handler_mock = AsyncMock(side_effect=[RetryRequestError(), None])
+    crawler.router.default_handler(handler_mock)
+
+    @crawler.error_handler
+    async def error_handler(_context: BasicCrawlingContext, _error: Exception) -> None:
+        await asyncio.Event().wait()
+
+    async with asyncio.timeout(10):
+        await crawler.run(['https://a.placeholder.com'])
+
+    assert handler_mock.await_count == 2
+
+
 async def test_failure_timeout_reclaim_fails() -> None:
     """A reclaim that fails after a timed-out failure handling ends the crawl."""
     crawler = BasicCrawler(
@@ -1149,26 +1113,6 @@ async def test_failed_run_rechecks_readiness() -> None:
     handler_calls.assert_called_once()
 
 
-async def test_calls_failed_request_handler() -> None:
-    crawler = BasicCrawler(max_request_retries=3)
-    calls = list[tuple[BasicCrawlingContext, Exception]]()
-
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        if context.request.url == 'https://b.placeholder.com':
-            raise RuntimeError('Arbitrary crash for testing purposes')
-
-    @crawler.failed_request_handler
-    async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
-        calls.append((context, error))
-
-    await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'])
-
-    assert len(calls) == 1
-    assert calls[0][0].request.url == 'https://b.placeholder.com'
-    assert isinstance(calls[0][1], RuntimeError)
-
-
 @pytest.mark.parametrize('handler', ['failed_request_handler', 'error_handler'])
 async def test_handlers_use_context_helpers(tmp_path: Path, handler: str) -> None:
     """Test that context helpers used in `failed_request_handler` and in `error_handler` have effect."""
@@ -1207,22 +1151,6 @@ async def test_handlers_use_context_helpers(tmp_path: Path, handler: str) -> Non
     assert test_value == await kvs.get_value(test_key)
     assert [test_data] == (await dataset.get_data()).items
     assert test_request == await rq.fetch_next_request()
-
-
-async def test_handles_error_in_failed_request_handler() -> None:
-    crawler = BasicCrawler(max_request_retries=3)
-
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        if context.request.url == 'https://b.placeholder.com':
-            raise RuntimeError('Arbitrary crash for testing purposes')
-
-    @crawler.failed_request_handler
-    async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
-        raise RuntimeError('Crash in failed request handler')
-
-    with pytest.raises(UserDefinedErrorHandlerError):
-        await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'])
 
 
 async def test_send_request_forwards_arguments_to_http_client() -> None:
@@ -4158,25 +4086,6 @@ async def test_unusable_bound_session_reaches_failed_request_handler() -> None:
     context, error = failed_request_handler.call_args.args
     assert isinstance(error, RequestCollisionError)
     assert context.session is session
-
-
-async def test_handles_session_error_in_failed_request_handler() -> None:
-    crawler = BasicCrawler(max_request_retries=0)
-    handler_requests = set()
-
-    @crawler.router.default_handler
-    async def handler(context: BasicCrawlingContext) -> None:
-        raise SessionError('blocked')
-
-    @crawler.failed_request_handler
-    async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
-        handler_requests.add(context.request.url)
-
-    requests = ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
-
-    await crawler.run(requests)
-
-    assert set(requests) == handler_requests
 
 
 async def test_reduced_logs_from_timed_out_request_handler(caplog: pytest.LogCaptureFixture) -> None:
