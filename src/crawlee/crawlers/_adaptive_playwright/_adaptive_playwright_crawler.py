@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from copy import deepcopy
@@ -32,10 +33,10 @@ from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.crawlers._playwright._playwright_crawler import _PlaywrightCrawlerAdditionalOptions
 from crawlee.errors import (
     ContextPipelineInitializationError,
+    HttpStatusCodeError,
+    ProxyError,
     RequestHandlerError,
     RequestThrottledError,
-    SessionError,
-    UserHandlerTimeoutError,
 )
 from crawlee.statistics import Statistics, StatisticsState
 
@@ -526,27 +527,14 @@ class AdaptivePlaywrightCrawler(
 def _is_inconclusive_static_failure(exception: Exception) -> bool:
     """Tell whether a failed static run says nothing about whether the page needs a browser.
 
-    Failures that happen before the request handler can process the response are inconclusive: the request could not
-    be fetched or the response could not be prepared (`ContextPipelineInitializationError`), the session was blocked
-    (`SessionError`), the request was throttled or it timed out. An exception raised by the request handler itself,
-    for example because an element is missing in the static content, is evidence that the page needs a browser.
+    A static run that could not fetch or prepare the page (a connection error, a proxy error, throttling) or that timed
+    out is inconclusive. A blocked session, an error status code, or an exception raised by the request handler is
+    evidence that the page needs a browser.
     """
     if isinstance(exception, ContextPipelineInitializationError):
-        return True
+        return not isinstance(exception.wrapped_exception, HttpStatusCodeError)
 
-    if isinstance(exception, RequestHandlerError):
-        exception = exception.wrapped_exception
-
-    transient_errors: tuple[type[Exception], ...] = (
-        SessionError,
-        RequestThrottledError,
-        TimeoutError,
-        ConnectionError,
-    )
-    if 'UserHandlerTimeoutError' in globals():
-        transient_errors += (UserHandlerTimeoutError,)
-
-    return isinstance(exception, transient_errors)
+    return isinstance(exception, (ProxyError, asyncio.TimeoutError))
 
 
 @dataclass(frozen=True)
