@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, Generic, cast
 
 from typing_extensions import TypeVar
@@ -18,6 +19,27 @@ if TYPE_CHECKING:
 
 TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, default=BasicCrawlingContext)
 TMiddlewareCrawlingContext = TypeVar('TMiddlewareCrawlingContext', bound=BasicCrawlingContext)
+
+
+def _as_error_unless_cancelled(exc: asyncio.CancelledError) -> RuntimeError | None:
+    """Turn a `CancelledError` that no cancellation of the current task explains into an ordinary error.
+
+    Code raises one when it awaits a future that something else cancelled, and the request is then retried and failed
+    like on any other error. Returns `None` when the task is being cancelled.
+    """
+    task = asyncio.current_task()
+    if task is None or task.cancelling() > 0:
+        return None
+
+    error = RuntimeError('`CancelledError` was raised, although nothing cancelled the task')
+    error.__cause__ = exc
+    return error
+
+
+def _log_cleanup_error(crawling_context: BasicCrawlingContext, error: Exception) -> None:
+    crawling_context.log.warning(
+        'Failed to clean up a middleware for the request %s', crawling_context.request.url, exc_info=error
+    )
 
 
 class _Middleware(Generic[TMiddlewareCrawlingContext, TCrawlingContext]):
@@ -43,13 +65,20 @@ class _Middleware(Generic[TMiddlewareCrawlingContext, TCrawlingContext]):
         try:
             await self.generator.asend(final_consumer_exception)
         except StopAsyncIteration:
-            pass
+            return
         except ContextPipelineInterruptedError as e:
-            raise RuntimeError('Invalid state - pipeline interrupted in the finalization step') from e
+            error: Exception = RuntimeError('Invalid state - pipeline interrupted in the finalization step')
+            error.__cause__ = e
         except Exception as e:
-            raise ContextPipelineFinalizationError(e, self.output_context or self.input_context) from e
+            error = e
+        except asyncio.CancelledError as e:
+            if (stray_error := _as_error_unless_cancelled(e)) is None:
+                raise
+            error = stray_error
         else:
-            raise RuntimeError('The middleware yielded more than once')
+            error = RuntimeError('The middleware yielded more than once')
+
+        raise ContextPipelineFinalizationError(error, self.output_context or self.input_context) from error
 
 
 @docs_group('Other')
@@ -85,11 +114,13 @@ class ContextPipeline(Generic[TCrawlingContext]):
     ) -> None:
         """Run a crawling context through the middleware chain and pipe it into a consumer function.
 
-        Exceptions from the consumer function are wrapped together with the final crawling context.
+        Exceptions from the consumer function are wrapped together with the final crawling context. A cleanup error
+        doesn't stop the remaining cleanups. It's raised only when no other exception is. Otherwise, it's logged.
         """
         chain = list(self._middleware_chain())
         cleanup_stack: list[_Middleware[Any]] = []
         final_consumer_exception: Exception | None = None
+        consumer_succeeded = False
 
         try:
             for member in reversed(chain):
@@ -103,6 +134,10 @@ class ContextPipeline(Generic[TCrawlingContext]):
                         raise
                     except Exception as e:
                         raise ContextPipelineInitializationError(e, crawling_context) from e
+                    except asyncio.CancelledError as e:
+                        if (error := _as_error_unless_cancelled(e)) is None:
+                            raise
+                        raise ContextPipelineInitializationError(error, crawling_context) from error
 
                     crawling_context = result
                     cleanup_stack.append(middleware_instance)
@@ -112,9 +147,32 @@ class ContextPipeline(Generic[TCrawlingContext]):
             except Exception as e:
                 final_consumer_exception = e
                 raise RequestHandlerError(e, crawling_context) from e
+            except asyncio.CancelledError as e:
+                if (error := _as_error_unless_cancelled(e)) is None:
+                    raise
+                final_consumer_exception = error
+                raise RequestHandlerError(error, crawling_context) from error
+
+            consumer_succeeded = True
         finally:
+            cleanup_error: Exception | None = None
             for middleware_instance in reversed(cleanup_stack):
-                await middleware_instance.cleanup(final_consumer_exception)
+                try:
+                    await middleware_instance.cleanup(final_consumer_exception)
+                except Exception as e:
+                    if consumer_succeeded and cleanup_error is None:
+                        cleanup_error = e
+                    else:
+                        _log_cleanup_error(crawling_context, e)
+                except BaseException:
+                    # Another exception, such as a cancellation, propagates in place of the held cleanup error, so the
+                    # held error is only logged.
+                    if cleanup_error is not None:
+                        _log_cleanup_error(crawling_context, cleanup_error)
+                    raise
+
+            if cleanup_error is not None:
+                raise cleanup_error
 
     def compose(
         self,

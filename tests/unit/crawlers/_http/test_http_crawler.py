@@ -127,7 +127,7 @@ async def test_blocked_code_rotates_session(
     ],
 )
 async def test_non_blocked_code_fails(blocked_status_codes: list[int]) -> None:
-    """Test that a 403 missing from `blocked_status_codes` fails the request as a client error."""
+    """Test that a 403 missing from `blocked_status_codes` fails the request without a retry as a client error."""
     url = 'https://a.placeholder.com'
     http_client = AsyncMock(spec=HttpClient, active=True)
     http_client.send_request.return_value = mock_response(403, url)
@@ -140,6 +140,7 @@ async def test_non_blocked_code_fails(blocked_status_codes: list[int]) -> None:
     await crawler.run([url])
 
     handler.assert_not_called()
+    http_client.send_request.assert_awaited_once()
     error = failed_request_handler.call_args.args[1]
     assert isinstance(error, HttpClientStatusCodeError)
 
