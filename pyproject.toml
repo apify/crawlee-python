@@ -144,7 +144,7 @@ dev = [
     "pytest<10.0.0",
     "ruff~=0.17.0",
     "setuptools", # setuptools are used by pytest, but not explicitly required
-    "ty~=0.0.0",
+    "ty<2.0.0",
     "types-beautifulsoup4<5.0.0",
     "types-cachetools<8.0.0",
     "types-colorama<1.0.0",
