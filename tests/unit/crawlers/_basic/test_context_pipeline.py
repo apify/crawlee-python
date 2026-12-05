@@ -11,7 +11,12 @@ import pytest
 from crawlee import Request
 from crawlee._types import BasicCrawlingContext
 from crawlee.crawlers import ContextPipeline
-from crawlee.errors import ContextPipelineFinalizationError, ContextPipelineInitializationError, RequestHandlerError
+from crawlee.errors import (
+    ContextPipelineFinalizationError,
+    ContextPipelineInitializationError,
+    ContextPipelineInterruptedError,
+    RequestHandlerError,
+)
 from crawlee.sessions._session import Session
 
 if TYPE_CHECKING:
@@ -26,6 +31,10 @@ class EnhancedCrawlingContext(BasicCrawlingContext):
 @dataclass(frozen=True)
 class MoreEnhancedCrawlingContext(EnhancedCrawlingContext):
     bar: int
+
+
+class _CustomBaseError(BaseException):
+    """A `BaseException` that is neither an `Exception` nor a cancellation."""
 
 
 async def test_calls_consumer_without_middleware() -> None:
@@ -177,19 +186,55 @@ async def test_handles_exceptions_in_middleware_initialization() -> None:
     assert cleanup.called
 
 
-async def test_handles_exceptions_in_middleware_finalization() -> None:
-    consumer = AsyncMock()
+@pytest.mark.parametrize(
+    ('failure', 'expected_error'),
+    [
+        pytest.param('consumer', RequestHandlerError, id='consumer-error'),
+        pytest.param('initialization', ContextPipelineInitializationError, id='initialization-error'),
+        pytest.param('interruption', ContextPipelineInterruptedError, id='pipeline-interrupted'),
+        pytest.param('cancellation', asyncio.CancelledError, id='task-cancelled'),
+        pytest.param('cleanup', ContextPipelineFinalizationError, id='earlier-cleanup-error'),
+        pytest.param('later-cancellation', asyncio.CancelledError, id='later-cancellation'),
+        pytest.param('later-base-exception', _CustomBaseError, id='later-base-exception'),
+    ],
+)
+async def test_cleanup_error_keeps_first_error(
+    caplog: pytest.LogCaptureFixture, failure: str, expected_error: type[BaseException]
+) -> None:
+    """A cleanup error is only logged when an earlier error or a later cleanup's `BaseException` propagates."""
     cleanup = AsyncMock()
+    cleanup_error = RuntimeError('Crash during middleware finalization')
 
     async def step_1(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
         yield context
         await cleanup()
+        if failure == 'later-cancellation':
+            pipeline_task.cancel()
+            await asyncio.sleep(0)
+        if failure == 'later-base-exception':
+            raise _CustomBaseError
 
     async def step_2(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
         yield context
-        raise RuntimeError('Crash during middleware finalization')
+        raise cleanup_error
 
-    pipeline = ContextPipeline().compose(step_1).compose(step_2)
+    async def step_3(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        if failure == 'initialization':
+            raise RuntimeError('Crash during middleware initialization')
+        if failure == 'interruption':
+            raise ContextPipelineInterruptedError
+        yield context
+        if failure == 'cleanup':
+            raise RuntimeError('Earlier crash during middleware finalization')
+
+    async def consumer(_context: BasicCrawlingContext) -> None:
+        if failure == 'consumer':
+            raise RuntimeError('Crash in the consumer')
+        if failure == 'cancellation':
+            pipeline_task.cancel()
+            await asyncio.sleep(0)
+
+    pipeline = ContextPipeline().compose(step_1).compose(step_2).compose(step_3)
     context = BasicCrawlingContext(
         request=Request.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
@@ -204,30 +249,79 @@ async def test_handles_exceptions_in_middleware_finalization() -> None:
         extend_timeout=AsyncMock(),
     )
 
-    with pytest.raises(ContextPipelineFinalizationError):
-        await pipeline(context, consumer)
+    pipeline_task = asyncio.create_task(pipeline(context, consumer))
 
-    assert consumer.called
-    assert not cleanup.called
+    with pytest.raises(expected_error):
+        await pipeline_task
+
+    cleanup.assert_awaited_once()
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.exc_info
+    logged_error = record.exc_info[1]
+    assert isinstance(logged_error, ContextPipelineFinalizationError)
+    assert logged_error.wrapped_exception is cleanup_error
 
 
 @pytest.mark.parametrize(
-    ('in_middleware', 'expected_error'),
+    'violation',
     [
-        pytest.param(False, RequestHandlerError, id='consumer'),
-        pytest.param(True, ContextPipelineInitializationError, id='middleware initialization'),
+        pytest.param('interruption', id='pipeline-interrupted'),
+        pytest.param('second-yield', id='second-yield'),
+    ],
+)
+async def test_wraps_cleanup_protocol_errors(violation: str) -> None:
+    """A middleware that interrupts the pipeline or yields again in its cleanup fails as on any other cleanup error."""
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        if violation == 'interruption':
+            raise ContextPipelineInterruptedError
+        yield context
+
+    pipeline = ContextPipeline().compose(step)
+    context = BasicCrawlingContext(
+        request=Request.from_url(url='https://test.io/'),
+        send_request=AsyncMock(),
+        add_requests=AsyncMock(),
+        session=Session(),
+        proxy_info=AsyncMock(),
+        push_data=AsyncMock(),
+        use_state=AsyncMock(),
+        get_key_value_store=AsyncMock(),
+        log=logging.getLogger(),
+        register_deferred_cleanup=lambda _: None,
+        extend_timeout=AsyncMock(),
+    )
+
+    with pytest.raises(ContextPipelineFinalizationError) as exc_info:
+        await pipeline(context, AsyncMock())
+
+    assert isinstance(exc_info.value.wrapped_exception, RuntimeError)
+
+
+@pytest.mark.parametrize(
+    ('location', 'expected_error'),
+    [
+        pytest.param('consumer', RequestHandlerError, id='consumer'),
+        pytest.param('initialization', ContextPipelineInitializationError, id='middleware initialization'),
+        pytest.param('cleanup', ContextPipelineFinalizationError, id='middleware cleanup'),
     ],
 )
 async def test_wraps_stray_cancelled_error(
-    *, in_middleware: bool, expected_error: type[RequestHandlerError | ContextPipelineInitializationError]
+    *,
+    location: str,
+    expected_error: type[RequestHandlerError | ContextPipelineInitializationError | ContextPipelineFinalizationError],
 ) -> None:
     """A `CancelledError` raised while nothing cancels the task is wrapped like any other error."""
-    consumer = AsyncMock(side_effect=asyncio.CancelledError)
+    consumer = AsyncMock(side_effect=asyncio.CancelledError if location == 'consumer' else None)
 
     async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
-        if in_middleware:
+        if location == 'initialization':
             raise asyncio.CancelledError
         yield context
+        if location == 'cleanup':
+            raise asyncio.CancelledError
 
     pipeline = ContextPipeline().compose(step)
     context = BasicCrawlingContext(

@@ -57,6 +57,7 @@ from crawlee._utils.wait import wait_for, wait_for_extendable
 from crawlee._utils.web import is_status_code_client_error, is_status_code_server_error
 from crawlee.autoscaling import ConcurrencyConsumer, ConcurrencySystem
 from crawlee.errors import (
+    ContextPipelineFinalizationError,
     ContextPipelineInitializationError,
     ContextPipelineInterruptedError,
     HttpClientStatusCodeError,
@@ -1895,6 +1896,15 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 exc_info=initialization_error,
             )
             await self._handle_request_error(context, initialization_error.wrapped_exception)
+
+        except ContextPipelineFinalizationError as finalization_error:
+            self._logger.debug(
+                'An exception occurred during the finalization of crawling context',
+                exc_info=finalization_error,
+                extra=request_log_extra(request),
+            )
+            # A middleware cleanup error isn't the session's fault.
+            await self._handle_request_error(context, finalization_error.wrapped_exception, mark_session_bad=False)
 
         except Exception as internal_error:
             self._logger.exception(
