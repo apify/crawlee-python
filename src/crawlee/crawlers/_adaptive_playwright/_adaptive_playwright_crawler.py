@@ -36,6 +36,7 @@ from crawlee.crawlers._playwright._playwright_crawler import _PlaywrightCrawlerA
 from crawlee.errors import (
     ContextPipelineInitializationError,
     ContextPipelineInterruptedError,
+    CriticalError,
     HttpStatusCodeError,
     MissingRouteError,
     ProxyError,
@@ -577,7 +578,11 @@ class AdaptivePlaywrightCrawler(
 
     async def _run_sub_crawlers(self, context: BasicCrawlingContext, runs: list[SubCrawlerRun]) -> None:
         """Run the sub crawlers for the request, and add each run to `runs`."""
-        rendering_type_prediction = self.rendering_type_predictor.predict(context.request)
+        # An error of `predict()` or `result_checker` fails the request, but isn't the session's fault.
+        try:
+            rendering_type_prediction = self.rendering_type_predictor.predict(context.request)
+        except Exception as e:
+            raise RequestHandlerError(e, context, mark_session_bad=False) from e
         should_detect_rendering_type = random() < rendering_type_prediction.detection_probability_recommendation
         result_context = AdaptiveResultContext(request=context.request)
 
@@ -591,7 +596,13 @@ class AdaptivePlaywrightCrawler(
 
                 static_run = await self._crawl_one(rendering_type='static', context=context)
                 runs.append(static_run)
-                if static_run.transaction and self.result_checker(static_run.transaction.view(), result_context):
+                try:
+                    static_result_valid = static_run.transaction and self.result_checker(
+                        static_run.transaction.view(), result_context
+                    )
+                except Exception as e:
+                    raise RequestHandlerError(e, context, mark_session_bad=False) from e
+                if static_result_valid:
                     self._take_over_writes(static_run.transaction)
                     await self._report_skipped_requests(context, static_run.skipped_requests)
                     return
@@ -673,15 +684,26 @@ class AdaptivePlaywrightCrawler(
                     )
                 else:
                     detection_result: RenderingType
-                    if static_run.transaction and self.result_comparator(
-                        static_run.transaction.view(), pw_run.transaction.view(), result_context
-                    ):
-                        detection_result = 'static'
-                    else:
-                        detection_result = 'client only'
+                    # The request has its result, so an error of `result_comparator` or `store_result()` doesn't fail
+                    # it. A `CriticalError` still ends the crawl, as one from `predict()` does.
+                    try:
+                        if static_run.transaction and self.result_comparator(
+                            static_run.transaction.view(), pw_run.transaction.view(), result_context
+                        ):
+                            detection_result = 'static'
+                        else:
+                            detection_result = 'client only'
 
-                    context.log.debug('Detected rendering type %s for %s', detection_result, context.request.url)
-                    self.rendering_type_predictor.store_result(context.request, detection_result)
+                        context.log.debug('Detected rendering type %s for %s', detection_result, context.request.url)
+                        self.rendering_type_predictor.store_result(context.request, detection_result)
+                    except CriticalError as e:
+                        raise RequestHandlerError(e, context) from e
+                    except Exception:
+                        context.log.warning(
+                            'Failed to store the rendering type detection result for %s',
+                            context.request.url,
+                            exc_info=True,
+                        )
 
             self._take_over_writes(pw_run.transaction)
             await self._report_skipped_requests(context, pw_run.skipped_requests)

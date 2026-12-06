@@ -419,6 +419,14 @@ Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of
 
 When no handler matches the label of a request and the router has no default handler, the router raises the new `MissingRouteError` instead of a `RuntimeError`. It's a `NonRetryableError`, so the request fails right away without calling the `error_handler`, and the crawl goes on. It counts as a good use of the session, the same as a handled request, since the router looks up the route after the navigation. In `AdaptivePlaywrightCrawler`, a `MissingRouteError` from the static run fails the request without the browser run and without calling `should_propagate_error`. In v1, the crawler retried the request up to `max_request_retries` times and marked the session of every attempt as bad. Crawlee JS ends the crawl instead.
 
+## An error in `predict()` or `result_checker` retries the request
+
+An error in the `predict()` method of the rendering type predictor, or in the `result_checker` of `AdaptivePlaywrightCrawler`, now fails only that request. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`, the same as Crawlee JS. The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. The error doesn't mark the session as bad, since the session didn't cause it. Crawlee JS marks the session as bad for it.
+
+An error in the `result_comparator` or in the `store_result()` method of the predictor is logged as a warning, and the request keeps its result, since both only serve the rendering type detection. The same goes for the `result_checker` when it's called in place of the `result_comparator`. Crawlee JS fails the request instead. A `CriticalError` from either of them ends the crawl, as one from the request handler does.
+
+In v1, an error in any of the four ended the crawl.
+
 ## `BasicCrawlingContext` requires `extend_timeout`
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
@@ -2141,6 +2149,8 @@ When a `CriticalError` from a request ends the crawl, the crawler logs the new E
 When a `CriticalError` from a middleware cleanup takes the place of an error of the request handler or a middleware, the crawler logs that error with the new WARNING `A critical error in a middleware cleanup replaces the error of the request <url>` and its traceback. For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 
 A request with no matching handler no longer logs the WARNING `Retrying request to <url> due to: No handler matches label ...`. It logs the ERROR `Request to <url> failed and reached maximum retries` after the first attempt, and its error message now also names `router.handler()` and `router.default_handler` as the fix. In `AdaptivePlaywrightCrawler`, it no longer logs the ERROR `Static crawler: failed for <url>`. For details, see [A request with no matching handler fails without a retry](#a-request-with-no-matching-handler-fails-without-a-retry).
+
+An error in `predict()` of the rendering type predictor, or in the `result_checker` of `AdaptivePlaywrightCrawler`, now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. An error in the rendering type detection, from the `result_comparator`, the `result_checker` called in its place or `store_result()` of the predictor, logs the new WARNING `Failed to store the rendering type detection result for <url>` with the traceback. In v1, an error in any of them logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in `predict()` or `result_checker` retries the request](#an-error-in-predict-or-result_checker-retries-the-request).
 
 When `FileSystemStorageBackend`, `SqlStorageBackend` or `RedisStorageBackend` skips the reclaim of a request that isn't in progress in its client, it logs the DEBUG message `Skipping the reclaim of a request that isn't in progress in this client`. In v1, the SQL backend logged the WARNING `Request ... not found in database.`, and the file-system and Redis backends logged the INFO message `Reclaiming request ... that is not in progress.` For details, see [SQL and Redis lock fetched requests for 3 minutes](#sql-and-redis-lock-fetched-requests-for-3-minutes).
 

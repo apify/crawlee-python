@@ -2111,7 +2111,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 'An exception occurred in the user-defined request handler',
                 exc_info=primary_error.wrapped_exception,
             )
-            await self._handle_request_error(primary_error.crawling_context, primary_error.wrapped_exception)
+            await self._handle_request_error(
+                primary_error.crawling_context,
+                primary_error.wrapped_exception,
+                mark_session_bad=primary_error.mark_session_bad,
+            )
 
         except ContextPipelineInterruptedError as interrupted_error:
             self._logger.debug('The context pipeline was interrupted', exc_info=interrupted_error)
