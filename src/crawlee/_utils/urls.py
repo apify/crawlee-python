@@ -84,8 +84,8 @@ def filter_url(
 ) -> tuple[bool, str | None]:
     """Check whether `target` is eligible to be enqueued under `strategy` relative to `origin`.
 
-    Combines the two checks every enqueue site needs: the URL must use a supported scheme
-    (`http` or `https`), and it must match `strategy` relative to `origin`. Callers that need to
+    Combines the checks every enqueue site needs: the URL must be parsable, it must use a supported
+    scheme (`http` or `https`), and it must match `strategy` relative to `origin`. Callers that need to
     distinguish a scheme rejection from a strategy mismatch (for different log levels or dedup)
     can compare the returned reason against `UNSUPPORTED_SCHEME_MESSAGE`.
 
@@ -98,7 +98,12 @@ def filter_url(
         `(True, None)` if `target` is eligible. Otherwise `(False, reason)` where `reason` is
         a human-readable rejection message suitable for log output.
     """
-    target_url = _to_url(target)
+    try:
+        target_url = _to_url(target)
+        # Reading the host decodes an IDNA host such as `xn--a.com`, which raises for an invalid one.
+        _ = target_url.host
+    except ValueError as error:
+        return False, f'cannot be parsed ({error})'
 
     if not _is_supported_url_scheme(target_url):
         return False, UNSUPPORTED_SCHEME_MESSAGE

@@ -137,3 +137,20 @@ def test_filter_url_same_domain(origin: str, target: str, *, expected: bool) -> 
     """`same-domain` compares registrable domains, or host and port for hosts without one."""
     ok, _ = filter_url(target=target, strategy='same-domain', origin=origin)
     assert ok is expected
+
+
+@pytest.mark.parametrize('strategy', ['all', 'same-hostname', 'same-domain', 'same-origin'])
+@pytest.mark.parametrize(
+    'target',
+    [
+        pytest.param('http://example.com:99999/', id='port_out_of_range'),
+        pytest.param('http://[::1', id='unclosed_ipv6_bracket'),
+        pytest.param('http://xn--a.com/', id='invalid_idna_host'),
+    ],
+)
+def test_filter_url_rejects_unparsable_target(strategy: EnqueueStrategy, target: str) -> None:
+    """A target URL that cannot be parsed is rejected with a reason under every strategy."""
+    ok, reason = filter_url(target=target, strategy=strategy, origin='http://example.com/')
+    assert ok is False
+    assert reason is not None
+    assert reason.startswith('cannot be parsed')
