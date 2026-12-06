@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from importlib.util import find_spec
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
@@ -65,6 +66,7 @@ async def test_closed_backend_raises(
         await storage_backend.create_kvs_backend(configuration=configuration)
 
 
+@pytest.mark.skipif(find_spec('lupa') is None, reason='`lupa` is not installed')
 async def test_new_backend_skips_storages_of_closed_one(
     redis_client: FakeAsyncRedis,
     suppress_user_warning: None,  # noqa: ARG001
@@ -82,6 +84,7 @@ async def test_new_backend_skips_storages_of_closed_one(
     assert dataset is not old_dataset
 
 
+@pytest.mark.skipif(find_spec('lupa') is None, reason='`lupa` is not installed')
 async def test_new_backend_purges_default_dataset(
     redis_client: FakeAsyncRedis,
     suppress_user_warning: None,  # noqa: ARG001

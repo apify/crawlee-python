@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, NotRequired, cast
+from typing import TYPE_CHECKING, Any, NotRequired
 
 from redis.exceptions import RedisError
 from typing_extensions import override
@@ -21,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from redis.asyncio.client import Pipeline
-    from redis.commands.json._util import JsonType
+    from redis.commands.core import AsyncScript
 
     from ._storage_backend import RedisStorageBackend
 
@@ -32,20 +34,20 @@ class _DatasetMetadataUpdateParams(MetadataUpdateParams):
     """Parameters for updating dataset metadata."""
 
     new_item_count: NotRequired[int]
-    delta_item_count: NotRequired[int]
 
 
 class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
     """Redis implementation of the dataset backend.
 
-    This backend persists dataset items to Redis as a RedisJSON array, in the order they were pushed.
+    This backend persists dataset items to a Redis hash, keyed by the number of each item in push order, so that a page
+    is read by the numbers it covers.
 
     The dataset data is stored in Redis using the following key pattern:
-    - `datasets:{name}:items` - Redis JSON array containing all dataset items.
+    - `datasets:{name}:items` - Redis hash with the JSON of each item, keyed by its number, starting from 1.
     - `datasets:{name}:metadata` - Redis JSON object containing dataset metadata.
 
-    A push appends the items and updates the metadata in one transaction. A page is read together with the item count
-    in one transaction.
+    Items are pushed in chunks, each numbered and counted in one Lua script. A page is read together with the item
+    count in one Lua script.
     """
 
     _DEFAULT_NAME = 'default'
@@ -56,6 +58,10 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
 
     _STORAGE_TYPE = 'Dataset'
     """Human-readable storage type for error messages."""
+
+    _PUSH_CHUNK_SIZE = 1000
+    """Maximum number of items to pass to one call of the push script, so that no single call blocks Redis for long. The
+    script also unpacks two values per item, and Lua in Redis fails to unpack about 8000 values."""
 
     def __init__(self, storage_name: str, storage_id: str, storage_backend: RedisStorageBackend) -> None:
         """Initialize a new instance.
@@ -71,6 +77,9 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
 
         self._logger_once = LoggerOnce(logger)
         """Logs the warning about each set of unsupported list options once for this dataset."""
+
+        self._push_items_script: AsyncScript | None = None
+        self._get_items_script: AsyncScript | None = None
 
     @property
     def _items_key(self) -> str:
@@ -131,19 +140,24 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
             ),
         )
 
-    @retry_on_error(RedisError)
     @override
     async def push_data(self, items: Sequence[Mapping[str, JsonSerializable]]) -> None:
-        async with self._get_pipeline() as pipe:
-            # redis' `JsonType` types arrays as `list`, although `arrappend` only encodes them.
-            redis_items = cast('list[JsonType]', items)
-            pipe.json().arrappend(self._items_key, '$', *redis_items)
-            await self._update_metadata(
-                pipe,
-                **_DatasetMetadataUpdateParams(
-                    update_accessed_at=True, update_modified_at=True, delta_item_count=len(items)
-                ),
-            )
+        now = datetime.now(UTC)
+        # The push changes the item count, so both timestamps are written.
+        self._timestamp_throttle.to_write(now, modified=True, with_other_changes=True)
+        timestamp = json.dumps(now.isoformat())
+        serialized_items = [json.dumps(item, ensure_ascii=False) for item in items]
+
+        for start in range(0, len(serialized_items), self._PUSH_CHUNK_SIZE):
+            await self._push_chunk(timestamp, serialized_items[start : start + self._PUSH_CHUNK_SIZE])
+
+    @retry_on_error(RedisError)
+    async def _push_chunk(self, timestamp: str, serialized_items: list[str]) -> None:
+        await self._call_script(
+            self._push_items_script,
+            keys=[self._items_key, self.metadata_key],
+            args=[timestamp, *serialized_items],
+        )
 
     @retry_on_error(RedisError)
     @override
@@ -174,38 +188,36 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
             view=view,
         )
 
-        json_path = _get_page_json_path(offset=offset, limit=limit, desc=desc)
+        now = datetime.now(UTC)
+        write_accessed_at, _ = self._timestamp_throttle.to_write(now, modified=False)
+        accessed_at = json.dumps(now.isoformat()) if write_accessed_at else ''
 
-        async with self._get_pipeline(with_execute=False) as pipe:
-            await await_redis_response(pipe.json().get(self.metadata_key, '$.item_count'))
-            if json_path is not None:
-                await await_redis_response(pipe.json().get(self._items_key, json_path))
-            await self._update_metadata(pipe, **_DatasetMetadataUpdateParams(update_accessed_at=True))
-            results = await pipe.execute()
-
-        item_counts = results[0]
-        values = results[1] if json_path is not None else []
+        result = await self._call_script(
+            self._get_items_script,
+            keys=[self._items_key, self.metadata_key],
+            args=[offset, -1 if limit is None else limit, int(desc), accessed_at],
+        )
 
         # The dataset was dropped.
-        if not item_counts or values is None:
+        if result is None:
             return DatasetItemsListPage(count=0, offset=offset, limit=limit or 0, total=0, desc=desc, items=[])
 
-        total = int(item_counts[0])
+        total, *values = result
 
-        # The slice holds the values in push order, and the items are numbered from 1 in that order.
-        first_number = offset + 1
-        if desc:
-            first_number = 1 if limit is None else max(total - offset - limit, 0) + 1
+        # The items are parsed in one call, which is faster than a call per item. A client created with
+        # `decode_responses=True` returns them as text.
+        if values and isinstance(values[0], str):
+            page_items = json.loads('[' + ','.join(values) + ']')
+        else:
+            page_items = json.loads(b'[' + b','.join(values) + b']')
 
         items = list[Mapping[str, JsonSerializable]]()
-        for number, value in enumerate(values, start=first_number):
-            if isinstance(value, dict):
-                items.append(value)
+        for position, item in enumerate(page_items):
+            if isinstance(item, dict):
+                items.append(item)
             else:
+                number = total - offset - position if desc else offset + position + 1
                 logger.warning('Dataset item %s in %s is not a dict, skipping', number, self._items_key)
-
-        if desc:
-            items.reverse()
 
         return DatasetItemsListPage(
             count=len(values),
@@ -216,11 +228,23 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
             items=items,
         )
 
+    async def _call_script(self, script: AsyncScript | None, *, keys: list[str], args: list[Any]) -> Any:
+        """Call a Lua script that writes the metadata timestamps."""
+        if script is None:
+            raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
+
+        try:
+            return await script(keys=keys, args=args, client=self.redis)
+        except BaseException:
+            # The timestamps of a failed or cancelled call may never reach Redis, so the next write, such as a retry,
+            # writes them at once.
+            self._timestamp_throttle.reset()
+            raise
+
     @override
-    async def _create_storage(self, pipeline: Pipeline) -> None:
-        """Create the main dataset keys in Redis."""
-        # Create an empty JSON array for items
-        await await_redis_response(pipeline.json().set(self._items_key, '$', []))
+    async def _load_scripts(self) -> None:
+        self._push_items_script = await self._create_script('dataset_push_items.lua')
+        self._get_items_script = await self._create_script('dataset_get_items.lua')
 
     @override
     async def _specific_update_metadata(
@@ -228,7 +252,6 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
         pipeline: Pipeline,
         *,
         new_item_count: int | None = None,
-        delta_item_count: int | None = None,
         **_kwargs: Any,
     ) -> None:
         """Update the dataset metadata in the database.
@@ -236,29 +259,8 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
         Args:
             pipeline: The Redis pipeline to use for the update.
             new_item_count: If provided, update the item count to this value.
-            delta_item_count: If provided, increment the item count by this value.
         """
         if new_item_count is not None:
             await await_redis_response(
                 pipeline.json().set(self.metadata_key, '$.item_count', new_item_count, nx=False, xx=True)
             )
-        elif delta_item_count is not None:
-            await await_redis_response(pipeline.json().numincrby(self.metadata_key, '$.item_count', delta_item_count))
-
-
-def _get_page_json_path(*, offset: int, limit: int | None, desc: bool) -> str | None:
-    """Return the JSONPath of the array slice that holds a page, in array order, or `None` for a page without items.
-
-    With `desc`, the slice is counted from the end of the array with negative indexes, so that it doesn't depend on the
-    item count. A negative index of zero would mean the start of the array, so the open end is left empty instead.
-    """
-    if limit == 0:
-        return None
-
-    if not desc:
-        stop = '' if limit is None else offset + limit
-        return f'$[{offset}:{stop}]'
-
-    start = 0 if limit is None else -(offset + limit)
-    stop = '' if offset == 0 else -offset
-    return f'$[{start}:{stop}]'
