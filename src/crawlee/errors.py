@@ -14,6 +14,7 @@ __all__ = [
     'CriticalError',
     'HttpClientStatusCodeError',
     'HttpStatusCodeError',
+    'MissingRouteError',
     'NonRetryableError',
     'PersistentRateLimitError',
     'ProxyError',
@@ -52,6 +53,14 @@ class CriticalError(NonRetryableError):
 
     The crawler doesn't retry the request or call the error handlers for it. It lets the requests in progress finish,
     and then `run()` logs the final statistics and raises the error.
+    """
+
+
+@docs_group('Errors')
+class MissingRouteError(NonRetryableError):
+    """Raised when no handler matches the request's label and the router has no default handler.
+
+    The request fails without a retry, and the crawl goes on.
     """
 
 

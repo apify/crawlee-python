@@ -63,6 +63,7 @@ from crawlee.errors import (
     CriticalError,
     HttpClientStatusCodeError,
     HttpStatusCodeError,
+    MissingRouteError,
     NonRetryableError,
     PersistentRateLimitError,
     RequestCollisionError,
@@ -1508,8 +1509,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             context.request.state = RequestState.ERROR
             raise
 
-        # A session error has already retired the session.
-        if mark_session_bad and not isinstance(error, SessionError):
+        # A session error has already retired the session, and a missing route isn't the session's fault.
+        if mark_session_bad and not isinstance(error, (SessionError, MissingRouteError)):
             context.session.mark_bad()
 
     async def _handle_failed_request(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:

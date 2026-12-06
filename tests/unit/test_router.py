@@ -8,6 +8,7 @@ import pytest
 
 from crawlee import Request
 from crawlee._types import BasicCrawlingContext
+from crawlee.errors import MissingRouteError
 from crawlee.router import Router
 from crawlee.sessions import Session
 
@@ -32,7 +33,7 @@ class MockContext(BasicCrawlingContext):
 async def test_router_no_handlers() -> None:
     router = Router[MockContext]()
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(MissingRouteError):
         await router(MockContext(label=None))
 
 
@@ -44,7 +45,7 @@ async def test_router_no_default_handler() -> None:
     async def handler_a(_context: MockContext) -> None:
         mock_handler()
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(MissingRouteError):
         await router(MockContext(label='B'))
 
     mock_handler.assert_not_called()
