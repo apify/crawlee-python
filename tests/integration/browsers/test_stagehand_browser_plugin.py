@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from stagehand import AsyncStagehand
 
-from crawlee.browsers import StagehandBrowserController, StagehandBrowserPlugin, StagehandOptions
+from crawlee.browsers import BrowserPool, StagehandBrowserController, StagehandBrowserPlugin, StagehandOptions
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+    from pathlib import Path
 
 
 _PATCH_MODULE = 'crawlee.browsers._stagehand_browser_plugin'
@@ -103,3 +105,26 @@ async def test_multiple_new_browsers(plugin: StagehandBrowserPlugin) -> None:
     browser_controller_2 = await plugin.new_browser()
 
     assert browser_controller_1 is not browser_controller_2
+
+
+async def test_stagehand_fixed_profile_relaunch_waits_for_session_end(tmp_path: Path) -> None:
+    """A local Stagehand session gives up its fixed profile before a replacement starts."""
+    profile = tmp_path / 'profile'
+    profile.mkdir()
+    plugin = StagehandBrowserPlugin(user_data_dir=profile)
+    before_launch = AsyncMock()
+    async with BrowserPool([plugin], retire_browser_after_page_count=1) as pool:
+        pool.pre_launch_hook(before_launch)
+        old = await pool.new_page()
+        old_owner = pool.inactive_browsers[0]
+        try:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(pool.new_page(), 0.15)
+            assert before_launch.await_count == 1
+        finally:
+            await old.page.close()
+
+        replacement = await pool.new_page()
+        assert before_launch.await_count == 2
+        assert not old_owner.is_browser_connected
+        await replacement.page.close()
