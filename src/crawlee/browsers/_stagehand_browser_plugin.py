@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from logging import getLogger
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from playwright.async_api import Playwright, async_playwright
@@ -17,7 +18,6 @@ from ._stagehand_types import StagehandOptions
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
     from types import TracebackType
 
     from ._browser_controller import BrowserController
@@ -114,6 +114,14 @@ class StagehandBrowserPlugin(BrowserPlugin):
         self._playwright_context_manager = async_playwright()
         self._playwright: Playwright | None = None
         self._active = False
+
+    @property
+    @override
+    def _persistent_profile(self) -> str | Path | None:
+        if self._stagehand_options.env != 'LOCAL':
+            return None
+        path = self._browser_launch_options.get('user_data_dir')
+        return path if isinstance(path, (str, Path)) else None
 
     @property
     @override

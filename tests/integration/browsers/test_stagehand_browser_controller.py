@@ -355,3 +355,20 @@ async def test_fingerprint_headers_set_on_new_page(controller: StagehandBrowserC
     response_json = await response.json()
 
     assert 'Headless' not in response_json['user-agent']
+
+
+async def test_fixed_profile_session_end_failure_can_be_retried(
+    controller: StagehandBrowserController, session_mock: MagicMock
+) -> None:
+    """Keep the session handle when its profile has not been released."""
+    page = await controller.new_page(browser_new_context_options={'user_data_dir': 'profile'})
+    await page.close()
+    session_mock.end.side_effect = [OSError('session still running'), None]
+
+    with pytest.raises(OSError, match='session still running'):
+        await controller.close()
+
+    assert controller.is_browser_connected
+    await controller.close()
+    assert session_mock.end.await_count == 2
+    assert not controller.is_browser_connected
