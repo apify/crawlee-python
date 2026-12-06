@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-import asyncio
 import json
+from datetime import timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import DEFAULT, AsyncMock, Mock, patch
 
 import pytest
 
 from crawlee import Request, service_locator
+from crawlee._utils.file import atomic_write
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
+from crawlee.storage_backends._file_system import _request_queue_backend
 from crawlee.storage_backends.models import RequestQueueMetadata
 from crawlee.storages import KeyValueStore
 
@@ -130,44 +132,87 @@ async def test_drop_removes_directory(rq_backend: FileSystemRequestQueueBackend)
     assert not rq_path.exists()
 
 
-async def test_metadata_file_updates(rq_backend: FileSystemRequestQueueBackend) -> None:
-    """Test that metadata file is updated correctly after operations."""
-    # Record initial timestamps
+async def test_metadata_file_updates(
+    rq_backend: FileSystemRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read writes `accessed_at` at most every 5 s, and an add both times, at once when it changes the counts."""
     metadata = await rq_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    clock = Mock()
+    monkeypatch.setattr(_request_queue_backend, 'datetime', clock)
+    write_spy = AsyncMock(wraps=atomic_write)
+    monkeypatch.setattr(_request_queue_backend, 'atomic_write', write_spy)
 
-    # Perform a read operation
+    read_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = read_time
     await rq_backend.is_empty()
-
-    # Verify accessed timestamp was updated
     metadata = await rq_backend.get_metadata()
-    assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
     assert metadata.modified_at == initial_modified
 
-    accessed_after_read = metadata.accessed_at
+    add_time = read_time + timedelta(seconds=1)
+    clock.now.return_value = add_time
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    write_spy.reset_mock()
+    clock.now.return_value = add_time + timedelta(seconds=1)
+    await rq_backend.get_request('https://example.com/1')
+    write_spy.assert_not_awaited()
 
-    # Perform a write operation
-    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+    metadata = await rq_backend.get_metadata()
+    assert metadata.accessed_at == add_time
 
-    # Verify modified timestamp was updated
+    second_add_time = add_time + timedelta(seconds=2)
+    clock.now.return_value = second_add_time
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/2')])
+
+    # An add of a known request leaves the counts as they are.
+    write_spy.reset_mock()
+    clock.now.return_value = add_time + timedelta(seconds=3)
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+    write_spy.assert_not_awaited()
+
     metadata = await rq_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_read
+    assert metadata.accessed_at == second_add_time
+    assert metadata.modified_at == second_add_time
 
-    # Verify metadata file is updated on disk
     with rq_backend.path_to_metadata.open() as f:
         metadata_json = json.load(f)
-        assert metadata_json['totalRequestCount'] == 1
+        assert metadata_json['totalRequestCount'] == 2
+
+
+async def test_read_after_failed_write_writes_metadata(
+    rq_backend: FileSystemRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read right after a failed metadata file write writes the file with the timestamps of both."""
+    metadata = await rq_backend.get_metadata()
+
+    clock = Mock()
+    monkeypatch.setattr(_request_queue_backend, 'datetime', clock)
+
+    def fail_metadata_write(path: Path, _data: str | bytes) -> object:
+        if path == rq_backend.path_to_metadata:
+            raise OSError('No space left on device')
+        return DEFAULT
+
+    write_spy = AsyncMock(wraps=atomic_write, side_effect=fail_metadata_write)
+    monkeypatch.setattr(_request_queue_backend, 'atomic_write', write_spy)
+
+    write_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = write_time
+    with pytest.raises(OSError, match='No space left on device'):
+        await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+
+    write_spy.side_effect = None
+    read_time = write_time + timedelta(seconds=1)
+    clock.now.return_value = read_time
+    await rq_backend.is_empty()
+
+    metadata = RequestQueueMetadata.model_validate_json(rq_backend.path_to_metadata.read_text())
+    assert metadata.accessed_at == read_time
+    assert metadata.modified_at == write_time
 
 
 async def test_data_persistence_across_reopens() -> None:
