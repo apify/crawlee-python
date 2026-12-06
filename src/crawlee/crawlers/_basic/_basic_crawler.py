@@ -60,6 +60,7 @@ from crawlee.errors import (
     ContextPipelineFinalizationError,
     ContextPipelineInitializationError,
     ContextPipelineInterruptedError,
+    CriticalError,
     HttpClientStatusCodeError,
     HttpStatusCodeError,
     NonRetryableError,
@@ -881,6 +882,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         Raises:
             RuntimeError: If the crawler is already running, an object passed to it, such as a `SessionPool`, isn't
                 entered, or its statistics are already active.
+            CriticalError: If the request handler, a navigation hook, the error handler or the failed request handler
+                raised it, once the requests in progress finish.
             PersistentRateLimitError: If a domain throttled by a `ThrottlingRequestManager` has rate-limited every
                 request for longer than the manager's `max_domain_stall` and no other requests are left.
         """
@@ -947,11 +950,14 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             current_task = asyncio.current_task()
             cancelling_before = current_task.cancelling() if current_task is not None else 0
             cancellation: CancelledError | None = None
+            critical_error: CriticalError | None = None
 
             try:
                 await run_task
             except CancelledError as exc:
                 cancellation = exc
+            except CriticalError as exc:
+                critical_error = exc
             finally:
                 if remove_sigint_handler is not None:
                     remove_sigint_handler()
@@ -982,6 +988,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 self._logger.info('Final request statistics:\n%s', final_statistics.to_table())
             else:
                 self._logger.info('Final request statistics:', extra=final_statistics.to_dict())
+
+            if critical_error is not None:
+                raise critical_error
 
             # A crawl that did nothing while the manager holds only handled requests is a mistake, whoever handled them.
             # Starting against handled requests is not, since that is what resuming a crawl looks like. The statistics
@@ -1394,6 +1403,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         try:
             await self._error_handler(context, error)
+        except CriticalError:
+            raise
         except Exception as e:
             context.request.state = RequestState.ERROR
             raise UserDefinedErrorHandlerError('Exception thrown in user-defined request error handler') from e
@@ -1403,6 +1414,14 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         context: TCrawlingContext | BasicCrawlingContext,
         error: Exception,
     ) -> None:
+        if isinstance(error, CriticalError):
+            # The error is raised again while its wrapper is handled, which would set its `__context__` to the wrapper.
+            chained_error = error.__context__
+            try:
+                raise error
+            finally:
+                error.__context__ = chained_error
+
         request = context.request
         # The session is retired before the request goes back to the queue, so that its retry can't get the same one.
         retire_session = isinstance(error, SessionError)
@@ -1477,7 +1496,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     await self._reclaim_request(request)
                 else:
                     raise
-        except UserDefinedErrorHandlerError:
+        except (UserDefinedErrorHandlerError, CriticalError):
             context.request.state = RequestState.ERROR
             raise
         except Exception as secondary_error:
@@ -1503,6 +1522,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if self._failed_request_handler:
             try:
                 await self._failed_request_handler(context, error)
+            except CriticalError:
+                raise
             except Exception as e:
                 raise UserDefinedErrorHandlerError('Exception thrown in user-defined failed request handler') from e
 
@@ -1759,13 +1780,20 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         try:
             await self.__process_request(request, deferred_cleanup)
-        except BaseException:
+        except BaseException as error:
             # The error ends the run. Failing it first keeps the pool from starting new requests while the reclaim and
             # the deferred cleanups, such as closing a page, still run. A task that is being cancelled doesn't end the
             # run, so it doesn't fail it.
             current_task = asyncio.current_task()
             if current_task is not None and current_task.cancelling() == 0:
                 self._run.fail()
+
+            # The log keeps to one line, since `run()` raises the error with its traceback. When another error has ended
+            # the run first, `run()` raises that one instead.
+            if isinstance(error, CriticalError):
+                self._logger.error(  # noqa: TRY400
+                    'A critical error in %s ends the crawl once the requests in progress finish: %s', request.url, error
+                )
 
             # A request left in progress would hold up any later `run()` on the same request manager. A request marked
             # as handled isn't reclaimed, since some request managers, such as the Apify platform queue, would process
