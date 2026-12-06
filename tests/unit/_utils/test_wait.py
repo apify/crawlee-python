@@ -3,8 +3,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
-from crawlee._utils.wait import wait_for_all_tasks_to_finish
+import pytest
+
+from crawlee._utils.wait import wait_for, wait_for_all_tasks_to_finish
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 async def test_zero_timeout_cancels_right_away() -> None:
@@ -18,3 +25,18 @@ async def test_zero_timeout_cancels_right_away() -> None:
     )
 
     assert task.cancelled()
+
+
+@pytest.mark.parametrize(
+    ('operation', 'message'),
+    [
+        pytest.param(lambda: asyncio.Event().wait(), 'Internal timeout', id='timeout-expired'),
+        pytest.param(
+            AsyncMock(side_effect=TimeoutError('Driver timed out')), 'Driver timed out', id='operation-timeout'
+        ),
+    ],
+)
+async def test_wait_for_timeout_message(operation: Callable[[], Awaitable[object]], message: str) -> None:
+    """The `timeout_message` replaces only the message of a timeout that `wait_for` raises itself."""
+    with pytest.raises(TimeoutError, match=message):
+        await wait_for(operation, timeout=timedelta(seconds=0.05), timeout_message='Internal timeout')
