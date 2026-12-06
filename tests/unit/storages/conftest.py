@@ -34,17 +34,19 @@ _METADATA_TIMESTAMP_MODULES = [
     'crawlee.storage_backends._sql._key_value_store_backend',
     'crawlee.storage_backends._sql._request_queue_backend',
     'crawlee.storage_backends._redis._backend_mixin',
+    'crawlee.storage_backends._redis._dataset_backend',
     'crawlee.storage_backends._redis._request_queue_backend',
 ]
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip the Redis request queue cases when `lupa` is missing, since the Redis RQ backend runs Lua scripts."""
+    """Skip the Redis dataset and request queue cases when `lupa` is missing, since those backends run Lua scripts."""
     if find_spec('lupa') is not None:
         return
     for item in items:
         callspec = getattr(item, 'callspec', None)
-        if item.path.name == 'test_request_queue.py' and callspec and callspec.params.get('storage_backend') == 'redis':
+        is_lua_test_file = item.path.name in {'test_dataset.py', 'test_request_queue.py'}
+        if is_lua_test_file and callspec and callspec.params.get('storage_backend') == 'redis':
             item.add_marker(pytest.mark.skip(reason='`lupa` is not installed'))
 
 

@@ -253,7 +253,7 @@ The crawler now makes one attempt at each call to its request manager and its se
 
 The storage backends now write their JSON data with camelCase keys, the same as Crawlee JS. The change covers the metadata, request and record metadata files of `FileSystemStorageBackend`, the request and record metadata JSON stored by `RedisStorageBackend`, and the request JSON stored by `SqlStorageBackend`. For example, `item_count` in a dataset's `__metadata__.json` becomes `itemCount`. The storage metadata documents and request locks of `RedisStorageBackend` keep their snake_case keys. So does the `CRAWLEE_REQUEST_QUEUE_STATE_<id>` record that `FileSystemStorageBackend` keeps for each request queue in the default key-value store.
 
-Data written by v1 still loads, so an existing storage directory or Redis instance keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
+Data written by v1 still loads, so an existing storage directory or Redis instance keeps working. Redis datasets are the exception. For details, see [`RedisStorageBackend` stores the dataset items in a hash](#redisstoragebackend-stores-the-dataset-items-in-a-hash). Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
 
 ### Each SQL and Redis backend opens its own storages
 
@@ -455,6 +455,12 @@ A custom `DatasetBackend` no longer filters the items or iterates over them:
 ### `FileSystemStorageBackend` reads item files by number
 
 `FileSystemStorageBackend` reads the item files of a page by their numbers, up to the item count in the dataset metadata. In v1, it listed the item files in the directory, so an item file added by hand was read and a deleted one wasn't counted. Now an item file beyond the item count isn't read, and a missing one is skipped with a warning and counted in `total`. A dataset directory without a metadata file, such as one written by Crawlee JS, gets its item count from the highest item file number when it's opened.
+
+### `RedisStorageBackend` stores the dataset items in a hash
+
+`RedisStorageBackend` stores the items of each dataset in a hash, `datasets:{name}:items`, keyed by the number of each item. In v1, it stored them in a RedisJSON array, where reading an item takes time proportional to its position, so each page of a large dataset took longer to read than the one before. v2 raises an error on a push to a dataset that v1 wrote, and on reading its items. Export the items with v1, or drop or purge the dataset.
+
+A push of more than 1000 items is stored in steps of 1000 items, so that no single step blocks the Redis server for long. A push that fails part way leaves its first steps stored. In v1, a push was stored in one transaction.
 
 ## Key-value stores
 
