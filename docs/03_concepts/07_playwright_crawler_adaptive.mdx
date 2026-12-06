@@ -86,6 +86,8 @@ To control which pages are crawled by which method you can use following argumen
 
 `result_comparator` - Is a function that compares two results (HTTP-based sub crawler result and playwright based sub crawler result) and returns `True` if they are considered the same. By default, this function compares calls of context helper `push_data` by each sub crawler. This function is used by `rendering_type_predictor` to evaluate whether HTTP-based crawler has the same results as playwright based sub crawler.
 
+An error in `result_checker`, `result_comparator` or the `predict()` method of the predictor fails the request like an error of the request handler, so the crawler retries it. An error in the `store_result()` method of the predictor is logged as a warning, and the request keeps its result. A <ApiLink to="class/CriticalError">`CriticalError`</ApiLink> from any of them ends the crawl.
+
 See the following example about how to pass prediction related arguments:
 
 <CodeBlock className="language-python">

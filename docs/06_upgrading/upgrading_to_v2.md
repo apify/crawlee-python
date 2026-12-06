@@ -229,6 +229,10 @@ The pipeline also runs the remaining cleanups after one fails, while Crawlee JS 
 
 When no handler matches the label of a request and the router has no default handler, the router raises the new `MissingRouteError` instead of a `RuntimeError`. It's a `NonRetryableError`, so the request fails right away without calling the `error_handler`, and the crawl goes on. It doesn't mark the session as bad, since the session didn't cause it. In v1, the crawler retried the request up to `max_request_retries` times and marked the session of every attempt as bad. Crawlee JS ends the crawl instead.
 
+## An error in `predict()`, `result_checker` or `result_comparator` retries the request
+
+An error in the `predict()` method of the rendering type predictor, or in the `result_checker` or the `result_comparator` of `AdaptivePlaywrightCrawler`, now fails only that request, like an error of the request handler. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`, the same as Crawlee JS. The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. An error in `store_result()` of the rendering type predictor is logged as a warning, and the request keeps its result. Crawlee JS fails the request instead. A `CriticalError` from `store_result()` ends the crawl, as one from the request handler does. In v1, an error in any of them ended the crawl.
+
 ## `BasicCrawlingContext` requires `extend_timeout`
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
@@ -1639,6 +1643,8 @@ An error in a middleware cleanup now leads to the WARNING `Retrying request to <
 When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when there were errors. In v1, `run()` raised `PersistentRateLimitError` without logging them. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
 
 A request with no matching handler no longer logs the WARNING `Retrying request to <url> due to: No handler matches label ...`. It logs the ERROR `Request to <url> failed and reached maximum retries` after the first attempt, and its error message now also names `router.handler()` and `router.default_handler` as the fix. For details, see [A request with no matching handler fails without a retry](#a-request-with-no-matching-handler-fails-without-a-retry).
+
+An error in `predict()` of the rendering type predictor, or in the `result_checker` or the `result_comparator` of `AdaptivePlaywrightCrawler`, now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. An error in `store_result()` of the rendering type predictor logs the new WARNING `Failed to store the rendering type detection result for <url>` with the traceback. In v1, an error in any of them logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in `predict()`, `result_checker` or `result_comparator` retries the request](#an-error-in-predict-result_checker-or-result_comparator-retries-the-request).
 
 A cancelled `run()` doesn't log `Final request statistics` or `Error analysis`. For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
 

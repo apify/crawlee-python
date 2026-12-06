@@ -33,6 +33,7 @@ from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.crawlers._playwright._playwright_crawler import _PlaywrightCrawlerAdditionalOptions
 from crawlee.errors import (
     ContextPipelineInitializationError,
+    CriticalError,
     RequestHandlerError,
     RequestThrottledError,
     UserDefinedErrorHandlerError,
@@ -466,7 +467,11 @@ class AdaptivePlaywrightCrawler(
 
         Reference implementation: https://github.com/apify/crawlee/blob/master/packages/playwright-crawler/src/internals/adaptive-playwright-crawler.ts
         """
-        rendering_type_prediction = self.rendering_type_predictor.predict(context.request)
+        # An error of `predict()`, `result_checker` or `result_comparator` fails the request like a handler error.
+        try:
+            rendering_type_prediction = self.rendering_type_predictor.predict(context.request)
+        except Exception as e:
+            raise RequestHandlerError(e, context) from e
         should_detect_rendering_type = random() < rendering_type_prediction.detection_probability_recommendation
 
         if not should_detect_rendering_type:
@@ -478,7 +483,11 @@ class AdaptivePlaywrightCrawler(
                 self.track_http_only_request_handler_runs()
 
                 static_run = await self._crawl_one(rendering_type='static', context=context)
-                if static_run.result and self.result_checker(static_run.result):
+                try:
+                    static_result_valid = static_run.result and self.result_checker(static_run.result)
+                except Exception as e:
+                    raise RequestHandlerError(e, context) from e
+                if static_result_valid:
                     self._context_result_map[context] = static_run.result
                     await self._report_skipped_requests(context, static_run.skipped_requests)
                     return
@@ -533,13 +542,25 @@ class AdaptivePlaywrightCrawler(
             if should_detect_rendering_type:
                 detection_result: RenderingType
                 static_run = await self._crawl_one('static', context=context, use_state=use_initial_state_copy)
-                if static_run.result and self.result_comparator(static_run.result, pw_run.result):
-                    detection_result = 'static'
-                else:
-                    detection_result = 'client only'
+                try:
+                    if static_run.result and self.result_comparator(static_run.result, pw_run.result):
+                        detection_result = 'static'
+                    else:
+                        detection_result = 'client only'
+                except Exception as e:
+                    raise RequestHandlerError(e, context) from e
 
                 context.log.debug('Detected rendering type %s for %s', detection_result, context.request.url)
-                self.rendering_type_predictor.store_result(context.request, detection_result)
+                # The request has its result, so a predictor that fails to learn from it doesn't fail the request.
+                # A `CriticalError` still ends the crawl, as one from `predict()` does.
+                try:
+                    self.rendering_type_predictor.store_result(context.request, detection_result)
+                except CriticalError as e:
+                    raise RequestHandlerError(e, context) from e
+                except Exception:
+                    context.log.warning(
+                        'Failed to store the rendering type detection result for %s', context.request.url, exc_info=True
+                    )
 
             self._context_result_map[context] = pw_run.result
             await self._report_skipped_requests(context, pw_run.skipped_requests)
