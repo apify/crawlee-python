@@ -19,33 +19,24 @@ async def wait_for(
     *,
     timeout: timedelta,
     timeout_message: str | None = None,
-    max_retries: int = 1,
-    logger: Logger,
 ) -> T:
-    """Wait for an async operation to complete.
+    """Wait for an async operation to complete, and cancel it once the timeout expires.
 
-    If the wait times out, `TimeoutError` is raised and the future is cancelled.
-    Optionally retry on error.
+    A `TimeoutError` that the operation raises itself keeps its message.
 
     Args:
-        operation: A function that returns the future to wait for.
-        timeout: How long should we wait before cancelling the future.
-        timeout_message: Message to be included in the `TimeoutError` in case of timeout.
-        max_retries: How many times should the operation be attempted.
-        logger: Used to report information about retries as they happen.
+        operation: A function that returns the awaitable to wait for.
+        timeout: How long to wait before cancelling the operation.
+        timeout_message: The message of the `TimeoutError` raised when the timeout expires.
     """
-    for iteration in range(1, max_retries + 1):
-        try:
-            return await asyncio.wait_for(operation(), timeout.total_seconds())
-        except TimeoutError as ex:
-            raise TimeoutError(timeout_message) from ex
-        except Exception as e:
-            if iteration == max_retries:
-                raise
-
-            logger.warning('%s: retrying (%s/%s)', e, iteration, max_retries)
-
-    raise RuntimeError('Unreachable code')
+    deadline = asyncio.timeout(timeout.total_seconds())
+    try:
+        async with deadline:
+            return await operation()
+    except TimeoutError as ex:
+        if not deadline.expired():
+            raise
+        raise TimeoutError(timeout_message) from ex
 
 
 async def wait_for_extendable(

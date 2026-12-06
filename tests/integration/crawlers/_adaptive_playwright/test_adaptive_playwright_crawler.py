@@ -30,7 +30,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 )
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
-from crawlee.errors import RequestThrottledError
+from crawlee.errors import CriticalError, RequestThrottledError
 from crawlee.http_clients import HttpClient, HttpResponse, ImpitHttpClient
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
@@ -619,6 +619,27 @@ async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawle
         assert stored_results == []
     else:
         assert stored_results == [saved_data]
+
+
+async def test_critical_error_in_browser_run(test_urls: list[str]) -> None:
+    """A `CriticalError` from the browser run ends the crawl."""
+    browser_only_predictor_no_detection = _SimpleRenderingTypePredictor(
+        rendering_types=cycle(['client only']),
+        detection_probability_recommendation=cycle([0]),
+    )
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=browser_only_predictor_no_detection,
+    )
+    critical_error = CriticalError('Out of credits')
+
+    @crawler.router.default_handler
+    async def request_handler(_context: AdaptivePlaywrightCrawlingContext) -> None:
+        raise critical_error
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(test_urls[:1])
+
+    assert exc_info.value is critical_error
 
 
 async def test_passed_predictor_left_open(test_urls: list[str]) -> None:

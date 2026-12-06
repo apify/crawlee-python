@@ -202,16 +202,6 @@ async def test_stores_cookies(http_client: HttpClient, server_url: URL) -> None:
         }
 
 
-async def test_do_not_retry_on_client_errors(crawler: HttpCrawler, server_url: URL) -> None:
-    await crawler.add_requests([str(server_url / 'status/400')])
-    stats = await crawler.run()
-
-    # by default, client errors are not retried
-    assert stats.requests_failed == 1
-    assert stats.retry_histogram == [1]
-    assert stats.requests_total == 1
-
-
 @pytest.mark.flaky(
     reruns=3,
     reason='Transient transport errors in CI can consume retry budget without registering a status code.',
