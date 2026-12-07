@@ -65,7 +65,9 @@ class RecurringTask:
 
     async def stop(self) -> None:
         """Stop the recurring task execution."""
-        if self.task:
+        # A finished task may belong to an earlier event loop that is closed by now, and waiting on it would raise.
+        if self.task and not self.task.done():
             self.task.cancel()
-            # Ensure the task has a chance to properly handle the cancellation and any potential exceptions.
-            await asyncio.gather(self.task, return_exceptions=True)
+            # Waits without taking over the task's outcome: a cancelled caller stops waiting at once and gets its own
+            # `CancelledError`, which an anyio cancel scope recognizes as its own.
+            await asyncio.wait([self.task])

@@ -365,15 +365,22 @@ async def test_wait_for_all_listeners_cancelled_error(
     """A cancelled wait must cancel the listeners it was awaiting and let the cancellation propagate."""
     never_set = asyncio.Event()
     listener_cancelled = asyncio.Event()
+    listener_tasks = set[asyncio.Task | None]()
 
     async def never_ending_listener() -> None:
+        listener_tasks.add(asyncio.current_task())
         try:
             await never_set.wait()
         except asyncio.CancelledError:
             listener_cancelled.set()
             raise
 
-    async def cancel_the_wait(*_: Any, **__: Any) -> None:
+    real_wait = asyncio.wait
+
+    async def cancel_the_wait(tasks: Any, *args: Any, **kwargs: Any) -> Any:
+        # Other waits, such as the one that stops the periodic emission, go through.
+        if listener_tasks.isdisjoint(tasks):
+            return await real_wait(tasks, *args, **kwargs)
         raise asyncio.CancelledError
 
     event_manager = EventManager()

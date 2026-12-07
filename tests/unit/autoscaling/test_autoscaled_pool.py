@@ -9,6 +9,7 @@ from itertools import chain, repeat
 from typing import TYPE_CHECKING, TypeVar
 from unittest.mock import AsyncMock, Mock, patch
 
+import anyio
 import pytest
 
 from crawlee import ConcurrencySettings
@@ -567,7 +568,7 @@ async def test_passes_task_id_to_task(make_concurrency_system: type[ConcurrencyS
 
 
 async def test_abort_works(make_concurrency_system: type[ConcurrencySystem]) -> None:
-    """An abort interrupts the tasks in progress and returns their slots to the system."""
+    """An abort interrupts the tasks in progress, and their slots are back by the time `abort` and `run` return."""
 
     async def run(_task_id: str) -> None:
         await asyncio.sleep(60)
@@ -583,13 +584,17 @@ async def test_abort_works(make_concurrency_system: type[ConcurrencySystem]) -> 
             is_finished_function=lambda: future(False),
         )
 
+        async def run_pool() -> int:
+            await pool.run()
+            return pool.current_concurrency
+
         with measure_time() as elapsed:
-            run_task = asyncio.create_task(pool.run(), name='pool run task')
+            run_task = asyncio.create_task(run_pool(), name='pool run task')
             await asyncio.sleep(0.1)
             assert pool.current_concurrency == 10
             await pool.abort()
             assert pool.current_concurrency == 0
-            await run_task
+            assert await run_task == 0
 
     assert elapsed.wall is not None
     assert elapsed.wall < 5
@@ -835,6 +840,55 @@ async def test_allows_multiple_run_calls(make_concurrency_system: type[Concurren
 
         await pool.run()
         assert done_count == 4
+
+
+async def test_cancel_scope_resets_run(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """A run ended by an anyio cancel scope releases a waiting abort and leaves the pool free to run again."""
+    worker_started = asyncio.Event()
+    worker_unwinding = asyncio.Event()
+    release_worker = asyncio.Event()
+    finished = False
+
+    async def run(_task_id: str) -> None:
+        worker_started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            # Hold the worker until released or cancelled again, so that the cancel scope fires while the pool is still
+            # cleaning up.
+            worker_unwinding.set()
+            await release_worker.wait()
+            raise
+
+    settings = ConcurrencySettings(min_concurrency=1, max_concurrency=1, desired_concurrency=1)
+
+    async with make_concurrency_system(settings) as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=run,
+            is_task_ready_function=lambda: future(not worker_started.is_set()),
+            is_finished_function=lambda: future(finished),
+        )
+        cancel_scope = anyio.CancelScope()
+
+        async def run_in_scope() -> None:
+            with cancel_scope:
+                await pool.run()
+
+        pool_run_task = asyncio.create_task(run_in_scope(), name='pool run task')
+        await worker_started.wait()
+        abort_task = asyncio.create_task(pool.abort(), name='pool abort task')
+        await worker_unwinding.wait()
+        cancel_scope.cancel()
+
+        await asyncio.wait_for(abort_task, timeout=5)
+        await pool_run_task
+
+        finished = True
+        await asyncio.wait_for(pool.run(), timeout=5)
+
+        release_worker.set()
 
 
 async def test_fails_when_system_closes(
