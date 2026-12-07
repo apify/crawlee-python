@@ -7,7 +7,7 @@ from hashlib import sha256
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, NotRequired, Self, cast
 
-from sqlalchemy import CursorResult, exists, func, or_, select, update
+from sqlalchemy import CursorResult, case, delete, exists, func, or_, select, update
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.orm import load_only
 from typing_extensions import override
@@ -47,7 +47,6 @@ class _QueueMetadataUpdateParams(MetadataUpdateParams):
     delta_handled_request_count: NotRequired[int]
     delta_pending_request_count: NotRequired[int]
     delta_total_request_count: NotRequired[int]
-    recalculate: NotRequired[bool]
 
 
 class SqlRequestQueueBackend(
@@ -64,7 +63,7 @@ class SqlRequestQueueBackend(
     ordering. A cache mechanism reduces database queries.
 
     The request queue data is stored in SQL database tables following the pattern:
-    - `request_queues` table: Contains queue metadata (id, name, timestamps, request counts, multi-client flag)
+    - `request_queues` table: Contains queue metadata (id, name, timestamps, request counts)
     - `request_queue_records` table: Contains individual requests with JSON data, unique keys for deduplication,
     sequence numbers for ordering, and processing status flags
     - `request_queue_state` table: Maintains counters for sequence numbers to ensure proper ordering of requests.
@@ -181,21 +180,14 @@ class SqlRequestQueueBackend(
     @retry_on_error(SQLAlchemyError)
     @override
     async def purge(self) -> None:
-        """Remove all items from this dataset while keeping the dataset structure.
+        """Remove all requests from this queue while keeping the queue.
 
-        Resets pending_request_count and handled_request_count to 0 and deletes all records from request_queue_records
-        table.
+        Deletes all records from the `request_queue_records` table. A later metadata read recounts the requests, which
+        drops the buffered counts of the deleted ones.
         """
-        now = datetime.now(UTC)
-        await self._purge(
-            metadata_kwargs=_QueueMetadataUpdateParams(
-                accessed_at=now,
-                modified_at=now,
-                new_pending_request_count=0,
-                new_handled_request_count=0,
-                new_total_request_count=0,
-            )
-        )
+        async with self.get_session(with_simple_commit=True) as session:
+            await session.execute(delete(self._ITEM_TABLE).where(self._ITEM_TABLE.request_queue_id == self._id))
+            await self._add_buffer_record(session, update_modified_at=True, recalculate=True)
 
         # Clear recoverable state
         self._pending_fetch_cache.clear()
@@ -210,13 +202,14 @@ class SqlRequestQueueBackend(
         if not requests:
             return AddRequestsResponse(processed_requests=[], unprocessed_requests=[])
 
-        # Clear empty cache since we're adding requests
         processed_requests = []
         unprocessed_requests = []
         transaction_processed_requests = []
         transaction_processed_requests_unique_keys = set()
 
-        approximate_new_request = 0
+        new_request_count = 0
+        # Requests already in the queue that a forefront add moves to the front.
+        queued_request_ids: set[int] = set()
 
         # Deduplicate requests by unique_key upfront
         unique_requests = {}
@@ -284,7 +277,7 @@ class SqlRequestQueueBackend(
                     )
                     transaction_processed_requests_unique_keys.add(request.unique_key)
                 # Already handled request, skip adding
-                elif existing_req_db and existing_req_db.is_handled:
+                elif existing_req_db.is_handled:
                     processed_requests.append(
                         ProcessedRequest(
                             unique_key=request.unique_key,
@@ -293,7 +286,7 @@ class SqlRequestQueueBackend(
                         )
                     )
                 # Already in progress in one of the clients
-                elif existing_req_db and existing_req_db.time_blocked_until:
+                elif existing_req_db.time_blocked_until:
                     processed_requests.append(
                         ProcessedRequest(
                             unique_key=request.unique_key,
@@ -301,42 +294,32 @@ class SqlRequestQueueBackend(
                             was_already_handled=False,
                         )
                     )
-                # Request in database but not yet handled and not in progress
-                elif existing_req_db and not existing_req_db.is_handled and not existing_req_db.time_blocked_until:
-                    # Forefront request, update its sequence number
-                    if forefront:
-                        insert_values.append(
-                            {
-                                'request_queue_id': self._id,
-                                'request_id': request_id,
-                                'data': request.model_dump_json(by_alias=True),
-                                'is_handled': False,
-                            }
-                        )
-                        transaction_processed_requests.append(
-                            ProcessedRequest(
-                                unique_key=request.unique_key,
-                                was_already_present=True,
-                                was_already_handled=False,
-                            )
-                        )
-                        transaction_processed_requests_unique_keys.add(request.unique_key)
-                    # Regular request, keep its position
-                    else:
-                        processed_requests.append(
-                            ProcessedRequest(
-                                unique_key=request.unique_key,
-                                was_already_present=True,
-                                was_already_handled=False,
-                            )
-                        )
-                # Unexpected condition
-                else:
-                    unprocessed_requests.append(
-                        UnprocessedRequest(
+                # Queued request added at the front, move it there
+                elif forefront:
+                    queued_request_ids.add(request_id)
+                    insert_values.append(
+                        {
+                            'request_queue_id': self._id,
+                            'request_id': request_id,
+                            'data': request.model_dump_json(by_alias=True),
+                            'is_handled': False,
+                        }
+                    )
+                    transaction_processed_requests.append(
+                        ProcessedRequest(
                             unique_key=request.unique_key,
-                            url=request.url,
-                            method=request.method,
+                            was_already_present=True,
+                            was_already_handled=False,
+                        )
+                    )
+                    transaction_processed_requests_unique_keys.add(request.unique_key)
+                # Queued request added at the end, keep its position
+                else:
+                    processed_requests.append(
+                        ProcessedRequest(
+                            unique_key=request.unique_key,
+                            was_already_present=True,
+                            was_already_handled=False,
                         )
                     )
 
@@ -351,32 +334,41 @@ class SqlRequestQueueBackend(
                     # batch that reserved later numbers can then be inserted and fetched before an earlier one.
                     await session.commit()
 
-                    # Insert in `request_id` order, so concurrent batches lock their rows in the same order.
+                    # Insert in `request_id` order, so concurrent batches lock the rows they insert in the same order.
                     insert_values.sort(key=lambda value: value['request_id'])
 
-                    if forefront:
-                        # If the request already exists in the database, we update the sequence_number
-                        # by shifting request to the left.
-                        upsert_stmt = self._build_upsert_stmt(
-                            self._ITEM_TABLE,
-                            insert_values,
-                            update_columns=['sequence_number'],
-                            conflict_cols=['request_id', 'request_queue_id'],
+                    if queued_request_ids:
+                        # Requests already in the queue only move to the front. They're updated before the insert to
+                        # avoid a deadlock of two concurrent adds on MySQL and MariaDB.
+                        sequence_number_by_id = {
+                            value['request_id']: value['sequence_number']
+                            for value in insert_values
+                            if value['request_id'] in queued_request_ids
+                        }
+                        move_stmt = (
+                            update(self._ITEM_TABLE)
+                            .where(
+                                self._ITEM_TABLE.request_queue_id == self._id,
+                                self._ITEM_TABLE.request_id.in_(list(sequence_number_by_id)),
+                                self._ITEM_TABLE.is_handled == False,  # noqa: E712
+                            )
+                            .values(sequence_number=case(sequence_number_by_id, value=self._ITEM_TABLE.request_id))
+                            .execution_options(synchronize_session=False)
                         )
-                        result = await session.execute(upsert_stmt)
-                    else:
-                        # If the request already exists in the database, we ignore this request when inserting.
-                        insert_stmt_with_ignore = self._build_insert_stmt_with_ignore(self._ITEM_TABLE, insert_values)
-                        result = await session.execute(insert_stmt_with_ignore)
+                        await session.execute(move_stmt)
 
+                    # A request already in the queue isn't inserted again, so the row count is the number of new
+                    # requests, also when another client adds the same request at the same time.
+                    insert_stmt_with_ignore = self._build_insert_stmt_with_ignore(self._ITEM_TABLE, insert_values)
+                    result = await session.execute(insert_stmt_with_ignore)
                     result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
-                    approximate_new_request += result.rowcount
+                    new_request_count += result.rowcount
 
                 await self._add_buffer_record(
                     session,
                     update_modified_at=True,
-                    delta_pending_request_count=approximate_new_request,
-                    delta_total_request_count=approximate_new_request,
+                    delta_pending_request_count=new_request_count,
+                    delta_total_request_count=new_request_count,
                 )
 
                 await session.commit()
@@ -386,18 +378,9 @@ class SqlRequestQueueBackend(
                 raise
             except (TimeoutError, SQLAlchemyError, OSError) as e:
                 logger.debug('Failed add requests to DB with error: %s', e)
-                # The rollback and recount are best effort, so the requests come back unprocessed even when the database
-                # is unreachable.
-                try:
-                    await session.rollback()
-                    await self._add_buffer_record(
-                        session,
-                        update_modified_at=True,
-                        recalculate=True,
-                    )
-                    await session.commit()
-                except (TimeoutError, SQLAlchemyError, OSError) as recount_error:
-                    logger.debug('Failed to recount requests after a failed add: %s', recount_error)
+                # The requests and the buffer record that counts them commit together, so a failed add leaves the counts
+                # right. Its timestamps never reach the database, so the next write writes them at once.
+                self._timestamp_throttle.reset()
                 transaction_processed_requests.clear()
                 unprocessed_requests.extend(
                     [
@@ -542,15 +525,25 @@ class SqlRequestQueueBackend(
             )
         )
         async with self.get_session(with_simple_commit=True) as session:
-            result = await session.execute(stmt)
+            result = await session.execute(stmt.where(self._ITEM_TABLE.is_handled == False))  # noqa: E712
             result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
+            handled_delta = result.rowcount
 
-            if result.rowcount == 0:
-                logger.warning('Request %s not found in database.', request.unique_key)
-                return None
+            # A request handled before, by a retried call or by another client after its lock expired, is updated
+            # without being counted again.
+            if handled_delta == 0:
+                result = await session.execute(stmt)
+                result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
+
+                if result.rowcount == 0:
+                    logger.warning('Request %s not found in database.', request.unique_key)
+                    return None
 
             await self._add_buffer_record(
-                session, update_modified_at=True, delta_pending_request_count=-1, delta_handled_request_count=1
+                session,
+                update_modified_at=True,
+                delta_pending_request_count=-handled_delta,
+                delta_handled_request_count=handled_delta,
             )
         return ProcessedRequest(
             unique_key=request.unique_key,
@@ -642,48 +635,29 @@ class SqlRequestQueueBackend(
     @retry_on_error(SQLAlchemyError)
     @override
     async def is_finished(self) -> bool:
-        # If the queue is not empty, it is not finished
-        if not await self.is_empty():
-            return False
-
-        metadata = await self.get_metadata()
+        # Requests locked by any client, this one's cached requests included, are unhandled too.
+        stmt = select(
+            exists().where(
+                self._ITEM_TABLE.request_queue_id == self._id,
+                self._ITEM_TABLE.is_handled == False,  # noqa: E712
+            )
+        )
 
         async with self.get_session(with_simple_commit=True) as session:
-            # If there are no pending requests, check if there are any buffered updates
-            if metadata.pending_request_count == 0:
-                # Check for active buffer lock (indicates pending buffer processing)
-                buffer_lock_stmt = select(self._METADATA_TABLE.buffer_locked_until).where(
-                    self._METADATA_TABLE.id == self._id
-                )
-                buffer_lock_result = await session.execute(buffer_lock_stmt)
-                buffer_locked_until = buffer_lock_result.scalar()
+            result = await session.execute(stmt)
+            has_unhandled_requests = result.scalar()
+            await self._add_buffer_record(session)
 
-                # If buffer is locked, there are pending updates being processed
-                if buffer_locked_until is not None:
-                    await self._add_buffer_record(session)
-                    return False
+        if has_unhandled_requests:
+            return False
 
-                # Check if there are any buffered updates that might change the pending count
-                buffer_check_stmt = select(
-                    exists().where(
-                        (self._BUFFER_TABLE.storage_id == self._id)
-                        & (
-                            (self._BUFFER_TABLE.delta_pending_count != 0) | (self._BUFFER_TABLE.need_recalc == True)  # noqa: E712
-                        )
-                    )
-                )
-                buffer_result = await session.execute(buffer_check_stmt)
-                has_pending_buffer_updates = buffer_result.scalar()
+        # A finished queue whose counts drifted has its requests recounted by a later metadata read.
+        metadata = await self._get_metadata(RequestQueueMetadata)
+        if metadata.pending_request_count != 0:
+            async with self.get_session(with_simple_commit=True) as session:
+                await self._add_buffer_record(session, recalculate=True)
 
-                await self._add_buffer_record(session)
-
-                # If there are no pending requests and no buffered updates, the queue is finished
-                return not has_pending_buffer_updates
-
-            # There are pending requests (may be inaccurate), ensure recalculated metadata
-            await self._add_buffer_record(session, update_modified_at=True, recalculate=True)
-
-        return False
+        return True
 
     async def _reserve_sequence_numbers(self, session: AsyncSession, *, count: int, forefront: bool) -> range:
         """Take the next `count` sequence numbers, locking the state row until the transaction ends."""
@@ -765,73 +739,38 @@ class SqlRequestQueueBackend(
         delta_handled_request_count: int | None = None,
         delta_pending_request_count: int | None = None,
         delta_total_request_count: int | None = None,
-        *,
-        recalculate: bool = False,
         **_kwargs: dict[str, Any],
     ) -> dict[str, Any]:
         """Update the request queue metadata in the database.
 
         Args:
-            session: The SQLAlchemy session to use for database operations.
             new_handled_request_count: If provided, update the handled_request_count to this value.
             new_pending_request_count: If provided, update the pending_request_count to this value.
             new_total_request_count: If provided, update the total_request_count to this value.
             delta_handled_request_count: If provided, add this value to the handled_request_count.
             delta_pending_request_count: If provided, add this value to the pending_request_count.
             delta_total_request_count: If provided, add this value to the total_request_count.
-            recalculate: If True, recalculate the pending_request_count, and total_request_count on request table.
         """
         values_to_set: dict[str, Any] = {}
 
-        if recalculate:
-            stmt = (
-                update(self._METADATA_TABLE)
-                .where(self._METADATA_TABLE.request_queue_id == self._id)
-                .values(
-                    pending_request_count=(
-                        select(func.count())
-                        .select_from(self._ITEM_TABLE)
-                        .where(self._ITEM_TABLE.request_queue_id == self._id, self._ITEM_TABLE.is_handled.is_(False))
-                        .scalar_subquery()
-                    ),
-                    total_request_count=(
-                        select(func.count())
-                        .select_from(self._ITEM_TABLE)
-                        .where(self._ITEM_TABLE.request_queue_id == self._id)
-                        .scalar_subquery()
-                    ),
-                    handled_request_count=(
-                        select(func.count())
-                        .select_from(self._ITEM_TABLE)
-                        .where(self._ITEM_TABLE.request_queue_id == self._id, self._ITEM_TABLE.is_handled.is_(True))
-                        .scalar_subquery()
-                    ),
-                )
+        if new_handled_request_count is not None:
+            values_to_set['handled_request_count'] = new_handled_request_count
+        elif delta_handled_request_count is not None:
+            values_to_set['handled_request_count'] = (
+                self._METADATA_TABLE.handled_request_count + delta_handled_request_count
             )
 
-            values_to_set['custom_stmt'] = stmt
+        if new_pending_request_count is not None:
+            values_to_set['pending_request_count'] = new_pending_request_count
+        elif delta_pending_request_count is not None:
+            values_to_set['pending_request_count'] = (
+                self._METADATA_TABLE.pending_request_count + delta_pending_request_count
+            )
 
-        else:
-            if new_handled_request_count is not None:
-                values_to_set['handled_request_count'] = new_handled_request_count
-            elif delta_handled_request_count is not None:
-                values_to_set['handled_request_count'] = (
-                    self._METADATA_TABLE.handled_request_count + delta_handled_request_count
-                )
-
-            if new_pending_request_count is not None:
-                values_to_set['pending_request_count'] = new_pending_request_count
-            elif delta_pending_request_count is not None:
-                values_to_set['pending_request_count'] = (
-                    self._METADATA_TABLE.pending_request_count + delta_pending_request_count
-                )
-
-            if new_total_request_count is not None:
-                values_to_set['total_request_count'] = new_total_request_count
-            elif delta_total_request_count is not None:
-                values_to_set['total_request_count'] = (
-                    self._METADATA_TABLE.total_request_count + delta_total_request_count
-                )
+        if new_total_request_count is not None:
+            values_to_set['total_request_count'] = new_total_request_count
+        elif delta_total_request_count is not None:
+            values_to_set['total_request_count'] = self._METADATA_TABLE.total_request_count + delta_total_request_count
 
         return values_to_set
 
@@ -866,7 +805,7 @@ class SqlRequestQueueBackend(
             delta_handled_request_count: If provided, add this value to the handled_request_count.
             delta_pending_request_count: If provided, add this value to the pending_request_count.
             delta_total_request_count: If provided, add this value to the total_request_count.
-            recalculate: If True, recalculate the pending_request_count, and total_request_count on request table.
+            recalculate: If True, recount the handled, pending and total request counts from the request table.
         """
         buffer_data: dict[str, Any] = {}
 
@@ -906,6 +845,9 @@ class SqlRequestQueueBackend(
         result = await session.execute(aggregation_stmt)
         row = result.one()
 
+        if row.need_recalc:
+            return await self._apply_recount(session)
+
         await self._update_metadata(
             session,
             **_QueueMetadataUpdateParams(
@@ -914,7 +856,52 @@ class SqlRequestQueueBackend(
                 delta_handled_request_count=row.delta_handled_count,
                 delta_pending_request_count=row.delta_pending_count,
                 delta_total_request_count=row.delta_total_count,
-                recalculate=bool(row.need_recalc),
+            ),
+        )
+        return row.record_count, row.max_id
+
+    async def _apply_recount(self, session: AsyncSession) -> tuple[int, int | None]:
+        """Apply the timestamps of the buffer records and set the request counts to a recount of the queue's requests.
+
+        The requests and the buffer records are counted in one statement, from one snapshot, so a request marked as
+        handled after the buffer was aggregated is counted only together with its buffer record, which is then deleted
+        with the others.
+
+        Returns:
+            The number of buffer records the recount covers and the highest ID among them.
+        """
+        total_count_stmt = (
+            select(func.count())
+            .select_from(self._ITEM_TABLE)
+            .where(self._ITEM_TABLE.request_queue_id == self._id)
+            .scalar_subquery()
+        )
+        handled_count_stmt = (
+            select(func.count())
+            .select_from(self._ITEM_TABLE)
+            .where(self._ITEM_TABLE.request_queue_id == self._id, self._ITEM_TABLE.is_handled.is_(True))
+            .scalar_subquery()
+        )
+        count_stmt = select(
+            func.count().label('record_count'),
+            func.max(self._BUFFER_TABLE.id).label('max_id'),
+            func.max(self._BUFFER_TABLE.accessed_at).label('max_accessed_at'),
+            func.max(self._BUFFER_TABLE.modified_at).label('max_modified_at'),
+            total_count_stmt.label('total_count'),
+            handled_count_stmt.label('handled_count'),
+        ).where(self._BUFFER_TABLE.storage_id == self._id)
+
+        result = await session.execute(count_stmt)
+        row = result.one()
+
+        await self._update_metadata(
+            session,
+            **_QueueMetadataUpdateParams(
+                accessed_at=row.max_accessed_at,
+                modified_at=row.max_modified_at,
+                new_total_request_count=row.total_count,
+                new_handled_request_count=row.handled_count,
+                new_pending_request_count=row.total_count - row.handled_count,
             ),
         )
         return row.record_count, row.max_id

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, text
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
 from sqlalchemy.types import DateTime, TypeDecorator
@@ -66,9 +67,6 @@ class StorageMetadataDb:
 
     modified_at: Mapped[datetime] = mapped_column(AwareDateTime, nullable=False)
     """Last modification datetime."""
-
-    buffer_locked_until: Mapped[datetime | None] = mapped_column(AwareDateTime, nullable=True)
-    """Timestamp until which buffer processing is locked for this storage. NULL = unlocked."""
 
 
 class DatasetMetadataDb(StorageMetadataDb, Base):
@@ -223,7 +221,7 @@ class RequestDb(Base):
     )
     """Foreign key to metadata request queue record."""
 
-    data: Mapped[str] = mapped_column(Text, nullable=False)
+    data: Mapped[str] = mapped_column(Text().with_variant(LONGTEXT(), 'mysql', 'mariadb'), nullable=False)
     """JSON-serialized Request object."""
 
     sequence_number: Mapped[int] = mapped_column(Integer, nullable=False)

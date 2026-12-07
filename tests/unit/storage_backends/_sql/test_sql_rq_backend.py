@@ -388,18 +388,41 @@ async def test_add_write_failure_unprocessed(
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
 ) -> None:
-    """Test that new requests come back unprocessed once when every commit and rollback fails."""
+    """Test that new requests come back unprocessed once when every commit fails."""
     existing = Request.from_url('https://example.com/existing')
     new = Request.from_url('https://example.com/new')
     await rq_backend.add_batch_of_requests([existing])
 
     with monkeypatch.context() as mp:
         mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=error))
-        mp.setattr(AsyncSession, 'rollback', AsyncMock(side_effect=error))
         response = await rq_backend.add_batch_of_requests([existing, new, new])
 
     assert [request.unique_key for request in response.processed_requests] == [existing.unique_key]
     assert [request.unique_key for request in response.unprocessed_requests] == [new.unique_key]
+
+
+async def test_failed_add_resets_timestamp_throttle(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an add fails, the next access writes its `accessed_at` at once."""
+    clock = Mock()
+    # Whole seconds, which MySQL and MariaDB `DATETIME` columns keep.
+    clock.now.return_value = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=1)
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+
+    with monkeypatch.context() as mp:
+        # The commit after the reservation of sequence numbers passes, the one after the insert fails.
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=[None, SQLAlchemyError('db error')]))
+        response = await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+    assert response.unprocessed_requests
+
+    access_time = clock.now.return_value + timedelta(seconds=1)
+    clock.now.return_value = access_time
+    await rq_backend.is_empty()
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.accessed_at == access_time
 
 
 @pytest.mark.parametrize(
@@ -421,6 +444,68 @@ async def test_add_programming_error_raises(
         mp.setattr(AsyncSession, method, AsyncMock(side_effect=error))
         with pytest.raises(ProgrammingError):
             await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+
+
+@pytest.mark.parametrize(
+    ('handled', 'mark_count_lost'),
+    [
+        pytest.param(False, False, id='in-progress'),
+        pytest.param(True, False, id='finished'),
+        pytest.param(True, True, id='finished with lost mark count'),
+    ],
+)
+async def test_is_finished_recounts_wrong_counts(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    handled: bool,
+    mark_count_lost: bool,
+) -> None:
+    """`is_finished` has the requests recounted only for a finished queue with wrong counts."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+    request = await rq_backend.fetch_next_request()
+    assert request is not None
+    if handled:
+        with monkeypatch.context() as mp:
+            if mark_count_lost:
+                mp.setattr(rq_backend, '_add_buffer_record', AsyncMock())
+            await rq_backend.mark_request_as_handled(request)
+
+    add_buffer_record = AsyncMock(wraps=rq_backend._add_buffer_record)
+    monkeypatch.setattr(rq_backend, '_add_buffer_record', add_buffer_record)
+
+    assert await rq_backend.is_finished() is handled
+    recounted = any(call.kwargs.get('recalculate') for call in add_buffer_record.call_args_list)
+    assert recounted is mark_count_lost
+
+
+async def test_forefront_readd_moves_to_front(rq_backend: SqlRequestQueueBackend) -> None:
+    """A forefront add moves a queued request to the front."""
+    await rq_backend.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(2)])
+
+    await rq_backend.add_batch_of_requests(
+        [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/new')], forefront=True
+    )
+
+    fetched_urls = []
+    while (request := await rq_backend.fetch_next_request()) is not None:
+        fetched_urls.append(request.url)
+    assert fetched_urls == ['https://example.com/new', 'https://example.com/1', 'https://example.com/0']
+
+
+async def test_repeated_mark_stores_data(rq_backend: SqlRequestQueueBackend) -> None:
+    """Marking a handled request again stores its data."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+    request = await rq_backend.fetch_next_request()
+    assert request is not None
+    await rq_backend.mark_request_as_handled(request)
+
+    request.user_data['note'] = 'marked again'
+    assert await rq_backend.mark_request_as_handled(request) is not None
+
+    stored = await rq_backend.get_request(request.unique_key)
+    assert stored is not None
+    assert stored.user_data['note'] == 'marked again'
 
 
 async def test_late_buffer_record_kept(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,6 +537,51 @@ async def test_late_buffer_record_kept(rq_backend: SqlRequestQueueBackend, monke
 
     metadata = await rq_backend.get_metadata()
     assert metadata.pending_request_count == 2
+
+
+async def test_recount_applies_late_records(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recount applies the buffer records written before it, their timestamps included, and only once."""
+    marked = Request.from_url('https://example.com/marked')
+    await rq_backend.add_batch_of_requests([marked, Request.from_url('https://example.com/queued')])
+    async with rq_backend.get_session(with_simple_commit=True) as session:
+        await rq_backend._add_buffer_record(session, recalculate=True)
+    apply_recount = rq_backend._apply_recount
+    marked_id = rq_backend._get_int_id_from_unique_key(marked.unique_key)
+
+    # Whole seconds, which MySQL and MariaDB `DATETIME` columns keep.
+    mark_time = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=1)
+
+    async def mark_then_recount(session: AsyncSession) -> tuple[int, int | None]:
+        # A request is marked as handled after the buffer was aggregated.
+        mark_stmt = (
+            update(RequestDb)
+            .where(RequestDb.request_queue_id == rq_backend._id, RequestDb.request_id == marked_id)
+            .values(is_handled=True)
+        )
+        await session.execute(mark_stmt)
+        mark_record = RequestQueueMetadataBufferDb(
+            request_queue_id=rq_backend._id,
+            accessed_at=mark_time,
+            modified_at=mark_time,
+            delta_pending_count=-1,
+            delta_handled_count=1,
+        )
+        session.add(mark_record)
+        await session.flush()
+        return await apply_recount(session)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rq_backend, '_apply_recount', mark_then_recount)
+        await rq_backend.get_metadata()
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.handled_request_count == 1
+    assert metadata.pending_request_count == 1
+    assert metadata.accessed_at == mark_time
+    assert metadata.modified_at == mark_time
 
 
 @pytest.mark.parametrize(
@@ -493,6 +623,18 @@ async def test_open_name_race_returns_queue(
     backend = await backend_class.open(id=None, name='raced-queue', alias=None, storage_backend=storage_backend)
 
     assert backend._id == created._id
+
+
+async def test_purge_drops_buffered_counts(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A purge drops the buffered counts of the requests it deletes, also while another client holds the buffer lock."""
+    with monkeypatch.context() as mp:
+        mp.setattr(rq_backend, '_try_acquire_buffer_lock', AsyncMock(return_value=False))
+        await rq_backend.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(2)])
+        await rq_backend.purge()
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.total_request_count == 0
+    assert metadata.pending_request_count == 0
 
 
 async def test_add_batch_duplicates_keep_first(rq_backend: SqlRequestQueueBackend) -> None:

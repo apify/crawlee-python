@@ -665,6 +665,30 @@ async def test_get_pending_count(rq: RequestQueue) -> None:
     assert await rq.get_pending_count() == 2
 
 
+async def test_forefront_readd_counts_once(rq: RequestQueue) -> None:
+    """Adding a queued request again at the front leaves it counted once."""
+    await rq.add_requests(['https://example.com/0', 'https://example.com/1'])
+    await rq.add_requests(['https://example.com/1', 'https://example.com/new'], forefront=True)
+
+    metadata = await rq.get_metadata()
+    assert metadata.total_request_count == 3
+    assert metadata.pending_request_count == 3
+
+
+async def test_mark_handled_twice_counts_once(rq: RequestQueue) -> None:
+    """Marking a handled request as handled again leaves the request counts unchanged."""
+    await rq.add_request('https://example.com')
+    request = await rq.fetch_next_request()
+    assert request is not None
+    await rq.mark_request_as_handled(request)
+    await rq.mark_request_as_handled(request)
+
+    metadata = await rq.get_metadata()
+    assert metadata.total_request_count == 1
+    assert metadata.handled_request_count == 1
+    assert metadata.pending_request_count == 0
+
+
 async def test_mark_non_existent_request_as_handled(rq: RequestQueue) -> None:
     """Test marking a non-existent request as handled."""
     # Create a request that hasn't been added to the queue

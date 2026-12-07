@@ -385,10 +385,7 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
         values_to_set.update(self._specific_update_metadata(**kwargs))
 
         if values_to_set:
-            if (stmt := values_to_set.pop('custom_stmt', None)) is None:
-                stmt = update(self._METADATA_TABLE).where(self._METADATA_TABLE.id == self._id)
-
-            stmt = stmt.values(**values_to_set)
+            stmt = update(self._METADATA_TABLE).where(self._METADATA_TABLE.id == self._id).values(**values_to_set)
             await session.execute(stmt)
 
     async def _add_buffer_record(
@@ -462,14 +459,15 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
             # None if the conditions aren't met or the row is locked by another process
             return result.scalar_one_or_none() is not None
 
-        # SQLite has no row locks. The update takes the database write lock, which other clients wait for.
+        # SQLite has no row locks. The update changes nothing, but takes the database write lock, which other clients
+        # wait for.
         update_stmt = (
             update(self._METADATA_TABLE)
             .where(
                 self._METADATA_TABLE.id == self._id,
                 select(self._BUFFER_TABLE.id).where(self._BUFFER_TABLE.storage_id == self._id).exists(),
             )
-            .values(buffer_locked_until=None)
+            .values(accessed_at=self._METADATA_TABLE.accessed_at)
         )
 
         result = await session.execute(update_stmt)
@@ -480,23 +478,6 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
             return True
 
         return False
-
-    async def _has_pending_buffer_updates(self, session: AsyncSession) -> bool:
-        """Check if there are pending buffer updates not yet applied to metadata.
-
-        Returns False only when buffer_locked_until is NULL (metadata is consistent).
-
-        Returns:
-            True if metadata might be inconsistent due to pending buffer updates.
-        """
-        result = await session.execute(
-            select(self._METADATA_TABLE.buffer_locked_until).where(self._METADATA_TABLE.id == self._id)
-        )
-
-        locked_until = result.scalar()
-
-        # Any non-NULL value means there are pending updates
-        return locked_until is not None
 
     async def _process_buffers(self) -> None:
         """Process pending buffer updates and apply them to metadata."""
