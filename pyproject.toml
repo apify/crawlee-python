@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "crawlee"
-version = "1.11.3"
+version = "1.11.6"
 description = "Crawlee for Python"
 authors = [{ name = "Apify Technologies s.r.o.", email = "support@apify.com" }]
 license = "Apache-2.0"
@@ -46,7 +46,7 @@ dependencies = [
     "pydantic-settings>=2.12.0",
     "pydantic>=2.11.0",
     "typing-extensions>=4.10.0",
-    "yarl>=1.18.0",
+    "yarl>=1.24.2",
 ]
 
 [project.optional-dependencies]
@@ -96,6 +96,7 @@ sql_sqlite = [
 sql_mysql = [
     "sqlalchemy[asyncio]>=2.0.0",
     "aiomysql>=0.3.2",
+    "pymysql<1.2.1", # aiomysql 0.3.2 doesn't work with newer PyMySQL.
     "cryptography>=46.0.5",
 ]
 redis = ["redis[hiredis] >= 7.0.0"]
@@ -143,7 +144,7 @@ dev = [
     "pytest<10.0.0",
     "ruff~=0.17.0",
     "setuptools", # setuptools are used by pytest, but not explicitly required
-    "ty~=0.0.0",
+    "ty<2.0.0",
     "types-beautifulsoup4<5.0.0",
     "types-cachetools<8.0.0",
     "types-colorama<1.0.0",
@@ -310,6 +311,7 @@ include = [
 
 [tool.ty.overrides.rules]
 import-not-found = "ignore"
+missing-module-member = "ignore"
 
 [tool.coverage.report]
 exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "assert_never()"]

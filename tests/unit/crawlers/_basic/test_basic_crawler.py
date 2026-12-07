@@ -25,6 +25,7 @@ from crawlee import ConcurrencySettings, Glob, service_locator
 from crawlee._log_config import CrawleeLogFormatter
 from crawlee._request import Request, RequestState
 from crawlee._types import BasicCrawlingContext, EnqueueLinksKwargs
+from crawlee._utils.console import BORDER
 from crawlee.configuration import Configuration
 from crawlee.crawlers import BasicCrawler
 from crawlee.errors import (
@@ -36,6 +37,7 @@ from crawlee.errors import (
 )
 from crawlee.events import Event, EventCrawlerStatusData, LocalEventManager
 from crawlee.http_clients import HttpClient
+from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.request_loaders import RequestList, RequestManagerTandem, ThrottlingRequestManager
 from crawlee.sessions import Session, SessionPool
 from crawlee.statistics import FinalStatistics, StatisticsState
@@ -1442,20 +1444,23 @@ async def test_logs_final_statistics(
 
     assert final_statistics is not None
     if statistics_log_format == 'table':
-        assert final_statistics.msg.splitlines() == [
+        # Map the box-drawing border to ASCII, so the expected table stays readable in ASCII source.
+        border_to_ascii = str.maketrans(dict.fromkeys(BORDER.values(), '+') | {BORDER['H']: '-', BORDER['V']: '|'})
+        table_lines = [line.translate(border_to_ascii) for line in final_statistics.msg.splitlines()]
+        assert table_lines == [
             'Final request statistics:',
-            '┌───────────────────────────────┬────────────┐',
-            '│ requests_finished             │ 4          │',
-            '│ requests_failed               │ 33         │',
-            '│ retry_histogram               │ [1, 4, 8]  │',
-            '│ request_avg_failed_duration   │ 1min 39.0s │',
-            '│ request_avg_finished_duration │ 483.0ms    │',
-            '│ requests_finished_per_minute  │ 0.33       │',
-            '│ requests_failed_per_minute    │ 0.1        │',
-            '│ request_total_duration        │ 12min      │',
-            '│ requests_total                │ 37         │',
-            '│ crawler_runtime               │ 5min       │',
-            '└───────────────────────────────┴────────────┘',
+            '+-------------------------------+------------+',
+            '| requests_finished             | 4          |',
+            '| requests_failed               | 33         |',
+            '| retry_histogram               | [1, 4, 8]  |',
+            '| request_avg_failed_duration   | 1min 39.0s |',
+            '| request_avg_finished_duration | 483.0ms    |',
+            '| requests_finished_per_minute  | 0.33       |',
+            '| requests_failed_per_minute    | 0.1        |',
+            '| request_total_duration        | 12min      |',
+            '| requests_total                | 37         |',
+            '| crawler_runtime               | 5min       |',
+            '+-------------------------------+------------+',
         ]
     else:
         assert final_statistics.msg == 'Final request statistics:'
@@ -1699,7 +1704,7 @@ async def test_context_use_state_race_condition_in_handlers(key_value_store: Key
     Result should be incremented by 2.
     Method `use_state` must be implemented in a way that prevents race conditions in such scenario."""
     # Test is skipped in older Python versions.
-    from asyncio import Barrier  # ty:ignore[import-not-found] # noqa: PLC0415
+    from asyncio import Barrier  # ty:ignore[missing-module-member] # noqa: PLC0415
 
     crawler = BasicCrawler()
     store = await crawler.get_key_value_store()
@@ -1740,7 +1745,7 @@ async def test_timeout_in_handler(sleep_type: str) -> None:
     Crawler should attempt to retry it.
     This test creates situation where the request handler times out twice, on third retry it does not time out."""
     # Test is skipped in older Python versions.
-    from asyncio import timeout  # ty:ignore[import-not-found] # noqa: PLC0415
+    from asyncio import timeout  # ty:ignore[missing-module-member] # noqa: PLC0415
 
     non_realtime_system_coefficient = 10
     handler_timeout = timedelta(seconds=1)
@@ -2041,7 +2046,7 @@ async def test_status_message_callback() -> None:
         state: StatisticsState, previous_state: StatisticsState | None, message: str
     ) -> str | None:
         await status_message_callback(message)
-        states.append({'state': state, 'previous_state': previous_state})
+        states.append({'state': state.model_copy(deep=True), 'previous_state': previous_state})
         return message
 
     crawler = BasicCrawler(
@@ -2109,6 +2114,28 @@ async def test_status_message_reports_failed_request_count() -> None:
 
     problem_messages = [m for m in captured_messages if m.startswith('Experiencing problems')]
     assert problem_messages == ['Experiencing problems, 3 failed requests since last status update.']
+
+
+async def test_status_message_new_failures() -> None:
+    """Test that the status message reports requests that failed after the previous status update."""
+    captured_messages: list[str] = []
+
+    async def status_callback(
+        state: StatisticsState, previous_state: StatisticsState | None, message: str
+    ) -> str | None:
+        captured_messages.append(message)
+        return None
+
+    state = StatisticsState()
+    crawler = BasicCrawler(status_message_callback=status_callback)
+    crawler._statistics = Mock(state=state)
+
+    async with service_locator.get_event_manager():
+        await crawler._crawler_state_task()
+        state.requests_failed += 2
+        await crawler._crawler_state_task()
+
+    assert captured_messages[-1] == 'Experiencing problems, 2 failed requests since last status update.'
 
 
 @pytest.mark.parametrize(
@@ -2617,12 +2644,14 @@ async def test_throttled_domain_waits_out_backoff_without_ending_the_crawl() -> 
         configure_logging=False,
         concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
     )
-    dispatched_at = list[float]()
+    # Read the clock the throttler checks the cooldown against and compare exact `timedelta` values, so the measured gap
+    # is never shorter than the cooldown.
+    dispatched_at = list[datetime]()
     empty_during_cooldown = list[bool]()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
-        dispatched_at.append(time.monotonic())
+        dispatched_at.append(datetime.now(timezone.utc))
         if len(dispatched_at) == 1:
             throttler.record_domain_delay(context.request.url, retry_after=timedelta(milliseconds=500))
             empty_during_cooldown.append(await throttler.is_empty())
@@ -2631,7 +2660,7 @@ async def test_throttled_domain_waits_out_backoff_without_ending_the_crawl() -> 
 
     assert empty_during_cooldown == [True]
     assert len(dispatched_at) == 2
-    assert dispatched_at[1] - dispatched_at[0] >= 0.5
+    assert dispatched_at[1] - dispatched_at[0] >= timedelta(milliseconds=500)
 
 
 THROTTLED_URL = 'https://throttled.placeholder.com/page'
@@ -2918,3 +2947,110 @@ async def test_sigint_without_loop_signal_handlers(caplog: pytest.LogCaptureFixt
     assert 'Pausing...' in caplog.text
     assert 'The crawl was interrupted' in caplog.text
     assert signal.getsignal(signal.SIGINT) is sigint_handler_before_run
+
+
+def _create_robots_txt_http_client() -> Mock:
+    """Create an HTTP client double that serves a robots.txt file disallowing `/private`."""
+    http_client = Mock(spec=HttpClient)
+    response = Mock(status_code=200, read=AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
+    http_client.send_request = AsyncMock(return_value=response)
+    return http_client
+
+
+@pytest.mark.parametrize(
+    'proxy_configuration_kwargs',
+    [
+        pytest.param({'proxy_urls': ['http://proxy.placeholder.com:8000']}, id='proxy_urls'),
+        pytest.param({'tiered_proxy_urls': [['http://proxy.placeholder.com:8000']]}, id='tiered_proxy_urls'),
+        pytest.param(
+            {'new_url_function': lambda session_id=None, request=None: 'http://proxy.placeholder.com:8000'},  # noqa: ARG005
+            id='new_url_function',
+        ),
+    ],
+)
+async def test_robots_txt_fetched_through_proxy(proxy_configuration_kwargs: dict[str, Any]) -> None:
+    """The robots.txt file is fetched through the configured proxy."""
+    http_client = _create_robots_txt_http_client()
+    crawler = BasicCrawler(
+        http_client=http_client,
+        proxy_configuration=ProxyConfiguration(**proxy_configuration_kwargs),
+        respect_robots_txt_file=True,
+    )
+
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is False
+
+    http_client.send_request.assert_awaited_once()
+    assert http_client.send_request.call_args.args == ('https://site.placeholder.com/robots.txt',)
+    assert http_client.send_request.call_args.kwargs['proxy_info'].url == 'http://proxy.placeholder.com:8000'
+
+
+async def test_robots_txt_fetched_without_proxy_when_not_configured() -> None:
+    """Without a proxy configuration, the robots.txt file is fetched directly."""
+    http_client = _create_robots_txt_http_client()
+    crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True)
+
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is False
+
+    http_client.send_request.assert_awaited_once()
+    assert http_client.send_request.call_args.kwargs['proxy_info'] is None
+
+
+async def test_robots_txt_fetch_timeout_allows_all_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A robots.txt fetch that exceeds the timeout allows all URLs of the origin, and the fetch is not repeated."""
+    monkeypatch.setattr(BasicCrawler, '_ROBOTS_TXT_TIMEOUT', timedelta(milliseconds=50))
+
+    async def never_respond(*_: Any, **__: Any) -> None:
+        await asyncio.Event().wait()
+
+    http_client = Mock(spec=HttpClient)
+    http_client.send_request = AsyncMock(side_effect=never_respond)
+    crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True)
+
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is True
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/other') is True
+
+    assert http_client.send_request.call_count == 1
+
+
+async def test_robots_txt_fetch_retried_with_new_proxy() -> None:
+    """A failed robots.txt fetch is repeated with the next proxy."""
+    proxy_urls: list[str | None] = ['http://proxy-1.placeholder.com:8000', 'http://proxy-2.placeholder.com:8000']
+    http_client = _create_robots_txt_http_client()
+    http_client.send_request.side_effect = [RuntimeError('The proxy failed.'), http_client.send_request.return_value]
+    crawler = BasicCrawler(
+        http_client=http_client,
+        proxy_configuration=ProxyConfiguration(proxy_urls=proxy_urls),
+        respect_robots_txt_file=True,
+    )
+
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is False
+
+    assert [call.kwargs['proxy_info'].url for call in http_client.send_request.call_args_list] == proxy_urls
+
+
+async def test_robots_txt_failed_fetch_allows_all_urls() -> None:
+    """When every robots.txt fetch attempt fails, all URLs of the origin are allowed, and the fetch is not repeated."""
+    http_client = Mock(spec=HttpClient)
+    http_client.send_request = AsyncMock(side_effect=RuntimeError('No network in this test.'))
+    crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True)
+
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is True
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/other') is True
+
+    assert http_client.send_request.await_count == BasicCrawler._ROBOTS_TXT_MAX_ATTEMPTS
+
+
+async def test_robots_txt_proxy_lookup_error_allows_all_urls() -> None:
+    """An error from `new_url_function` stays inside the robots.txt check, and nothing is fetched without a proxy."""
+    http_client = _create_robots_txt_http_client()
+    new_url_function = Mock(side_effect=RuntimeError('No proxy for this request.'))
+    crawler = BasicCrawler(
+        http_client=http_client,
+        proxy_configuration=ProxyConfiguration(new_url_function=new_url_function),
+        respect_robots_txt_file=True,
+    )
+
+    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is True
+
+    assert new_url_function.call_count == BasicCrawler._ROBOTS_TXT_MAX_ATTEMPTS
+    http_client.send_request.assert_not_awaited()

@@ -44,7 +44,7 @@
         "unist-util-visit": "^5.1.0"
     },
     "devDependencies": {
-        "@apify/oxlint-config": "^0.3.0",
+        "@apify/oxlint-config": "^0.4.0",
         "@apify/tsconfig": "^0.2.0",
         "@apify/ui-icons": "^1.54.0",
         "@docusaurus/module-type-aliases": "^3.10.2",
@@ -52,7 +52,7 @@
         "@types/react": "^19.3.0",
         "markdownlint": "^0.42.0",
         "markdownlint-cli": "^0.50.0",
-        "oxfmt": "^0.79.0",
+        "oxfmt": "^0.80.0",
         "oxlint": "^1.87.0",
         "oxlint-tsgolint": "^7.0.2004",
         "rimraf": "^6.1.3",

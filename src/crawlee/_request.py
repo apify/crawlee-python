@@ -199,7 +199,9 @@ class Request(BaseModel):
     # Workaround for Pydantic and type checkers when using Annotated with default_factory
     if TYPE_CHECKING:
         headers: HttpHeaders = HttpHeaders()
-        """HTTP request headers."""
+        """HTTP headers set on the request. Headers that the HTTP client or the browser adds on its own, such as a
+        generated `User-Agent` or fingerprint headers, aren't included.
+        """
 
         user_data: MutableMapping[str, JsonSerializable] = {}
         """Custom user data assigned to the request. Use this to save any request related data to the
@@ -208,7 +210,9 @@ class Request(BaseModel):
 
     else:
         headers: Annotated[HttpHeaders, Field(default_factory=HttpHeaders)]
-        """HTTP request headers."""
+        """HTTP headers set on the request. Headers that the HTTP client or the browser adds on its own, such as a
+        generated `User-Agent` or fingerprint headers, aren't included.
+        """
 
         # Internally, the model contains `UserData`, this is just for convenience
         user_data: Annotated[

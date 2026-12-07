@@ -4,7 +4,42 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
-## 1.11.3 - **not yet released**
+## 1.11.6 - **not yet released**
+
+### 🐛 Bug Fixes
+
+- Require `yarl>=1.24.2` for consistent URL parsing ([#2561](https://github.com/apify/crawlee-python/pull/2561)) ([9a8727b](https://github.com/apify/crawlee-python/commit/9a8727b6a805dbd0af8bb9831be85334e3222856)) by [@B4nan](https://github.com/B4nan)
+- **sitemap:** Fetch each nested sitemap only once ([#2560](https://github.com/apify/crawlee-python/pull/2560)) ([0f74a9e](https://github.com/apify/crawlee-python/commit/0f74a9ef5724360e1d7c8b662185a50a42eb000c)) by [@B4nan](https://github.com/B4nan)
+
+<!-- git-cliff-unreleased-end -->
+
+## [1.11.5](https://github.com/apify/crawlee-python/releases/tag/v1.11.5) (2026-12-01)
+
+### 🐛 Bug Fixes
+
+- Keep `robots.txt` rules when the file is not valid UTF-8 ([#2531](https://github.com/apify/crawlee-python/pull/2531)) ([fb26519](https://github.com/apify/crawlee-python/commit/fb26519ebc1f66e1d78498c6f11ae7aef91423de)) by [@shlokbam](https://github.com/shlokbam), closes [#2530](https://github.com/apify/crawlee-python/issues/2530)
+- Apply `robots.txt` rules to URLs with the default port ([#2533](https://github.com/apify/crawlee-python/pull/2533)) ([4d50067](https://github.com/apify/crawlee-python/commit/4d50067cad2f99d79b59e1cb3fe054dc0121bf01)) by [@shlokbam](https://github.com/shlokbam), closes [#2532](https://github.com/apify/crawlee-python/issues/2532)
+- **throttling-manager:** Respect crawl-delay under concurrency ([#2506](https://github.com/apify/crawlee-python/pull/2506)) ([d0a953e](https://github.com/apify/crawlee-python/commit/d0a953ec72eb620683190a5fec3942001a43e5a2)) by [@Mantisus](https://github.com/Mantisus)
+- **redis:** Avoid lost and duplicate requests in RQ ([#2508](https://github.com/apify/crawlee-python/pull/2508)) ([1b9418c](https://github.com/apify/crawlee-python/commit/1b9418cf9c0236ab309c4fe5444223baea51d489)) by [@Mantisus](https://github.com/Mantisus)
+- **statistics:** Show only file names in error groups on Windows ([#2515](https://github.com/apify/crawlee-python/pull/2515)) ([843d5f6](https://github.com/apify/crawlee-python/commit/843d5f612965f3a0786eda75304d210af9cb6964)) by [@goranai](https://github.com/goranai), closes [#2514](https://github.com/apify/crawlee-python/issues/2514)
+- **http-clients:** Map proxy errors in `stream()` to `ProxyError` ([#2529](https://github.com/apify/crawlee-python/pull/2529)) ([515d5c4](https://github.com/apify/crawlee-python/commit/515d5c4200c2b4b241b53a002023dda9cbca304e)) by [@goranai](https://github.com/goranai), closes [#2528](https://github.com/apify/crawlee-python/issues/2528)
+- **redis:** Keep request queue counts right and allow large adds ([#2535](https://github.com/apify/crawlee-python/pull/2535)) ([b5413f0](https://github.com/apify/crawlee-python/commit/b5413f0462b7274c506c7d2c09de7705cfcfb53d)) by [@Mantisus](https://github.com/Mantisus)
+- **redis:** Read key-value store records atomically ([#2523](https://github.com/apify/crawlee-python/pull/2523)) ([4b22cc6](https://github.com/apify/crawlee-python/commit/4b22cc62c060e18c9d586fdf5495a261dc84ff31)) by [@Mantisus](https://github.com/Mantisus)
+- **sql:** Retry adding requests after a database error ([#2522](https://github.com/apify/crawlee-python/pull/2522)) ([54bee5c](https://github.com/apify/crawlee-python/commit/54bee5c6bb7486a50bf13c07b458e379cf7f4314)) by [@Mantisus](https://github.com/Mantisus)
+
+## [1.11.4](https://github.com/apify/crawlee-python/releases/tag/v1.11.4) (2026-11-27)
+
+### 🐛 Bug Fixes
+
+- **playwright:** Send navigation cookies with `send_request` ([#2485](https://github.com/apify/crawlee-python/pull/2485)) ([b222b2b](https://github.com/apify/crawlee-python/commit/b222b2beb9b810da8ee47bddc5d8e1fa3cfca72b)) by [@rome-xi](https://github.com/rome-xi), closes [#2483](https://github.com/apify/crawlee-python/issues/2483)
+- **sql:** Avoid duplicate sequence numbers on concurrent adds ([#2494](https://github.com/apify/crawlee-python/pull/2494)) ([6c86dbf](https://github.com/apify/crawlee-python/commit/6c86dbfea4fc2017d13da084afe08e689eca731d)) by [@Mantisus](https://github.com/Mantisus)
+- **sitemap:** Ignore a UTF-8 byte order mark in text sitemaps ([#2497](https://github.com/apify/crawlee-python/pull/2497)) ([f9e9c7a](https://github.com/apify/crawlee-python/commit/f9e9c7a7255c1d9c1fef8ca234c11dbb57814b74)) by [@goranai](https://github.com/goranai), closes [#2496](https://github.com/apify/crawlee-python/issues/2496)
+- **redis:** Accept empty pushes and a zero limit in datasets ([b128d6e](https://github.com/apify/crawlee-python/commit/b128d6e6fc8d2eae6c0018fcf801665f05d759f2)) by [@Mantisus](https://github.com/Mantisus)
+- **sql:** Fix dataset pushes and `skip_empty` paging ([a68fbb9](https://github.com/apify/crawlee-python/commit/a68fbb9f798f5115b6a31ffae5f00e6f0ed24c31)) by [@Mantisus](https://github.com/Mantisus)
+- **crawlers:** Report new failures in the periodic status message ([#2537](https://github.com/apify/crawlee-python/pull/2537)) ([baf3776](https://github.com/apify/crawlee-python/commit/baf3776cebcf4386bef97ba3052fe212b623a7e2)) by [@Mantisus](https://github.com/Mantisus)
+- **sql:** Cap `PyMySQL` below 1.2.1 to keep MySQL storage working ([#2524](https://github.com/apify/crawlee-python/pull/2524)) ([508aade](https://github.com/apify/crawlee-python/commit/508aade7221dd6f6df0385d01e841cc2e5fbd55b)) by [@Mantisus](https://github.com/Mantisus)
+
+## [1.11.3](https://github.com/apify/crawlee-python/releases/tag/v1.11.3) (2026-11-23)
 
 ### 🐛 Bug Fixes
 
@@ -13,8 +48,7 @@ All notable changes to this project will be documented in this file.
 - Don't fail the request when a page has an unparsable link URL ([#2444](https://github.com/apify/crawlee-python/pull/2444)) ([45f219e](https://github.com/apify/crawlee-python/commit/45f219ed9df3ceb0c25311a24c7f047952a6d940)) by [@PrashanthLande](https://github.com/PrashanthLande)
 - **browsers:** Prevent a hang when closing a page never finishes ([#2441](https://github.com/apify/crawlee-python/pull/2441)) ([8670f7b](https://github.com/apify/crawlee-python/commit/8670f7b2a56fb3635ded29e11e45aa7244b07091)) by [@PrashanthLande](https://github.com/PrashanthLande)
 - **crawlers:** Report robots.txt skips in `AdaptivePlaywrightCrawler` sub crawlers ([#2452](https://github.com/apify/crawlee-python/pull/2452)) ([8755c6f](https://github.com/apify/crawlee-python/commit/8755c6f420b8fe811bbdf4fce7bb18b84987528c)) by [@Mantisus](https://github.com/Mantisus)
-
-<!-- git-cliff-unreleased-end -->
+- Fetch `robots.txt` through the configured proxy ([#2474](https://github.com/apify/crawlee-python/pull/2474)) ([0798173](https://github.com/apify/crawlee-python/commit/079817353850d76dbdba8fbe74a56930563b64f3)) by [@vdusek](https://github.com/vdusek)
 
 ## [1.11.2](https://github.com/apify/crawlee-python/releases/tag/v1.11.2) (2026-11-10)
 

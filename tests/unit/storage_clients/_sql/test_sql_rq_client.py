@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import inspect, select
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from crawlee import Request
 from crawlee.configuration import Configuration
@@ -136,6 +136,66 @@ async def test_request_records_persistence(rq_client: SqlRequestQueueClient) -> 
     for db_request in db_requests:
         request = json.loads(db_request.data)
         assert request['url'] in ['https://example.com/1', 'https://example.com/2', 'https://example.com/3']
+
+
+@pytest.mark.parametrize(
+    ('forefront', 'expected_sequence_numbers'),
+    [
+        pytest.param(False, list(range(1, 101)), id='regular'),
+        pytest.param(True, list(range(-100, 0)), id='forefront'),
+    ],
+)
+async def test_concurrent_adds_get_unique_sequence_numbers(
+    rq_client: SqlRequestQueueClient,
+    *,
+    forefront: bool,
+    expected_sequence_numbers: list[int],
+) -> None:
+    """Test that concurrent `add_batch_of_requests` calls give every request its own sequence number."""
+    batches = [[Request.from_url(f'https://example.com/{batch}/{i}') for i in range(5)] for batch in range(20)]
+
+    await asyncio.gather(*(rq_client.add_batch_of_requests(batch, forefront=forefront) for batch in batches))
+
+    metadata = await rq_client.get_metadata()
+
+    async with rq_client.get_session() as session:
+        stmt = select(RequestDb.sequence_number).where(RequestDb.request_queue_id == metadata.id)
+        result = await session.execute(stmt)
+        sequence_numbers = result.scalars().all()
+
+    assert sorted(sequence_numbers) == expected_sequence_numbers
+
+
+@pytest.mark.parametrize(
+    ('forefront', 'expected_sequence_numbers'),
+    [
+        pytest.param(False, list(range(21, 41)), id='regular'),
+        pytest.param(True, list(range(-20, 0)), id='forefront'),
+    ],
+)
+async def test_concurrent_reclaims_get_unique_sequence_numbers(
+    rq_client: SqlRequestQueueClient,
+    *,
+    forefront: bool,
+    expected_sequence_numbers: list[int],
+) -> None:
+    """Test that concurrent `reclaim_request` calls give every request its own sequence number."""
+    await rq_client.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(20)])
+
+    fetched = []
+    while (request := await rq_client.fetch_next_request()) is not None:
+        fetched.append(request)
+
+    await asyncio.gather(*(rq_client.reclaim_request(request, forefront=forefront) for request in fetched))
+
+    metadata = await rq_client.get_metadata()
+
+    async with rq_client.get_session() as session:
+        stmt = select(RequestDb.sequence_number).where(RequestDb.request_queue_id == metadata.id)
+        result = await session.execute(stmt)
+        sequence_numbers = result.scalars().all()
+
+    assert sorted(sequence_numbers) == expected_sequence_numbers
 
 
 async def test_drop_removes_records(rq_client: SqlRequestQueueClient) -> None:
@@ -277,3 +337,90 @@ async def test_get_metadata_does_not_retry_on_unexpected_exception(rq_client: Sq
 
     # Verify that retry logic was not attempted
     assert mock_sleep.call_count == 0
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(SQLAlchemyError('db error'), id='sqlalchemy-error'),
+        pytest.param(ConnectionRefusedError(), id='connection-error'),
+        pytest.param(asyncio.TimeoutError(), id='timeout'),
+    ],
+)
+async def test_add_read_failure_unprocessed(
+    rq_client: SqlRequestQueueClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """Test that a failed read of existing requests returns the whole batch as unprocessed."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, 'execute', AsyncMock(side_effect=error))
+        response = await rq_client.add_batch_of_requests(requests)
+
+    assert response.processed_requests == []
+    assert [request.unique_key for request in response.unprocessed_requests] == [
+        request.unique_key for request in requests
+    ]
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(SQLAlchemyError('db error'), id='sqlalchemy-error'),
+        pytest.param(ConnectionResetError(), id='connection-error'),
+        pytest.param(asyncio.TimeoutError(), id='timeout'),
+    ],
+)
+async def test_add_write_failure_unprocessed(
+    rq_client: SqlRequestQueueClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """Test that new requests come back unprocessed once when every commit and rollback fails."""
+    existing = Request.from_url('https://example.com/existing')
+    new = Request.from_url('https://example.com/new')
+    await rq_client.add_batch_of_requests([existing])
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=error))
+        mp.setattr(AsyncSession, 'rollback', AsyncMock(side_effect=error))
+        response = await rq_client.add_batch_of_requests([existing, new, new])
+
+    assert [request.unique_key for request in response.processed_requests] == [existing.unique_key]
+    assert [request.unique_key for request in response.unprocessed_requests] == [new.unique_key]
+
+
+@pytest.mark.parametrize(
+    'method',
+    [
+        pytest.param('execute', id='read'),
+        pytest.param('commit', id='write'),
+    ],
+)
+async def test_add_programming_error_raises(
+    rq_client: SqlRequestQueueClient,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    """Test that a permanent database error during an add is raised, not returned as unprocessed."""
+    error = ProgrammingError('SELECT', {}, Exception('relation does not exist'))
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, method, AsyncMock(side_effect=error))
+        with pytest.raises(ProgrammingError):
+            await rq_client.add_batch_of_requests([Request.from_url('https://example.com')])
+
+
+async def test_add_batch_duplicates_keep_first(rq_client: SqlRequestQueueClient) -> None:
+    """Test that a batch with a duplicate unique key stores the first request."""
+    first = Request.from_url('https://example.com/first', unique_key='key')
+    second = Request.from_url('https://example.com/second', unique_key='key')
+
+    response = await rq_client.add_batch_of_requests([first, second])
+
+    assert [request.unique_key for request in response.processed_requests] == ['key']
+    stored = await rq_client.get_request('key')
+    assert stored is not None
+    assert stored.url == first.url

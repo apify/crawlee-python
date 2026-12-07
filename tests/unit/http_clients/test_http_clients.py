@@ -3,10 +3,13 @@ from __future__ import annotations
 import importlib
 import sys
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from impit import AsyncClient
 from pydantic import ValidationError
+
+from crawlee.http_clients import ImpitHttpClient
 
 if TYPE_CHECKING:
     from crawlee.http_clients import HttpClient
@@ -42,3 +45,14 @@ async def test_stream_rejects_non_http_scheme(http_client: HttpClient) -> None:
     with pytest.raises(ValidationError):
         async with http_client.stream('gopher://127.0.0.1:6379/_PING'):
             pass
+
+
+async def test_impit_rejects_backslash_in_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A URL with a backslash in its authority, which URL parsers split into different hosts, is never sent."""
+    request = AsyncMock()
+    monkeypatch.setattr(AsyncClient, 'request', request)
+
+    with pytest.raises(ValueError, match='backslash'):
+        await ImpitHttpClient().send_request('https://a.test\\@b.test/')
+
+    request.assert_not_called()

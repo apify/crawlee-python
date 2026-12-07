@@ -1,0 +1,7 @@
+{
+  "denyGlobs": [
+    ".rules.md",
+    "src/crawlee/_utils/resources/public_suffix_list.dat",
+    "website/versioned_docs/**/api-typedoc.json"
+  ]
+}
