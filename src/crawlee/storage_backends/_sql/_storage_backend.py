@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import warnings
+from contextlib import asynccontextmanager, suppress
+from datetime import timedelta
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from sqlalchemy import event
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy import event, func
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.sql import insert, select
 from typing_extensions import override
@@ -21,7 +23,7 @@ from ._key_value_store_backend import SqlKeyValueStoreBackend
 from ._request_queue_backend import SqlRequestQueueBackend
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable
+    from collections.abc import AsyncGenerator, Hashable
     from types import TracebackType
 
     from sqlalchemy.engine.interfaces import DBAPIConnection
@@ -54,6 +56,12 @@ class SqlStorageBackend(StorageBackend):
     """Default database name if not specified in connection string."""
 
     _SUPPORTED_DIALECTS: ClassVar[set[str]] = {'sqlite', 'postgresql', 'mysql', 'mariadb'}
+
+    _CREATE_TABLES_LOCK_PREFIX = 'crawlee_create_tables:'
+    """Prefix of the name of the MySQL and MariaDB lock that a client holds while it creates a database's tables."""
+
+    _CREATE_TABLES_LOCK_TIMEOUT = timedelta(minutes=1)
+    """How long a client waits for another one to create the tables."""
 
     def __init__(
         self,
@@ -134,7 +142,7 @@ class SqlStorageBackend(StorageBackend):
 
             self._dialect_name = engine.dialect.name
 
-            async with engine.begin() as conn:
+            async with self._lock_table_creation(engine), engine.begin() as conn:
                 if self._dialect_name not in self._SUPPORTED_DIALECTS:
                     raise ValueError(
                         f'Unsupported database dialect: {self._dialect_name}. Supported: '
@@ -167,6 +175,34 @@ class SqlStorageBackend(StorageBackend):
                     await conn.rollback()
 
             self._initialized = True
+
+    @asynccontextmanager
+    async def _lock_table_creation(self, engine: AsyncEngine) -> AsyncGenerator[None]:
+        """Hold a lock on MySQL and MariaDB while this client creates the tables and commits.
+
+        Every `CREATE TABLE` commits on its own there, so a client that fails on a table another client created could
+        otherwise go on before all the tables exist. The lock is held on its own connection, which is closed after the
+        creation commits. A client that doesn't get the lock in time, or whose server refuses it, creates the tables
+        without it.
+        """
+        if self._dialect_name not in {'mysql', 'mariadb'}:
+            yield
+            return
+
+        # A hash of the database name keeps the lock per database and its name within the 64 characters MySQL allows.
+        lock_name = func.concat(self._CREATE_TABLES_LOCK_PREFIX, func.md5(func.database()))
+        timeout = int(self._CREATE_TABLES_LOCK_TIMEOUT.total_seconds())
+
+        async with engine.connect() as conn:
+            # Galera clusters of some MariaDB versions refuse `GET_LOCK`.
+            with suppress(DBAPIError):
+                await conn.execute(select(func.get_lock(lock_name, timeout)))
+            try:
+                yield
+            finally:
+                # The lock belongs to the database session, so the connection is closed instead of going back to the
+                # pool with the lock held.
+                await conn.invalidate()
 
     async def close(self) -> None:
         """Close the database connection pool, unless the engine was passed in.

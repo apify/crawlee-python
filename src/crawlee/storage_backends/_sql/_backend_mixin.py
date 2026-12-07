@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypedDict, TypeVar, cast, overload
 
 from sqlalchemy import CursorResult, delete, select, text, update
-from sqlalchemy import func as sql_func
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as lite_insert
@@ -76,9 +75,6 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
 
     _STORAGE_TYPE: ClassVar[str]
     """Human-readable storage type for error messages."""
-
-    _BLOCK_BUFFER_TIME = timedelta(seconds=1)
-    """Time interval that blocks buffer reading to update metadata."""
 
     def __init__(self, *, id: str, storage_backend: SqlStorageBackend) -> None:
         self._id = id
@@ -185,12 +181,17 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
             except SQLAlchemyError:
                 await session.rollback()
 
+                # Another client may have created the storage of this name at the same time. Otherwise, and for an
+                # open by ID, which creates nothing, the error is raised.
+                if id:
+                    raise
+
                 stmt = select(cls._METADATA_TABLE).where(cls._METADATA_TABLE.internal_name == internal_name)
                 result = await session.execute(stmt)
                 orm_metadata = result.scalar_one_or_none()
 
                 if not orm_metadata:
-                    raise ValueError(f'{cls._STORAGE_TYPE} with Name "{internal_name}" not found.') from None
+                    raise
 
                 backend = cls(id=orm_metadata.id, storage_backend=storage_backend)
 
@@ -347,12 +348,14 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
         """Prepare storage-specific buffer data. Must be implemented by concrete classes."""
 
     @abstractmethod
-    async def _apply_buffer_updates(self, session: AsyncSession, max_buffer_id: int) -> None:
+    async def _apply_buffer_updates(self, session: AsyncSession) -> tuple[int, int | None]:
         """Apply aggregated buffer updates to metadata. Must be implemented by concrete classes.
 
         Args:
             session: Active database session.
-            max_buffer_id: Maximum buffer record ID to process.
+
+        Returns:
+            The number of applied buffer records and the highest ID among them, None if there were none.
         """
 
     async def _update_metadata(
@@ -423,7 +426,7 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
         session.add(self._BUFFER_TABLE(**values_to_set))
 
     async def _try_acquire_buffer_lock(self, session: AsyncSession) -> bool:
-        """Try to acquire buffer processing lock for a short period.
+        """Try to acquire buffer processing lock until the transaction ends.
 
         Args:
             session: Active database session.
@@ -432,20 +435,18 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
             True if lock was acquired, False if already locked by another process.
         """
         capture_error_code = 1020  # MariaDB error code for "Record has changed since last read"
-        now = datetime.now(UTC)
-        lock_until = now + self._BLOCK_BUFFER_TIME
         dialect = self._storage_backend.get_dialect_name()
 
         if dialect in {'postgresql', 'mysql', 'mariadb'}:
+            # On PostgreSQL `key_share` locks the row `FOR NO KEY UPDATE`, which doesn't conflict with the key share
+            # lock that inserting a storage's items takes on its metadata row.
             select_stmt = (
                 select(self._METADATA_TABLE)
                 .where(
                     self._METADATA_TABLE.id == self._id,
-                    (self._METADATA_TABLE.buffer_locked_until.is_(None))
-                    | (self._METADATA_TABLE.buffer_locked_until < now),
                     select(self._BUFFER_TABLE.id).where(self._BUFFER_TABLE.storage_id == self._id).exists(),
                 )
-                .with_for_update(skip_locked=True)
+                .with_for_update(skip_locked=True, key_share=True)
             )
 
             try:
@@ -458,21 +459,17 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
                     return False
                 raise
 
-            metadata_row = result.scalar_one_or_none()
+            # None if the conditions aren't met or the row is locked by another process
+            return result.scalar_one_or_none() is not None
 
-            if metadata_row is None:
-                # Either conditions not met OR row is locked by another process
-                return False
-
-        # Acquire lock only if not currently locked or lock has expired
+        # SQLite has no row locks. The update takes the database write lock, which other clients wait for.
         update_stmt = (
             update(self._METADATA_TABLE)
             .where(
                 self._METADATA_TABLE.id == self._id,
-                (self._METADATA_TABLE.buffer_locked_until.is_(None)) | (self._METADATA_TABLE.buffer_locked_until < now),
                 select(self._BUFFER_TABLE.id).where(self._BUFFER_TABLE.storage_id == self._id).exists(),
             )
-            .values(buffer_locked_until=lock_until)
+            .values(buffer_locked_until=None)
         )
 
         result = await session.execute(update_stmt)
@@ -483,16 +480,6 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
             return True
 
         return False
-
-    async def _release_buffer_lock(self, session: AsyncSession) -> None:
-        """Release buffer processing lock by setting buffer_locked_until to NULL.
-
-        Args:
-            session: Active database session.
-        """
-        stmt = update(self._METADATA_TABLE).where(self._METADATA_TABLE.id == self._id).values(buffer_locked_until=None)
-
-        await session.execute(stmt)
 
     async def _has_pending_buffer_updates(self, session: AsyncSession) -> bool:
         """Check if there are pending buffer updates not yet applied to metadata.
@@ -519,30 +506,21 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
                 # Another process is currently processing buffers or lock acquisition failed
                 return
 
-            # Get the maximum buffer ID at this moment
-            # This creates a consistent snapshot - records added during processing won't be included
-            max_buffer_id_stmt = select(sql_func.max(self._BUFFER_TABLE.id)).where(
-                self._BUFFER_TABLE.storage_id == self._id
-            )
-
-            result = await session.execute(max_buffer_id_stmt)
-            max_buffer_id = result.scalar()
+            # Apply aggregated buffer updates to metadata
+            applied_count, max_buffer_id = await self._apply_buffer_updates(session)
 
             if max_buffer_id is None:
-                # No buffer records to process. Release the lock and exit.
-                await self._release_buffer_lock(session)
+                # No buffer records to process.
                 return
 
-            # Apply aggregated buffer updates to metadata using only records <= max_buffer_id
-            # This method is implemented by concrete storage classes
-            await self._apply_buffer_updates(session, max_buffer_id=max_buffer_id)
-
-            # Clean up only the processed buffer records (those <= max_buffer_id)
             delete_stmt = delete(self._BUFFER_TABLE).where(
                 self._BUFFER_TABLE.storage_id == self._id, self._BUFFER_TABLE.id <= max_buffer_id
             )
 
-            await session.execute(delete_stmt)
+            result = await session.execute(delete_stmt)
+            result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
 
-            # Release the lock after successful processing
-            await self._release_buffer_lock(session)
+            # The delete also removes a record with a lower ID than the highest applied one that was committed after the
+            # aggregation, which hasn't been applied. The processing is then undone and left to the next metadata read.
+            if result.rowcount != applied_count:
+                await session.rollback()
