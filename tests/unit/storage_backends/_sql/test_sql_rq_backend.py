@@ -7,15 +7,15 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from sqlalchemy import inspect, select
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy import inspect, select, update
+from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from crawlee import Request
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
 from crawlee.storage_backends._sql import _backend_mixin
-from crawlee.storage_backends._sql._db_models import RequestDb, RequestQueueMetadataDb
+from crawlee.storage_backends._sql._db_models import RequestDb, RequestQueueMetadataBufferDb, RequestQueueMetadataDb
 from crawlee.storage_backends.models import RequestQueueMetadata
 
 if TYPE_CHECKING:
@@ -443,6 +443,78 @@ async def test_add_programming_error_raises(
         mp.setattr(AsyncSession, method, AsyncMock(side_effect=error))
         with pytest.raises(ProgrammingError):
             await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+
+
+async def test_late_buffer_record_kept(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A buffer record with a lower ID committed while the buffer is applied is kept for the next metadata read."""
+    late_record = RequestQueueMetadataBufferDb(
+        request_queue_id=rq_backend._id,
+        accessed_at=datetime.now(UTC),
+        delta_pending_count=1,
+        delta_total_count=1,
+    )
+    async with rq_backend.get_session(with_simple_commit=True) as session:
+        session.add(late_record)
+        await session.flush()
+        late_record_id = late_record.id
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+    apply_buffer_updates = rq_backend._apply_buffer_updates
+
+    async def apply_without_late_record(session: AsyncSession) -> tuple[int, int | None]:
+        # The aggregation misses the record, like one that another client commits right after it.
+        record_stmt = update(RequestQueueMetadataBufferDb).where(RequestQueueMetadataBufferDb.id == late_record_id)
+        await session.execute(record_stmt.values(request_queue_id='hidden'))
+        applied = await apply_buffer_updates(session)
+        await session.execute(record_stmt.values(request_queue_id=rq_backend._id))
+        return applied
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rq_backend, '_apply_buffer_updates', apply_without_late_record)
+        await rq_backend._process_buffers()
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.pending_request_count == 2
+
+
+@pytest.mark.parametrize(
+    ('queue_id', 'name'),
+    [
+        pytest.param('queue-id', None, id='by id'),
+        pytest.param(None, 'new-queue', id='new queue by name'),
+    ],
+)
+async def test_open_error_raises(
+    rq_backend: SqlRequestQueueBackend,
+    configuration: Configuration,
+    monkeypatch: pytest.MonkeyPatch,
+    queue_id: str | None,
+    name: str | None,
+) -> None:
+    """An error while opening a queue by ID, or a new queue by name, is raised."""
+    storage_backend = rq_backend._storage_backend
+    # The default queue, which the open by ID must not fall back to.
+    await storage_backend.create_rq_backend(configuration=configuration)
+    backend_class = type(rq_backend)
+    monkeypatch.setattr(backend_class, '_open', AsyncMock(side_effect=SQLAlchemyError('open failed')))
+
+    with pytest.raises(SQLAlchemyError, match='open failed'):
+        await backend_class.open(id=queue_id, name=name, alias=None, storage_backend=storage_backend)
+
+
+async def test_open_name_race_returns_queue(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open by name that fails because another client created the queue at the same time returns that queue."""
+    storage_backend = rq_backend._storage_backend
+    backend_class = type(rq_backend)
+    # The queue that another client created after this client looked it up.
+    created = await backend_class.open(id=None, name='raced-queue', alias=None, storage_backend=storage_backend)
+    duplicate_error = IntegrityError('INSERT INTO request_queues', {}, Exception('duplicate name'))
+    monkeypatch.setattr(backend_class, '_open', AsyncMock(side_effect=duplicate_error))
+
+    backend = await backend_class.open(id=None, name='raced-queue', alias=None, storage_backend=storage_backend)
+
+    assert backend._id == created._id
 
 
 async def test_add_batch_duplicates_keep_first(rq_backend: SqlRequestQueueBackend) -> None:
