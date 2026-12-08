@@ -121,6 +121,11 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
     https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.LogisticRegression.html
     """
 
+    _NEW_LABEL_DETECTION_BOOST = 5
+    """The factor that multiplies the detection ratio for a label without detection results. Each detection result of
+    the label lowers it by one, down to 1.
+    """
+
     def __init__(
         self,
         detection_ratio: float = 0.1,
@@ -187,7 +192,9 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
             else:
                 detection_probability_recommendation = self._detection_ratio
                 # Increase recommendation for labels with fewer than four detection results.
-                detection_probability_recommendation *= max(1, 5 - self._count_detection_results(label))
+                detection_probability_recommendation *= max(
+                    1, self._NEW_LABEL_DETECTION_BOOST - self._count_detection_results(label)
+                )
 
             return RenderingTypePrediction(
                 rendering_type=('client only', 'static')[int(prediction)],
