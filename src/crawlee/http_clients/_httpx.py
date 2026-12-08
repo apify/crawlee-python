@@ -20,6 +20,8 @@ from crawlee.errors import ProxyError
 from crawlee.fingerprint_suite import HeaderGenerator
 from crawlee.http_clients import BaseHttpClient, HttpResponse
 
+from ._utils import ClientCache, ClientLease
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
@@ -32,10 +34,14 @@ logger = getLogger(__name__)
 class _HttpxResponse(HttpResponse):
     """Adapter class for `httpx2.Response` to implement `HttpResponse`."""
 
-    def __init__(self, response: httpx2.Response, *, deadline: float | None) -> None:
+    def __init__(
+        self, response: httpx2.Response, *, deadline: float | None, lease: ClientLease[httpx2.AsyncClient] | None = None
+    ) -> None:
         self._response = response
         self._deadline = deadline
         self._streamed = False
+        # An evicted client that serves the response stays open until the response is closed or gone.
+        self._lease = lease
 
     @property
     def url(self) -> str:
@@ -85,7 +91,10 @@ class _HttpxResponse(HttpResponse):
         try:
             await drain_small_body(self)
         finally:
-            await self._response.aclose()
+            try:
+                await self._response.aclose()
+            finally:
+                self._lease = None
 
 
 @docs_group('HTTP clients')
@@ -124,6 +133,7 @@ class HttpxHttpClient(BaseHttpClient):
         ignore_tls_errors: bool = False,
         header_generator: HeaderGenerator | None = _DEFAULT_HEADER_GENERATOR,
         follow_redirects: bool = True,
+        client_cache_size: int | None = 256,
         **async_client_kwargs: Any,
     ) -> None:
         """Initialize a new instance.
@@ -134,6 +144,9 @@ class HttpxHttpClient(BaseHttpClient):
             ignore_tls_errors: Whether to ignore TLS certificate errors for every request.
             header_generator: Header generator instance to use for generating browser-like headers.
             follow_redirects: Whether to follow HTTP redirects.
+            client_cache_size: How many clients of `httpx2`, one per proxy URL and TLS setting, are kept for reuse, or
+                `None` for no limit. The least recently used one is closed after its last response is closed or gone.
+                With `0`, every request gets a client of its own.
             async_client_kwargs: Additional keyword arguments for `httpx2.AsyncClient`. Some of them are ignored with a
                 warning. The `mounts` and `transport` arguments would bypass the proxy of a `ProxyInfo`. Cookies are
                 kept in sessions, so `cookies` is ignored. The `auth` and `params` arguments would reach every request
@@ -186,7 +199,9 @@ class HttpxHttpClient(BaseHttpClient):
         self._unverified_ssl_context = httpx2.create_ssl_context(verify=False)
 
         # The certificates are verified per transport, so the clients are kept per proxy URL and TLS setting.
-        self._clients = dict[tuple[str | None, bool], httpx2.AsyncClient]()
+        self._clients = ClientCache[tuple[str | None, bool], httpx2.AsyncClient](
+            client_cache_size, close=lambda client: client.aclose()
+        )
 
     @override
     async def _fetch(
@@ -200,10 +215,11 @@ class HttpxHttpClient(BaseHttpClient):
         timeout: timedelta | Literal['default'] | None,
         ignore_tls_errors: bool,
     ) -> _HttpxResponse:
-        client = self._get_client(
+        lease = self._get_client(
             proxy_info.url if proxy_info else None,
             ignore_tls_errors=ignore_tls_errors or self._ignore_tls_errors,
         )
+        client = lease.client
 
         # With `'default'`, the request gets the default timeout of the client.
         deadline = None
@@ -231,15 +247,16 @@ class HttpxHttpClient(BaseHttpClient):
                 raise ProxyError(str(exc)) from exc
             raise
 
-        return _HttpxResponse(response, deadline=deadline)
+        return _HttpxResponse(response, deadline=deadline, lease=lease)
 
-    def _get_client(self, proxy_url: str | None, *, ignore_tls_errors: bool) -> httpx2.AsyncClient:
-        """Retrieve or create an HTTP client for the given proxy URL and TLS setting.
+    def _get_client(self, proxy_url: str | None, *, ignore_tls_errors: bool) -> ClientLease[httpx2.AsyncClient]:
+        """Retrieve or create an HTTP client for the given proxy URL and TLS setting, and return its lease.
 
         If such a client does not exist, create and store a new one.
         """
         key = (proxy_url, ignore_tls_errors)
-        if key not in self._clients:
+        lease = self._clients.get(key)
+        if lease is None:
             ssl_context = self._unverified_ssl_context if ignore_tls_errors else self._ssl_context
 
             # A client built with `proxy=` mounts its own transport and never calls the one given to `transport=`,
@@ -276,9 +293,9 @@ class HttpxHttpClient(BaseHttpClient):
                 }
             )
 
-            self._clients[key] = self._create_client(**kwargs)
+            lease = self._clients.add(key, self._create_client(**kwargs))
 
-        return self._clients[key]
+        return lease
 
     def _create_transport(self, **kwargs: Any) -> httpx2.AsyncHTTPTransport:
         """Create the `httpx2.AsyncHTTPTransport` from the prepared keyword arguments.
@@ -328,6 +345,4 @@ class HttpxHttpClient(BaseHttpClient):
         return False
 
     async def cleanup(self) -> None:
-        for client in self._clients.values():
-            await client.aclose()
-        self._clients.clear()
+        await self._clients.close_all()

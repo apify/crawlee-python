@@ -22,6 +22,8 @@ from crawlee._utils.docs import docs_group
 from crawlee.errors import ProxyError
 from crawlee.http_clients import BaseHttpClient, HttpResponse
 
+from ._utils import ClientCache, ClientLease
+
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
@@ -65,12 +67,16 @@ class _AsyncSession(AsyncSession):
 class _CurlImpersonateResponse(HttpResponse):
     """Adapter class for `curl_cffi.requests.Response` to implement `HttpResponse`."""
 
-    def __init__(self, response: Response, *, deadline: float | None) -> None:
+    def __init__(
+        self, response: Response, *, deadline: float | None, lease: ClientLease[AsyncSession] | None = None
+    ) -> None:
         self._response = response
         self._deadline = deadline
         # `curl_cffi` does not keep the body of a streamed response once it was read.
         self._content: bytes | None = None
         self._consumed = False
+        # An evicted session that serves the response stays open until the response is closed or gone.
+        self._lease = lease
 
     @property
     def url(self) -> str:
@@ -142,9 +148,12 @@ class _CurlImpersonateResponse(HttpResponse):
             self._consumed = True
         # `aclose` of `curl_cffi` waits for the rest of the body, while cancelling the transfer closes its connection.
         transfer = self._response.astream_task
-        if isinstance(transfer, asyncio.Task):
-            transfer.cancel()
-            await asyncio.wait([transfer])
+        try:
+            if isinstance(transfer, asyncio.Task):
+                transfer.cancel()
+                await asyncio.wait([transfer])
+        finally:
+            self._lease = None
 
 
 @docs_group('HTTP clients')
@@ -175,6 +184,7 @@ class CurlImpersonateHttpClient(BaseHttpClient):
         *,
         ignore_tls_errors: bool = False,
         follow_redirects: bool = True,
+        client_cache_size: int | None = 256,
         **async_session_kwargs: Any,
     ) -> None:
         """Initialize a new instance.
@@ -182,6 +192,9 @@ class CurlImpersonateHttpClient(BaseHttpClient):
         Args:
             ignore_tls_errors: Whether to ignore TLS certificate errors for every request.
             follow_redirects: Whether to follow HTTP redirects.
+            client_cache_size: How many sessions of `curl_cffi`, one per proxy URL, are kept for reuse, or `None` for
+                no limit. The least recently used one is closed after its last response is closed or gone. With `0`,
+                every request gets a session of its own.
             async_session_kwargs: Additional keyword arguments for `curl_cffi.requests.AsyncSession`. Some of them are
                 ignored with a warning. Cookies are kept in sessions, so `cookies` is ignored. The `auth` and `params`
                 arguments would reach every request of a redirect chain, so pass credentials in the `Authorization`
@@ -211,7 +224,7 @@ class CurlImpersonateHttpClient(BaseHttpClient):
 
         self._async_session_kwargs = async_session_kwargs
 
-        self._clients = dict[str | None, AsyncSession]()
+        self._clients = ClientCache[str | None, AsyncSession](client_cache_size, close=lambda client: client.close())
 
     @override
     async def _fetch(
@@ -225,7 +238,8 @@ class CurlImpersonateHttpClient(BaseHttpClient):
         timeout: timedelta | Literal['default'] | None,
         ignore_tls_errors: bool,
     ) -> _CurlImpersonateResponse:
-        client = self._get_client(proxy_info.url if proxy_info else None)
+        lease = self._get_client(proxy_info.url if proxy_info else None)
+        client = lease.client
 
         # With `'default'`, the request gets the default timeout of the session.
         deadline = None
@@ -258,17 +272,18 @@ class CurlImpersonateHttpClient(BaseHttpClient):
                 raise ProxyError(str(exc)) from exc
             raise
 
-        return _CurlImpersonateResponse(response, deadline=deadline)
+        return _CurlImpersonateResponse(response, deadline=deadline, lease=lease)
 
-    def _get_client(self, proxy_url: str | None) -> AsyncSession:
-        """Retrieve or create an asynchronous HTTP session for the given proxy URL.
+    def _get_client(self, proxy_url: str | None) -> ClientLease[AsyncSession]:
+        """Retrieve or create an asynchronous HTTP session for the given proxy URL, and return its lease.
 
         Check if an `AsyncSession` already exists for the specified proxy URL. If no session is found,
         create a new one with the provided proxy settings and additional session options.
         Store the new session for future use.
         """
         # Check if a session for the given proxy URL has already been created.
-        if proxy_url not in self._clients:
+        lease = self._clients.get(proxy_url)
+        if lease is None:
             # Prepare a default kwargs for the new session. A provided proxy URL and a chrome for impersonation
             # are set as default options.
             kwargs: dict[str, Any] = {
@@ -280,9 +295,9 @@ class CurlImpersonateHttpClient(BaseHttpClient):
             kwargs.update(self._async_session_kwargs)
 
             # Create and store the new session with the specified kwargs.
-            self._clients[proxy_url] = self._create_client(**kwargs)
+            lease = self._clients.add(proxy_url, self._create_client(**kwargs))
 
-        return self._clients[proxy_url]
+        return lease
 
     def _create_client(self, **kwargs: Any) -> AsyncSession:
         """Create the `curl_cffi.requests.AsyncSession` from the prepared keyword arguments.
@@ -342,6 +357,4 @@ class CurlImpersonateHttpClient(BaseHttpClient):
         return False
 
     async def cleanup(self) -> None:
-        for client in self._clients.values():
-            await client.close()
-        self._clients.clear()
+        await self._clients.close_all()

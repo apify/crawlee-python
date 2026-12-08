@@ -29,8 +29,9 @@ async def test_internal_session_cookie_jar_stays_empty(server_url: URL) -> None:
             async with await client.send_request(str(url), session=session):
                 pass
 
-        curl_session = client._clients[None]
-        assert list(curl_session._cookies.jar) == []
+        lease = client._clients.get(None)
+        assert lease is not None
+        assert list(lease.client._cookies.jar) == []
 
     # The cookies are stored by `send_request`, so they still reach the crawlee session.
     assert {cookie['name'] for cookie in session.cookies} == {f'c{index}' for index in range(5)}
@@ -60,7 +61,7 @@ async def test_sub_millisecond_timeout_not_rounded_to_zero(monkeypatch: pytest.M
     """Test that a timeout under 1 ms reaches `curl_cffi` as 1 ms, since `libcurl` reads 0 ms as no timeout."""
     curl_session = mock_curl_session()
     client = CurlImpersonateHttpClient()
-    monkeypatch.setattr(client, '_get_client', Mock(return_value=curl_session))
+    monkeypatch.setattr(client, '_create_client', Mock(return_value=curl_session))
 
     await client._fetch(
         'https://example.com/',
@@ -91,7 +92,7 @@ async def test_timeout_passed_to_curl(
     """Test that the timeout reaches `curl_cffi` in seconds, as `None`, or not at all for the default of the session."""
     curl_session = mock_curl_session()
     client = CurlImpersonateHttpClient()
-    monkeypatch.setattr(client, '_get_client', Mock(return_value=curl_session))
+    monkeypatch.setattr(client, '_create_client', Mock(return_value=curl_session))
 
     await client._fetch(
         'https://example.com/',
@@ -124,7 +125,7 @@ async def test_ignore_tls_errors_turns_off_verification(
     """Test that the `curl_cffi` request skips verification when the client or the request ignores TLS errors."""
     curl_session = mock_curl_session()
     client = CurlImpersonateHttpClient(ignore_tls_errors=client_flag)
-    monkeypatch.setattr(client, '_get_client', Mock(return_value=curl_session))
+    monkeypatch.setattr(client, '_create_client', Mock(return_value=curl_session))
 
     await client._fetch(
         'https://example.com/',
