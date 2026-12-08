@@ -99,7 +99,7 @@ python -m pip install 'crawlee[all]'
 
 ## Creating custom HTTP clients
 
-Crawlee provides an abstract base class, <ApiLink to="class/HttpClient">`HttpClient`</ApiLink>, which defines the interface that all HTTP clients must implement. This allows you to create custom HTTP clients tailored to your specific requirements.
+Crawlee provides an abstract base class, <ApiLink to="class/HttpClient">`HttpClient`</ApiLink>, which the built-in HTTP clients inherit from. It lets you create custom HTTP clients tailored to your specific requirements.
 
 To create a custom HTTP client, inherit from <ApiLink to="class/HttpClient">`HttpClient`</ApiLink> and implement two methods:
 
@@ -109,4 +109,14 @@ To create a custom HTTP client, inherit from <ApiLink to="class/HttpClient">`Htt
 The response is a subclass of the abstract <ApiLink to="class/HttpResponse">`HttpResponse`</ApiLink> class. Its body is read on `read` or `read_stream`, and `aclose` releases the connection when the body isn't needed. The base class provides the async context manager, which closes the response on exit. Crawlers stop a request by cancelling it, so a cancelled `_fetch`, `read` or `read_stream` must release the connection.
 
 The base class provides `send_request` on top of `_fetch`. It sends the cookies of the session with every request, stores the cookies the server sets, and follows up to 10 redirects unless the client is created with `follow_redirects=False`. A custom client therefore handles redirects and cookies the same way as the built-in ones.
+
+A crawler and <ApiLink to="class/SitemapRequestLoader">`SitemapRequestLoader`</ApiLink> also take a client that doesn't inherit from `HttpClient`, such as a wrapper around an HTTP library that follows redirects on its own. Such a client is an async context manager with an `active` property that's `True` while the client is entered, and an async `send_request` method that takes the same arguments as <ApiLink to="class/HttpClient#send_request">`HttpClient.send_request`</ApiLink>. Its `send_request` has to:
+
+- Follow redirects and set `url` of the response to the final URL. The crawler checks that URL against the enqueue strategy and resolves relative links against it.
+- Send the cookies of `session` and store the cookies the server sets there, or use `cookies` instead when the caller passes them.
+- Route the request through the proxy from `proxy_info` if there is one, and raise <ApiLink to="class/ProxyError">`ProxyError`</ApiLink> when the proxy fails, so that the crawler retires the session.
+- Ignore TLS certificate errors with `ignore_tls_errors=True`, and also when `proxy_info` has `ignore_tls_errors` set.
+- Return an `HttpResponse` without reading the body.
+- Bound both receiving the response and reading the body by `timeout`, since sitemap loading has no timeout of its own. With `'default'`, the client's own default timeout applies. With `None`, there's no timeout, because crawlers bound a navigation request by cancelling it.
+- Release the connection when the call is cancelled.
 

@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
     from crawlee import RequestTransformAction
     from crawlee._types import EnqueueStrategy
-    from crawlee.http_clients import HttpClient
+    from crawlee.http_clients._types import HttpClientInterface
     from crawlee.proxy_configuration import ProxyInfo
     from crawlee.storage_backends.models import ProcessedRequest
 
@@ -130,7 +130,7 @@ class SitemapRequestLoader(RequestLoader):
     def __init__(
         self,
         sitemap_urls: list[str],
-        http_client: HttpClient,
+        http_client: HttpClientInterface,
         *,
         proxy_info: ProxyInfo | None = None,
         include: list[re.Pattern[Any] | Glob] | None = None,
@@ -161,7 +161,7 @@ class SitemapRequestLoader(RequestLoader):
                 timeout. Reading pauses while the buffer is full, so a slow crawl of a large sitemap needs a higher
                 one, or the rest of the sitemap is skipped.
             max_buffer_size: Maximum number of URLs to buffer in memory.
-            http_client: the instance of `HttpClient` to use for fetching sitemaps.
+            http_client: the HTTP client to use for fetching sitemaps.
             persistence_enabled: Whether to persist the loader's state in the default `KeyValueStore`, allowing it to
                 resume from where it left off after interruption.
             persist_state_key: The key under which the loader's state is stored in the `KeyValueStore`. All loaders

@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 from unittest.mock import AsyncMock, MagicMock, Mock
 
-from crawlee.http_clients._base import HttpClient, HttpResponse
+from crawlee.http_clients._base import HttpResponse
+from crawlee.http_clients._types import HttpClientInterface
 from crawlee.request_loaders import ThrottlingRequestManager, _throttling_request_manager
 from crawlee.storages import RequestQueue
 
@@ -55,7 +56,7 @@ def make_status_stream_client(
         response.read_stream = read_stream
         return cast('HttpResponse', response)
 
-    client = AsyncMock(spec=HttpClient)
+    client = AsyncMock(spec=HttpClientInterface)
     client.send_request.side_effect = send_request
     return client, attempts
 

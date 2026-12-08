@@ -108,7 +108,7 @@ def _add_cookie_header(headers: HttpHeaders, cookies: SessionCookies, url: str) 
 
 @docs_group('Other')
 class HttpResponse(ABC):
-    """Base class for the HTTP responses returned by an `HttpClient`.
+    """Base class for the HTTP responses returned by HTTP clients.
 
     The body is not read when the response is received. Read it with `read` or `read_stream`, or release the connection
     with `aclose` when the body is not needed. Used as an async context manager, the response is closed on exit.

@@ -130,16 +130,16 @@ See the [HTTP crawlers](./http-crawlers) page for a worked example built on `sel
 
 An HTTP client performs network calls for crawlers. Swapping it changes the transport, including the TLS stack, connection pooling, proxy handling, and browser impersonation. It doesn't change how pages are parsed or how the crawl is orchestrated.
 
-The contract is <ApiLink to="class/HttpClient">`HttpClient`</ApiLink>:
+The crawler's pipeline and the handlers call the `send_request` method of the client. Any async context manager with an `active` property and an async `send_request` method that takes the arguments of `HttpClient.send_request` works as a client. Most clients inherit from <ApiLink to="class/HttpClient">`HttpClient`</ApiLink> and implement two methods:
 
 - `_fetch` sends a single request and returns the response with its body still unread. It doesn't follow redirects or keep cookies.
 - `cleanup` releases whatever the client holds open.
 
-The base class builds `send_request` on top of `_fetch`. The crawler's pipeline and the handlers both call it. It follows redirects and sends and stores the session cookies, so every client handles them the same way.
+The base class builds `send_request` on top of `_fetch`. It follows redirects and sends and stores the session cookies, so every subclass handles them the same way.
 
 Crawlee ships <ApiLink to="class/ImpitHttpClient">`ImpitHttpClient`</ApiLink>, <ApiLink to="class/HttpxHttpClient">`HttpxHttpClient`</ApiLink>, and <ApiLink to="class/CurlImpersonateHttpClient">`CurlImpersonateHttpClient`</ApiLink>.
 
-See the [HTTP clients](./http-clients) page for the libraries these clients wrap and their installation requirements.
+See the [HTTP clients](./http-clients) page for the libraries these clients wrap, their installation requirements, and what a client that doesn't inherit from `HttpClient` has to handle.
 
 ### Storage backends
 
