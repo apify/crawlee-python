@@ -65,7 +65,7 @@ from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
-from crawlee.storages import Dataset, KeyValueStore, RequestQueue
+from crawlee.storages import Dataset, KeyValueStore, RequestQueue, use_state
 from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
@@ -1434,31 +1434,91 @@ async def test_crawler_use_state() -> None:
     await crawler.run(['https://hello.world'])
 
 
-async def test_context_use_state_crawlers_share_state() -> None:
+async def test_crawlers_share_state_through_standalone_use_state() -> None:
+    """Crawlers with distinct IDs share state through the standalone `use_state` with an explicit key."""
+
     async def handler(context: BasicCrawlingContext) -> None:
-        state = await context.use_state({'urls': []})
+        state = await use_state('shared-state', {'urls': []})
         assert isinstance(state['urls'], list)
         state['urls'].append(context.request.url)
 
-    crawler_1 = BasicCrawler(id='0', request_handler=handler)
-    crawler_2 = BasicCrawler(id='0', request_handler=handler)
+    crawler_1 = BasicCrawler(id='first', request_handler=handler)
+    crawler_2 = BasicCrawler(id='second', request_handler=handler)
 
     await crawler_1.run(['https://a.com'])
     await crawler_2.run(['https://b.com'])
 
     kvs = await KeyValueStore.open()
-    assert crawler_1._id == crawler_2._id == '0'
-    assert await kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_{crawler_1._id}') == {
-        'urls': ['https://a.com', 'https://b.com']
-    }
+    assert await kvs.get_value('shared-state') == {'urls': ['https://a.com', 'https://b.com']}
+
+
+def test_duplicate_explicit_id_is_rejected() -> None:
+    """A crawler with an explicit ID that another live crawler already uses fails, while a distinct ID is accepted."""
+    BasicCrawler(id='listing')
+
+    with pytest.raises(ValueError, match='Crawler ID "listing" is already in use by another crawler instance'):
+        BasicCrawler(id='listing')
+
+    BasicCrawler(id='detail')
+
+
+def test_explicit_id_is_released_when_construction_fails() -> None:
+    """An explicit ID can be reused after a constructor that used it raised."""
+    session_pool = SessionPool()
+    proxy_configuration = ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])
+
+    with pytest.raises(ValueError, match='Both `session_pool` and `proxy_configuration`'):
+        BasicCrawler(id='listing', session_pool=session_pool, proxy_configuration=proxy_configuration)
+
+    BasicCrawler(id='listing')
+
+
+async def test_explicit_id_is_kept_after_run_and_freed_by_destroy() -> None:
+    """A finished run keeps the ID taken, and `destroy` frees it for a new crawler."""
+    crawler = BasicCrawler(id='listing', request_handler=AsyncMock())
+    await crawler.run([])
+
+    with pytest.raises(ValueError, match='Crawler ID "listing" is already in use'):
+        BasicCrawler(id='listing')
+
+    await crawler.destroy()
+
+    BasicCrawler(id='listing')
+
+
+async def test_repeated_destroy_keeps_id_of_newer_crawler() -> None:
+    """A repeated `destroy` doesn't free the ID of a crawler created after the first call."""
+    first = BasicCrawler(id='listing')
+    await first.destroy()
+    BasicCrawler(id='listing')
+    await first.destroy()
+
+    with pytest.raises(ValueError, match='Crawler ID "listing" is already in use'):
+        BasicCrawler(id='listing')
+
+
+def test_explicit_id_cannot_take_generated_id() -> None:
+    """An explicit ID equal to the ID generated for a live crawler without one is rejected."""
+    BasicCrawler()
+
+    with pytest.raises(ValueError, match='Crawler ID "0" is already in use by a crawler created without an `id`'):
+        BasicCrawler(id='0')
+
+
+def test_generated_id_skips_ids_in_use() -> None:
+    """A crawler without an ID gets a generated ID that no live crawler holds."""
+    BasicCrawler(id='1')
+    crawler = BasicCrawler()
+
+    assert crawler._id == '2'
 
 
 async def test_crawlers_share_stats() -> None:
     async def handler(context: BasicCrawlingContext) -> None:
         await context.use_state({'urls': []})
 
-    crawler_1 = BasicCrawler(id='0', request_handler=handler)
-    crawler_2 = BasicCrawler(id='0', request_handler=handler, statistics=crawler_1.statistics)
+    crawler_1 = BasicCrawler(id='first', request_handler=handler)
+    crawler_2 = BasicCrawler(id='second', request_handler=handler, statistics=crawler_1.statistics)
 
     result1 = await crawler_1.run(['https://a.com'])
     result2 = await crawler_2.run(['https://b.com'])

@@ -254,3 +254,17 @@ def test_one_shot_status_codes_reach_sub_crawlers(monkeypatch: pytest.MonkeyPatc
     assert len(crawlers) == 3
     assert all(crawler._blocked_status_codes == frozenset({402}) for crawler in crawlers)
     assert all(crawler._ignore_http_error_status_codes == {418} for crawler in crawlers)
+
+
+async def test_explicit_id_is_held_only_by_adaptive_crawler() -> None:
+    """An adaptive crawler takes its explicit ID without its sub crawlers, and `destroy` frees every ID it holds."""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(id='adaptive')
+    assert crawler._id == 'adaptive'
+
+    with pytest.raises(ValueError, match='Crawler ID "adaptive" is already in use'):
+        BasicCrawler(id='adaptive')
+
+    await crawler.destroy()
+
+    BasicCrawler(id='1')
+    BasicCrawler(id='adaptive')

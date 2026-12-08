@@ -221,6 +221,8 @@ class AdaptivePlaywrightCrawler(
         kwargs['session_pool'] = self._session_pool
         kwargs['http_client'] = self._http_client
         kwargs.pop('proxy_configuration', None)
+        # Not forwarded to the sub crawlers, since an ID may only be held by one live crawler.
+        kwargs.pop('id', None)
 
         # The sub crawlers log under the adaptive crawler's logger, and only errors, since the adaptive crawler reports
         # the outcome of each request itself.
@@ -302,11 +304,18 @@ class AdaptivePlaywrightCrawler(
         self._pw_context_pipeline = playwright_crawler._context_pipeline  # noqa:SLF001  # Intentional access to private member.
         self._static_context_pipeline = static_crawler._context_pipeline  # noqa:SLF001  # Intentional access to private member.
         self._static_parser = static_parser
+        self._sub_crawlers = (static_crawler, playwright_crawler)
 
     @property
     def rendering_type_predictor(self) -> RenderingTypePredictor:
         """The predictor that decides which sub crawler processes a request."""
         return self._rendering_type_predictor
+
+    @override
+    async def destroy(self) -> None:
+        await super().destroy()
+        for sub_crawler in self._sub_crawlers:
+            await sub_crawler.destroy()
 
     @classmethod
     def with_beautifulsoup_static_parser(
