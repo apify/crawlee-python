@@ -248,24 +248,24 @@ async def test_body_headers_dropped(http_client: HttpClient, server_url: URL) ->
 
 
 @pytest.mark.parametrize(
-    'http_client',
+    'http_client_class',
     [
-        pytest.param('httpx', id='httpx'),
-        pytest.param('curl', id='curl'),
+        pytest.param(HttpxHttpClient, id='httpx'),
+        pytest.param(CurlImpersonateHttpClient, id='curl'),
         pytest.param(
-            'impit',
+            ImpitHttpClient,
             id='impit',
             marks=pytest.mark.skip(reason='`impit` sends the passed headers in a random order of its own.'),
         ),
     ],
     indirect=True,
 )
-async def test_headers_sent_in_given_order(http_client: HttpClient, server_url: URL) -> None:
-    """Test that the client sends custom headers in the order they were given."""
-    async with await http_client.send_request(
-        str(server_url / 'headers'),
-        headers={'x-zeta': '1', 'x-alpha': '2', 'x-mid': '3'},
-    ) as response:
+async def test_headers_sent_in_given_order(http_client_class: type[HttpClient], server_url: URL) -> None:
+    """Test that the client headers go before the passed ones, and a passed header overrides one in place."""
+    async with (
+        http_client_class(headers={'x-zeta': '1', 'x-alpha': '2'}) as client,
+        await client.send_request(str(server_url / 'headers'), headers={'x-mid': '3', 'x-zeta': '4'}) as response,
+    ):
         headers = await read_json(response)
 
     custom_headers = [name for name in headers if name.startswith('x-')]

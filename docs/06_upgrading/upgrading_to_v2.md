@@ -982,7 +982,7 @@ The `headers` argument of a client still applies to every request. Its `Authoriz
 
 ### Headers keep their order
 
-`HttpHeaders` keeps the headers in the order they were passed. In v1, it sorted them by name. `HttpxHttpClient` sends the headers passed with a request in that order after the generated browser headers, and a passed header that is also generated keeps the generated header's position. `CurlImpersonateHttpClient` sends them in that order after the headers of the impersonated browser, and a passed header that the browser also sends keeps the browser's position. `ImpitHttpClient` sends the passed headers in an order of its own.
+`HttpHeaders` keeps the headers in the order they were passed. In v1, it sorted them by name. `HttpxHttpClient` sends the generated browser headers, then the headers of the client, then the headers passed with a request. `CurlImpersonateHttpClient` does the same with the headers of the impersonated browser in place of the generated ones. A header that overrides an earlier one keeps the earlier one's position. `ImpitHttpClient` sends the passed headers in an order of its own.
 
 ### A `Cookie` header is merged with the session cookies
 

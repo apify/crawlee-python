@@ -43,7 +43,21 @@ def test_concurrency_settings_explicit_desired_concurrency_out_of_bounds(kwargs:
         ConcurrencySettings(**kwargs)
 
 
-def test_http_headers_keep_insertion_order() -> None:
-    """Test that `HttpHeaders` keeps the headers in the order they were passed."""
-    headers = HttpHeaders({'User-Agent': 'agent', 'Accept': '*/*', 'Cookie': 'a=1'})
-    assert list(headers) == ['user-agent', 'accept', 'cookie']
+@pytest.mark.parametrize(
+    ('headers', 'expected'),
+    [
+        pytest.param(
+            HttpHeaders({'User-Agent': 'agent', 'Accept': '*/*', 'Cookie': 'a=1'}),
+            [('user-agent', 'agent'), ('accept', '*/*'), ('cookie', 'a=1')],
+            id='passed to constructor',
+        ),
+        pytest.param(
+            HttpHeaders({'x-b': '1', 'x-a': '2'}) | HttpHeaders({'x-c': '3', 'x-b': '4'}),
+            [('x-b', '4'), ('x-a', '2'), ('x-c', '3')],
+            id='overridden with or',
+        ),
+    ],
+)
+def test_http_headers_keep_order(headers: HttpHeaders, expected: list[tuple[str, str]]) -> None:
+    """Test that `HttpHeaders` keeps the headers in the given order, and `|` overrides a header in place."""
+    assert list(headers.items()) == expected
