@@ -1464,11 +1464,12 @@ def test_duplicate_explicit_id_is_rejected() -> None:
 
 def test_explicit_id_is_released_when_construction_fails() -> None:
     """An explicit ID can be reused after a constructor that used it raised."""
-    session_pool = SessionPool()
-    proxy_configuration = ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])
-
-    with pytest.raises(ValueError, match='Both `session_pool` and `proxy_configuration`'):
-        BasicCrawler(id='listing', session_pool=session_pool, proxy_configuration=proxy_configuration)
+    with pytest.raises(ValueError, match='`concurrency_settings` cannot be combined with `concurrency_system`'):
+        BasicCrawler(
+            id='listing',
+            concurrency_system=ConcurrencySystem(),
+            concurrency_settings=ConcurrencySettings(),
+        )
 
     BasicCrawler(id='listing')
 
@@ -1486,6 +1487,109 @@ async def test_explicit_id_is_kept_after_run_and_freed_by_destroy() -> None:
     BasicCrawler(id='listing')
 
 
+async def test_destroy_aborts_run_in_progress() -> None:
+    """`destroy` during a run cancels the requests in progress, lets `run` return and frees the ID."""
+    handler_started = asyncio.Event()
+
+    async def handler(_: BasicCrawlingContext) -> None:
+        handler_started.set()
+        await asyncio.Event().wait()
+
+    crawler = BasicCrawler(id='listing', request_handler=handler)
+    run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
+    await handler_started.wait()
+
+    await crawler.destroy()
+    statistics = await asyncio.wait_for(run_task, timeout=10)
+
+    assert statistics.requests_succeeded == 0
+    BasicCrawler(id='listing')
+
+
+async def test_destroy_in_request_handler_frees_id() -> None:
+    """`destroy` called from a request handler cancels that handler, lets `run` return and frees the ID."""
+    crawler = BasicCrawler(id='listing')
+    destroy_error: list[BaseException] = []
+
+    @crawler.router.default_handler
+    async def handler(_: BasicCrawlingContext) -> None:
+        try:
+            await crawler.destroy()
+        except BaseException as exc:
+            destroy_error.append(exc)
+            raise
+
+    await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=10)
+
+    assert [type(exc) for exc in destroy_error] == [asyncio.CancelledError]
+    BasicCrawler(id='listing')
+
+
+async def test_destroy_before_dispatching_ends_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run that `destroy` meets before it dispatches requests ends without handling any."""
+    request_handler = AsyncMock()
+    crawler = BasicCrawler(id='listing', request_handler=request_handler)
+    await crawler.add_requests(['https://a.placeholder.com'])
+
+    adding_started = asyncio.Event()
+    adding_released = asyncio.Event()
+
+    async def add_requests(*_: object, **__: object) -> None:
+        adding_started.set()
+        await adding_released.wait()
+
+    monkeypatch.setattr(crawler, 'add_requests', add_requests)
+    run_task = asyncio.create_task(crawler.run(['https://b.placeholder.com']))
+    await adding_started.wait()
+
+    await crawler.destroy()
+    adding_released.set()
+    await asyncio.wait_for(run_task, timeout=10)
+
+    request_handler.assert_not_called()
+    BasicCrawler(id='listing')
+
+
+async def test_destroy_leaves_crawler_sharing_concurrency_system_running() -> None:
+    """`destroy` of one crawler doesn't affect another crawler that shares its concurrency system."""
+    first_started = asyncio.Event()
+
+    async def blocking_handler(_: BasicCrawlingContext) -> None:
+        first_started.set()
+        await asyncio.Event().wait()
+
+    second_handler = AsyncMock()
+    first_queue = await RequestQueue.open(name='first')
+    second_queue = await RequestQueue.open(name='second')
+
+    async with ConcurrencySystem() as concurrency_system:
+        first = BasicCrawler(
+            id='first',
+            concurrency_system=concurrency_system,
+            request_manager=first_queue,
+            request_handler=blocking_handler,
+        )
+        second = BasicCrawler(
+            id='second',
+            concurrency_system=concurrency_system,
+            request_manager=second_queue,
+            request_handler=second_handler,
+        )
+
+        first_run = asyncio.create_task(first.run(['https://a.placeholder.com']))
+        await first_started.wait()
+        await first.destroy()
+        await asyncio.wait_for(first_run, timeout=10)
+
+        assert concurrency_system.active
+
+        second_statistics = await asyncio.wait_for(
+            second.run([f'https://b.placeholder.com/{i}' for i in range(3)]), timeout=10
+        )
+
+    assert second_statistics.requests_succeeded == 3
+
+
 async def test_repeated_destroy_keeps_id_of_newer_crawler() -> None:
     """A repeated `destroy` doesn't free the ID of a crawler created after the first call."""
     first = BasicCrawler(id='listing')
@@ -1497,11 +1601,46 @@ async def test_repeated_destroy_keeps_id_of_newer_crawler() -> None:
         BasicCrawler(id='listing')
 
 
+async def test_leaving_async_with_frees_id() -> None:
+    """Leaving an `async with` block of a crawler frees its ID."""
+    async with BasicCrawler(id='listing') as crawler:
+        await crawler.run(['https://a.placeholder.com'])
+
+    BasicCrawler(id='listing')
+
+
+async def test_leaving_async_with_on_error_frees_id() -> None:
+    """An exception raised in an `async with` block of a crawler propagates, and the crawler's ID is freed."""
+    with pytest.raises(RuntimeError, match='block failed'):
+        async with BasicCrawler(id='listing'):
+            raise RuntimeError('block failed')
+
+    BasicCrawler(id='listing')
+
+
+async def test_leaving_async_with_aborts_run_in_progress() -> None:
+    """Leaving an `async with` block during a run cancels the requests in progress and lets `run` return."""
+    handler_started = asyncio.Event()
+
+    async def handler(_: BasicCrawlingContext) -> None:
+        handler_started.set()
+        await asyncio.Event().wait()
+
+    async with BasicCrawler(id='listing', request_handler=handler) as crawler:
+        run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
+        await handler_started.wait()
+
+    statistics = await asyncio.wait_for(run_task, timeout=10)
+
+    assert statistics.requests_succeeded == 0
+    BasicCrawler(id='listing')
+
+
 def test_explicit_id_cannot_take_generated_id() -> None:
     """An explicit ID equal to the ID generated for a live crawler without one is rejected."""
     BasicCrawler()
 
-    with pytest.raises(ValueError, match='Crawler ID "0" is already in use by a crawler created without an `id`'):
+    with pytest.raises(ValueError, match=r'Crawler ID "0" is already in use by .*which gets a generated numeric ID'):
         BasicCrawler(id='0')
 
 

@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
     from crawlee._types import JsonSerializable
     from crawlee.configuration import Configuration
+    from crawlee.storage_backends import StorageBackend
 
 GLOBAL_STATE_KEY = 'CRAWLEE_GLOBAL_STATE'
 
@@ -22,6 +23,7 @@ async def use_state(
     *,
     key_value_store_name: str | None = None,
     configuration: Configuration | None = None,
+    storage_backend: StorageBackend | None = None,
 ) -> MutableMapping[str, JsonSerializable]:
     """Return a dictionary that is persisted automatically to a key-value store.
 
@@ -39,9 +41,15 @@ async def use_state(
             not provided.
         configuration: Configuration used to open the key-value store. The global configuration is used if not
             provided.
+        storage_backend: Storage backend used to open the key-value store. The global storage backend is used if not
+            provided.
 
     Returns:
         The persisted state dictionary.
     """
-    kvs = await KeyValueStore.open(name=key_value_store_name, configuration=configuration)
+    kvs = await KeyValueStore.open(
+        name=key_value_store_name,
+        configuration=configuration,
+        storage_backend=storage_backend,
+    )
     return await kvs.get_auto_saved_value(key, default_value)

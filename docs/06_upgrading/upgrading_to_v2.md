@@ -495,7 +495,7 @@ A custom `KeyValueStoreBackend` no longer serializes or parses the values:
 
 ### Only the first crawler uses the default request queue
 
-Only the first crawler created in a process opens the default request queue, the same as Crawlee JS. Every later crawler without a `request_manager` opens its own queue under the alias `__default_{id}__`. A crawler without an `id` uses its creation index there, such as `__default_1__`. In v1, all these crawlers shared the default queue, so a URL one crawler handled was skipped by the others.
+Only the first crawler created in a process opens the default request queue, the same as Crawlee JS. Every later crawler without a `request_manager` opens its own queue under the alias `__default_{id}__`. A crawler without an `id` uses its generated ID there, such as `__default_1__`. In v1, all these crawlers shared the default queue, so a URL one crawler handled was skipped by the others.
 
 To reach a crawler's queue, call `crawler.get_request_manager()` instead of `RequestQueue.open()`. If your crawlers relied on the shared queue, open it yourself and pass it to each of them.
 
@@ -566,7 +566,7 @@ async def main() -> None:
 
 `RequestManagerTandem.purge()` now purges the manager it wraps, where v1 did nothing. The loader isn't purged, so requests it has already passed to the manager don't come back.
 
-Instead of purging, you can create a new crawler for each crawl. Every crawler after the first opens a request queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). A crawler's `id` can't be reused while the crawler holding it is live, so leave `id` unset, give each crawler a different one, or call `destroy()` on the previous crawler first.
+Instead of purging, you can create a new crawler for each crawl. Every crawler after the first opens a request queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). Leave `id` unset or give each crawler a different one. A crawler created with the `id` of a destroyed one continues that crawl instead of starting a new one: without a `request_manager`, it reopens the `__default_{id}__` request queue, and its default statistics continue the persisted ones.
 
 **Now (v2):**
 
@@ -630,7 +630,7 @@ The crawler `id` is part of key-value store keys, such as `CRAWLEE_STATE_{id}`, 
 
 The statistics a crawler creates by default now use the `id` you pass to the crawler. A later crawler with the `id` of a destroyed one continues its persisted statistics, so its `max_requests_per_crawl` counts their requests too.
 
-Two crawlers can't share an `id` anymore: the `id` also names their statistics and session pool records, so creating a crawler with the `id` of a live one raises `ValueError`. This covers the IDs generated for crawlers without an `id` too. A finished `run()` doesn't free the `id`; `crawler.destroy()` does. In v1, crawlers with the same `id` shared the state returned by `use_state`. To share state between crawlers, call the standalone `use_state` function from `crawlee.storages` with an explicit key.
+Two crawlers can't share an `id` anymore: the `id` also names their statistics and session pool records, so creating a crawler with the `id` of a live one raises `ValueError`. This covers the IDs generated for crawlers without an `id` too. A finished `run()` doesn't free the `id`; `crawler.destroy()` or leaving an `async with crawler:` block does. Entering a crawler is optional. In v1, crawlers with the same `id` shared the state returned by `use_state`. To share state between crawlers, call the standalone `use_state` function from `crawlee.storages` with an explicit key.
 
 A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one. The default statistics of a crawler without an `id` get their `id` from a per-process counter of the `Statistics` instances created without one. v2 doesn't read the statistics that v1 persisted, as described in [Internal key-value store records are renamed](#internal-key-value-store-records-are-renamed).
 

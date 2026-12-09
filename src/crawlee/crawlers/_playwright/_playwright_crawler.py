@@ -228,9 +228,9 @@ class PlaywrightCrawler(
         self._navigation_timeout = navigation_timeout or timedelta(minutes=1)
         self._goto_options = goto_options or GotoOptions()
 
-        super().__init__(**kwargs)
-
         self._browser_pool = self._own_or_borrow(browser_pool, build_browser_pool)
+
+        super().__init__(**kwargs)
 
         # `PlaywrightHttpClient` sends requests from a browser page, which is not available for robots.txt fetching.
         if isinstance(self._http_client, PlaywrightHttpClient):

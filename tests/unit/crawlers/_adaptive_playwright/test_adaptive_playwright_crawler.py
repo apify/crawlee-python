@@ -268,3 +268,23 @@ async def test_explicit_id_is_held_only_by_adaptive_crawler() -> None:
 
     BasicCrawler(id='1')
     BasicCrawler(id='adaptive')
+
+
+def test_explicit_id_cannot_take_id_of_sub_crawler() -> None:
+    """An explicit ID equal to the ID generated for a sub crawler of a live adaptive crawler is rejected."""
+    AdaptivePlaywrightCrawler.with_parsel_static_parser()
+
+    with pytest.raises(ValueError, match='Crawler ID "1" is already in use by a crawler created without an `id`'):
+        BasicCrawler(id='1')
+
+
+def test_ids_are_free_when_sub_crawler_fails() -> None:
+    """A failing Playwright sub crawler frees the IDs of the adaptive crawler and the static sub crawler."""
+    with pytest.raises(ValueError, match='You cannot provide'):
+        AdaptivePlaywrightCrawler.with_parsel_static_parser(
+            id='adaptive',
+            playwright_crawler_specific_kwargs={'browser_pool': BrowserPool(), 'browser_type': 'firefox'},
+        )
+
+    BasicCrawler(id='adaptive')
+    BasicCrawler(id='1')
