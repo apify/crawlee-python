@@ -475,22 +475,20 @@ class AdaptivePlaywrightCrawler(
 
         if pw_run.result:
             if should_detect_rendering_type:
-                detection_result: RenderingType | None
                 static_run = await self._crawl_one('static', context=context, use_state=use_initial_state_copy)
                 if static_run.exception is not None and _is_inconclusive_static_failure(static_run.exception):
-                    detection_result = None
-                elif static_run.result and self.result_comparator(static_run.result, pw_run.result):
-                    detection_result = 'static'
-                else:
-                    detection_result = 'client only'
-
-                if detection_result is None:
                     context.log.debug(
                         f'Static crawler failed during rendering type detection for {context.request.url}, '
                         'the result is not used',
                         exc_info=static_run.exception,
                     )
                 else:
+                    detection_result: RenderingType
+                    if static_run.result and self.result_comparator(static_run.result, pw_run.result):
+                        detection_result = 'static'
+                    else:
+                        detection_result = 'client only'
+
                     context.log.debug(f'Detected rendering type {detection_result} for {context.request.url}')
                     self.rendering_type_predictor.store_result(context.request, detection_result)
 
