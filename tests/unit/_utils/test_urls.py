@@ -139,7 +139,15 @@ def test_filter_url_same_domain(origin: str, target: str, *, expected: bool) -> 
     assert ok is expected
 
 
-@pytest.mark.parametrize('strategy', ['all', 'same-hostname', 'same-domain', 'same-origin'])
+@pytest.mark.parametrize(
+    'strategy',
+    [
+        pytest.param('all', id='all'),
+        pytest.param('same-hostname', id='same_hostname'),
+        pytest.param('same-domain', id='same_domain'),
+        pytest.param('same-origin', id='same_origin'),
+    ],
+)
 @pytest.mark.parametrize(
     'target',
     [
