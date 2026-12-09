@@ -53,7 +53,7 @@ from crawlee._utils.recurring_task import RecurringTask
 from crawlee._utils.robots import RobotsTxtFile
 from crawlee._utils.time import context_without_active_timeouts, extend_active_timeouts, format_duration
 from crawlee._utils.urls import UNSUPPORTED_SCHEME_MESSAGE, convert_to_absolute_url, filter_url, is_url_absolute
-from crawlee._utils.wait import wait_for, wait_for_extendable
+from crawlee._utils.wait import as_error_unless_cancelled, wait_for, wait_for_extendable
 from crawlee._utils.web import is_status_code_client_error, is_status_code_server_error
 from crawlee.autoscaling import ConcurrencyConsumer, ConcurrencySystem
 from crawlee.errors import (
@@ -1392,6 +1392,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         except Exception as e:
             context.request.state = RequestState.ERROR
             raise UserDefinedErrorHandlerError('Exception thrown in user-defined request error handler') from e
+        except CancelledError as e:
+            if (stray_error := as_error_unless_cancelled(e)) is None:
+                raise
+            context.request.state = RequestState.ERROR
+            raise UserDefinedErrorHandlerError(
+                'Exception thrown in user-defined request error handler'
+            ) from stray_error
 
     async def _handle_request_retries(
         self,
@@ -1473,6 +1480,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 await self._failed_request_handler(context, error)
             except Exception as e:
                 raise UserDefinedErrorHandlerError('Exception thrown in user-defined failed request handler') from e
+            except CancelledError as e:
+                if (stray_error := as_error_unless_cancelled(e)) is None:
+                    raise
+                raise UserDefinedErrorHandlerError(
+                    'Exception thrown in user-defined failed request handler'
+                ) from stray_error
 
     async def _handle_skipped_request(
         self, request: Request, reason: SkippedReason, *, need_mark: bool = False
@@ -1486,6 +1499,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 await self._on_skipped_request(request, reason)
             except Exception as e:
                 raise UserDefinedErrorHandlerError('Exception thrown in user-defined skipped request callback') from e
+            except CancelledError as e:
+                if (stray_error := as_error_unless_cancelled(e)) is None:
+                    raise
+                raise UserDefinedErrorHandlerError(
+                    'Exception thrown in user-defined skipped request callback'
+                ) from stray_error
 
     def _get_message_from_error(self, error: Exception) -> str:
         """Get error message summary from exception.
@@ -1710,6 +1729,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         return readiness.status == 'ready'
 
     async def __run_task_function(self, task_id: str) -> None:  # noqa: ARG002
+        # The pool can start a task it booked before another task failed the run.
+        if self._run.failed:
+            return
+
         request_manager = await self.get_request_manager()
 
         request = await wait_for(
@@ -1750,6 +1773,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     await cleanup()
                 except Exception:
                     self._logger.exception('Error in deferred cleanup')
+                except CancelledError as e:
+                    if (stray_error := as_error_unless_cancelled(e)) is None:
+                        raise
+                    self._logger.exception('Error in deferred cleanup', exc_info=stray_error)
 
     async def __reclaim_request_after_failure(self, request_manager: RequestManager, request: Request) -> None:
         try:

@@ -748,6 +748,74 @@ async def test_handler_cancelled_error_fails_request() -> None:
     assert isinstance(failed_errors[0].__cause__, asyncio.CancelledError)
 
 
+@pytest.mark.parametrize(
+    ('callback', 'max_request_retries', 'allowed_by_robots'),
+    [
+        pytest.param('error_handler', 1, True, id='error-handler'),
+        pytest.param('failed_request_handler', 0, True, id='failed-request-handler'),
+        pytest.param('on_skipped_request', 0, False, id='skipped-request-callback'),
+    ],
+)
+async def test_callback_cancelled_error_ends_crawl(
+    callback: str, max_request_retries: int, *, allowed_by_robots: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `CancelledError` that an error handler or the skipped request callback raises itself ends `run()` like
+    their other errors.
+    """
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=max_request_retries)
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    register_callback = getattr(crawler, callback)
+    register_callback(AsyncMock(side_effect=asyncio.CancelledError))
+    # Added before the robots.txt check is patched, so that the request is skipped while it's processed.
+    await crawler.add_requests(['https://a.placeholder.com'])
+    monkeypatch.setattr(crawler, '_is_allowed_based_on_robots_txt_file', AsyncMock(return_value=allowed_by_robots))
+
+    with pytest.raises(UserDefinedErrorHandlerError) as exc_info:
+        await crawler.run()
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert isinstance(exc_info.value.__cause__.__cause__, asyncio.CancelledError)
+
+
+async def test_cleanup_cancelled_error_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A `CancelledError` that a deferred cleanup raises itself is logged, and the remaining cleanups still run."""
+    crawler = BasicCrawler(configure_logging=False)
+    later_cleanup = AsyncMock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        context.register_deferred_cleanup(AsyncMock(side_effect=asyncio.CancelledError))
+        context.register_deferred_cleanup(later_cleanup)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    later_cleanup.assert_awaited_once()
+    cleanup_errors = [record for record in caplog.records if record.getMessage() == 'Error in deferred cleanup']
+    assert [record.levelno for record in cleanup_errors] == [logging.ERROR]
+
+
+async def test_failed_run_fetches_no_request() -> None:
+    """A task that the pool starts after the run has failed doesn't fetch a request."""
+    crawler = BasicCrawler(configure_logging=False)
+    request_handler = AsyncMock()
+    crawler.router.default_handler(request_handler)
+    original_is_task_ready = cast('Any', crawler)._BasicCrawler__is_task_ready_function
+
+    async def fail_run_after_ready_check() -> bool:
+        is_ready = await original_is_task_ready()
+        # The run fails between the readiness check and the start of the task that the pool books for it.
+        if is_ready:
+            cast('Any', crawler)._run.fail()
+        return is_ready
+
+    with patch.object(crawler, '_BasicCrawler__is_task_ready_function', side_effect=fail_run_after_ready_check):
+        await crawler.run(['https://a.placeholder.com'])
+
+    request_handler.assert_not_awaited()
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.fetch_next_request() is not None
+
+
 async def test_cancelled_task_keeps_run_going() -> None:
     """A request whose task was cancelled while the run goes on is reclaimed and handled in the same run."""
     crawler = BasicCrawler(configure_logging=False)

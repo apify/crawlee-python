@@ -8,6 +8,7 @@ from logging import Logger, getLogger
 from typing import TYPE_CHECKING
 
 from crawlee._utils.docs import docs_group
+from crawlee._utils.wait import as_error_unless_cancelled
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -320,7 +321,6 @@ class AutoscaledPool:
         except asyncio.CancelledError as exc:
             # The pool skips cancelled tasks, so a `CancelledError` that the task function raised itself, such as by
             # awaiting a future that something else cancelled, has to end the run as a failure.
-            current_task = asyncio.current_task()
-            if current_task is not None and current_task.cancelling() == 0:
-                raise RuntimeError('`CancelledError` was raised, although nothing cancelled the task') from exc
+            if (error := as_error_unless_cancelled(exc)) is not None:
+                raise error from exc
             raise
