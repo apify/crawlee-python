@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 class HttpClientInterface(Collaborator, Protocol):
     """The contract between a crawler and the HTTP client it sends requests with.
 
-    `HttpClient` is the base class of the built-in clients and handles redirects and cookies for its subclasses.
+    `BaseHttpClient` is the base class of the built-in clients and handles redirects and cookies for its subclasses.
     Anything matching this contract can take its place, such as a client of another HTTP library. An implementation is
     an async context manager, and a crawler refuses to run with a passed client that isn't entered.
     """
@@ -38,9 +38,10 @@ class HttpClientInterface(Collaborator, Protocol):
     ) -> HttpResponse:
         """Send an HTTP request and return the response without reading its body.
 
-        The request sends the cookies of `session`, or `cookies`, and stores the cookies the server sets in them. The
-        call, or a read of the returned response, can be cancelled, for example when a timeout of the crawler runs out,
-        so cancelling it must release the connection.
+        The request follows redirects, and `url` of the response is the final URL, which the crawler takes as the loaded
+        URL. The request sends the cookies of `session`, or `cookies`, and stores the cookies the server sets in them.
+        The call, or a read of the returned response, can be cancelled, for example when a timeout of the crawler runs
+        out, so cancelling it must release the connection.
 
         Args:
             url: The URL to send the request to.

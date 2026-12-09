@@ -145,9 +145,9 @@ class _BasicCrawlerOptions(TypedDict):
     the pool instead."""
 
     http_client: NotRequired[HttpClientInterface]
-    """An `HttpClient`, or another HTTP client implementation, used for navigation in HTTP crawlers, for robots.txt
-    and by `BasicCrawlingContext.send_request`. Keep it open with `async with` until every crawler using it has
-    finished."""
+    """A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in HTTP crawlers, for
+    robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with` until every crawler using it
+    has finished."""
 
     max_request_retries: NotRequired[int]
     """Specifies the maximum number of retries allowed for a request if its processing fails.
@@ -352,9 +352,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 with `async with` until every crawler using it has finished.
             proxy_configuration: Assigns proxies to the sessions of the crawler's default session pool. With a custom
                 `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
-            http_client: An `HttpClient`, or another HTTP client implementation, used for navigation in HTTP crawlers,
-                for robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with` until every
-                crawler using it has finished.
+            http_client: A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in
+                HTTP crawlers, for robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with`
+                until every crawler using it has finished.
             request_handler: A callable responsible for handling requests.
             max_request_retries: Specifies the maximum number of retries allowed for a request if its processing fails.
                 This includes retries due to navigation errors, session and proxy errors, or errors thrown from

@@ -184,7 +184,7 @@ class HttpResponse(ABC):
 
 
 @docs_group('HTTP clients')
-class HttpClient(ABC):
+class BaseHttpClient(ABC):
     """An abstract base class for HTTP clients used in crawlers (`BasicCrawler` subclasses).
 
     A subclass implements `_fetch`, which sends a single request. `send_request` builds on it, and follows redirects and
@@ -376,7 +376,7 @@ class HttpClient(ABC):
         releasing file handles, or other resource deallocation.
         """
 
-    async def __aenter__(self) -> HttpClient:
+    async def __aenter__(self) -> BaseHttpClient:
         """Initialize the client when entering the context manager.
 
         Raises:

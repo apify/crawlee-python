@@ -18,6 +18,7 @@ from crawlee.request_loaders._sitemap_request_loader import SitemapRequestLoader
 from crawlee.storages import KeyValueStore
 from tests._utils import (
     DEFAULT_URL,
+    PlainHttpClient,
     get_basic_results,
     get_basic_sitemap,
     make_status_stream_client,
@@ -58,8 +59,8 @@ async def test_nested_sitemap_chain_bounded_by_max_depth() -> None:
         response.read_stream = read_stream
         return cast('HttpResponse', response)
 
-    client = AsyncMock(spec=HttpClientInterface)
-    client.send_request.side_effect = send_request
+    client = PlainHttpClient()
+    client.send.side_effect = send_request
 
     loader = SitemapRequestLoader([f'{DEFAULT_URL}sitemap-0.xml'], http_client=client)
     assert finished(await poll_until_condition(loader.check_readiness, finished))

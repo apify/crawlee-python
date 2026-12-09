@@ -663,7 +663,7 @@ async def parse_sitemap(
         elif source['type'] == 'url' and 'url' in source:
             # Add to visited set before processing to avoid duplicates
             if http_client is None:
-                raise RuntimeError('HttpClient must be provided for URL-based sitemap sources.')
+                raise RuntimeError('An HTTP client must be provided for URL-based sitemap sources.')
 
             visited_sitemap_urls.add(source['url'])
             parsed_ok: list[bool] = []

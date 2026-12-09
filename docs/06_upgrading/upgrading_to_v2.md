@@ -930,7 +930,7 @@ crawler = ParselCrawler(blocked_status_codes=[])
 
 ## HTTP clients
 
-`HttpClient` follows the design of Crawlee JS v4. A client sends a single request, and the base class handles redirects and cookies the same way for every client.
+The HTTP clients follow the design of Crawlee JS v4. A client sends a single request, and the base class handles redirects and cookies the same way for every client. The base class `HttpClient` is now `BaseHttpClient`, because it only helps implement the new `HttpClientInterface` protocol. Update your imports and subclasses.
 
 ### Responses are read lazily
 
@@ -1058,9 +1058,9 @@ The following keyword arguments of the underlying libraries are now ignored with
 
 ### Custom clients implement `_fetch`
 
-A subclass of `HttpClient` implements `_fetch` and `cleanup` instead of `crawl`, `send_request` and `stream`. `_fetch` sends one request and returns the response without following redirects or keeping cookies. The client inherits `send_request` from `HttpClient`. `_fetch` gets `timeout` as a `timedelta`, as `'default'` for the default timeout of the library, or as `None` for no timeout. Crawlers stop a request by cancelling it, so a cancelled `_fetch`, `read` or `read_stream` must release the connection. For details, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
+A subclass of `BaseHttpClient` implements `_fetch` and `cleanup` instead of `crawl`, `send_request` and `stream`. `_fetch` sends one request and returns the response without following redirects or keeping cookies. The client inherits `send_request` from `BaseHttpClient`. `_fetch` gets `timeout` as a `timedelta`, as `'default'` for the default timeout of the library, or as `None` for no timeout. Crawlers stop a request by cancelling it, so a cancelled `_fetch`, `read` or `read_stream` must release the connection. For details, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
 
-`HttpClient.__init__` is no longer abstract, so a custom client doesn't have to define it. A custom `__init__` must call `super().__init__()`, because the base `__init__` stores the `follow_redirects` and `headers` options that `send_request` reads.
+`BaseHttpClient.__init__` is no longer abstract, so a custom client doesn't have to define it. A custom `__init__` must call `super().__init__()`, because the base `__init__` stores the `follow_redirects` and `headers` options that `send_request` reads.
 
 `HttpResponse` is now an abstract base class instead of a protocol, so a custom response subclasses it. It has three new abstract members, `url`, `headers_set_cookie` and `aclose`, and works as an async context manager that closes the response.
 
@@ -1085,10 +1085,10 @@ class MyHttpClient(HttpClient):
 **Now (v2):**
 
 ```python
-from crawlee.http_clients import HttpClient
+from crawlee.http_clients import BaseHttpClient
 
 
-class MyHttpClient(HttpClient):
+class MyHttpClient(BaseHttpClient):
     async def _fetch(
         self, url, *, method, headers, payload, proxy_info, timeout, ignore_tls_errors
     ): ...
@@ -1098,9 +1098,9 @@ class MyHttpClient(HttpClient):
 
 ### A crawler takes any HTTP client
 
-The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client: an async context manager with an `active` property and an async `send_request()` method with the arguments of `HttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the session cookies and the redirects in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
+The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client that implements the `HttpClientInterface` protocol from `crawlee.http_clients`: an async context manager with an `active` property and an async `send_request()` method with the arguments of `BaseHttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the session cookies and the redirects in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
 
-`BasicCrawlerOptions.http_client` is typed by these members, so a type checker flags any other `HttpClient` method called through it, such as `cleanup()`.
+`BasicCrawlerOptions.http_client` is typed by `HttpClientInterface`, so a type checker flags any other `BaseHttpClient` method called through it, such as `cleanup()`.
 
 ## URL filters and unique keys
 

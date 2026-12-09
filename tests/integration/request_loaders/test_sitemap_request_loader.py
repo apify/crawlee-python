@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
     from crawlee import RequestOptions, RequestTransformAction
     from crawlee._types import JsonSerializable
-    from crawlee.http_clients._base import HttpClient
+    from crawlee.http_clients._base import BaseHttpClient
     from crawlee.request_loaders import RequestSourceStatus
     from crawlee.storages import KeyValueStore
 
@@ -34,7 +34,7 @@ def encode_base64(data: bytes) -> str:
     return base64.b64encode(data).decode('utf-8')
 
 
-async def test_sitemap_traversal(server_url: URL, http_client: HttpClient) -> None:
+async def test_sitemap_traversal(server_url: URL, http_client: BaseHttpClient) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
     )
@@ -51,7 +51,7 @@ async def test_sitemap_traversal(server_url: URL, http_client: HttpClient) -> No
     assert await sitemap_loader.get_handled_count() == 5
 
 
-async def test_readiness_during_traversal(server_url: URL, http_client: HttpClient) -> None:
+async def test_readiness_during_traversal(server_url: URL, http_client: BaseHttpClient) -> None:
     """Test that the loader waits for fetched requests and finishes once they're all handled."""
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
@@ -75,7 +75,7 @@ async def test_readiness_during_traversal(server_url: URL, http_client: HttpClie
     assert finished(await poll_until_condition(sitemap_loader.check_readiness, finished))
 
 
-async def test_fetch_none_while_in_progress(server_url: URL, http_client: HttpClient) -> None:
+async def test_fetch_none_while_in_progress(server_url: URL, http_client: BaseHttpClient) -> None:
     """Test that a fetch after the last URL returns `None` while that URL is still in progress."""
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
@@ -89,7 +89,7 @@ async def test_fetch_none_while_in_progress(server_url: URL, http_client: HttpCl
     assert (await sitemap_loader.check_readiness()).status == 'waiting'
 
 
-async def test_pending_count_during_traversal(server_url: URL, http_client: HttpClient) -> None:
+async def test_pending_count_during_traversal(server_url: URL, http_client: BaseHttpClient) -> None:
     """Test that the pending count covers the queued URLs and the ones in progress."""
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
@@ -106,7 +106,7 @@ async def test_pending_count_during_traversal(server_url: URL, http_client: Http
     assert await sitemap_loader.get_pending_count() == 4
 
 
-async def test_abort_sitemap_loading(server_url: URL, http_client: HttpClient) -> None:
+async def test_abort_sitemap_loading(server_url: URL, http_client: BaseHttpClient) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
     )
@@ -130,7 +130,7 @@ async def test_abort_sitemap_loading(server_url: URL, http_client: HttpClient) -
 
 
 async def test_create_persist_state_for_sitemap_loading(
-    server_url: URL, http_client: HttpClient, key_value_store: KeyValueStore
+    server_url: URL, http_client: BaseHttpClient, key_value_store: KeyValueStore
 ) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
@@ -150,7 +150,7 @@ async def test_create_persist_state_for_sitemap_loading(
 
 
 async def test_data_persistence_for_sitemap_loading(
-    server_url: URL, http_client: HttpClient, key_value_store: KeyValueStore
+    server_url: URL, http_client: BaseHttpClient, key_value_store: KeyValueStore
 ) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
@@ -176,7 +176,7 @@ async def test_data_persistence_for_sitemap_loading(
 
 
 async def test_recovery_data_persistence_for_sitemap_loading(
-    server_url: URL, http_client: HttpClient, key_value_store: KeyValueStore
+    server_url: URL, http_client: BaseHttpClient, key_value_store: KeyValueStore
 ) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
@@ -208,7 +208,7 @@ async def test_recovery_data_persistence_for_sitemap_loading(
     assert item.url == next_item_in_kvs
 
 
-async def test_transform_request_function(server_url: URL, http_client: HttpClient) -> None:
+async def test_transform_request_function(server_url: URL, http_client: BaseHttpClient) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
     )
@@ -241,7 +241,7 @@ async def test_transform_request_function(server_url: URL, http_client: HttpClie
     assert extracted_urls == get_basic_results(server_url)
 
 
-async def test_transform_request_function_with_skip(server_url: URL, http_client: HttpClient) -> None:
+async def test_transform_request_function_with_skip(server_url: URL, http_client: BaseHttpClient) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
     )
@@ -271,7 +271,7 @@ async def test_transform_request_function_with_skip(server_url: URL, http_client
 
 async def test_sitemap_loader_to_tandem(
     server_url: URL,
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
 ) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
@@ -293,7 +293,7 @@ async def test_sitemap_loader_to_tandem(
 
 async def test_sitemap_loader_to_tandem_with_request_dropped(
     server_url: URL,
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
 ) -> None:
     sitemap_url = (server_url / 'sitemap.xml').with_query(
         base64=encode_base64(get_basic_sitemap(url=server_url).encode())
@@ -342,7 +342,7 @@ def _make_sitemapindex(sitemap_urls: list[str]) -> str:
     )
 
 
-async def test_sitemap_loader_filters_cross_host_urls(server_url: URL, http_client: HttpClient) -> None:
+async def test_sitemap_loader_filters_cross_host_urls(server_url: URL, http_client: BaseHttpClient) -> None:
     """Default strategy `same-hostname` filters out content URLs that are not on the sitemap's host."""
     same_host_url = str(server_url / 'page')
     cross_host_url = 'http://other.test/payload'
@@ -361,7 +361,7 @@ async def test_sitemap_loader_filters_cross_host_urls(server_url: URL, http_clie
     assert fetched == [same_host_url]
 
 
-async def test_sitemap_loader_filters_cross_host_nested_sitemap(server_url: URL, http_client: HttpClient) -> None:
+async def test_sitemap_loader_filters_cross_host_nested_sitemap(server_url: URL, http_client: BaseHttpClient) -> None:
     """Nested `<sitemap><loc>` entries on a different host are dropped before fetching them."""
     child_content = _make_urlset([str(server_url / 'inner')])
     same_host_child_url = str((server_url / 'sitemap.xml').with_query(base64=encode_base64(child_content.encode())))
@@ -381,7 +381,7 @@ async def test_sitemap_loader_filters_cross_host_nested_sitemap(server_url: URL,
     assert fetched == [str(server_url / 'inner')]
 
 
-async def test_sitemap_loader_stamps_request_enqueue_strategy(server_url: URL, http_client: HttpClient) -> None:
+async def test_sitemap_loader_stamps_request_enqueue_strategy(server_url: URL, http_client: BaseHttpClient) -> None:
     """Emitted `Request` objects carry the loader's enqueue strategy so redirects are policed downstream."""
     same_host_url = str(server_url / 'page')
     sitemap_content = _make_urlset([same_host_url])
@@ -394,7 +394,7 @@ async def test_sitemap_loader_stamps_request_enqueue_strategy(server_url: URL, h
     await loader.mark_request_as_handled(request)
 
 
-async def test_sitemap_loader_strategy_all_disables_filtering(server_url: URL, http_client: HttpClient) -> None:
+async def test_sitemap_loader_strategy_all_disables_filtering(server_url: URL, http_client: BaseHttpClient) -> None:
     """Passing `enqueue_strategy='all'` keeps the pre-fix permissive behavior for opt-in callers."""
     cross_host_url = 'http://other.test/payload'
     sitemap_content = _make_urlset([cross_host_url])
@@ -413,7 +413,7 @@ async def test_sitemap_loader_strategy_all_disables_filtering(server_url: URL, h
 
 
 async def test_sitemap_loader_drops_non_http_scheme_under_strategy_all(
-    server_url: URL, http_client: HttpClient
+    server_url: URL, http_client: BaseHttpClient
 ) -> None:
     """Even with `enqueue_strategy='all'`, sitemap entries with non-http(s) schemes are dropped."""
     http_url = 'http://other.test/page'
@@ -434,7 +434,7 @@ async def test_sitemap_loader_drops_non_http_scheme_under_strategy_all(
     assert fetched == [http_url]
 
 
-async def test_sitemap_loader_include_exclude_matching(server_url: URL, http_client: HttpClient) -> None:
+async def test_sitemap_loader_include_exclude_matching(server_url: URL, http_client: BaseHttpClient) -> None:
     """An `include` regex may match anywhere in the URL, and an `exclude` glob matches regardless of casing."""
     kept_url = str(server_url / 'products' / '1')
     excluded_url = str(server_url / 'products' / 'Archive' / '2')

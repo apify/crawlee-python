@@ -13,7 +13,7 @@ from crawlee.http_clients import HttpResponse
 from crawlee.http_clients._types import HttpClientInterface
 from crawlee.request_loaders import RateLimitedSignal, RequestList, RequestManagerTandem
 from crawlee.sessions import Session, SessionPool
-from tests._utils import open_throttler_held_until_reclaim
+from tests._utils import PlainHttpClient, open_throttler_held_until_reclaim
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -51,8 +51,8 @@ async def test_navigation_response_closed_after_request(*, status_code: int, exp
     """Test that the response of the navigation request stays open in the handler and is closed after the request."""
     url = 'https://a.placeholder.com'
     response = mock_response(status_code, url)
-    http_client = AsyncMock(spec=HttpClientInterface, active=True)
-    http_client.send_request.return_value = response
+    http_client = PlainHttpClient()
+    http_client.send.return_value = response
     crawler = HttpCrawler(http_client=http_client, max_request_retries=0)
     handler_call = Mock()
 
@@ -60,7 +60,8 @@ async def test_navigation_response_closed_after_request(*, status_code: int, exp
     async def handler(_context: HttpCrawlingContext) -> None:
         handler_call(closed=response.aclose.called)
 
-    await crawler.run([url])
+    async with http_client:
+        await crawler.run([url])
 
     assert handler_call.call_args_list == expected_handler_calls
     response.aclose.assert_awaited_once()

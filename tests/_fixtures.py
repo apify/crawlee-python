@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator
     from pathlib import Path
 
-    from crawlee.http_clients._base import HttpClient
+    from crawlee.http_clients._base import BaseHttpClient
 
 
 @pytest.fixture(autouse=True)
@@ -133,8 +133,8 @@ async def key_value_store() -> AsyncGenerator[KeyValueStore, None]:
         pytest.param('curl', id='curl'),
     ]
 )
-async def http_client(request: pytest.FixtureRequest) -> AsyncGenerator[HttpClient, None]:
-    class_client: type[HttpClient]
+async def http_client(request: pytest.FixtureRequest) -> AsyncGenerator[BaseHttpClient, None]:
+    class_client: type[BaseHttpClient]
     kwargs: dict[str, Any]
     if request.param == 'curl':
         class_client = CurlImpersonateHttpClient

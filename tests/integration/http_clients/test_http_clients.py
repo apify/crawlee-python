@@ -12,7 +12,7 @@ import pytest
 from curl_cffi import CurlHttpVersion
 
 from crawlee.errors import ProxyError
-from crawlee.http_clients import CurlImpersonateHttpClient, HttpClient, HttpxHttpClient, ImpitHttpClient
+from crawlee.http_clients import BaseHttpClient, CurlImpersonateHttpClient, HttpxHttpClient, ImpitHttpClient
 from crawlee.sessions import CookieParam, Session, SessionCookies
 from tests.integration.server import generate_file_content
 from tests.integration.server_endpoints import HELLO_WORLD
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
-async def custom_http_client(request: SubRequest) -> AsyncGenerator[HttpClient]:
+async def custom_http_client(request: SubRequest) -> AsyncGenerator[BaseHttpClient]:
     """Enter the client passed by indirect parametrization and leave its context after the test."""
 
     client = request.param
@@ -48,12 +48,12 @@ async def read_json(response: HttpResponse) -> dict:
         pytest.param(CurlImpersonateHttpClient, id='curl'),
     ]
 )
-def http_client_class(request: SubRequest) -> type[HttpClient]:
+def http_client_class(request: SubRequest) -> type[BaseHttpClient]:
     """Provide each HTTP client class, for tests that construct the client themselves."""
     return request.param
 
 
-async def test_send_request_zero_timeout_expires_immediately(http_client: HttpClient, server_url: URL) -> None:
+async def test_send_request_zero_timeout_expires_immediately(http_client: BaseHttpClient, server_url: URL) -> None:
     """A `timedelta(0)` timeout must expire immediately rather than being silently treated as no timeout."""
     slow_url = str((server_url / 'slow').with_query(delay=2))
     start = time.monotonic()
@@ -64,7 +64,7 @@ async def test_send_request_zero_timeout_expires_immediately(http_client: HttpCl
     assert time.monotonic() - start < 1
 
 
-async def test_http_1(http_client: HttpClient, server_url: URL) -> None:
+async def test_http_1(http_client: BaseHttpClient, server_url: URL) -> None:
     async with await http_client.send_request(str(server_url)) as response:
         assert response.http_version == 'HTTP/1.1'
 
@@ -84,14 +84,14 @@ async def test_http_1(http_client: HttpClient, server_url: URL) -> None:
     ],
     indirect=['custom_http_client'],
 )
-async def test_http_2(custom_http_client: HttpClient) -> None:
+async def test_http_2(custom_http_client: BaseHttpClient) -> None:
     async with await custom_http_client.send_request('https://apify.com/') as response:
         assert response.http_version == 'HTTP/2'
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Skipped on Windows')
 async def test_send_request_with_proxy(
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
     proxy: ProxyInfo,
     server_url: URL,
 ) -> None:
@@ -103,7 +103,7 @@ async def test_send_request_with_proxy(
 
 @pytest.mark.skipif(os.name == 'nt', reason='Skipped on Windows')
 async def test_send_request_with_proxy_disabled(
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
     disabled_proxy: ProxyInfo,
 ) -> None:
     url = 'https://apify.com/'
@@ -114,7 +114,7 @@ async def test_send_request_with_proxy_disabled(
 
 @pytest.mark.skipif(os.name == 'nt', reason='Skipped on Windows')
 async def test_session_cookies_sent_through_proxy(
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
     proxy: ProxyInfo,
     server_url: URL,
 ) -> None:
@@ -144,7 +144,7 @@ async def test_session_cookies_sent_through_proxy(
         assert (await read_json(other_response))['cookies'] == {}
 
 
-async def test_response_url_after_redirect(http_client: HttpClient, server_url: URL) -> None:
+async def test_response_url_after_redirect(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the `url` of a redirected response is the URL of the last request in the chain."""
     target_url = str(server_url / 'status/200')
     redirect_url = str((server_url / 'redirect').update_query(url=target_url))
@@ -153,7 +153,7 @@ async def test_response_url_after_redirect(http_client: HttpClient, server_url: 
         assert response.url == target_url
 
 
-async def test_send_request_allow_redirects_by_default(http_client: HttpClient, server_url: URL) -> None:
+async def test_send_request_allow_redirects_by_default(http_client: BaseHttpClient, server_url: URL) -> None:
     target_url = str(server_url / 'status/200')
     redirect_url = str((server_url / 'redirect').update_query(url=target_url))
 
@@ -161,7 +161,7 @@ async def test_send_request_allow_redirects_by_default(http_client: HttpClient, 
         assert response.status_code == 200
 
 
-async def test_ten_redirects_followed(http_client: HttpClient, server_url: URL) -> None:
+async def test_ten_redirects_followed(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that a redirect chain of exactly 10 redirects is followed to its end."""
     url = server_url / 'status/200'
     for _ in range(10):
@@ -171,7 +171,7 @@ async def test_ten_redirects_followed(http_client: HttpClient, server_url: URL) 
         assert response.status_code == 200
 
 
-async def test_too_many_redirects(http_client: HttpClient, server_url: URL) -> None:
+async def test_too_many_redirects(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that a redirect chain longer than 10 redirects raises an error."""
     with pytest.raises(RuntimeError, match=r'Too many redirects \(10\)'):
         await http_client.send_request(str(server_url / 'redirect_loop'))
@@ -186,7 +186,7 @@ async def test_too_many_redirects(http_client: HttpClient, server_url: URL) -> N
     ],
 )
 async def test_redirect_not_followed(
-    http_client: HttpClient, server_url: URL, path: str, query: dict[str, str], expected_status_code: int
+    http_client: BaseHttpClient, server_url: URL, path: str, query: dict[str, str], expected_status_code: int
 ) -> None:
     """Test that a 3xx without a `Location`, to a non-HTTP scheme or of a non-redirect status is returned as it is."""
     async with await http_client.send_request(str((server_url / path).with_query(query))) as response:
@@ -207,7 +207,7 @@ async def test_redirect_not_followed(
     ],
 )
 async def test_redirect_method(
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
     server_url: URL,
     *,
     status_code: int,
@@ -230,7 +230,7 @@ async def test_redirect_method(
     assert echo['body'] == expected_body
 
 
-async def test_body_headers_dropped(http_client: HttpClient, server_url: URL) -> None:
+async def test_body_headers_dropped(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that headers describing the request body are dropped once a redirect turns the request into a `GET`."""
     redirect_url = (server_url / 'redirect').with_query(url=str(server_url / 'headers'), status=302)
 
@@ -247,7 +247,7 @@ async def test_body_headers_dropped(http_client: HttpClient, server_url: URL) ->
     assert headers['x-custom'] == 'kept'
 
 
-async def test_read_stream(http_client: HttpClient, server_url: URL) -> None:
+async def test_read_stream(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that `read_stream` yields the whole body."""
     content_body: bytes = b''
 
@@ -259,7 +259,7 @@ async def test_read_stream(http_client: HttpClient, server_url: URL) -> None:
     assert content_body == HELLO_WORLD
 
 
-async def test_read_stream_after_transfer_finished(http_client: HttpClient, server_url: URL) -> None:
+async def test_read_stream_after_transfer_finished(http_client: BaseHttpClient, server_url: URL) -> None:
     """A small body can be fully buffered before `read_stream` is called. It must still be readable."""
     file_size = 16
     content_body: bytes = b''
@@ -276,7 +276,7 @@ async def test_read_stream_after_transfer_finished(http_client: HttpClient, serv
     assert content_body == generate_file_content(file_size)
 
 
-async def test_read_stream_with_empty_body(http_client: HttpClient, server_url: URL) -> None:
+async def test_read_stream_with_empty_body(http_client: BaseHttpClient, server_url: URL) -> None:
     """A response with an empty body must be readable as a stream and yield no chunks."""
     content_body: bytes = b''
     async with await http_client.send_request(str(server_url / 'status/200')) as response:
@@ -287,7 +287,7 @@ async def test_read_stream_with_empty_body(http_client: HttpClient, server_url: 
     assert content_body == b''
 
 
-async def test_read_stream_twice_raises(http_client: HttpClient, server_url: URL) -> None:
+async def test_read_stream_twice_raises(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that a body consumed by `read_stream` can't be streamed again."""
     async with await http_client.send_request(str(server_url)) as response:
         content_body_first: bytes = b''
@@ -300,7 +300,7 @@ async def test_read_stream_twice_raises(http_client: HttpClient, server_url: URL
     assert content_body_first == HELLO_WORLD
 
 
-async def test_read_after_read_stream_raises(http_client: HttpClient, server_url: URL) -> None:
+async def test_read_after_read_stream_raises(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that a body consumed by `read_stream` can't be read."""
     async with await http_client.send_request(str(server_url)) as response:
         [chunk async for chunk in response.read_stream()]
@@ -309,7 +309,7 @@ async def test_read_after_read_stream_raises(http_client: HttpClient, server_url
             await response.read()
 
 
-async def test_read_stream_after_read_raises(http_client: HttpClient, server_url: URL) -> None:
+async def test_read_stream_after_read_raises(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that a body consumed by `read` can't be streamed."""
     async with await http_client.send_request(str(server_url)) as response:
         await response.read()
@@ -318,7 +318,7 @@ async def test_read_stream_after_read_raises(http_client: HttpClient, server_url
             [chunk async for chunk in response.read_stream()]
 
 
-async def test_response_context_manager_closes_response(http_client: HttpClient, server_url: URL) -> None:
+async def test_response_context_manager_closes_response(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that leaving the context of a response closes it."""
     response = await http_client.send_request(str(server_url))
 
@@ -330,7 +330,7 @@ async def test_response_context_manager_closes_response(http_client: HttpClient,
     aclose.assert_awaited_once()
 
 
-async def test_read_twice_returns_same_body(http_client: HttpClient, server_url: URL) -> None:
+async def test_read_twice_returns_same_body(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that repeated `read` calls return the same body."""
     async with await http_client.send_request(str(server_url)) as response:
         assert await response.read() == HELLO_WORLD
@@ -338,7 +338,7 @@ async def test_read_twice_returns_same_body(http_client: HttpClient, server_url:
 
 
 async def test_read_again_after_timeout(
-    http_client: HttpClient, server_url: URL, monkeypatch: pytest.MonkeyPatch
+    http_client: BaseHttpClient, server_url: URL, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Test that a body read within the timeout is returned again by `read` once the timeout has passed."""
     loop = asyncio.get_running_loop()
@@ -353,7 +353,7 @@ async def test_read_again_after_timeout(
             assert await response.read() == body
 
 
-async def test_aclose_is_idempotent(http_client: HttpClient, server_url: URL) -> None:
+async def test_aclose_is_idempotent(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that closing a response a second time has no effect."""
     response = await http_client.send_request(str(server_url))
 
@@ -369,7 +369,7 @@ async def test_aclose_is_idempotent(http_client: HttpClient, server_url: URL) ->
         pytest.param(ImpitHttpClient(), id='impit'),
     ],
 )
-async def test_reuse_context_manager(custom_http_client: HttpClient, server_url: URL) -> None:
+async def test_reuse_context_manager(custom_http_client: BaseHttpClient, server_url: URL) -> None:
     async with custom_http_client, await custom_http_client.send_request(str(server_url)) as response:
         assert response.status_code == 200
 
@@ -378,7 +378,7 @@ async def test_reuse_context_manager(custom_http_client: HttpClient, server_url:
         assert response.status_code == 200
 
 
-async def test_work_after_cleanup(http_client: HttpClient, server_url: URL) -> None:
+async def test_work_after_cleanup(http_client: BaseHttpClient, server_url: URL) -> None:
     async with await http_client.send_request(str(server_url)) as response:
         assert response.status_code == 200
 
@@ -390,7 +390,7 @@ async def test_work_after_cleanup(http_client: HttpClient, server_url: URL) -> N
         assert response.status_code == 200
 
 
-async def test_compressed_chunked_read_stream(http_client: HttpClient, server_url: URL) -> None:
+async def test_compressed_chunked_read_stream(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that `read_stream` yields a compressed body decompressed."""
     content_body: bytes = b''
 
@@ -402,7 +402,7 @@ async def test_compressed_chunked_read_stream(http_client: HttpClient, server_ur
     assert content_body == HELLO_WORLD * 1000
 
 
-async def test_sessions_share_one_client(http_client: HttpClient, server_url: URL) -> None:
+async def test_sessions_share_one_client(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that requests of different sessions are served by a single underlying client."""
     for _ in range(3):
         async with await http_client.send_request(str(server_url / 'cookies'), session=Session()):
@@ -411,7 +411,7 @@ async def test_sessions_share_one_client(http_client: HttpClient, server_url: UR
     assert len(http_client._clients) == 1  # ty: ignore[missing-attribute]
 
 
-async def test_cookies_isolated_per_session(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookies_isolated_per_session(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that sessions sharing a client don't see cookies of each other."""
     first_session = Session()
     second_session = Session()
@@ -436,7 +436,7 @@ async def test_cookies_isolated_per_session(http_client: HttpClient, server_url:
         assert (await read_json(second_response))['cookies'] == {'b': '2'}
 
 
-async def test_cookies_collected_on_redirect(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookies_collected_on_redirect(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that a cookie set by a redirecting response is sent on the following hop."""
     session = Session()
 
@@ -446,7 +446,7 @@ async def test_cookies_collected_on_redirect(http_client: HttpClient, server_url
         assert (await read_json(response))['cookies'] == {'a': '1'}
 
 
-async def test_cookies_kept_for_redirect_chain_without_session(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookies_kept_for_redirect_chain_without_session(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that without a session the cookies set during a redirect chain reach its next hops, but no other call."""
     async with await http_client.send_request(str((server_url / 'set_cookies').with_query(a='1'))) as response:
         assert (await read_json(response))['cookies'] == {'a': '1'}
@@ -455,7 +455,7 @@ async def test_cookies_kept_for_redirect_chain_without_session(http_client: Http
         assert (await read_json(other_response))['cookies'] == {}
 
 
-async def test_headers_set_cookie_lists_every_header(http_client: HttpClient, server_url: URL) -> None:
+async def test_headers_set_cookie_lists_every_header(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that `headers_set_cookie` holds every `Set-Cookie` header of the response."""
     async with await http_client.send_request(str(server_url / 'set_complex_cookies')) as response:
         names = [header.partition('=')[0] for header in response.headers_set_cookie]
@@ -463,7 +463,7 @@ async def test_headers_set_cookie_lists_every_header(http_client: HttpClient, se
     assert names == ['basic', 'withpath', 'strict', 'secure', 'short', 'domain']
 
 
-async def test_every_response_cookie_stored(http_client: HttpClient, server_url: URL) -> None:
+async def test_every_response_cookie_stored(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that every cookie of a response setting several cookies is stored in the session."""
     session = Session()
 
@@ -475,7 +475,7 @@ async def test_every_response_cookie_stored(http_client: HttpClient, server_url:
     assert {item['name'] for item in session.cookies.get_cookies_as_dicts()} == {'a', 'b', 'c'}
 
 
-async def test_cookies_argument_replaces_session_cookies(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookies_argument_replaces_session_cookies(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the cookies passed in `cookies` are sent and stored instead of the cookies of the session."""
     session = Session(cookies=[CookieParam(name='from_session', value='1', domain=server_url.host or '')])
     cookies = SessionCookies([CookieParam(name='from_argument', value='1', domain=server_url.host or '')])
@@ -491,7 +491,7 @@ async def test_cookies_argument_replaces_session_cookies(http_client: HttpClient
     assert {item['name'] for item in session.cookies.get_cookies_as_dicts()} == {'from_session'}
 
 
-async def test_cookie_header_rebuilt_per_hop(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookie_header_rebuilt_per_hop(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the `Cookie` header of one hop does not reach a hop whose URL the cookie does not match."""
     session = Session(
         cookies=[CookieParam(name='scoped', value='value', domain=server_url.host or '', path='/redirect')]
@@ -504,7 +504,7 @@ async def test_cookie_header_rebuilt_per_hop(http_client: HttpClient, server_url
     assert {item['name'] for item in session.cookies.get_cookies_as_dicts()} == {'scoped'}
 
 
-async def test_cookie_header_wins_over_session(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookie_header_wins_over_session(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the `Cookie` header of the caller is merged with the session cookies and wins on a shared name."""
     session = Session(
         cookies=[
@@ -523,7 +523,7 @@ async def test_cookie_header_wins_over_session(http_client: HttpClient, server_u
     assert sorted(cookie_header.split('; ')) == ['from_jar=1', 'manual=value']
 
 
-async def test_cookie_header_not_stored_in_session(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookie_header_not_stored_in_session(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the cookies of the `Cookie` header of the caller are not stored in the session."""
     session = Session()
 
@@ -535,7 +535,7 @@ async def test_cookie_header_not_stored_in_session(http_client: HttpClient, serv
     assert session.cookies.get_cookies_as_dicts() == []
 
 
-async def test_cookie_header_kept_same_origin(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookie_header_kept_same_origin(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that a `Cookie` header set by the caller survives a redirect within the origin."""
     redirect_url = (server_url / 'redirect').with_query(url=str(server_url / 'cookies'), status=302)
 
@@ -544,7 +544,7 @@ async def test_cookie_header_kept_same_origin(http_client: HttpClient, server_ur
 
 
 async def test_cookie_header_dropped_cross_origin(
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
     server_url: URL,
     redirect_server_url: URL,
 ) -> None:
@@ -556,7 +556,7 @@ async def test_cookie_header_dropped_cross_origin(
 
 
 async def test_session_cookies_take_over_cross_origin(
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
     server_url: URL,
     redirect_server_url: URL,
 ) -> None:
@@ -572,7 +572,7 @@ async def test_session_cookies_take_over_cross_origin(
         assert (await read_json(response))['cookies'] == {'from_jar': '1'}
 
 
-async def test_cookie_header_wins_over_session_on_redirect(http_client: HttpClient, server_url: URL) -> None:
+async def test_cookie_header_wins_over_session_on_redirect(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that a cookie in the `Cookie` header of the caller keeps beating the session cookie after a redirect."""
     session = Session(cookies=[CookieParam(name='manual', value='from_jar', domain=server_url.host or '')])
     redirect_url = (server_url / 'redirect').with_query(url=str(server_url / 'headers'), status=302)
@@ -585,7 +585,7 @@ async def test_cookie_header_wins_over_session_on_redirect(http_client: HttpClie
         assert (await read_json(response))['cookie'] == 'manual=value'
 
 
-async def test_empty_cookie_header_keeps_session_cookies(http_client: HttpClient, server_url: URL) -> None:
+async def test_empty_cookie_header_keeps_session_cookies(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the session cookies reach every hop despite an empty `Cookie` header of the caller."""
     session = Session(cookies=[CookieParam(name='from_jar', value='1', domain=server_url.host or '')])
     redirect_url = (server_url / 'redirect').with_query(url=str(server_url / 'cookies'), status=302)
@@ -599,7 +599,7 @@ async def test_empty_cookie_header_keeps_session_cookies(http_client: HttpClient
         assert (await read_json(redirected))['cookies'] == {'from_jar': '1'}
 
 
-async def test_auth_kept_same_origin(http_client: HttpClient, server_url: URL) -> None:
+async def test_auth_kept_same_origin(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that credentials survive a redirect that stays on the same origin."""
     redirect_url = (server_url / 'redirect').with_query(url=str(server_url / 'headers'), status=302)
 
@@ -610,7 +610,7 @@ async def test_auth_kept_same_origin(http_client: HttpClient, server_url: URL) -
 
 
 async def test_auth_dropped_cross_origin(
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
     server_url: URL,
     redirect_server_url: URL,
 ) -> None:
@@ -627,7 +627,7 @@ async def test_auth_dropped_cross_origin(
     assert headers['x-custom'] == 'kept'
 
 
-async def test_send_request_keeps_cookies_and_encoding(http_client: HttpClient, server_url: URL) -> None:
+async def test_send_request_keeps_cookies_and_encoding(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that session cookies survive a redirect and that signed URLs are sent without re-encoding."""
     session = Session(cookies=[CookieParam(name='preset', value='value', domain=server_url.host or '')])
 
@@ -655,7 +655,7 @@ async def test_send_request_keeps_cookies_and_encoding(http_client: HttpClient, 
 )
 async def test_library_redirect_options_ignored(
     server_url: URL,
-    client_class: type[HttpClient],
+    client_class: type[BaseHttpClient],
     kwargs: dict[str, Any],
 ) -> None:
     """Test that the redirect options of the underlying library raise a warning and redirects are still followed."""
@@ -677,7 +677,7 @@ async def test_library_redirect_options_ignored(
 )
 async def test_follow_redirects(
     server_url: URL,
-    http_client_class: type[HttpClient],
+    http_client_class: type[BaseHttpClient],
     *,
     follow_redirects: bool,
     expected_status_code: int,
@@ -694,7 +694,7 @@ async def test_follow_redirects(
     assert {item['name'] for item in session.cookies.get_cookies_as_dicts()} == {'a'}
 
 
-async def test_closing_unread_response_reuses_connection(http_client_class: type[HttpClient]) -> None:
+async def test_closing_unread_response_reuses_connection(http_client_class: type[BaseHttpClient]) -> None:
     """Test that a redirect hop and a response closed unread keep their connection when their body is small."""
     connection_opened = Mock()
 
@@ -736,7 +736,7 @@ async def test_closing_unread_response_reuses_connection(http_client_class: type
     assert connection_opened.call_count <= 2
 
 
-async def test_client_headers_sent(server_url: URL, http_client_class: type[HttpClient]) -> None:
+async def test_client_headers_sent(server_url: URL, http_client_class: type[BaseHttpClient]) -> None:
     """Test that the headers given to the client are sent, and the headers of a request win over them."""
     async with (
         http_client_class(headers={'x-client': 'client', 'x-both': 'client'}) as client,
@@ -751,7 +751,7 @@ async def test_client_headers_sent(server_url: URL, http_client_class: type[Http
 async def test_client_auth_header_dropped_cross_origin(
     server_url: URL,
     redirect_server_url: URL,
-    http_client_class: type[HttpClient],
+    http_client_class: type[BaseHttpClient],
 ) -> None:
     """Test that an `Authorization` header given to the client is dropped as soon as a redirect leaves the origin."""
     same_origin_url = (server_url / 'redirect').with_query(url=str(server_url / 'headers'), status=302)
@@ -768,7 +768,7 @@ async def test_client_auth_header_dropped_cross_origin(
     assert 'authorization' not in cross_origin_headers
 
 
-async def test_timeout_bounds_waiting_for_headers(http_client: HttpClient, server_url: URL) -> None:
+async def test_timeout_bounds_waiting_for_headers(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the timeout is a wall-clock deadline, even for a client that rounds its own timeout up."""
     started = time.monotonic()
 
@@ -781,7 +781,7 @@ async def test_timeout_bounds_waiting_for_headers(http_client: HttpClient, serve
     assert time.monotonic() - started < 0.8
 
 
-async def test_timeout_bounds_read(http_client: HttpClient, server_url: URL) -> None:
+async def test_timeout_bounds_read(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the timeout of `send_request` also bounds reading the body with `read`."""
     url = str((server_url / 'slow_body').with_query(chunks=50, delay=0.1))
 
@@ -790,7 +790,7 @@ async def test_timeout_bounds_read(http_client: HttpClient, server_url: URL) -> 
             await response.read()
 
 
-async def test_timeout_bounds_read_stream(http_client: HttpClient, server_url: URL) -> None:
+async def test_timeout_bounds_read_stream(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the timeout of `send_request` also bounds reading the body with `read_stream`."""
     url = str((server_url / 'slow_body').with_query(chunks=50, delay=0.1))
 
