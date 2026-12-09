@@ -46,6 +46,21 @@ async def test_get_sitemaps_with_strategy_all_returns_cross_host() -> None:
     }
 
 
+async def test_get_sitemaps_skips_unparsable_url() -> None:
+    """A `Sitemap:` directive with a URL that cannot be parsed does not affect the other directives."""
+    content = (
+        'User-agent: *\n'
+        'Sitemap: http://example.com/sitemap_1.xml\n'
+        'Sitemap: http://example.com:99999/sitemap.xml\n'
+        'Sitemap: http://example.com/sitemap_2.xml\n'
+    )
+    robots = await RobotsTxtFile.from_content('http://example.com/robots.txt', content)
+    assert robots.get_sitemaps(enqueue_strategy='same-hostname') == [
+        'http://example.com/sitemap_1.xml',
+        'http://example.com/sitemap_2.xml',
+    ]
+
+
 async def test_parse_from_content() -> None:
     content = """User-agent: *
         Disallow: *deny_all/

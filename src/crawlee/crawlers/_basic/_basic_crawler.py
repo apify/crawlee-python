@@ -1144,7 +1144,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     if not scheme_warned:
                         self.log.warning(f'Skipping enqueue url {target_url!r}: {reason}')
                         scheme_warned = True
-                elif not parsed_target_url.host and not host_warned:
+                elif not parsed_target_url.raw_host and not host_warned:
                     self.log.warning(f'Skipping enqueue url: Missing hostname in target_url = {target_url}.')
                     host_warned = True
                 continue

@@ -70,13 +70,13 @@ def test_validate_http_url() -> None:
 @pytest.mark.parametrize(
     'invalid_url',
     [
-        'htp://invalid-url',
-        'gopher://127.0.0.1:6379/_PING',
-        'file:///etc/passwd',
-        'dict://127.0.0.1:11211/stat',
-        'ftp://example.com/secret.txt',
-        'javascript:alert(1)',
-        'example.com/path',
+        pytest.param('htp://invalid-url', id='misspelled_scheme'),
+        pytest.param('gopher://127.0.0.1:6379/_PING', id='gopher'),
+        pytest.param('file:///etc/passwd', id='file'),
+        pytest.param('dict://127.0.0.1:11211/stat', id='dict'),
+        pytest.param('ftp://example.com/secret.txt', id='ftp'),
+        pytest.param('javascript:alert(1)', id='javascript'),
+        pytest.param('example.com/path', id='no_scheme'),
     ],
 )
 def test_validate_http_url_rejects_non_http_scheme(invalid_url: str) -> None:
@@ -88,28 +88,48 @@ def test_validate_http_url_rejects_non_http_scheme(invalid_url: str) -> None:
     ('strategy', 'origin', 'target', 'expected'),
     [
         # 'all' lets http(s) through across hosts, but rejects non-http(s) schemes
-        ('all', 'https://example.com/', 'https://other.test/', True),
-        ('all', 'https://example.com/', 'gopher://internal:6379/_PING', False),
-        ('all', 'https://example.com/', 'mailto:foo@bar.com', False),
-        ('all', 'https://example.com/', 'javascript:alert(1)', False),
-        ('all', 'https://example.com/', 'ftp://example.com/', False),
+        pytest.param('all', 'https://example.com/', 'https://other.test/', True, id='all_other_host'),
+        pytest.param('all', 'https://example.com/', 'gopher://internal:6379/_PING', False, id='all_gopher'),
+        pytest.param('all', 'https://example.com/', 'mailto:foo@bar.com', False, id='all_mailto'),
+        pytest.param('all', 'https://example.com/', 'javascript:alert(1)', False, id='all_javascript'),
+        pytest.param('all', 'https://example.com/', 'ftp://example.com/', False, id='all_ftp'),
         # 'same-hostname' is exact host equality
-        ('same-hostname', 'https://example.com/a', 'https://example.com/b', True),
-        ('same-hostname', 'https://example.com/', 'https://www.example.com/', False),
-        ('same-hostname', 'https://example.com/', 'https://other.test/', False),
-        ('same-hostname', 'https://example.com/', 'mailto:foo@example.com', False),
+        pytest.param(
+            'same-hostname', 'https://example.com/a', 'https://example.com/b', True, id='same_hostname_same_host'
+        ),
+        pytest.param(
+            'same-hostname', 'https://example.com/', 'https://www.example.com/', False, id='same_hostname_subdomain'
+        ),
+        pytest.param(
+            'same-hostname', 'https://example.com/', 'https://other.test/', False, id='same_hostname_other_host'
+        ),
+        pytest.param(
+            'same-hostname', 'https://example.com/', 'mailto:foo@example.com', False, id='same_hostname_mailto'
+        ),
         # 'same-domain' allows subdomains under the same registrable domain
-        ('same-domain', 'https://example.com/', 'https://www.example.com/', True),
-        ('same-domain', 'https://example.com/', 'https://api.example.com/', True),
-        ('same-domain', 'https://example.com/', 'https://other.test/', False),
-        ('same-domain', 'https://example.com/', 'ftp://www.example.com/', False),
+        pytest.param(
+            'same-domain', 'https://example.com/', 'https://www.example.com/', True, id='same_domain_www_subdomain'
+        ),
+        pytest.param(
+            'same-domain', 'https://example.com/', 'https://api.example.com/', True, id='same_domain_api_subdomain'
+        ),
+        pytest.param(
+            'same-domain', 'https://example.com/', 'https://other.test/', False, id='same_domain_other_domain'
+        ),
+        pytest.param('same-domain', 'https://example.com/', 'ftp://www.example.com/', False, id='same_domain_ftp'),
         # 'same-origin' requires scheme + host + port match
-        ('same-origin', 'https://example.com/', 'https://example.com/path', True),
-        ('same-origin', 'https://example.com/', 'http://example.com/', False),
-        ('same-origin', 'https://example.com/', 'https://example.com:8443/', False),
+        pytest.param('same-origin', 'https://example.com/', 'https://example.com/path', True, id='same_origin_match'),
+        pytest.param(
+            'same-origin', 'https://example.com/', 'http://example.com/', False, id='same_origin_other_scheme'
+        ),
+        pytest.param(
+            'same-origin', 'https://example.com/', 'https://example.com:8443/', False, id='same_origin_other_port'
+        ),
         # missing hostname rejects everything except 'all'
-        ('same-hostname', 'https://example.com/', 'not-a-url', False),
-        ('same-domain', 'not-a-url', 'https://example.com/', False),
+        pytest.param(
+            'same-hostname', 'https://example.com/', 'not-a-url', False, id='same_hostname_target_without_host'
+        ),
+        pytest.param('same-domain', 'not-a-url', 'https://example.com/', False, id='same_domain_origin_without_host'),
     ],
 )
 def test_filter_url(strategy: EnqueueStrategy, origin: str, target: str, *, expected: bool) -> None:
@@ -137,3 +157,28 @@ def test_filter_url_same_domain(origin: str, target: str, *, expected: bool) -> 
     """`same-domain` compares registrable domains, or host and port for hosts without one."""
     ok, _ = filter_url(target=target, strategy='same-domain', origin=origin)
     assert ok is expected
+
+
+@pytest.mark.parametrize(
+    'strategy',
+    [
+        pytest.param('all', id='all'),
+        pytest.param('same-hostname', id='same_hostname'),
+        pytest.param('same-domain', id='same_domain'),
+        pytest.param('same-origin', id='same_origin'),
+    ],
+)
+@pytest.mark.parametrize(
+    'target',
+    [
+        pytest.param('http://example.com:99999/', id='port_out_of_range'),
+        pytest.param('http://[::1', id='unclosed_ipv6_bracket'),
+        pytest.param('http://xn--a.com/', id='invalid_idna_host'),
+    ],
+)
+def test_filter_url_rejects_unparsable_target(strategy: EnqueueStrategy, target: str) -> None:
+    """A target URL that cannot be parsed is rejected with a reason under every strategy."""
+    ok, reason = filter_url(target=target, strategy=strategy, origin='http://example.com/')
+    assert ok is False
+    assert reason is not None
+    assert reason.startswith('cannot be parsed')
