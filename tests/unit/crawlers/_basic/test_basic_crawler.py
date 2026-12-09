@@ -865,6 +865,16 @@ async def test_enqueue_strategy(test_input: AddRequestsTestInput) -> None:
     assert visited == set(test_input.expected_urls)
 
 
+def test_enqueue_links_filter_skips_url_with_invalid_idna_host() -> None:
+    """The enqueue links filter skips a URL whose host cannot be decoded and keeps the other URLs."""
+    crawler = BasicCrawler()
+    urls = ['http://example.com/a', 'http://xn--a.com/', 'http://example.com/b']
+
+    filtered = crawler._enqueue_links_filter_iterator(iter(urls), 'http://example.com/', strategy='same-hostname')
+
+    assert list(filtered) == ['http://example.com/a', 'http://example.com/b']
+
+
 async def test_final_statistics() -> None:
     crawler = BasicCrawler(max_request_retries=2)
 
