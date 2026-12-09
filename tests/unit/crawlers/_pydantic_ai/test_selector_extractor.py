@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
     from pydantic_ai.models.function import AgentInfo
 
-    from crawlee.crawlers._pydantic_ai._types import PydanticAiHtmlExtractor
+    from crawlee.crawlers import PydanticAiHtmlExtractorInterface
 
 
 class _Item(BaseModel):
@@ -88,7 +88,7 @@ def _model(*plans: dict[str, Any]) -> FunctionModel:
 def _extractor(
     model: str | Model | None = None,
     *,
-    fallback: PydanticAiHtmlExtractor | None = None,
+    fallback: PydanticAiHtmlExtractorInterface | None = None,
     retries: int = 3,
     max_variants: int = 5,
 ) -> PydanticAiSelectorExtractor:
@@ -410,7 +410,7 @@ async def test_active_state() -> None:
         pytest.param(_extractor, id='selector'),
     ],
 )
-async def test_enter_propagates_to_fallback(make_fallback: Callable[[], PydanticAiHtmlExtractor]) -> None:
+async def test_enter_propagates_to_fallback(make_fallback: Callable[[], PydanticAiHtmlExtractorInterface]) -> None:
     """Entering the extractor enters its fallback, and exiting exits it."""
     fallback = make_fallback()
 

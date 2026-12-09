@@ -28,7 +28,7 @@ class LoadSnapshot:
 @dataclass(frozen=True, kw_only=True)
 @docs_group('Autoscaling')
 class LoadSignalStartContext:
-    """What a `LoadSignal` is told when its `ConcurrencySystem` starts."""
+    """What a load signal is told when its `ConcurrencySystem` starts."""
 
     max_sample_window: timedelta
     """The longest window the signal will be sampled over. Keeping less history narrows what the signal contributes.
@@ -39,7 +39,7 @@ class LoadSignalStartContext:
 
 
 @docs_group('Autoscaling')
-class LoadSignal(Protocol):
+class LoadSignalInterface(Protocol):
     """Reports whether one resource is overloaded.
 
     A `ConcurrencySystem` evaluates all of its signals, and the system counts as overloaded when any of them is. The
@@ -92,7 +92,7 @@ class SnapshotStore(Generic[TSnapshot]):
     """Keeps the snapshots of a load signal for the window it is sampled over.
 
     Snapshots are kept ordered by `created_at`, even when they arrive out of order. All built-in signals keep their
-    snapshots in one, and so can a custom `LoadSignal`.
+    snapshots in one, and so can a custom load signal.
     """
 
     def __init__(self) -> None:
@@ -102,7 +102,7 @@ class SnapshotStore(Generic[TSnapshot]):
     def use_sample_window(self, max_sample_window: timedelta) -> None:
         """Keep only the snapshots within `max_sample_window` of the latest one.
 
-        Call it from `LoadSignal.start` with the window from its context. Until then, nothing is pruned.
+        Call it from `LoadSignalInterface.start` with the window from its context. Until then, nothing is pruned.
 
         Args:
             max_sample_window: How much history to keep.

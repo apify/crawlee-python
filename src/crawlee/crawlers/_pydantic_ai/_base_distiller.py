@@ -26,7 +26,7 @@ class BasePydanticAiHtmlDistiller(ABC):
     `distill`. The base stores the prompt notes and returns them from `get_prompt_notes`. Override
     `get_prompt_notes` when the notes depend on several constructor arguments.
 
-    The public interface is the `PydanticAiHtmlDistiller` protocol. The concrete distillers are
+    The public interface is the `PydanticAiHtmlDistillerInterface` protocol. The concrete distillers are
     `PydanticAiCleanHtmlDistiller` and `PydanticAiSkeletonDistiller`.
     """
 

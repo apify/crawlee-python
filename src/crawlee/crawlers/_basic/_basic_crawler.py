@@ -44,7 +44,7 @@ from crawlee._types import (
     SendRequestFunction,
     SkippedReason,
 )
-from crawlee._utils.context import Collaborator
+from crawlee._utils.context import CollaboratorInterface
 from crawlee._utils.docs import docs_group
 from crawlee._utils.file import atomic_write, export_csv_to_stream, export_json_to_stream
 from crawlee._utils.globs import check_url_patterns
@@ -116,7 +116,7 @@ TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, defau
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
 TRequestIterator = TypeVar('TRequestIterator', str, Request)
 TParams = ParamSpec('TParams')
-TCollaborator = TypeVar('TCollaborator', bound=Collaborator)
+TCollaborator = TypeVar('TCollaborator', bound=CollaboratorInterface)
 
 ErrorHandler = Callable[[TCrawlingContext, Exception], Awaitable[None]]
 FailedRequestHandler = Callable[[TCrawlingContext, Exception], Awaitable[None]]
@@ -661,12 +661,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             del BasicCrawler.__ids_in_use[self._id]
 
     @cached_property
-    def _owned_collaborators(self) -> list[Collaborator]:
+    def _owned_collaborators(self) -> list[CollaboratorInterface]:
         """The collaborators the crawler owns, which it enters and exits on every run."""
         return []
 
     @cached_property
-    def _borrowed_collaborators(self) -> list[Collaborator]:
+    def _borrowed_collaborators(self) -> list[CollaboratorInterface]:
         """The collaborators passed in, which the caller enters and exits, so `run()` only checks they're active."""
         return []
 

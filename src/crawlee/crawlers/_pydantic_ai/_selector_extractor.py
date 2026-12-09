@@ -35,7 +35,12 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
     from pydantic_ai.usage import UsageLimits
 
-    from ._types import PydanticAiHtmlDistiller, PydanticAiHtmlExtractor, PydanticAiUsageStats, TSchema
+    from ._types import (
+        PydanticAiHtmlDistillerInterface,
+        PydanticAiHtmlExtractorInterface,
+        PydanticAiUsageStats,
+        TSchema,
+    )
 
 logger = getLogger(__name__)
 
@@ -261,8 +266,8 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
     With a `fallback` extractor, unsupported schemas and generation failures degrade to it. Infrastructure errors
     such as credentials, HTTP, and usage limits propagate.
 
-    See the `PydanticAiHtmlExtractor` protocol for the common extractor interface, and `PydanticAiDirectExtractor`
-    for a per-page variant with no selector cache.
+    See the `PydanticAiHtmlExtractorInterface` protocol for the common extractor interface, and
+    `PydanticAiDirectExtractor` for a per-page variant with no selector cache.
 
     ### Usage
 
@@ -295,11 +300,11 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
         model: str | Model,
         *,
         kvs_cache_key: str | None = None,
-        distiller: PydanticAiHtmlDistiller | None = None,
+        distiller: PydanticAiHtmlDistillerInterface | None = None,
         instructions: str = _SELECTOR_INSTRUCTIONS,
         retries: int = 3,
         max_variants: int = 5,
-        fallback: PydanticAiHtmlExtractor | None = None,
+        fallback: PydanticAiHtmlExtractorInterface | None = None,
         usage_limits: UsageLimits | None = None,
         persistence: bool = True,
     ) -> None:

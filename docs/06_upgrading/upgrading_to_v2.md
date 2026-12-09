@@ -43,6 +43,20 @@ service_locator.set_storage_backend(MemoryStorageBackend())
 crawler = ParselCrawler(storage_backend=MemoryStorageBackend())
 ```
 
+## Protocols end with `Interface`
+
+A protocol ends with `Interface`, and an abstract class that only helps implement a protocol starts with `Base`. Update your imports:
+
+- `HttpClient` is now `BaseHttpClient`. For details, see [HTTP clients](#http-clients).
+- `PydanticAiHtmlExtractor` and `PydanticAiHtmlDistiller` are now `PydanticAiHtmlExtractorInterface` and `PydanticAiHtmlDistillerInterface`. Their base classes `BasePydanticAiHtmlExtractor` and `BasePydanticAiHtmlDistiller` keep their names.
+
+The protocols that public signatures use are now exported, so you can type your own code against them without importing from private modules:
+
+- `crawlee.crawlers` exports the protocols of the crawling context helpers: `AddRequestsFunction`, `EnqueueLinksFunction`, `ExtendTimeoutFunction`, `ExtractLinksFunction`, `GetKeyValueStoreFromRequestHandlerFunction`, `PushDataFunction`, `SendRequestFunction` and `UseStateFunction`, plus `BlockRequestsFunction` of `PlaywrightPreNavCrawlingContext` and `ExtractFunction` of `PydanticAiCrawlingContext`.
+- `crawlee.storages` exports `KeyValueStoreInterface`, the key-value store that `context.get_key_value_store()` returns.
+- `crawlee.request_loaders` exports `OpenRequestManagerFunction`, the type of the `request_manager_opener` argument of `ThrottlingRequestManager`.
+- `crawlee.proxy_configuration` exports `NewUrlFunction`, the type of the `new_url_function` argument of `ProxyConfiguration`.
+
 ## Keyword-only arguments
 
 Secondary arguments of the public API are now keyword-only. The main argument of each call, such as a key, a value, a selector or a path, stays positional. In the following signatures, the arguments after `*` are keyword-only. Passing one of them positionally raises `TypeError`, so pass it by name:
@@ -691,7 +705,7 @@ A crawler now enters and exits only the objects it creates, the same as Crawlee 
 What you do with an object you pass depends on its type:
 
 - `SessionPool`, `BrowserPool`, an HTTP client and the `rendering_type_predictor` of `AdaptivePlaywrightCrawler`: enter it with `async with` before you run the crawler, or `run()` raises a `RuntimeError`. Keep it open until every crawler using it has finished.
-- The `extractor` of `PydanticAiCrawler`: enter it the same way. `PydanticAiDirectExtractor` is now an async context manager, like `PydanticAiSelectorExtractor`. Used on its own, either extractor has to be entered before `extract()` too, or it raises a `RuntimeError`. A selector extractor enters and exits its `fallback` itself, so don't enter the fallback yourself, and don't share one fallback between selector extractors that are entered at the same time. If your subclass of `BasePydanticAiHtmlExtractor` overrides `__aenter__` or `__aexit__`, call `super()`. A custom extractor that implements the `PydanticAiHtmlExtractor` protocol directly needs the new `active` property, `__aenter__` and `__aexit__`.
+- The `extractor` of `PydanticAiCrawler`: enter it the same way. `PydanticAiDirectExtractor` is now an async context manager, like `PydanticAiSelectorExtractor`. Used on its own, either extractor has to be entered before `extract()` too, or it raises a `RuntimeError`. A selector extractor enters and exits its `fallback` itself, so don't enter the fallback yourself, and don't share one fallback between selector extractors that are entered at the same time. If your subclass of `BasePydanticAiHtmlExtractor` overrides `__aenter__` or `__aexit__`, call `super()`. A custom extractor that implements the `PydanticAiHtmlExtractorInterface` protocol directly needs the new `active` property, `__aenter__` and `__aexit__`.
 - `Statistics`: don't enter it yourself, or `run()` raises a `RuntimeError`. In v1, the crawler left entered statistics alone. Crawlers that run one after another can share an instance, including another crawler's statistics. The instance adds up their runs, so the `max_requests_per_crawl` of the second crawler counts the requests of the first one too. Two crawlers can't run with the same instance at the same time.
 
 **Before (v1):**
@@ -1590,7 +1604,7 @@ Concurrency scaling moved from `AutoscaledPool`, and load monitoring from `Snaps
 
 ### `crawlee.autoscaling` replaces `crawlee._autoscaling`
 
-The autoscaling classes now live in the public `crawlee.autoscaling` package, which replaces the private `crawlee._autoscaling`. Import `AutoscaledPool`, `ConcurrencySystem`, `ThroughputConcurrencySystem`, `ConcurrencyConsumer`, `SystemInfo` and `LoadRatioInfo` from there, along with the new load signal API: the built-in signals (`MemoryLoadSignal`, `EventLoopLoadSignal`, `CpuLoadSignal`, `StorageBackendLoadSignal`) and their options, `LoadSignalsOptions`, `SnapshotStore`, `LoadSnapshot` and `LoadSignalStartContext`. `Snapshotter` and `SystemStatus` stay internal.
+The autoscaling classes now live in the public `crawlee.autoscaling` package, which replaces the private `crawlee._autoscaling`. Import `AutoscaledPool`, `ConcurrencySystem`, `ConcurrencySystemInterface`, `ThroughputConcurrencySystem`, `ConcurrencyConsumer`, `SystemInfo` and `LoadRatioInfo` from there, along with the new load signal API: the `LoadSignalInterface` protocol, the built-in signals (`MemoryLoadSignal`, `EventLoopLoadSignal`, `CpuLoadSignal`, `StorageBackendLoadSignal`) and their options, `LoadSignalsOptions`, `SnapshotStore`, `LoadSnapshot` and `LoadSignalStartContext`. `Snapshotter` and `SystemStatus` stay internal.
 
 ### `AutoscaledPool` only runs the task loop
 

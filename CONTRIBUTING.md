@@ -62,6 +62,13 @@ uv run poe e2e-templates-tests
 - Prefer a few simple statements over one dense line. Give intermediate values a name instead of nesting calls, comprehensions, and unpacking into a single long expression.
 - When replacing a call with an equivalent one, change only the call and keep the surrounding statements as they were.
 
+### Naming
+
+- A protocol ends with `Interface`, such as `ConcurrencySystemInterface`. A callable protocol ends with `Function`, such as `PushDataFunction`.
+- An abstract class that only helps implement a protocol starts with `Base`, such as `BaseHttpClient` for `HttpClientInterface`. Public signatures take the protocol, not the base class.
+- Any other abstract class has a plain name that says what it is, such as `StorageBackend` or `RequestLoader`. `AbstractHttpCrawler` and `AbstractHttpParser` keep their prefix, because `HttpCrawler` is a concrete crawler.
+- Export every protocol that a public signature uses from a public package, so users can type their own code against it.
+
 ### Comments and docstrings
 
 - Comments and docstrings describe what the code does now. The bug a change fixed, what a PR changed, and contrasts with removed behavior (`instead of ...`, `no longer ...`) belong in the commit message.

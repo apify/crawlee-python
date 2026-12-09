@@ -17,12 +17,12 @@ from crawlee.autoscaling import (
     ConcurrencyConsumer,
     ConcurrencySystem,
     LoadRatioInfo,
+    LoadSignalInterface,
     LoadSignalsOptions,
     LoadSignalStartContext,
     LoadSnapshot,
     SystemInfo,
 )
-from crawlee.autoscaling._load_signal import LoadSignal
 from crawlee.configuration import Configuration
 from tests._utils import poll_until_condition
 
@@ -54,14 +54,14 @@ def system_info(*, overloaded: bool = False) -> SystemInfo:
 
 def load_signal(name: str) -> Mock:
     """Build a custom load signal that reports an idle resource."""
-    signal = Mock(spec=LoadSignal)
+    signal = Mock(spec=LoadSignalInterface)
     signal.name = name
     signal.overloaded_ratio = 0.5
     signal.get_sample.return_value = []
     return signal
 
 
-def only_custom_signals(*signals: LoadSignal) -> LoadSignalsOptions:
+def only_custom_signals(*signals: LoadSignalInterface) -> LoadSignalsOptions:
     """Switch the built-in signals off, leaving only `signals` to watch."""
     return LoadSignalsOptions(memory=False, event_loop=False, cpu=False, storage_backend=False, custom=signals)
 

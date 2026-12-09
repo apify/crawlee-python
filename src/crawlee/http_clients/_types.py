@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from crawlee._utils.context import Collaborator
+from crawlee._utils.context import CollaboratorInterface
 from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 @docs_group('HTTP clients')
-class HttpClientInterface(Collaborator, Protocol):
+class HttpClientInterface(CollaboratorInterface, Protocol):
     """The contract between a crawler and the HTTP client it sends requests with.
 
     `BaseHttpClient` is the base class of the built-in clients and handles redirects and cookies for its subclasses.

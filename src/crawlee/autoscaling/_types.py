@@ -7,7 +7,7 @@ from typing import Annotated, Protocol
 from pydantic import Field
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
-from crawlee._utils.context import Collaborator
+from crawlee._utils.context import CollaboratorInterface
 from crawlee._utils.docs import docs_group
 
 
@@ -105,7 +105,7 @@ class ConcurrencyConsumer:
 
 
 @docs_group('Autoscaling')
-class ConcurrencySystemInterface(Collaborator, Protocol):
+class ConcurrencySystemInterface(CollaboratorInterface, Protocol):
     """The contract between an `AutoscaledPool` and the component that governs its concurrency.
 
     The system answers whether there is free compute for one more task and tracks the budget that tasks are booked
