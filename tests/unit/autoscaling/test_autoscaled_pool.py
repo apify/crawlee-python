@@ -846,18 +846,17 @@ async def test_cancel_scope_resets_run(make_concurrency_system: type[Concurrency
     """A run ended by an anyio cancel scope releases a waiting abort and leaves the pool free to run again."""
     worker_started = asyncio.Event()
     worker_unwinding = asyncio.Event()
-    release_worker = asyncio.Event()
-    finished = False
+    never_set = asyncio.Event()
+    is_finished = AsyncMock(return_value=False)
 
     async def run(_task_id: str) -> None:
         worker_started.set()
         try:
             await asyncio.sleep(60)
         except asyncio.CancelledError:
-            # Hold the worker until released or cancelled again, so that the cancel scope fires while the pool is still
-            # cleaning up.
+            # Hold the worker until cancelled again, so that the cancel scope fires while the pool is still cleaning up.
             worker_unwinding.set()
-            await release_worker.wait()
+            await never_set.wait()
             raise
 
     settings = ConcurrencySettings(min_concurrency=1, max_concurrency=1, desired_concurrency=1)
@@ -868,7 +867,7 @@ async def test_cancel_scope_resets_run(make_concurrency_system: type[Concurrency
             consumer=CONSUMER,
             run_task_function=run,
             is_task_ready_function=lambda: future(not worker_started.is_set()),
-            is_finished_function=lambda: future(finished),
+            is_finished_function=is_finished,
         )
         cancel_scope = anyio.CancelScope()
 
@@ -885,10 +884,8 @@ async def test_cancel_scope_resets_run(make_concurrency_system: type[Concurrency
         await asyncio.wait_for(abort_task, timeout=5)
         await pool_run_task
 
-        finished = True
+        is_finished.return_value = True
         await asyncio.wait_for(pool.run(), timeout=5)
-
-        release_worker.set()
 
 
 async def test_fails_when_system_closes(
