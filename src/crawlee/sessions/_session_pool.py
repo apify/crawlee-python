@@ -197,9 +197,11 @@ class SessionPool:
                     if not self._restored_sessions_recreated:
                         restored_sessions = dict[str, Session]()
                         dropped_session_count = 0
+                        unusable_session_count = 0
                         for session in state.sessions.values():
                             restored_session = await self._build_session(_get_session_options(session))
                             if not restored_session.is_usable:
+                                unusable_session_count += 1
                                 continue
                             # A proxy whose password neither `proxy_configuration` nor the factory restored fails auth.
                             restored_proxy_info = restored_session.proxy_info
@@ -215,6 +217,13 @@ class SessionPool:
                                 'the persisted state does not store them. Pass a `proxy_configuration` with their '
                                 'proxy URLs to the session pool to keep them.',
                                 dropped_session_count,
+                            )
+                        if unusable_session_count:
+                            logger.warning(
+                                'Dropped %s restored session(s) that `create_session_function` recreated as no longer '
+                                'usable. Build the session from the options it gets, so that a restored session keeps '
+                                'its state.',
+                                unusable_session_count,
                             )
                         self._restored_sessions_recreated = True
                 except BaseException:
@@ -287,13 +296,15 @@ class SessionPool:
             The added session.
 
         Raises:
-            ValueError: If the pool already holds a usable session with the same `id`, or if the session built from the
-                options is no longer usable.
+            ValueError: If the pool already holds a usable session with the same `id`, if the passed or built session is
+                no longer usable, or if `create_session_function` gives the session an ID other than the requested one.
         """
         async with self._lock:
             self._raise_if_deactivated()
 
             if isinstance(session, Session):
+                if not session.is_usable:
+                    raise ValueError(f'The session {session.id} passed to `add_session` is no longer usable.')
                 new_session = session
             else:
                 options = session or SessionOptions()
@@ -303,6 +314,11 @@ class SessionPool:
                 if self._holds_usable_session(options_id):
                     raise ValueError(f'The session pool already holds a usable session with ID {options_id}.')
                 new_session = await self._build_usable_session(options)
+                if options_id is not None and new_session.id != options_id:
+                    raise ValueError(
+                        f'`create_session_function` returned a session with the ID {new_session.id} instead of the '
+                        f'requested ID {options_id}. Build the session from the options it gets.'
+                    )
 
             # Covers a passed `Session` and an ID set by the factory.
             if self._holds_usable_session(new_session.id):
@@ -396,7 +412,7 @@ class SessionPool:
         await self._state.reset_store()
 
     def _raise_if_deactivated(self) -> None:
-        """Raise if the pool was exited, or its entry failed, while the caller waited for the lock or the entry."""
+        """Raise if the pool was exited, or its entry failed, while the caller waited or built a session."""
         if not self._active:
             raise RuntimeError(f'The {self.__class__.__name__} is not active. Use it within the async context.')
 
@@ -417,8 +433,10 @@ class SessionPool:
         return session
 
     async def _build_usable_session(self, options: SessionOptions) -> Session:
-        """Build a session like `_build_session`, and raise if it's no longer usable."""
+        """Build a session like `_build_session`, and raise if it's no longer usable or the pool was exited."""
         session = await self._build_session(options)
+        # An exit doesn't wait for `_lock`, so the pool can be exited while the factory or the proxy configuration runs.
+        self._raise_if_deactivated()
         if not session.is_usable:
             raise ValueError(
                 f'The session pool built the session {session.id}, which is no longer usable. Check that '

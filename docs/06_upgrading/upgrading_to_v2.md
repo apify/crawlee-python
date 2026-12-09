@@ -927,15 +927,21 @@ When `add_session()` has grown the pool beyond `max_pool_size`, `get_session()` 
 
 The pool holds one usable session per ID. It raises a `ValueError` when:
 
-- `get_session()` gets a session from `create_session_function` with the ID of a usable session already in the pool. Such a function includes one that returns the same `Session` object on every call, so with a `max_pool_size` over 1 the second `get_session()` raises.
+- `get_session()` gets a session from `create_session_function` with the ID of a usable session already in the pool. For example, a function that returns the same `Session` object on every call makes the second `get_session()` raise when `max_pool_size` is over 1.
 - The pool is entered, and the function gives two restored sessions the same ID.
 - `create_session_settings` holds an `id`, and `max_pool_size` is over 1.
 
 In v1, a new session silently replaced the session with its ID, so a pool with a fixed session ID and a `max_pool_size` over 1 created new sessions, without the cookies of the old one, on every `get_session()` call. To share one session, pass `max_pool_size=1`. To use several sessions with fixed IDs, add them with `add_session()`.
 
-`get_session()` and `add_session()` also raise a `ValueError` when the session they build is no longer usable, such as a shared session that `create_session_function` returns after it was retired. In v1, the pool returned such a session. When the pool is entered, it drops a restored session that the function recreates unusable.
+`get_session()` and `add_session()` also raise a `ValueError` for a session that's no longer usable: one they build, such as a shared session that `create_session_function` returns after it was retired, or a `Session` passed to `add_session()`. In v1, the pool returned or added such a session. When the pool is entered, it drops a restored session that the function recreates unusable and logs a warning.
+
+`add_session()` raises a `ValueError` too when the function ignores the `id` in the options, so that the requests bound to this ID don't fail later.
 
 In a crawler, a `ValueError` from `get_session()` ends the crawl: `run()` raises it after the crawler has tried to get a session three times.
+
+### Exiting the session pool waits for its entry
+
+When another task exits `SessionPool` while the pool is still being entered, the exit waits for the entry to finish, and raises a `RuntimeError` if the entry fails. In v1, it didn't wait. A `get_session()` or `add_session()` call that builds a session while the pool is exited raises a `RuntimeError` and doesn't add the session.
 
 ### `max_session_rotations` is removed
 

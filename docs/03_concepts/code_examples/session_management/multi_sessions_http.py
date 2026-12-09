@@ -1,5 +1,4 @@
 import asyncio
-from contextlib import suppress
 from datetime import timedelta
 
 from crawlee import ConcurrencySettings, Request
@@ -56,7 +55,7 @@ async def main() -> None:
         profile_ids = [f'profile-{i}' for i in range(10)]
         for profile_id in profile_ids:
             # A resumed run restores the usable sessions from the persisted state
-            with suppress(ValueError):
+            if await session_pool.get_session(profile_id) is None:
                 await session_pool.add_session({'id': profile_id})
 
         # Create a pool of requests bound to their respective sessions

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from crawlee import service_locator
+from crawlee._utils.urls import REDACTED_PROXY_PASSWORD
 from crawlee.events import EventManager
 from crawlee.events._types import Event, EventPersistStateData
 from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
@@ -81,8 +82,22 @@ async def test_add_session(session_pool: SessionPool) -> None:
 async def test_add_session_options_build_session() -> None:
     """Test that `add_session` builds a session from options with the settings, factory and proxy configuration."""
     create_session_function = Mock(side_effect=lambda options: Session(**options))
-    passed_proxy_info = ProxyInfo(url='http://passed.com:8000', scheme='http', hostname='passed.com', port=8000)
-    proxy_info = ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000)
+    passed_proxy_info = ProxyInfo(
+        url=f'http://user:{REDACTED_PROXY_PASSWORD}@proxy.com:8000',
+        scheme='http',
+        hostname='proxy.com',
+        port=8000,
+        username='user',
+        password=REDACTED_PROXY_PASSWORD,
+    )
+    proxy_info = ProxyInfo(
+        url='http://user:s3cret@proxy.com:8000',
+        scheme='http',
+        hostname='proxy.com',
+        port=8000,
+        username='user',
+        password='s3cret',
+    )
     proxy_configuration = Mock(spec=ProxyConfiguration)
     proxy_configuration.new_proxy_info = AsyncMock(return_value=proxy_info)
 
@@ -146,6 +161,27 @@ async def test_add_session_with_usable_id_raises(
     assert create_session_function.call_count == factory_calls
 
 
+@pytest.mark.parametrize(
+    ('settings', 'options'),
+    [
+        pytest.param(None, SessionOptions(id='named'), id='options_id'),
+        pytest.param(SessionOptions(id='named'), None, id='settings_id'),
+    ],
+)
+async def test_add_session_ignored_id_raises(settings: SessionOptions | None, options: SessionOptions | None) -> None:
+    """Test that `add_session` raises when the factory ignores the requested ID, and doesn't add the session."""
+    async with SessionPool(
+        max_pool_size=1,
+        create_session_settings=settings,
+        create_session_function=lambda _: Session(),
+        persistence_enabled=False,
+    ) as sp:
+        with pytest.raises(ValueError, match='instead of the requested ID named'):
+            await sp.add_session(options)
+
+        assert sp.session_count == 0
+
+
 async def test_add_session_replaces_unusable(session_pool: SessionPool) -> None:
     """Test that `add_session` replaces an unusable session with the same ID without counting it toward a full pool."""
     other_retired_session = await session_pool.add_session({'id': 'other'})
@@ -196,8 +232,34 @@ async def test_add_session_survives_reset() -> None:
         assert await sp.get_session('named') is session
 
 
+@pytest.mark.parametrize(
+    'method', [pytest.param('get_session', id='get_session'), pytest.param('add_session', id='add_session')]
+)
+async def test_exit_during_build_raises(method: str) -> None:
+    """Test that `get_session` and `add_session` raise when the pool is exited during a build, and add no session."""
+    creation_started = asyncio.Event()
+    release_creation = asyncio.Event()
+
+    async def create_session(options: SessionOptions) -> Session:
+        creation_started.set()
+        await release_creation.wait()
+        return Session(**options)
+
+    session_pool = SessionPool(create_session_function=create_session, persistence_enabled=False)
+    await session_pool.__aenter__()
+    build_task = asyncio.create_task(getattr(session_pool, method)())
+    await creation_started.wait()
+    await session_pool.__aexit__(None, None, None)
+    release_creation.set()
+
+    with pytest.raises(RuntimeError, match='SessionPool is not active'):
+        await build_task
+
+    assert session_pool.session_count == 0
+
+
 async def test_settings_id_needs_pool_size_one() -> None:
-    """Test that an `id` in `create_session_settings` raises unless `max_pool_size` is 1, and is checked up front."""
+    """Test that a settings `id` needs `max_pool_size=1`, and that `add_session` rejects it before the factory."""
     with pytest.raises(ValueError, match='An `id` in `create_session_settings`'):
         SessionPool(max_pool_size=2, create_session_settings={'id': 'login'})
 
@@ -223,7 +285,8 @@ async def test_get_session_reuses_after_sweep(monkeypatch: pytest.MonkeyPatch) -
 
     async with SessionPool(max_pool_size=1, create_session_settings={'id': 'login'}) as session_pool:
         login_session = await session_pool.get_session()
-        await session_pool.add_session(Session(retired=True))
+        extra_session = await session_pool.add_session(Session())
+        extra_session.retire()
 
         assert await session_pool.get_session() is login_session
         assert session_pool.session_count == 1
@@ -250,13 +313,18 @@ async def test_get_session_factory_id_raises(*, shared: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    'method', [pytest.param('get_session', id='get_session'), pytest.param('add_session', id='add_session')]
+    ('method', 'args', 'match'),
+    [
+        pytest.param('get_session', (), 'which is no longer usable', id='get_session'),
+        pytest.param('add_session', (), 'which is no longer usable', id='add_session'),
+        pytest.param('add_session', (Session(retired=True),), 'passed to `add_session` is no longer', id='passed'),
+    ],
 )
-async def test_factory_retired_session_raises(method: str) -> None:
-    """Test that a session lookup raises when the factory returns a retired session, and doesn't add it."""
+async def test_retired_session_raises(method: str, args: tuple[Session, ...], match: str) -> None:
+    """Test that a retired session from the factory or passed to `add_session` raises, and isn't added."""
     async with SessionPool(create_session_function=lambda _: Session(retired=True), persistence_enabled=False) as sp:
-        with pytest.raises(ValueError, match='which is no longer usable'):
-            await getattr(sp, method)()
+        with pytest.raises(ValueError, match=match):
+            await getattr(sp, method)(*args)
 
         assert sp.session_count == 0
 
@@ -284,29 +352,31 @@ async def test_restore_factory_id_raises() -> None:
             pass
 
 
-async def test_restore_drops_retired_factory_session() -> None:
-    """Test that the entry of the pool drops a restored session that the factory recreates retired."""
+async def test_restore_drops_retired_factory_session(caplog: pytest.LogCaptureFixture) -> None:
+    """Test that the entry of the pool drops a restored session that the factory recreates retired, with a warning."""
     async with SessionPool(
         max_pool_size=1,
         persistence_enabled=True,
         persist_state_kvs_name=KVS_NAME,
         persist_state_key=PERSIST_STATE_KEY,
     ) as sp:
-        persisted_session = await sp.get_session()
+        await sp.get_session()
 
     def create_retired_session(options: SessionOptions) -> Session:
         options['retired'] = True
         return Session(**options)
 
-    async with SessionPool(
-        max_pool_size=1,
-        create_session_function=create_retired_session,
-        persistence_enabled=True,
-        persist_state_kvs_name=KVS_NAME,
-        persist_state_key=PERSIST_STATE_KEY,
-    ) as sp:
-        assert sp.session_count == 0
-        assert await sp.get_session(persisted_session.id) is None
+    with caplog.at_level(logging.WARNING):
+        async with SessionPool(
+            max_pool_size=1,
+            create_session_function=create_retired_session,
+            persistence_enabled=True,
+            persist_state_kvs_name=KVS_NAME,
+            persist_state_key=PERSIST_STATE_KEY,
+        ) as sp:
+            assert sp.session_count == 0
+
+    assert 'Dropped 1 restored session(s) that `create_session_function` recreated as no longer usable' in caplog.text
 
 
 async def test_get_session(session_pool: SessionPool) -> None:
@@ -339,9 +409,9 @@ async def test_get_session_no_usable(caplog: pytest.LogCaptureFixture, session_p
     assert session is None
 
     session = Session(id='test_session_not_usable')
+    await session_pool.add_session(session=session)
     session.retire()
     assert not session.is_usable
-    await session_pool.add_session(session=session)
     assert session_pool.session_count == 1
 
     with caplog.at_level(logging.WARNING):
@@ -663,7 +733,8 @@ async def test_entry_cancelled_while_waiting_for_lock_deactivates_pool() -> None
         assert not session_pool.active
     finally:
         release_creation.set()
-        await create_task
+        with pytest.raises(RuntimeError, match='SessionPool is not active'):
+            await create_task
 
     async with session_pool:
         assert session_pool.active
@@ -766,7 +837,7 @@ async def test_add_session_waits_for_restore() -> None:
     ],
 )
 async def test_lookup_during_failed_entry_raises(lookup: str) -> None:
-    """Test that a lookup or `add_session` waiting for an entry of the pool that fails raises that it isn't active."""
+    """Test that a call waiting for a failed entry of the pool raises that it isn't active, and builds no session."""
     async with SessionPool(
         max_pool_size=2,
         persistence_enabled=True,
@@ -783,14 +854,15 @@ async def test_lookup_during_failed_entry_raises(lookup: str) -> None:
         await release_kvs.wait()
         return await KeyValueStore.open(name=KVS_NAME)
 
-    def create_session(options: SessionOptions) -> Session:
+    def restore_fails(options: SessionOptions) -> Session:
         if 'id' in options:
             raise RuntimeError('restore failed')
         return Session(**options)
 
+    create_session_function = Mock(side_effect=restore_fails)
     session_pool = SessionPool(
         max_pool_size=2,
-        create_session_function=create_session,
+        create_session_function=create_session_function,
         persistence_enabled=True,
         persist_state_key=PERSIST_STATE_KEY,
         persist_state_kvs_factory=open_kvs,
@@ -811,6 +883,9 @@ async def test_lookup_during_failed_entry_raises(lookup: str) -> None:
 
     with pytest.raises(RuntimeError, match='SessionPool is not active'):
         await lookup_task
+
+    # Only the failed restore called the factory.
+    create_session_function.assert_called_once()
 
 
 async def test_persists_by_default() -> None:
