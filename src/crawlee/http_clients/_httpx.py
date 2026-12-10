@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 
     from crawlee._types import HttpMethod, HttpPayload
     from crawlee.proxy_configuration import ProxyInfo
-    from crawlee.sessions import Session, SessionCookies
 
 logger = getLogger(__name__)
 
@@ -190,37 +189,6 @@ class HttpxHttpClient(BaseHttpClient):
         self._clients = dict[tuple[str | None, bool], httpx2.AsyncClient]()
 
     @override
-    async def send_request(
-        self,
-        url: str,
-        *,
-        method: HttpMethod = 'GET',
-        headers: HttpHeaders | dict[str, str] | None = None,
-        payload: HttpPayload | None = None,
-        session: Session | None = None,
-        cookies: SessionCookies | None = None,
-        proxy_info: ProxyInfo | None = None,
-        timeout: timedelta | Literal['default'] | None = 'default',
-        ignore_tls_errors: bool = False,
-    ) -> HttpResponse:
-        # The headers are generated once per call, so that every request of a redirect chain carries the same browser
-        # profile.
-        if not isinstance(headers, HttpHeaders):
-            headers = HttpHeaders(headers or {})
-
-        return await super().send_request(
-            url,
-            method=method,
-            headers=self._combine_headers(headers),
-            payload=payload,
-            session=session,
-            cookies=cookies,
-            proxy_info=proxy_info,
-            timeout=timeout,
-            ignore_tls_errors=ignore_tls_errors,
-        )
-
-    @override
     async def _fetch(
         self,
         url: str,
@@ -328,6 +296,7 @@ class HttpxHttpClient(BaseHttpClient):
         """
         return httpx2.AsyncClient(**kwargs)
 
+    @override
     def _combine_headers(self, explicit_headers: HttpHeaders) -> HttpHeaders:
         """Merge generated headers with the headers of the client and explicit headers for an HTTP request.
 

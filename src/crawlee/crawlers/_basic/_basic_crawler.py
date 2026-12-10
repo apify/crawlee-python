@@ -11,7 +11,7 @@ import threading
 import traceback
 from asyncio import CancelledError
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from datetime import timedelta
 from functools import cached_property, partial
 from http import HTTPStatus
@@ -53,7 +53,7 @@ from crawlee._utils.recurring_task import RecurringTask
 from crawlee._utils.robots import RobotsTxtFile
 from crawlee._utils.time import context_without_active_timeouts, extend_active_timeouts, format_duration
 from crawlee._utils.urls import UNSUPPORTED_SCHEME_MESSAGE, convert_to_absolute_url, filter_url, is_url_absolute
-from crawlee._utils.wait import wait_for, wait_for_extendable
+from crawlee._utils.wait import as_error_unless_cancelled, wait_for, wait_for_extendable
 from crawlee._utils.web import is_status_code_client_error, is_status_code_server_error
 from crawlee.autoscaling import ConcurrencyConsumer, ConcurrencySystem
 from crawlee.errors import (
@@ -744,7 +744,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     async def _get_session_by_id(self, session_id: str) -> Session | None:
         """Take the session with the given id from the session pool."""
         return await wait_for(
-            partial(self._session_pool.get_session_by_id, session_id),
+            partial(self._session_pool.get_session, session_id),
             timeout=self._internal_timeout,
             timeout_message='Fetching a session from the pool timed out after '
             f'{self._internal_timeout.total_seconds()} seconds',
@@ -1395,6 +1395,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         except Exception as e:
             context.request.state = RequestState.ERROR
             raise UserDefinedErrorHandlerError('Exception thrown in user-defined request error handler') from e
+        except CancelledError as e:
+            if (stray_error := as_error_unless_cancelled(e)) is None:
+                raise
+            context.request.state = RequestState.ERROR
+            raise UserDefinedErrorHandlerError(
+                'Exception thrown in user-defined request error handler'
+            ) from stray_error
 
     async def _handle_request_retries(
         self,
@@ -1476,6 +1483,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 await self._failed_request_handler(context, error)
             except Exception as e:
                 raise UserDefinedErrorHandlerError('Exception thrown in user-defined failed request handler') from e
+            except CancelledError as e:
+                if (stray_error := as_error_unless_cancelled(e)) is None:
+                    raise
+                raise UserDefinedErrorHandlerError(
+                    'Exception thrown in user-defined failed request handler'
+                ) from stray_error
 
     async def _handle_skipped_request(
         self, request: Request, reason: SkippedReason, *, need_mark: bool = False
@@ -1489,6 +1502,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 await self._on_skipped_request(request, reason)
             except Exception as e:
                 raise UserDefinedErrorHandlerError('Exception thrown in user-defined skipped request callback') from e
+            except CancelledError as e:
+                if (stray_error := as_error_unless_cancelled(e)) is None:
+                    raise
+                raise UserDefinedErrorHandlerError(
+                    'Exception thrown in user-defined skipped request callback'
+                ) from stray_error
 
     def _get_message_from_error(self, error: Exception) -> str:
         """Get error message summary from exception.
@@ -1702,6 +1721,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         request_manager = await self.get_request_manager()
         readiness = await request_manager.check_readiness()
 
+        # The run can fail while the request manager is being asked.
+        if self._run.failed:
+            return False
+
         # Without a wake-up, a paced crawl would resume only at the pool's next poll.
         if readiness.status == 'waiting' and readiness.ready_at is not None:
             self._run.schedule_wake(readiness.ready_at)
@@ -1709,6 +1732,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         return readiness.status == 'ready'
 
     async def __run_task_function(self, task_id: str) -> None:  # noqa: ARG002
+        # The pool can start a task it booked before another task failed the run.
+        if self._run.failed:
+            return
+
         request_manager = await self.get_request_manager()
 
         request = await wait_for(
@@ -1722,6 +1749,52 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if request is None:
             return
 
+        deferred_cleanup: list[Callable[[], Awaitable[None]]] = []
+
+        try:
+            await self.__process_request(request, deferred_cleanup)
+        except BaseException:
+            # The error ends the run. Failing it first keeps the pool from starting new requests while the reclaim and
+            # the deferred cleanups, such as closing a page, still run. A task that is being cancelled doesn't end the
+            # run, so it doesn't fail it.
+            current_task = asyncio.current_task()
+            if current_task is not None and current_task.cancelling() == 0:
+                self._run.fail()
+
+            # A request left in progress would hold up any later `run()` on the same request manager. A request marked
+            # as handled isn't reclaimed, since some request managers, such as the Apify platform queue, would process
+            # it again. The reclaim runs as a task, since anyio cancel scopes keep cancelling every await.
+            if not request.was_already_handled:
+                reclaim = asyncio.create_task(self.__reclaim_request_after_failure(request_manager, request))
+                while not reclaim.done():
+                    with suppress(CancelledError):
+                        await asyncio.shield(reclaim)
+            raise
+        finally:
+            for cleanup in deferred_cleanup:
+                try:
+                    await cleanup()
+                except Exception:
+                    self._logger.exception('Error in deferred cleanup')
+                except CancelledError as e:
+                    if (stray_error := as_error_unless_cancelled(e)) is None:
+                        raise
+                    self._logger.exception('Error in deferred cleanup', exc_info=stray_error)
+
+    async def __reclaim_request_after_failure(self, request_manager: RequestManager, request: Request) -> None:
+        try:
+            await wait_for(
+                lambda: request_manager.reclaim_request(request),
+                timeout=self._internal_timeout,
+                timeout_message=f'Reclaiming request timed out after {self._internal_timeout.total_seconds()} seconds',
+                logger=self._logger,
+            )
+        except (Exception, CancelledError):
+            # The caller awaits this task through a shield, so only the reclaim itself or the shutdown of the event loop
+            # can raise a `CancelledError` here. The original exception is raised anyway, so this one is only logged.
+            self._logger.warning('Failed to reclaim the unfinished request %s', request.url, exc_info=True)
+
+    async def __process_request(self, request: Request, deferred_cleanup: list[Callable[[], Awaitable[None]]]) -> None:
         if not (await self._is_allowed_based_on_robots_txt_file(request.url)):
             self._logger.warning(
                 'Skipping request %s (%s) because it is disallowed based on robots.txt', request.url, request.unique_key
@@ -1748,8 +1821,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             session = await self._get_session()
         proxy_info = session.proxy_info
         result = RequestHandlerRunResult(key_value_store_getter=self.get_key_value_store)
-
-        deferred_cleanup: list[Callable[[], Awaitable[None]]] = []
 
         context = BasicCrawlingContext(
             request=request,
@@ -1837,13 +1908,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 exc_info=internal_error,
             )
             raise
-
-        finally:
-            for cleanup in deferred_cleanup:
-                try:
-                    await cleanup()
-                except Exception:
-                    self._logger.exception('Error in deferred cleanup')
 
     async def _report_rate_limit(self, request: Request, error: RequestThrottledError) -> bool:
         """Report a rate limit for the request's URL and check whether the request manager took responsibility for it.

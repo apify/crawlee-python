@@ -267,7 +267,7 @@ class BaseHttpClient(ABC):
             raise TypeError(f"`timeout` must be a `timedelta`, 'default' or `None`, got {timeout!r}.")
 
         # The headers of the client go through the redirect rules below too, so its credentials never leave the origin.
-        headers = self._headers | HttpHeaders(headers or {})
+        headers = self._combine_headers(HttpHeaders(headers or {}))
 
         if cookies is None:
             cookies = session.cookies if session is not None else SessionCookies()
@@ -328,6 +328,14 @@ class BaseHttpClient(ABC):
             current_url = next_url
 
         raise RuntimeError(f'Too many redirects ({_MAX_REDIRECTS}) while requesting {url}.')
+
+    def _combine_headers(self, explicit_headers: HttpHeaders) -> HttpHeaders:
+        """Merge the headers of the client with the explicit headers passed to `send_request`.
+
+        It's called once per `send_request` call, so every request of a redirect chain starts from the same headers. The
+        explicit headers win over the headers of the client.
+        """
+        return self._headers | explicit_headers
 
     @abstractmethod
     async def _fetch(

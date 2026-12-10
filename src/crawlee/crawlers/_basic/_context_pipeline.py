@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, Generic, cast
 
 from typing_extensions import TypeVar
 
 from crawlee._types import BasicCrawlingContext
 from crawlee._utils.docs import docs_group
+from crawlee._utils.wait import as_error_unless_cancelled
 from crawlee.errors import (
     ContextPipelineFinalizationError,
     ContextPipelineInitializationError,
@@ -103,6 +105,10 @@ class ContextPipeline(Generic[TCrawlingContext]):
                         raise
                     except Exception as e:
                         raise ContextPipelineInitializationError(e, crawling_context) from e
+                    except asyncio.CancelledError as e:
+                        if (error := as_error_unless_cancelled(e)) is None:
+                            raise
+                        raise ContextPipelineInitializationError(error, crawling_context) from error
 
                     crawling_context = result
                     cleanup_stack.append(middleware_instance)
@@ -112,6 +118,11 @@ class ContextPipeline(Generic[TCrawlingContext]):
             except Exception as e:
                 final_consumer_exception = e
                 raise RequestHandlerError(e, crawling_context) from e
+            except asyncio.CancelledError as e:
+                if (error := as_error_unless_cancelled(e)) is None:
+                    raise
+                final_consumer_exception = error
+                raise RequestHandlerError(error, crawling_context) from error
         finally:
             for middleware_instance in reversed(cleanup_stack):
                 await middleware_instance.cleanup(final_consumer_exception)
