@@ -61,8 +61,8 @@ class AbstractHttpCrawler(
     """A web crawler for performing HTTP requests.
 
     The `AbstractHttpCrawler` builds on top of the `BasicCrawler`, inheriting all its features. Additionally,
-    it implements HTTP communication using HTTP clients. The class allows integration with any HTTP client
-    that implements the `HttpClient` interface, provided as an input parameter to the constructor.
+    it implements HTTP communication using HTTP clients. The class allows integration with any HTTP client,
+    such as a subclass of `BaseHttpClient`, provided as an input parameter to the constructor.
 
     `AbstractHttpCrawler` is a generic class intended to be used with a specific parser for parsing HTTP responses
     and the expected type of `TCrawlingContext` available to the user function. Examples of specific versions include

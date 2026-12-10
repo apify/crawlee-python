@@ -115,9 +115,11 @@ async def test_restored_proxy_info_gets_password() -> None:
     assert info.url == 'http://user:pw-1@proxy:1111'
 
 
-async def test_restored_proxy_info_takes_first_match() -> None:
-    """Test that a restored proxy that matches several URLs, which differ only in the password, gets the first one."""
-    config = ProxyConfiguration(proxy_urls=['http://user:pw-1@proxy:1111', 'http://user:pw-2@proxy:1111'])
+async def test_restored_proxy_infos_take_matching_urls_in_turn() -> None:
+    """Test that restored proxies matching several URLs that differ only in the password get those URLs in turn."""
+    config = ProxyConfiguration(
+        proxy_urls=['http://user:pw-1@proxy:1111', 'http://other:pw@proxy:1111', 'http://user:pw-2@proxy:1111']
+    )
     restored_proxy_info = ProxyInfo(
         url='http://user:**********@proxy:1111',
         scheme='http',
@@ -126,9 +128,16 @@ async def test_restored_proxy_info_takes_first_match() -> None:
         username='user',
         password='**********',
     )
-    await config.new_proxy_info()
 
-    info = await config.new_proxy_info(restored_proxy_info)
+    urls = []
+    for _ in range(3):
+        info = await config.new_proxy_info(restored_proxy_info)
+        assert info is not None
+        urls.append(info.url)
+
+    assert urls == ['http://user:pw-1@proxy:1111', 'http://user:pw-2@proxy:1111', 'http://user:pw-1@proxy:1111']
+
+    info = await config.new_proxy_info()
     assert info is not None
     assert info.url == 'http://user:pw-1@proxy:1111'
 

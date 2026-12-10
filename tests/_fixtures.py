@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator
     from pathlib import Path
 
-    from crawlee.http_clients._base import HttpClient
+    from crawlee.http_clients._base import BaseHttpClient
 
 
 @pytest.fixture(autouse=True)
@@ -74,9 +74,9 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
         assert os.environ.get('CRAWLEE_STORAGE_DIR') == str(tmp_path)
 
         # Reset global class variables to ensure test isolation.
-        KeyValueStore._autosaved_values = {}
         Statistics._Statistics__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         BasicCrawler._BasicCrawler__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
+        BasicCrawler._BasicCrawler__ids_in_use.clear()  # ty:ignore[missing-attribute] # Mangled attribute
         SessionPool._SessionPool__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         ThrottlingRequestManager._ThrottlingRequestManager__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         DefaultRenderingTypePredictor._DefaultRenderingTypePredictor__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
@@ -134,8 +134,8 @@ async def key_value_store() -> AsyncGenerator[KeyValueStore, None]:
         pytest.param('curl', id='curl'),
     ]
 )
-async def http_client(request: pytest.FixtureRequest) -> AsyncGenerator[HttpClient, None]:
-    class_client: type[HttpClient]
+async def http_client(request: pytest.FixtureRequest) -> AsyncGenerator[BaseHttpClient, None]:
+    class_client: type[BaseHttpClient]
     kwargs: dict[str, Any]
     if request.param == 'curl':
         class_client = CurlImpersonateHttpClient

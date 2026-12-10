@@ -48,7 +48,6 @@ class _QueueMetadataUpdateParams(MetadataUpdateParams):
     delta_pending_request_count: NotRequired[int]
     delta_total_request_count: NotRequired[int]
     recalculate: NotRequired[bool]
-    update_had_multiple_clients: NotRequired[bool]
 
 
 class SqlRequestQueueBackend(
@@ -119,9 +118,6 @@ class SqlRequestQueueBackend(
         self.client_key = crypto_random_object_id(length=32)[:32]
         """Unique identifier for this client instance."""
 
-        self._had_multiple_clients = False
-        """Indicates whether the queue has been accessed by multiple clients."""
-
         self._block_request_time = self._DEFAULT_BLOCK_REQUEST_TIME
         """How long a request is considered blocked in the database after being fetched for processing."""
 
@@ -159,7 +155,6 @@ class SqlRequestQueueBackend(
             storage_backend=storage_backend,
             metadata_model=RequestQueueMetadata,
             extra_metadata_fields={
-                'had_multiple_clients': False,
                 'handled_request_count': 0,
                 'pending_request_count': 0,
                 'total_request_count': 0,
@@ -170,9 +165,7 @@ class SqlRequestQueueBackend(
     @override
     async def get_metadata(self) -> RequestQueueMetadata:
         # The database is a single place of truth
-        metadata = await self._get_metadata(RequestQueueMetadata)
-        self._had_multiple_clients = metadata.had_multiple_clients
-        return metadata
+        return await self._get_metadata(RequestQueueMetadata)
 
     @retry_on_error(SQLAlchemyError)
     @override
@@ -774,7 +767,6 @@ class SqlRequestQueueBackend(
         delta_total_request_count: int | None = None,
         *,
         recalculate: bool = False,
-        update_had_multiple_clients: bool = False,
         **_kwargs: dict[str, Any],
     ) -> dict[str, Any]:
         """Update the request queue metadata in the database.
@@ -788,12 +780,8 @@ class SqlRequestQueueBackend(
             delta_pending_request_count: If provided, add this value to the pending_request_count.
             delta_total_request_count: If provided, add this value to the total_request_count.
             recalculate: If True, recalculate the pending_request_count, and total_request_count on request table.
-            update_had_multiple_clients: If True, set had_multiple_clients to True.
         """
         values_to_set: dict[str, Any] = {}
-
-        if update_had_multiple_clients:
-            values_to_set['had_multiple_clients'] = True
 
         if recalculate:
             stmt = (
@@ -880,9 +868,7 @@ class SqlRequestQueueBackend(
             delta_total_request_count: If provided, add this value to the total_request_count.
             recalculate: If True, recalculate the pending_request_count, and total_request_count on request table.
         """
-        buffer_data: dict[str, Any] = {
-            'client_id': self.client_key,
-        }
+        buffer_data: dict[str, Any] = {}
 
         if delta_handled_request_count:
             buffer_data['delta_handled_count'] = delta_handled_request_count
@@ -908,9 +894,6 @@ class SqlRequestQueueBackend(
             func.sum(self._BUFFER_TABLE.delta_total_count).label('delta_total_count'),
         ]
 
-        if not self._had_multiple_clients:
-            aggregations.append(func.count(func.distinct(self._BUFFER_TABLE.client_id)).label('unique_clients_count'))
-
         if self._storage_backend.get_dialect_name() == 'postgresql':
             aggregations.append(func.bool_or(self._BUFFER_TABLE.need_recalc).label('need_recalc'))
         else:
@@ -931,7 +914,6 @@ class SqlRequestQueueBackend(
             **_QueueMetadataUpdateParams(
                 accessed_at=row.max_accessed_at,
                 modified_at=row.max_modified_at,
-                update_had_multiple_clients=not self._had_multiple_clients and row.unique_clients_count > 1,
                 delta_handled_request_count=row.delta_handled_count,
                 delta_pending_request_count=row.delta_pending_count,
                 delta_total_request_count=row.delta_total_count,

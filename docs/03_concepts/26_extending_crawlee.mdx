@@ -49,7 +49,7 @@ class StagehandCrawler
 %% HTTP clients
 %% ========================
 
-class HttpClient {
+class BaseHttpClient {
     <<extension point>>
 }
 
@@ -99,7 +99,7 @@ BasicCrawler --|> AbstractHttpCrawler
 BasicCrawler --|> PlaywrightCrawler
 AbstractHttpCrawler --> AbstractHttpParser : parses with
 PlaywrightCrawler --|> StagehandCrawler
-BasicCrawler --> HttpClient : uses
+BasicCrawler --> BaseHttpClient : uses
 BasicCrawler --> StorageBackend : uses
 StorageBackend --> DatasetBackend : creates
 StorageBackend --> KeyValueStoreBackend : creates
@@ -130,16 +130,16 @@ See the [HTTP crawlers](./http-crawlers) page for a worked example built on `sel
 
 An HTTP client performs network calls for crawlers. Swapping it changes the transport, including the TLS stack, connection pooling, proxy handling, and browser impersonation. It doesn't change how pages are parsed or how the crawl is orchestrated.
 
-The contract is <ApiLink to="class/HttpClient">`HttpClient`</ApiLink>:
+The crawler's pipeline and the handlers call the `send_request` method of the client. Any async context manager with an `active` property and an async `send_request` method that takes the arguments of `BaseHttpClient.send_request` works as a client. Most clients inherit from <ApiLink to="class/BaseHttpClient">`BaseHttpClient`</ApiLink> and implement two methods:
 
 - `_fetch` sends a single request and returns the response with its body still unread. It doesn't follow redirects or keep cookies.
 - `cleanup` releases whatever the client holds open.
 
-The base class builds `send_request` on top of `_fetch`. The crawler's pipeline and the handlers both call it. It follows redirects and sends and stores the session cookies, so every client handles them the same way.
+The base class builds `send_request` on top of `_fetch`. It follows redirects and sends and stores the session cookies, so every subclass handles them the same way.
 
 Crawlee ships <ApiLink to="class/ImpitHttpClient">`ImpitHttpClient`</ApiLink>, <ApiLink to="class/HttpxHttpClient">`HttpxHttpClient`</ApiLink>, and <ApiLink to="class/CurlImpersonateHttpClient">`CurlImpersonateHttpClient`</ApiLink>.
 
-See the [HTTP clients](./http-clients) page for the libraries these clients wrap and their installation requirements.
+See the [HTTP clients](./http-clients) page for the libraries these clients wrap, their installation requirements, and what a client that doesn't inherit from `BaseHttpClient` has to handle.
 
 ### Storage backends
 
@@ -178,7 +178,7 @@ Start with configuration before writing a subclass. You can parse a response wit
 
 - If reusable HTTP parsing and the handler context both need to change, extend <ApiLink to="class/AbstractHttpCrawler">`AbstractHttpCrawler`</ApiLink> and implement <ApiLink to="class/AbstractHttpParser">`AbstractHttpParser`</ApiLink>.
 - If browser-level orchestration or the handler context needs to change, extend <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>.
-- If the network transport needs to change while crawler behavior stays the same, implement <ApiLink to="class/HttpClient">`HttpClient`</ApiLink> and pass it to the crawler.
+- If the network transport needs to change while crawler behavior stays the same, implement <ApiLink to="class/BaseHttpClient">`BaseHttpClient`</ApiLink> and pass it to the crawler.
 - If the storage backend needs to change while the storage API stays the same, implement <ApiLink to="class/StorageBackend">`StorageBackend`</ApiLink> and its three per-storage backends.
 - If browser launch needs to change while the Playwright lifecycle stays the same, extend <ApiLink to="class/PlaywrightBrowserPlugin">`PlaywrightBrowserPlugin`</ApiLink>. Implement <ApiLink to="class/BrowserPlugin">`BrowserPlugin`</ApiLink> directly only when the Playwright plugin's launch and lifecycle contract needs a different implementation.
 

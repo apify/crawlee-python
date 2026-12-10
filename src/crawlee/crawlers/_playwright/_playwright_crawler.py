@@ -121,6 +121,7 @@ class PlaywrightCrawler(
         fingerprint_generator: FingerprintGenerator | Literal['default'] | None = 'default',
         headless: bool | None = None,
         use_incognito_pages: bool | None = None,
+        browser_per_proxy: bool | None = None,
         navigation_timeout: timedelta | None = None,
         save_response_cookies: bool = True,
         **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, StatisticsState]],
@@ -152,6 +153,8 @@ class PlaywrightCrawler(
             use_incognito_pages: By default pages share the same browser context. If set to True each page uses its
                 own context that is destroyed once the page is closed or crashes.
                 This option should not be used if `browser_pool` is provided.
+            browser_per_proxy: If True, pages reuse only browsers opened with the same proxy URL, as in Crawlee for
+                JavaScript. This option should not be used if `browser_pool` is provided.
             navigation_timeout: Timeout for navigation (the process between opening a Playwright page and calling
                 the request handler)
             goto_options: Additional options to pass to Playwright's `Page.goto()` method. The `timeout` option is
@@ -167,6 +170,7 @@ class PlaywrightCrawler(
             for param in (
                 user_data_dir,
                 use_incognito_pages,
+                browser_per_proxy,
                 headless,
                 browser_type,
                 browser_launch_options,
@@ -176,7 +180,7 @@ class PlaywrightCrawler(
         ):
             raise ValueError(
                 'You cannot provide `headless`, `browser_type`, `browser_launch_options`, '
-                '`browser_new_context_options`, `use_incognito_pages`, `user_data_dir` or '
+                '`browser_new_context_options`, `use_incognito_pages`, `browser_per_proxy`, `user_data_dir` or '
                 '`fingerprint_generator` arguments when `browser_pool` is provided.'
             )
 
@@ -202,6 +206,7 @@ class PlaywrightCrawler(
                 browser_new_context_options=browser_new_context_options,
                 use_incognito_pages=use_incognito_pages,
                 fingerprint_generator=generator,
+                browser_per_proxy=bool(browser_per_proxy),
             )
 
         # Compose the context pipeline with the Playwright-specific context enhancer.
@@ -228,9 +233,9 @@ class PlaywrightCrawler(
         self._navigation_timeout = navigation_timeout or timedelta(minutes=1)
         self._goto_options = goto_options or GotoOptions()
 
-        super().__init__(**kwargs)
-
         self._browser_pool = self._own_or_borrow(browser_pool, build_browser_pool)
+
+        super().__init__(**kwargs)
 
         # `PlaywrightHttpClient` sends requests from a browser page, which is not available for robots.txt fetching.
         if isinstance(self._http_client, PlaywrightHttpClient):

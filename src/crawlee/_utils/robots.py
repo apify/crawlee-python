@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from typing import Self
 
     from crawlee._types import EnqueueStrategy
-    from crawlee.http_clients import HttpClient
+    from crawlee.http_clients._types import HttpClientInterface
     from crawlee.proxy_configuration import ProxyInfo
 
 
@@ -26,7 +26,7 @@ class RobotsTxtFile:
         self,
         url: str,
         robots: Protego,
-        http_client: HttpClient | None = None,
+        http_client: HttpClientInterface | None = None,
         proxy_info: ProxyInfo | None = None,
     ) -> None:
         self._robots = robots
@@ -46,12 +46,12 @@ class RobotsTxtFile:
         return cls(url, robots)
 
     @classmethod
-    async def load(cls, url: str, http_client: HttpClient, proxy_info: ProxyInfo | None = None) -> Self:
+    async def load(cls, url: str, http_client: HttpClientInterface, proxy_info: ProxyInfo | None = None) -> Self:
         """Load the robots.txt file for a given URL.
 
         Args:
             url: The direct URL of the robots.txt file to be loaded.
-            http_client: The `HttpClient` instance used to perform the network request for fetching the robots.txt file.
+            http_client: The HTTP client used to perform the network request for fetching the robots.txt file.
             proxy_info: Optional `ProxyInfo` to be used when fetching the robots.txt file. If None, no proxy is used.
         """
         try:
@@ -81,12 +81,12 @@ class RobotsTxtFile:
         return cls(url, robots, http_client=http_client, proxy_info=proxy_info)
 
     @classmethod
-    async def find(cls, url: str, http_client: HttpClient, proxy_info: ProxyInfo | None = None) -> Self:
+    async def find(cls, url: str, http_client: HttpClientInterface, proxy_info: ProxyInfo | None = None) -> Self:
         """Determine the location of a robots.txt file for a URL and fetch it.
 
         Args:
             url: The URL whose domain will be used to find the corresponding robots.txt file.
-            http_client: The `HttpClient` instance used to perform the network request for fetching the robots.txt file.
+            http_client: The HTTP client used to perform the network request for fetching the robots.txt file.
             proxy_info: Optional `ProxyInfo` to be used when fetching the robots.txt file. If None, no proxy is used.
         """
         robots_url = URL(url).with_path('/robots.txt')

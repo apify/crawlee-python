@@ -47,7 +47,8 @@ from crawlee.events import (
     EventMigratingData,
     LocalEventManager,
 )
-from crawlee.http_clients import HttpClient, HttpResponse, ImpitHttpClient
+from crawlee.http_clients import HttpResponse, ImpitHttpClient
+from crawlee.http_clients._types import HttpClientInterface
 from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.request_loaders import (
     FinishedStatus,
@@ -65,7 +66,7 @@ from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
-from crawlee.storages import Dataset, KeyValueStore, RequestQueue
+from crawlee.storages import Dataset, KeyValueStore, RequestQueue, use_state
 from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
@@ -642,6 +643,282 @@ async def test_handles_error_in_error_handler() -> None:
         await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'])
 
 
+async def test_error_handler_crash_reclaims_request() -> None:
+    """A request whose error handler raised is reclaimed, and the failing run doesn't process it again."""
+    crawler = BasicCrawler(configure_logging=False)
+    handler_calls = Mock()
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        handler_calls()
+        raise RuntimeError('Arbitrary crash for testing purposes')
+
+    @crawler.error_handler
+    async def error_handler(_context: BasicCrawlingContext, _error: Exception) -> None:
+        raise RuntimeError('Crash in error handler')
+
+    with pytest.raises(UserDefinedErrorHandlerError):
+        await crawler.run(['https://a.placeholder.com'])
+
+    request_manager = await crawler.get_request_manager()
+    request = await request_manager.fetch_next_request()
+    assert request is not None
+    handler_calls.assert_called_once()
+
+
+async def test_handled_request_skips_reclaim() -> None:
+    """A request already marked as handled isn't reclaimed when its failed request handler raises."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=0)
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        raise RuntimeError('Arbitrary crash for testing purposes')
+
+    @crawler.failed_request_handler
+    async def failed_request_handler(_context: BasicCrawlingContext, _error: Exception) -> None:
+        raise RuntimeError('Crash in failed request handler')
+
+    request_manager = await crawler.get_request_manager()
+
+    with (
+        patch.object(request_manager, 'reclaim_request', wraps=request_manager.reclaim_request) as reclaim_mock,
+        pytest.raises(UserDefinedErrorHandlerError),
+    ):
+        await crawler.run(['https://a.placeholder.com'])
+
+    reclaim_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    'reclaim_error',
+    [
+        pytest.param(RuntimeError('Reclaim failed'), id='error'),
+        pytest.param(asyncio.CancelledError(), id='cancelled-error'),
+    ],
+)
+async def test_failed_reclaim_after_crash_logged(
+    caplog: pytest.LogCaptureFixture, reclaim_error: BaseException
+) -> None:
+    """A reclaim that fails after the processing of a request failed logs a warning."""
+    crawler = BasicCrawler(configure_logging=False)
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        raise RuntimeError('Arbitrary crash for testing purposes')
+
+    @crawler.error_handler
+    async def error_handler(_context: BasicCrawlingContext, _error: Exception) -> None:
+        raise RuntimeError('Crash in error handler')
+
+    request_manager = await crawler.get_request_manager()
+
+    with (
+        patch.object(request_manager, 'reclaim_request', side_effect=reclaim_error),
+        pytest.raises(UserDefinedErrorHandlerError),
+    ):
+        await crawler.run(['https://a.placeholder.com'])
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING and 'Failed to reclaim the unfinished request' in record.message
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].exc_info is not None
+
+
+async def test_handler_cancelled_error_fails_request() -> None:
+    """A `CancelledError` that the request handler raises itself is retried and then fails the request."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=1)
+    handler_calls = Mock()
+    failed_errors = list[Exception]()
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        handler_calls()
+        raise asyncio.CancelledError
+
+    @crawler.failed_request_handler
+    async def failed_request_handler(_context: BasicCrawlingContext, error: Exception) -> None:
+        failed_errors.append(error)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert handler_calls.call_count == 2
+    assert len(failed_errors) == 1
+    assert isinstance(failed_errors[0].__cause__, asyncio.CancelledError)
+
+
+@pytest.mark.parametrize(
+    ('callback', 'max_request_retries', 'allowed_by_robots'),
+    [
+        pytest.param('error_handler', 1, True, id='error-handler'),
+        pytest.param('failed_request_handler', 0, True, id='failed-request-handler'),
+        pytest.param('on_skipped_request', 0, False, id='skipped-request-callback'),
+    ],
+)
+async def test_callback_cancelled_error_ends_crawl(
+    callback: str, max_request_retries: int, *, allowed_by_robots: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `CancelledError` that an error handler or the skipped request callback raises itself ends `run()` like
+    their other errors.
+    """
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=max_request_retries)
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    register_callback = getattr(crawler, callback)
+    register_callback(AsyncMock(side_effect=asyncio.CancelledError))
+    # Added before the robots.txt check is patched, so that the request is skipped while it's processed.
+    await crawler.add_requests(['https://a.placeholder.com'])
+    monkeypatch.setattr(crawler, '_is_allowed_based_on_robots_txt_file', AsyncMock(return_value=allowed_by_robots))
+
+    with pytest.raises(UserDefinedErrorHandlerError) as exc_info:
+        await crawler.run()
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert isinstance(exc_info.value.__cause__.__cause__, asyncio.CancelledError)
+
+
+async def test_cleanup_cancelled_error_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A `CancelledError` that a deferred cleanup raises itself is logged, and the remaining cleanups still run."""
+    crawler = BasicCrawler(configure_logging=False)
+    later_cleanup = AsyncMock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        context.register_deferred_cleanup(AsyncMock(side_effect=asyncio.CancelledError))
+        context.register_deferred_cleanup(later_cleanup)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    later_cleanup.assert_awaited_once()
+    cleanup_errors = [record for record in caplog.records if record.getMessage() == 'Error in deferred cleanup']
+    assert [record.levelno for record in cleanup_errors] == [logging.ERROR]
+
+
+async def test_failed_run_fetches_no_request() -> None:
+    """A task that the pool starts after the run has failed doesn't fetch a request."""
+    crawler = BasicCrawler(configure_logging=False)
+    request_handler = AsyncMock()
+    crawler.router.default_handler(request_handler)
+    original_is_task_ready = cast('Any', crawler)._BasicCrawler__is_task_ready_function
+
+    async def fail_run_after_ready_check() -> bool:
+        is_ready = await original_is_task_ready()
+        # The run fails between the readiness check and the start of the task that the pool books for it.
+        if is_ready:
+            cast('Any', crawler)._run.fail()
+        return is_ready
+
+    with patch.object(crawler, '_BasicCrawler__is_task_ready_function', side_effect=fail_run_after_ready_check):
+        await crawler.run(['https://a.placeholder.com'])
+
+    request_handler.assert_not_awaited()
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.fetch_next_request() is not None
+
+
+async def test_cancelled_task_keeps_run_going() -> None:
+    """A request whose task was cancelled while the run goes on is reclaimed and handled in the same run."""
+    crawler = BasicCrawler(configure_logging=False)
+    handler_calls = Mock()
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        handler_calls()
+        if handler_calls.call_count == 1:
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+            await asyncio.sleep(0)
+
+    stats = await crawler.run(['https://a.placeholder.com'])
+
+    assert stats.requests_succeeded == 1
+
+
+@pytest.mark.parametrize(
+    ('max_request_retries', 'crashing_hook'),
+    [
+        pytest.param(1, 'error_handler', id='unhandled-request'),
+        pytest.param(0, 'failed_request_handler', id='handled-request'),
+    ],
+)
+async def test_failed_run_starts_no_new_request(max_request_retries: int, crashing_hook: str) -> None:
+    """An error that ends the run starts no new request while the deferred cleanup of the failed one still runs."""
+    crawler = BasicCrawler(
+        configure_logging=False,
+        max_request_retries=max_request_retries,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2),
+    )
+    started_urls = list[str]()
+
+    async def close_page() -> None:
+        await asyncio.sleep(0.5)
+
+    cleanup = AsyncMock(side_effect=close_page)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        started_urls.append(context.request.url)
+        if context.request.url == 'https://a.placeholder.com':
+            context.register_deferred_cleanup(cleanup)
+            raise RuntimeError('Arbitrary crash for testing purposes')
+
+    async def crash(_context: BasicCrawlingContext, _error: Exception) -> None:
+        raise RuntimeError('Crash in a user-defined handler')
+
+    getattr(crawler, crashing_hook)(crash)
+
+    with pytest.raises(UserDefinedErrorHandlerError):
+        await crawler.run([f'https://{name}.placeholder.com' for name in 'abcdef'])
+
+    cleanup.assert_awaited_once()
+    assert set(started_urls) <= {'https://a.placeholder.com', 'https://b.placeholder.com'}
+
+
+async def test_failed_run_rechecks_readiness() -> None:
+    """A run that fails while the request manager is asked for a ready request starts no new request."""
+    crawler = BasicCrawler(
+        configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2),
+    )
+    handler_calls = Mock()
+    cleanup_done = asyncio.Event()
+
+    async def set_cleanup_done() -> None:
+        cleanup_done.set()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        handler_calls()
+        context.register_deferred_cleanup(set_cleanup_done)
+        raise RuntimeError('Arbitrary crash for testing purposes')
+
+    @crawler.error_handler
+    async def error_handler(_context: BasicCrawlingContext, _error: Exception) -> None:
+        raise RuntimeError('Crash in error handler')
+
+    request_manager = await crawler.get_request_manager()
+    check_readiness = request_manager.check_readiness
+    readiness_calls = Mock()
+
+    async def gated_check_readiness() -> RequestSourceStatus:
+        readiness_calls()
+        # The first check lets the first request start, the next one returns once that request has failed the run.
+        if readiness_calls.call_count > 1:
+            await cleanup_done.wait()
+        return await check_readiness()
+
+    with (
+        patch.object(request_manager, 'check_readiness', side_effect=gated_check_readiness),
+        pytest.raises(UserDefinedErrorHandlerError),
+    ):
+        async with asyncio.timeout(10):
+            await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com'])
+
+    handler_calls.assert_called_once()
+
+
 async def test_calls_failed_request_handler() -> None:
     crawler = BasicCrawler(max_request_retries=3)
     calls = list[tuple[BasicCrawlingContext, Exception]]()
@@ -720,7 +997,7 @@ async def test_handles_error_in_failed_request_handler() -> None:
 
 async def test_send_request_forwards_arguments_to_http_client() -> None:
     """Test that `context.send_request` passes all its arguments to the HTTP client."""
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     response = Mock(spec=HttpResponse)
     http_client.send_request.return_value = response
     crawler = BasicCrawler(http_client=http_client, max_requests_per_crawl=1)
@@ -762,7 +1039,7 @@ async def test_send_request_forwards_arguments_to_http_client() -> None:
 
 async def test_send_request_default_timeout() -> None:
     """Test that `context.send_request` without a `timeout` leaves the timeout to the default of the HTTP client."""
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.return_value = Mock(spec=HttpResponse)
     crawler = BasicCrawler(http_client=http_client, max_requests_per_crawl=1)
 
@@ -784,7 +1061,7 @@ async def test_send_request_default_timeout() -> None:
 )
 async def test_send_request_response_closed_after_request(*, handler_fails: bool) -> None:
     """Test that a response of `context.send_request` stays open in the handler and is closed after the request."""
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     response = Mock(spec=HttpResponse)
     http_client.send_request.return_value = response
     crawler = BasicCrawler(http_client=http_client, max_request_retries=0, max_requests_per_crawl=1)
@@ -1434,31 +1711,230 @@ async def test_crawler_use_state() -> None:
     await crawler.run(['https://hello.world'])
 
 
-async def test_context_use_state_crawlers_share_state() -> None:
+async def test_crawlers_share_state_through_standalone_use_state() -> None:
+    """Crawlers with distinct IDs share state through the standalone `use_state` with an explicit key."""
+
     async def handler(context: BasicCrawlingContext) -> None:
-        state = await context.use_state({'urls': []})
+        state = await use_state('shared-state', {'urls': []})
         assert isinstance(state['urls'], list)
         state['urls'].append(context.request.url)
 
-    crawler_1 = BasicCrawler(id='0', request_handler=handler)
-    crawler_2 = BasicCrawler(id='0', request_handler=handler)
+    crawler_1 = BasicCrawler(id='first', request_handler=handler)
+    crawler_2 = BasicCrawler(id='second', request_handler=handler)
 
     await crawler_1.run(['https://a.com'])
     await crawler_2.run(['https://b.com'])
 
     kvs = await KeyValueStore.open()
-    assert crawler_1._id == crawler_2._id == '0'
-    assert await kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_{crawler_1._id}') == {
-        'urls': ['https://a.com', 'https://b.com']
-    }
+    assert await kvs.get_value('shared-state') == {'urls': ['https://a.com', 'https://b.com']}
+
+
+def test_duplicate_explicit_id_is_rejected() -> None:
+    """A crawler with an explicit ID that another live crawler already uses fails, while a distinct ID is accepted."""
+    BasicCrawler(id='listing')
+
+    with pytest.raises(ValueError, match='Crawler ID "listing" is already in use by another crawler instance'):
+        BasicCrawler(id='listing')
+
+    BasicCrawler(id='detail')
+
+
+def test_explicit_id_is_released_when_construction_fails() -> None:
+    """An explicit ID can be reused after a constructor that used it raised."""
+    with pytest.raises(ValueError, match='`concurrency_settings` cannot be combined with `concurrency_system`'):
+        BasicCrawler(
+            id='listing',
+            concurrency_system=ConcurrencySystem(),
+            concurrency_settings=ConcurrencySettings(),
+        )
+
+    BasicCrawler(id='listing')
+
+
+async def test_explicit_id_is_kept_after_run_and_freed_by_destroy() -> None:
+    """A finished run keeps the ID taken, and `destroy` frees it for a new crawler."""
+    crawler = BasicCrawler(id='listing', request_handler=AsyncMock())
+    await crawler.run([])
+
+    with pytest.raises(ValueError, match='Crawler ID "listing" is already in use'):
+        BasicCrawler(id='listing')
+
+    await crawler.destroy()
+
+    BasicCrawler(id='listing')
+
+
+async def test_destroy_aborts_run_in_progress() -> None:
+    """`destroy` during a run cancels the requests in progress, lets `run` return and frees the ID."""
+    handler_started = asyncio.Event()
+
+    async def handler(_: BasicCrawlingContext) -> None:
+        handler_started.set()
+        await asyncio.Event().wait()
+
+    crawler = BasicCrawler(id='listing', request_handler=handler)
+    run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
+    await handler_started.wait()
+
+    await crawler.destroy()
+    statistics = await asyncio.wait_for(run_task, timeout=10)
+
+    assert statistics.requests_succeeded == 0
+    BasicCrawler(id='listing')
+
+
+async def test_destroy_in_request_handler_frees_id() -> None:
+    """`destroy` called from a request handler cancels that handler, lets `run` return and frees the ID."""
+    crawler = BasicCrawler(id='listing')
+    destroy_error: list[BaseException] = []
+
+    @crawler.router.default_handler
+    async def handler(_: BasicCrawlingContext) -> None:
+        try:
+            await crawler.destroy()
+        except BaseException as exc:
+            destroy_error.append(exc)
+            raise
+
+    await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=10)
+
+    assert [type(exc) for exc in destroy_error] == [asyncio.CancelledError]
+    BasicCrawler(id='listing')
+
+
+async def test_destroy_before_dispatching_ends_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run that `destroy` meets before it dispatches requests ends without handling any."""
+    request_handler = AsyncMock()
+    crawler = BasicCrawler(id='listing', request_handler=request_handler)
+    await crawler.add_requests(['https://a.placeholder.com'])
+
+    adding_started = asyncio.Event()
+    adding_released = asyncio.Event()
+
+    async def add_requests(*_: object, **__: object) -> None:
+        adding_started.set()
+        await adding_released.wait()
+
+    monkeypatch.setattr(crawler, 'add_requests', add_requests)
+    run_task = asyncio.create_task(crawler.run(['https://b.placeholder.com']))
+    await adding_started.wait()
+
+    await crawler.destroy()
+    adding_released.set()
+    await asyncio.wait_for(run_task, timeout=10)
+
+    request_handler.assert_not_called()
+    BasicCrawler(id='listing')
+
+
+async def test_destroy_leaves_crawler_sharing_concurrency_system_running() -> None:
+    """`destroy` of one crawler doesn't affect another crawler that shares its concurrency system."""
+    first_started = asyncio.Event()
+
+    async def blocking_handler(_: BasicCrawlingContext) -> None:
+        first_started.set()
+        await asyncio.Event().wait()
+
+    second_handler = AsyncMock()
+    first_queue = await RequestQueue.open(name='first')
+    second_queue = await RequestQueue.open(name='second')
+
+    async with ConcurrencySystem() as concurrency_system:
+        first = BasicCrawler(
+            id='first',
+            concurrency_system=concurrency_system,
+            request_manager=first_queue,
+            request_handler=blocking_handler,
+        )
+        second = BasicCrawler(
+            id='second',
+            concurrency_system=concurrency_system,
+            request_manager=second_queue,
+            request_handler=second_handler,
+        )
+
+        first_run = asyncio.create_task(first.run(['https://a.placeholder.com']))
+        await first_started.wait()
+        await first.destroy()
+        await asyncio.wait_for(first_run, timeout=10)
+
+        assert concurrency_system.active
+
+        second_statistics = await asyncio.wait_for(
+            second.run([f'https://b.placeholder.com/{i}' for i in range(3)]), timeout=10
+        )
+
+    assert second_statistics.requests_succeeded == 3
+
+
+async def test_repeated_destroy_keeps_id_of_newer_crawler() -> None:
+    """A repeated `destroy` doesn't free the ID of a crawler created after the first call."""
+    first = BasicCrawler(id='listing')
+    await first.destroy()
+    BasicCrawler(id='listing')
+    await first.destroy()
+
+    with pytest.raises(ValueError, match='Crawler ID "listing" is already in use'):
+        BasicCrawler(id='listing')
+
+
+async def test_leaving_async_with_frees_id() -> None:
+    """Leaving an `async with` block of a crawler frees its ID."""
+    async with BasicCrawler(id='listing') as crawler:
+        await crawler.run(['https://a.placeholder.com'])
+
+    BasicCrawler(id='listing')
+
+
+async def test_leaving_async_with_on_error_frees_id() -> None:
+    """An exception raised in an `async with` block of a crawler propagates, and the crawler's ID is freed."""
+    with pytest.raises(RuntimeError, match='block failed'):
+        async with BasicCrawler(id='listing'):
+            raise RuntimeError('block failed')
+
+    BasicCrawler(id='listing')
+
+
+async def test_leaving_async_with_aborts_run_in_progress() -> None:
+    """Leaving an `async with` block during a run cancels the requests in progress and lets `run` return."""
+    handler_started = asyncio.Event()
+
+    async def handler(_: BasicCrawlingContext) -> None:
+        handler_started.set()
+        await asyncio.Event().wait()
+
+    async with BasicCrawler(id='listing', request_handler=handler) as crawler:
+        run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
+        await handler_started.wait()
+
+    statistics = await asyncio.wait_for(run_task, timeout=10)
+
+    assert statistics.requests_succeeded == 0
+    BasicCrawler(id='listing')
+
+
+def test_explicit_id_cannot_take_generated_id() -> None:
+    """An explicit ID equal to the ID generated for a live crawler without one is rejected."""
+    BasicCrawler()
+
+    with pytest.raises(ValueError, match=r'Crawler ID "0" is already in use by .*which gets a generated numeric ID'):
+        BasicCrawler(id='0')
+
+
+def test_generated_id_skips_ids_in_use() -> None:
+    """A crawler without an ID gets a generated ID that no live crawler holds."""
+    BasicCrawler(id='1')
+    crawler = BasicCrawler()
+
+    assert crawler._id == '2'
 
 
 async def test_crawlers_share_stats() -> None:
     async def handler(context: BasicCrawlingContext) -> None:
         await context.use_state({'urls': []})
 
-    crawler_1 = BasicCrawler(id='0', request_handler=handler)
-    crawler_2 = BasicCrawler(id='0', request_handler=handler, statistics=crawler_1.statistics)
+    crawler_1 = BasicCrawler(id='first', request_handler=handler)
+    crawler_2 = BasicCrawler(id='second', request_handler=handler, statistics=crawler_1.statistics)
 
     result1 = await crawler_1.run(['https://a.com'])
     result2 = await crawler_2.run(['https://b.com'])
@@ -3561,7 +4037,7 @@ async def test_bound_sessions_to_same_request() -> None:
     async with session_pool:
         # The pool creates sessions on demand, so the bound ones are added up front.
         for session_id in check_sessions:
-            session_pool.add_session(Session(id=session_id))
+            await session_pool.add_session(Session(id=session_id))
         await crawler.run(requests)
 
     assert len(used_sessions) == 10
@@ -4161,7 +4637,7 @@ async def test_request_and_session_mutations_persist() -> None:
         check_request = await request_queue.get_request(request.unique_key)
         assert check_request is not None
         assert check_request.user_data['request_state'] == ['initial', 'modified_0', 'error', 'modified_1']
-        session = await session_pool.get_session_by_id(session.id)
+        session = await session_pool.get_session(session.id)
         assert session is not None
         assert session.user_data['session_state'] == ['initial', 'modified_0', 'error', 'modified_1']
         assert session.cookies['initial'] == 'yes'
@@ -4978,7 +5454,7 @@ async def test_sigint_without_loop_signal_handlers(caplog: pytest.LogCaptureFixt
 
 def _create_robots_txt_http_client() -> Mock:
     """Create an HTTP client double that serves a robots.txt file disallowing `/private`."""
-    http_client = Mock(spec=HttpClient)
+    http_client = Mock(spec=HttpClientInterface)
     response = MagicMock(status_code=200, read=AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
     http_client.send_request = AsyncMock(return_value=response)
     return http_client
@@ -5024,7 +5500,7 @@ async def test_robots_txt_fetch_timeout_allows_all_urls(monkeypatch: pytest.Monk
     async def never_respond(*_: Any, **__: Any) -> None:
         await asyncio.Event().wait()
 
-    http_client = Mock(spec=HttpClient)
+    http_client = Mock(spec=HttpClientInterface)
     http_client.send_request = AsyncMock(side_effect=never_respond)
     crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True)
 
@@ -5052,7 +5528,7 @@ async def test_robots_txt_fetch_retried_with_new_proxy() -> None:
 
 async def test_robots_txt_failed_fetch_allows_all_urls() -> None:
     """When every robots.txt fetch attempt fails, all URLs of the origin are allowed, and the fetch is not repeated."""
-    http_client = Mock(spec=HttpClient)
+    http_client = Mock(spec=HttpClientInterface)
     http_client.send_request = AsyncMock(side_effect=RuntimeError('No network in this test.'))
     crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True)
 
@@ -5149,6 +5625,40 @@ async def test_run_raises_when_crawl_swallows_cancellation() -> None:
 
         with pytest.raises(asyncio.CancelledError):
             await run_task
+
+
+async def test_repeated_cancellation_reclaims_request() -> None:
+    """A request that a repeated cancellation of `run()` cuts short is reclaimed before `run()` raises."""
+    crawler = BasicCrawler(configure_logging=False)
+    handler_started = asyncio.Event()
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        handler_started.set()
+        await asyncio.Event().wait()
+
+    request_manager = await crawler.get_request_manager()
+    reclaim_request = request_manager.reclaim_request
+
+    async def slow_reclaim(request: Request, *, forefront: bool = False) -> ProcessedRequest | None:
+        # Further cancellations land while the reclaim is still in progress.
+        await asyncio.sleep(0.1)
+        return await reclaim_request(request, forefront=forefront)
+
+    with patch.object(request_manager, 'reclaim_request', side_effect=slow_reclaim):
+        run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
+        await handler_started.wait()
+
+        # Like an anyio cancel scope, cancel at every await until `run()` gives up.
+        while not run_task.done():
+            run_task.cancel()
+            await asyncio.sleep(0)
+
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
+
+    request = await request_manager.fetch_next_request()
+    assert request is not None
 
 
 async def test_sigint_after_caught_cancellation() -> None:
