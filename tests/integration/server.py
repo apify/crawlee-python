@@ -513,17 +513,22 @@ async def file_endpoint(scope: dict[str, Any], _receive: Receive, send: Send) ->
     chunk_size = int(query_params.get('chunk_size', '65536'))
     throttle = float(query_params.get('throttle', '0'))
     content_type = query_params.get('content_type', 'application/octet-stream')
+    content_disposition = query_params.get('content_disposition')
 
     content = generate_file_content(size)
+
+    headers = [
+        [b'content-type', content_type.encode()],
+        [b'content-length', str(len(content)).encode()],
+    ]
+    if content_disposition is not None:
+        headers.append([b'content-disposition', content_disposition.encode()])
 
     await send(
         {
             'type': 'http.response.start',
             'status': 200,
-            'headers': [
-                [b'content-type', content_type.encode()],
-                [b'content-length', str(len(content)).encode()],
-            ],
+            'headers': headers,
         }
     )
 

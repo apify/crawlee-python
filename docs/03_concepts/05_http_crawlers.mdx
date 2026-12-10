@@ -147,7 +147,7 @@ The <ApiLink to="class/FileDownloadCrawler">`FileDownloadCrawler`</ApiLink> down
 
 ### Streaming large files
 
-By default the whole file is buffered in memory, which doesn't scale to large downloads. Construct the crawler with `stream=True` and the request handler receives a response whose body hasn't been read yet. Consume it in chunks with <ApiLink to="class/HttpResponse#read_stream">`read_stream()`</ApiLink> and write each chunk to disk as it arrives.
+By default the whole file is buffered in memory, which doesn't scale to large downloads. Construct the crawler with `stream=True` and the request handler receives a response whose body hasn't been read yet. Consume it in chunks with <ApiLink to="class/HttpResponse#read_stream">`read_stream()`</ApiLink> and write each chunk to disk as it arrives. The <ApiLink to="class/FileDownloadCrawlingContext#suggested_filename">`suggested_filename`</ApiLink> context field gives a file name from the `Content-Disposition` header or the URL, reduced to a single path component, so the file can't be written outside the target directory.
 
 <CodeBlock className="language-python" language="python">
     {FileDownloadStreamExample}
