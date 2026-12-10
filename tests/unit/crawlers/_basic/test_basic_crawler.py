@@ -4378,6 +4378,32 @@ async def test_status_message_terminal_on_failure(
     assert [event.message for event in events if event.is_status_message_terminal] == expected_messages
 
 
+async def test_status_message_terminal_wait_uses_close_timeout() -> None:
+    """The wait for the listeners of the terminal status message stops after the `close_timeout` of the manager."""
+    service_locator.set_event_manager(LocalEventManager(close_timeout=timedelta(milliseconds=100)))
+    on_cancel = Mock()
+
+    async def never_ending_listener(event_data: EventStatusMessageData) -> None:
+        if not event_data.is_status_message_terminal:
+            return
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            on_cancel()
+            raise
+
+    service_locator.get_event_manager().on(event=Event.STATUS_MESSAGE, listener=never_ending_listener)
+    crawler = BasicCrawler(request_handler=AsyncMock())
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+
+    # The cap only keeps a regression from hanging the test, so the elapsed time is what shows the limit.
+    await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=10)
+
+    assert loop.time() - started_at < 5
+    on_cancel.assert_called_once()
+
+
 @pytest.mark.parametrize(
     ('callback_result', 'expected_events'),
     [
