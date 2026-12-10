@@ -123,6 +123,23 @@ async def test_client_headers_win_over_generated(server_url: URL) -> None:
     assert headers['user-agent'] == 'client'
 
 
+async def test_client_headers_follow_generated(server_url: URL) -> None:
+    """Test that the client headers go after the generated ones, and a client header overrides one in place."""
+    generator = Mock(spec=HeaderGenerator)
+    generator.get_specific_headers.return_value = HttpHeaders(
+        {'User-Agent': 'Mozilla/5.0 (Test)', 'Accept': 'text/html'}
+    )
+
+    async with (
+        HttpxHttpClient(header_generator=generator, headers={'x-client': '1', 'accept': 'client'}) as client,
+        await client.send_request(str(server_url / 'headers')) as response,
+    ):
+        headers = await read_json(response)
+
+    sent_names = [name for name in headers if name in {'user-agent', 'accept', 'x-client'}]
+    assert sent_names == ['user-agent', 'accept', 'x-client']
+
+
 async def test_client_cookie_header_merged_with_session(server_url: URL) -> None:
     """Test that a `Cookie` header set on the client is sent along with the cookies of the session."""
     session = Session(cookies=[CookieParam(name='from_jar', value='1', domain=server_url.host or '')])
