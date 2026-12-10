@@ -192,26 +192,23 @@ async def test_cannot_be_entered_twice(make_concurrency_system: type[Concurrency
     assert not concurrency_system.active
 
 
-async def test_exit_stops_all_despite_failure(
-    make_concurrency_system: type[ConcurrencySystem],
-) -> None:
+async def test_cancelled_exit_stops_all(make_concurrency_system: type[ConcurrencySystem]) -> None:
     """A cancellation arriving mid-shutdown must not leave anything running behind an inactive system."""
     concurrency_system = make_concurrency_system(ConcurrencySettings(max_tasks_per_minute=10))
     await concurrency_system.__aenter__()
 
-    log_task = concurrency_system._log_system_status_task
-    assert log_task is not None
+    exit_task = asyncio.create_task(concurrency_system.__aexit__(None, None, None))
+    # Cancel the exit in the loop iteration in which it starts stopping the recurring tasks.
+    await asyncio.sleep(0)
+    exit_task.cancel()
 
-    with (
-        patch.object(concurrency_system._autoscale_task, 'stop', AsyncMock(side_effect=asyncio.CancelledError)),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await concurrency_system.__aexit__(None, None, None)
+    with pytest.raises(asyncio.CancelledError):
+        await exit_task
 
-    assert concurrency_system._age_tasks_started_task.task is not None
-    assert concurrency_system._age_tasks_started_task.task.cancelled()
-    assert log_task.task is not None
-    assert log_task.task.cancelled()
+    assert len(concurrency_system._recurring_tasks) == 3
+    for recurring_task in concurrency_system._recurring_tasks:
+        assert recurring_task.task is not None
+        assert recurring_task.task.cancelled()
     cast('AsyncMock', concurrency_system._snapshotter).__aexit__.assert_awaited_once()
 
 
@@ -231,6 +228,23 @@ async def test_rolls_back_failed_entry(make_concurrency_system: type[Concurrency
     assert concurrency_system._autoscale_task.task is not None
     assert concurrency_system._autoscale_task.task.cancelled()
     cast('AsyncMock', concurrency_system._snapshotter).__aexit__.assert_awaited_once()
+
+
+def test_failed_reentry_in_new_loop(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """An entry that fails in a new event loop raises its own error, not one from the tasks of the closed loop."""
+    concurrency_system = make_concurrency_system()
+
+    async def enter_and_exit() -> None:
+        async with concurrency_system:
+            pass
+
+    asyncio.run(enter_and_exit())
+
+    with (
+        patch.object(concurrency_system._autoscale_task, 'start', side_effect=RuntimeError('Autoscaling failure')),
+        pytest.raises(RuntimeError, match='Autoscaling failure'),
+    ):
+        asyncio.run(concurrency_system.__aenter__())
 
 
 async def test_refuses_queries_while_inactive(make_concurrency_system: type[ConcurrencySystem]) -> None:
