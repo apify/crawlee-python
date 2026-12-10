@@ -3,9 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from parsel import Selector
+from typing_extensions import TypeVar
 
 from crawlee._utils.docs import docs_group
 from crawlee.crawlers import AbstractHttpCrawler, HttpCrawlerOptions
+from crawlee.statistics import StatisticsState
 
 from ._parsel_crawling_context import ParselCrawlingContext
 from ._parsel_parser import ParselParser
@@ -17,8 +19,11 @@ if TYPE_CHECKING:
     from crawlee.crawlers._abstract_http import ParsedHttpCrawlingContext
 
 
+TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
+
+
 @docs_group('Crawlers')
-class ParselCrawler(AbstractHttpCrawler[ParselCrawlingContext, Selector, Selector]):
+class ParselCrawler(AbstractHttpCrawler[ParselCrawlingContext, Selector, Selector, TStatisticsState]):
     """A web crawler for performing HTTP requests and parsing HTML/XML content.
 
     The `ParselCrawler` builds on top of the `AbstractHttpCrawler`, which means it inherits all of its features.
@@ -55,7 +60,7 @@ class ParselCrawler(AbstractHttpCrawler[ParselCrawlingContext, Selector, Selecto
 
     def __init__(
         self,
-        **kwargs: Unpack[HttpCrawlerOptions[ParselCrawlingContext]],
+        **kwargs: Unpack[HttpCrawlerOptions[ParselCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
 

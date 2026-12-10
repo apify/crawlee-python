@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from yarl import URL
 
     from crawlee._types import HttpMethod
-    from crawlee.http_clients import HttpResponse
+    from crawlee.http_clients import HttpClientInterface, HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
 
 
