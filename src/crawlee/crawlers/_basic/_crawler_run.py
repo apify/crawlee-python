@@ -54,6 +54,7 @@ class CrawlerRun(Generic[TStatisticsState]):
         self._stop_requested = False
         self._failed = False
         self._dispatching = False
+        self._dispatch_started = False
         self._finished = False
         self._wake_at: datetime | None = None
         self._wake_timer: asyncio.TimerHandle | None = None
@@ -75,6 +76,11 @@ class CrawlerRun(Generic[TStatisticsState]):
         return self._dispatching
 
     @property
+    def dispatch_started(self) -> bool:
+        """Whether the task loop has started dispatching requests, even if it has finished since."""
+        return self._dispatch_started
+
+    @property
     def stop_requested(self) -> bool:
         """Whether a graceful shutdown of this run has been requested."""
         return self._stop_requested
@@ -87,6 +93,7 @@ class CrawlerRun(Generic[TStatisticsState]):
     async def dispatch_requests(self) -> None:
         """Run the task loop until the crawl is over. The concurrency system has to be active by now."""
         self._dispatching = True
+        self._dispatch_started = True
 
         try:
             await self._autoscaled_pool.run()
