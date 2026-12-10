@@ -3,25 +3,25 @@ from ._local_event_manager import LocalEventManager
 from ._types import (
     Event,
     EventAbortingData,
-    EventCrawlerStatusData,
     EventData,
     EventExitData,
     EventListener,
     EventMigratingData,
     EventPersistStateData,
+    EventStatusMessageData,
     EventSystemInfoData,
 )
 
 __all__ = [
     'Event',
     'EventAbortingData',
-    'EventCrawlerStatusData',
     'EventData',
     'EventExitData',
     'EventListener',
     'EventManager',
     'EventMigratingData',
     'EventPersistStateData',
+    'EventStatusMessageData',
     'EventSystemInfoData',
     'LocalEventManager',
 ]
