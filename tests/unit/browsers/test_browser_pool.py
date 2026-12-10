@@ -11,9 +11,11 @@ from playwright.async_api import Browser, BrowserContext, Page
 from crawlee.browsers import BrowserPool, PlaywrightBrowserController
 from crawlee.browsers._browser_controller import BrowserController
 from crawlee.browsers._browser_plugin import BrowserPlugin
+from crawlee.proxy_configuration import ProxyInfo
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
 
 def _make_controller(
@@ -212,6 +214,35 @@ async def test_skips_and_retires_disconnected_browser() -> None:
         assert fresh_browser in pool.active_browsers
         crashed_browser.new_page.assert_awaited_once()
         fresh_browser.new_page.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ('browser_per_proxy', 'expected_launches'),
+    [
+        pytest.param(True, 2, id='browser-per-proxy'),
+        pytest.param(False, 1, id='shared-browser'),
+    ],
+)
+async def test_profile_browser_follows_browser_per_proxy(
+    *, browser_per_proxy: bool, expected_launches: int, tmp_path: Path
+) -> None:
+    """With `browser_per_proxy`, a browser of a fixed profile is closed before one with another proxy is launched."""
+    first_browser = _make_controller()
+    second_browser = _make_controller()
+    plugin = _make_plugin([first_browser, second_browser])
+    plugin._persistent_profile = tmp_path
+    first_proxy = ProxyInfo(url='http://proxy-a:8000', scheme='http', hostname='proxy-a', port=8000)
+    second_proxy = ProxyInfo(url='http://proxy-b:8000', scheme='http', hostname='proxy-b', port=8000)
+
+    async with BrowserPool([plugin], browser_per_proxy=browser_per_proxy) as pool:
+        await pool.new_page(proxy_info=first_proxy)
+        await pool.new_page(proxy_info=first_proxy)
+        assert plugin.new_browser.await_count == 1
+
+        await pool.new_page(proxy_info=second_proxy)
+
+        assert plugin.new_browser.await_count == expected_launches
+        assert first_browser.close.await_count == expected_launches - 1
 
 
 async def test_identify_inactive_browsers_retires_disconnected_browser() -> None:

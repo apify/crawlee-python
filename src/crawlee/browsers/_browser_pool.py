@@ -57,6 +57,7 @@ class BrowserPool:
         identify_inactive_browsers_interval: timedelta = timedelta(seconds=20),
         close_inactive_browsers_interval: timedelta = timedelta(seconds=30),
         retire_browser_after_page_count: int = 100,
+        browser_per_proxy: bool = False,
     ) -> None:
         """Initialize a new instance.
 
@@ -75,8 +76,14 @@ class BrowserPool:
                 pages count greater than or equal to `retire_browser_after_page_count`.
             retire_browser_after_page_count: The maximum number of processed pages after which the browser is considered
                 as retired.
+            browser_per_proxy: If True, a page reuses only a browser that was opened with the same proxy URL (or with
+                no proxy, when the page has none). Otherwise a new browser is launched. By default any browser with
+                free capacity is reused, so with `use_incognito_pages=False` the proxy of the first page applies to
+                all later pages of that browser.
         """
         self._plugins = plugins or [PlaywrightBrowserPlugin()]
+        self._browser_per_proxy = browser_per_proxy
+        self._browser_proxy_urls = dict[BrowserController, str | None]()
         self._operation_timeout = operation_timeout
         self._browser_inactive_threshold = browser_inactive_threshold
 
@@ -269,6 +276,7 @@ class BrowserPool:
                     self._profile_owners.clear()
                     self._profile_locks.clear()
                     self._profile_pending.clear()
+                    self._browser_proxy_urls.clear()
 
                     try:
                         plugin_exits = (
@@ -345,6 +353,7 @@ class BrowserPool:
         browser with the provided proxy settings.
         """
         timeout = self._operation_timeout.total_seconds()
+        proxy_url = proxy_info.url if proxy_info else None
         profile = plugin._persistent_profile  # noqa: SLF001
         reserved_browser: BrowserController | None = None
 
@@ -352,13 +361,14 @@ class BrowserPool:
             if profile:
                 # The same budget covers lock acquisition, draining, shutdown and allocation.
                 reserved_browser = await asyncio.wait_for(
-                    self._reserve_profile_browser(Path(profile), page_id, plugin), timeout
+                    self._reserve_profile_browser(Path(profile), page_id, plugin, proxy_url), timeout
                 )
                 browser_controller = reserved_browser
             else:
-                browser_controller = self._pick_browser_with_free_capacity(plugin)
+                browser_controller = self._pick_browser_with_free_capacity(plugin, proxy_url)
                 if not browser_controller:
                     browser_controller = await asyncio.wait_for(self._launch_new_browser(page_id, plugin), timeout)
+                    self._browser_proxy_urls[browser_controller] = proxy_url
             browser_new_context_options = dict(plugin.browser_new_context_options)
 
             await self._execute_hooks(
@@ -402,8 +412,9 @@ class BrowserPool:
     def _pick_browser_with_free_capacity(
         self,
         browser_plugin: BrowserPlugin,
+        proxy_url: str | None = None,
     ) -> BrowserController | None:
-        """Pick a connected browser with free capacity that matches the specified plugin.
+        """Pick a connected browser with free capacity that matches the plugin (and proxy, if `browser_per_proxy`).
 
         Any disconnected browser found along the way is retired. Browsers that own a fixed profile are skipped.
         """
@@ -416,19 +427,38 @@ class BrowserPool:
                 browser not in self._profile_pending
                 and browser.has_free_capacity
                 and browser.AUTOMATION_LIBRARY == browser_plugin.AUTOMATION_LIBRARY
+                and self._matches_proxy(browser, proxy_url)
             ):
                 return browser
 
         return None
 
-    async def _reserve_profile_browser(self, profile: Path, page_id: str, plugin: BrowserPlugin) -> BrowserController:
-        """Select a controller without letting two live browsers use a fixed profile."""
+    def _matches_proxy(self, browser: BrowserController, proxy_url: str | None) -> bool:
+        """Tell whether the browser may open a page with the given proxy URL."""
+        return not self._browser_per_proxy or self._browser_proxy_urls.get(browser) == proxy_url
+
+    async def _reserve_profile_browser(
+        self,
+        profile: Path,
+        page_id: str,
+        plugin: BrowserPlugin,
+        proxy_url: str | None,
+    ) -> BrowserController:
+        """Select a controller without letting two live browsers use a fixed profile.
+
+        With `browser_per_proxy`, a browser opened with another proxy is closed first, once its pages close.
+        """
         profile = await asyncio.to_thread(profile.resolve)
         async with self._profile_locks.setdefault(profile, asyncio.Lock()):
             while (owner := self._profile_owners.get(profile)) is not None:
                 owner_plugin, browser = owner
                 pending = self._profile_pending[browser]
-                if browser in self._active_browsers and owner_plugin is plugin and browser.is_browser_connected:
+                if (
+                    browser in self._active_browsers
+                    and owner_plugin is plugin
+                    and browser.is_browser_connected
+                    and self._matches_proxy(browser, proxy_url)
+                ):
                     if browser._has_capacity_for_pending_pages(pending):  # noqa: SLF001
                         self._profile_pending[browser] += 1
                         return browser
@@ -443,6 +473,7 @@ class BrowserPool:
             browser = await self._launch_new_browser(page_id, plugin)
             self._profile_owners[profile] = (plugin, browser)
             self._profile_pending[browser] = 1
+            self._browser_proxy_urls[browser] = proxy_url
             return browser
 
     async def _close_profile_browser(self, profile: Path, browser: BrowserController) -> None:
@@ -451,6 +482,7 @@ class BrowserPool:
         self._inactive_browsers.remove(browser)
         del self._profile_owners[profile]
         del self._profile_pending[browser]
+        self._browser_proxy_urls.pop(browser, None)
 
     def _retire_browser(self, browser: BrowserController) -> None:
         """Retire a browser by moving it to the inactive list."""
@@ -508,6 +540,7 @@ class BrowserPool:
             if browser not in self._profile_pending and not browser.pages and not browser.is_opening_pages:
                 await browser.close()
                 self._inactive_browsers.remove(browser)
+                self._browser_proxy_urls.pop(browser, None)
 
     async def _stop_recurring_tasks(self) -> None:
         try:
