@@ -118,3 +118,14 @@ def test_robots_txt_uses_custom_http_client() -> None:
 
     assert crawler._robots_txt_http_client is http_client
     assert http_client not in crawler._owned_collaborators
+
+
+def test_explicit_id_is_free_when_browser_pool_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A crawler whose default browser pool fails to build doesn't keep its ID taken."""
+    with monkeypatch.context() as patch_context:
+        patch_context.setattr(BrowserPool, 'with_default_plugin', mock.Mock(side_effect=ValueError('pool failed')))
+
+        with pytest.raises(ValueError, match='pool failed'):
+            PlaywrightCrawler(id='pw')
+
+    BasicCrawler(id='pw')
