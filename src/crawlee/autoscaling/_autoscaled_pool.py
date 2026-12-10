@@ -135,11 +135,13 @@ class AutoscaledPool:
                     with suppress(BaseException):
                         await task
 
-            # The done callbacks of tasks that just finished may not have run yet, so give the loop one tick.
-            await asyncio.sleep(0)
-
-            run.cleanup_done.set()
-            self._current_run = None
+            # The done callbacks of tasks that just finished may not have run yet, so give the loop one tick. A
+            # cancellation can land on it too, so the pool is marked as not running in `finally`.
+            try:
+                await asyncio.sleep(0)
+            finally:
+                run.cleanup_done.set()
+                self._current_run = None
 
             self._logger.debug('Pool cleanup finished')
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import math
 from collections import deque
 from contextlib import AsyncExitStack
@@ -271,8 +270,10 @@ class ConcurrencySystem:
         except BaseException:
             # A half-entered system is nobody's to exit, as `__aexit__` refuses to run while the system is inactive,
             # so whatever did get started is torn down here. Stopping a task that never started is a no-op.
-            await asyncio.gather(*(task.stop() for task in self._recurring_tasks), return_exceptions=True)
-            await self._measurement.aclose()
+            try:
+                await self._stop_recurring_tasks()
+            finally:
+                await self._measurement.aclose()
             raise
 
         # Last, so that `active` never claims a system whose snapshots are not being collected yet.
@@ -300,11 +301,7 @@ class ConcurrencySystem:
         # Tear everything down even if a stop fails, for example on a cancellation, since an inactive system cannot be
         # exited again.
         try:
-            for result in await asyncio.gather(
-                *(task.stop() for task in self._recurring_tasks), return_exceptions=True
-            ):
-                if isinstance(result, BaseException):
-                    raise result
+            await self._stop_recurring_tasks()
         finally:
             await self._measurement.__aexit__(exc_type, exc_value, exc_traceback)
 
@@ -400,6 +397,14 @@ class ConcurrencySystem:
                 f'concurrency is no longer being adjusted. Whoever creates the system owns its lifecycle: keep it '
                 f'open with `async with` until every pool and crawler borrowing it has finished.'
             )
+
+    async def _stop_recurring_tasks(self) -> None:
+        """Stop every recurring task, even if stopping one of them fails."""
+        # Each stop is awaited in this task, as `stop` cancels its recurring task before its first await, so a
+        # cancellation can't skip one.
+        async with AsyncExitStack() as stopping:
+            for task in self._recurring_tasks:
+                stopping.push_async_callback(task.stop)
 
     @property
     def _is_over_max_tasks_per_minute(self) -> bool:

@@ -5,6 +5,7 @@ import logging
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
+import anyio
 import pytest
 
 from crawlee._utils.recurring_task import RecurringTask
@@ -40,6 +41,22 @@ async def test_start_and_stop(function: AsyncMock, delay: timedelta) -> None:
 
     await rt.stop()
     assert rt.task.done()
+
+
+async def test_stop_in_cancelled_scope(function: AsyncMock, delay: timedelta) -> None:
+    """A stop in a cancelled anyio scope cancels the task and leaves the cancellation to the scope."""
+    rt = RecurringTask(function, delay)
+    rt.start()
+    await asyncio.sleep(0)  # Yield control to allow the task to start
+
+    with anyio.CancelScope() as scope:
+        scope.cancel()
+        await rt.stop()
+
+    assert scope.cancelled_caught
+    assert isinstance(rt.task, asyncio.Task)
+    await asyncio.wait([rt.task], timeout=5)
+    assert rt.task.cancelled()
 
 
 async def test_execution(function: AsyncMock, delay: timedelta) -> None:
