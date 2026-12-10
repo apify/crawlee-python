@@ -103,7 +103,8 @@ if TYPE_CHECKING:
     from crawlee.autoscaling._types import ConcurrencySystemInterface
     from crawlee.configuration import Configuration
     from crawlee.events import EventManager
-    from crawlee.http_clients import HttpClient, HttpResponse
+    from crawlee.http_clients import HttpResponse
+    from crawlee.http_clients._types import HttpClientInterface
     from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
     from crawlee.request_loaders import RequestManager
     from crawlee.sessions import SessionCookies
@@ -145,9 +146,10 @@ class _BasicCrawlerOptions(TypedDict):
     """Assigns proxies to the sessions of the crawler's default session pool. With a custom `session_pool`, pass it to
     the pool instead."""
 
-    http_client: NotRequired[HttpClient]
-    """HTTP client used by `BasicCrawlingContext.send_request` method. Keep it open with `async with` until every
-    crawler using it has finished."""
+    http_client: NotRequired[HttpClientInterface]
+    """A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in HTTP crawlers, for
+    robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with` until every crawler using it
+    has finished."""
 
     max_request_retries: NotRequired[int]
     """Specifies the maximum number of retries allowed for a request if its processing fails.
@@ -334,7 +336,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         request_manager: RequestManager | None = None,
         session_pool: SessionPool | None = None,
         proxy_configuration: ProxyConfiguration | None = None,
-        http_client: HttpClient | None = None,
+        http_client: HttpClientInterface | None = None,
         request_handler: Callable[[TCrawlingContext], Awaitable[None]] | None = None,
         max_request_retries: int = 3,
         max_requests_per_crawl: int | None = None,
@@ -370,7 +372,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 with `async with` until every crawler using it has finished.
             proxy_configuration: Assigns proxies to the sessions of the crawler's default session pool. With a custom
                 `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
-            http_client: HTTP client used by `BasicCrawlingContext.send_request` method. Keep it open with `async with`
+            http_client: A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in
+                HTTP crawlers, for robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with`
                 until every crawler using it has finished.
             request_handler: A callable responsible for handling requests.
             max_request_retries: Specifies the maximum number of retries allowed for a request if its processing fails.
@@ -487,7 +490,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         ) - self._ignore_http_error_status_codes
 
         self._http_client = self._own_or_borrow(http_client, ImpitHttpClient)
-        self._robots_txt_http_client: HttpClient = self._http_client
+        self._robots_txt_http_client: HttpClientInterface = self._http_client
 
         # Request router setup
         self._router: Router[TCrawlingContext] | None = None
