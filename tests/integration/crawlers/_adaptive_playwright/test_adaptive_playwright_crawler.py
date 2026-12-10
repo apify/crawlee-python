@@ -1101,7 +1101,7 @@ async def test_change_context_state_after_handling(
 
         assert used_session_id is not None
 
-        session = await session_pool.get_session_by_id(used_session_id)
+        session = await session_pool.get_session(used_session_id)
         check_request = await request_queue.get_request(request.unique_key)
 
         assert session is not None

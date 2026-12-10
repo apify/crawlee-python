@@ -742,7 +742,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     async def _get_session_by_id(self, session_id: str) -> Session | None:
         """Take the session with the given id from the session pool."""
         return await wait_for(
-            partial(self._session_pool.get_session_by_id, session_id),
+            partial(self._session_pool.get_session, session_id),
             timeout=self._internal_timeout,
             timeout_message='Fetching a session from the pool timed out after '
             f'{self._internal_timeout.total_seconds()} seconds',
