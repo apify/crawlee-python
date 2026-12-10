@@ -31,6 +31,9 @@ class _AutoscaledPoolRun:
         self.cleanup_done = asyncio.Event()
         self.result: asyncio.Future = asyncio.Future()
 
+        self.aborted = False
+        """Set by the first `abort`, so that a repeated one doesn't interrupt the tasks' own cleanup."""
+
 
 @docs_group('Autoscaling')
 class AutoscaledPool:
@@ -147,12 +150,22 @@ class AutoscaledPool:
             self._logger.debug('Pool cleanup finished')
 
     async def abort(self) -> None:
-        """Interrupt the autoscaled pool and all the tasks in progress."""
-        if not self._current_run:
-            raise RuntimeError('The pool is not running')
+        """Interrupt the autoscaled pool and all the tasks in progress. Does nothing if the pool isn't running."""
+        run = self._current_run
+        if run is None:
+            return
 
-        self._current_run.result.set_exception(AbortError())
-        await self._current_run.cleanup_done.wait()
+        if not run.aborted:
+            run.aborted = True
+            if run.result.done():
+                # An error or a cancellation has already decided the run, and `run` waits for the tasks in progress
+                # instead of cancelling them.
+                for task in run.worker_tasks:
+                    task.cancel()
+            else:
+                run.result.set_exception(AbortError())
+
+        await run.cleanup_done.wait()
 
     async def pause(self, *, timeout: timedelta | None = None) -> None:
         """Stop starting new tasks and wait until the pool's tasks in progress finish.
@@ -255,6 +268,12 @@ class AutoscaledPool:
 
                 with suppress(TimeoutError):
                     await asyncio.wait_for(run.wake.wait(), timeout=self._POLL_INTERVAL.total_seconds())
+        except asyncio.CancelledError as exc:
+            # A `CancelledError` that a predicate raised itself, such as by awaiting a future that something else
+            # cancelled, has to end the run as a failure.
+            if (error := as_error_unless_cancelled(exc)) is None:
+                raise
+            orchestrator_error = error
         except Exception as exc:
             # Surface the error through `run.result` only once the cleanup below has awaited the worker tasks,
             # so that the caller does not observe the failure while tasks are still in flight.
@@ -265,21 +284,26 @@ class AutoscaledPool:
             elif run.result.done() and not run.result.cancelled() and run.result.exception() is not None:
                 self._logger.debug('Unhandled exception in `run_task_function`')
 
-            if run.worker_tasks:
-                self._logger.debug('Terminating - waiting for tasks to complete')
-                await asyncio.wait(run.worker_tasks, return_when=asyncio.ALL_COMPLETED)
-                self._logger.debug('Worker tasks finished')
-            else:
-                self._logger.debug('Terminating - no running tasks to wait for')
-
-            if not run.result.done():
-                if orchestrator_error is not None:
-                    run.result.set_exception(orchestrator_error)
+            # `run` cancels this task once a worker failure, an abort or a cancellation decides the run, which can
+            # happen during the wait, so a held error is still logged in `finally`.
+            try:
+                if run.worker_tasks:
+                    self._logger.debug('Terminating - waiting for tasks to complete')
+                    await asyncio.wait(run.worker_tasks, return_when=asyncio.ALL_COMPLETED)
+                    self._logger.debug('Worker tasks finished')
                 else:
-                    run.result.set_result(object())
-            elif orchestrator_error is not None:
-                # A worker failure or an abort already decided the run, so this error has no way out.
-                self._logger.error('Unpropagated exception in worker task orchestrator', exc_info=orchestrator_error)
+                    self._logger.debug('Terminating - no running tasks to wait for')
+            finally:
+                if not run.result.done():
+                    if orchestrator_error is not None:
+                        run.result.set_exception(orchestrator_error)
+                    else:
+                        run.result.set_result(object())
+                elif orchestrator_error is not None:
+                    # A worker failure, an abort or a cancellation decided the run, so this error has no way out.
+                    self._logger.error(
+                        'Unpropagated exception in worker task orchestrator', exc_info=orchestrator_error
+                    )
 
     async def _maybe_finish(self, run: _AutoscaledPoolRun) -> bool:
         """Ask `is_finished_function` whether the run is over, but only while none of this pool's tasks is in flight.
@@ -296,7 +320,7 @@ class AutoscaledPool:
     def _reap_worker_task(self, task: asyncio.Task, *, run: _AutoscaledPoolRun, task_id: str) -> None:
         """Handle cleanup and tracking of a completed worker task.
 
-        - Interrupt the run if the task encountered an exception.
+        - Interrupt the run if the task encountered an exception, or log the exception if the run is already decided.
         - Update the list of tasks in progress.
         - Notify the orchestrator about the task completion.
         - Return the task's slot to the concurrency system.
@@ -304,10 +328,21 @@ class AutoscaledPool:
         run.wake.set()
         run.worker_tasks.remove(task)
 
-        if not task.cancelled() and (exception := task.exception()) and not run.result.done():
-            run.result.set_exception(exception)
+        if not task.cancelled() and (exception := task.exception()):
+            if not run.result.done():
+                run.result.set_exception(exception)
+            else:
+                self._logger.error('Unpropagated exception in worker task', exc_info=exception)
 
-        self._concurrency_system.register_task_end(self._consumer, task_id)
+        # This is a done callback, so an error it raises would reach only the event loop's exception handler and never
+        # end the run.
+        try:
+            self._concurrency_system.register_task_end(self._consumer, task_id)
+        except Exception as exc:
+            if not run.result.done():
+                run.result.set_exception(exc)
+            else:
+                self._logger.exception('Unpropagated exception in `register_task_end`')
 
     async def _worker_task(self, task_id: str) -> None:
         try:
