@@ -39,7 +39,7 @@ Every crawler instance includes a built-in <ApiLink to="class/Router">`Router`</
     {SimpleDefaultHandler}
 </RunnableCodeBlock>
 
-The default handler processes all requests that either lack a label or have a label for which no specific handler has been registered. Labels are stored on the request. For how to set them and pass data between handlers with `user_data`, see [Requests](./requests#labels-and-user-data).
+The default handler processes all requests that either lack a label or have a label for which no specific handler has been registered. Without a default handler, such a request fails with a <ApiLink to="class/MissingRouteError">`MissingRouteError`</ApiLink>, without a retry. Labels are stored on the request. For how to set them and pass data between handlers with `user_data`, see [Requests](./requests#labels-and-user-data).
 
 ### Custom router
 

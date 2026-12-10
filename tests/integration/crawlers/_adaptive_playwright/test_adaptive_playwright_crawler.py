@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import cycle
 from typing import TYPE_CHECKING, cast
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import ANY, AsyncMock, Mock, call, patch
 
 import pytest
 from bs4 import Tag
@@ -30,7 +31,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 )
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
-from crawlee.errors import RequestThrottledError
+from crawlee.errors import CriticalError, RequestThrottledError
 from crawlee.http_clients import HttpClient, HttpResponse, ImpitHttpClient
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
@@ -619,6 +620,108 @@ async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawle
         assert stored_results == []
     else:
         assert stored_results == [saved_data]
+
+
+@pytest.mark.parametrize(
+    'site',
+    [
+        pytest.param('browser-run', id='browser-run'),
+        pytest.param('predict', id='predict'),
+        pytest.param('store-result', id='store-result'),
+    ],
+)
+async def test_critical_error_ends_crawl(
+    site: str, caplog: pytest.LogCaptureFixture, test_urls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `CriticalError` from the browser run, `predict()` or `store_result()` ends the crawl unwrapped."""
+    caplog.set_level(logging.ERROR)
+    critical_error = CriticalError('Out of credits')
+    # `store_result()` runs only in a rendering type detection.
+    detection_probability = 1 if site == 'store-result' else 0
+    predictor = _SimpleRenderingTypePredictor(
+        rendering_types=cycle(['client only']),
+        detection_probability_recommendation=cycle([detection_probability]),
+    )
+    if site == 'predict':
+        monkeypatch.setattr(predictor, 'predict', Mock(side_effect=critical_error))
+    elif site == 'store-result':
+        monkeypatch.setattr(predictor, 'store_result', Mock(side_effect=critical_error))
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=predictor, configure_logging=False
+    )
+    crawler.router.default_handler(AsyncMock(side_effect=critical_error if site == 'browser-run' else None))
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(test_urls[:1])
+
+    assert exc_info.value is critical_error
+    assert 'unknown state' not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('failing_call', 'next_value'),
+    [
+        pytest.param('predict', RenderingTypePrediction('static', 0), id='predict'),
+        pytest.param('result_checker', True, id='result-checker'),
+        pytest.param('result_comparator', True, id='result-comparator'),
+    ],
+)
+async def test_prediction_error_retries(
+    failing_call: str, next_value: object, test_urls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error in `predict()`, `result_checker` or `result_comparator` retries the request and the crawl goes on."""
+    error = RuntimeError('Arbitrary crash for testing purposes')
+    failing_mock = Mock(side_effect=[error, next_value])
+    # The result comparator runs only in a rendering type detection.
+    detection_probability = 1 if failing_call == 'result_comparator' else 0
+    predictor = _SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([detection_probability]))
+    if failing_call == 'predict':
+        monkeypatch.setattr(predictor, 'predict', failing_mock)
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=predictor,
+        result_checker=failing_mock if failing_call == 'result_checker' else None,
+        result_comparator=failing_mock if failing_call == 'result_comparator' else None,
+    )
+    crawler.router.default_handler(AsyncMock())
+    error_handler_mock = AsyncMock()
+    crawler.error_handler(error_handler_mock)
+
+    stats = await crawler.run(test_urls[:1])
+
+    error_handler_mock.assert_awaited_once_with(ANY, error)
+    assert stats.requests_succeeded == 1
+
+
+async def test_store_result_error_logged(
+    caplog: pytest.LogCaptureFixture, test_urls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `store_result()` error is logged as a warning with its traceback, and the request keeps its result."""
+    caplog.set_level(logging.WARNING)
+    predictor = _SimpleRenderingTypePredictor()
+    store_error = RuntimeError('Arbitrary crash for testing purposes')
+    monkeypatch.setattr(predictor, 'store_result', Mock(side_effect=store_error))
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=predictor, configure_logging=False
+    )
+    saved_data = {'some': 'data'}
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        await context.push_data(saved_data)
+
+    await crawler.run(test_urls[:1])
+
+    dataset = await crawler.get_dataset()
+    assert [item async for item in dataset.iterate_items()] == [saved_data]
+    store_logs = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith('Failed to store the rendering type detection result')
+    ]
+    assert [record.levelno for record in store_logs] == [logging.WARNING]
+    store_log_exc_info = store_logs[0].exc_info
+    assert store_log_exc_info
+    assert store_log_exc_info[1] is store_error
 
 
 async def test_passed_predictor_left_open(test_urls: list[str]) -> None:

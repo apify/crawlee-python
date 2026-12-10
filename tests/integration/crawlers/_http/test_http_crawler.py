@@ -112,7 +112,8 @@ async def test_handles_client_errors(
     await crawler.add_requests([str(server_url / 'status/402')])
     await crawler.run()
 
-    assert crawler.statistics.error_tracker.total == expected_number_error
+    error_count = crawler.statistics.error_tracker.total + crawler.statistics.error_tracker_retry.total
+    assert error_count == expected_number_error
 
     # Request handler should not be called for error status codes.
     if expected_number_error:
@@ -146,7 +147,8 @@ async def test_handles_session_block_errors(
     await crawler.add_requests([str(server_url / 'status/403')])
     await crawler.run()
 
-    assert crawler.statistics.error_tracker.total == expected_number_error
+    error_count = crawler.statistics.error_tracker.total + crawler.statistics.error_tracker_retry.total
+    assert error_count == expected_number_error
 
     # Request handler should not be called for error status codes.
     if expected_number_error:
@@ -200,16 +202,6 @@ async def test_stores_cookies(http_client: HttpClient, server_url: URL) -> None:
             'b': '2',
             'c': '3',
         }
-
-
-async def test_do_not_retry_on_client_errors(crawler: HttpCrawler, server_url: URL) -> None:
-    await crawler.add_requests([str(server_url / 'status/400')])
-    stats = await crawler.run()
-
-    # by default, client errors are not retried
-    assert stats.requests_failed == 1
-    assert stats.retry_histogram == [1]
-    assert stats.requests_total == 1
 
 
 @pytest.mark.flaky(
@@ -752,7 +744,8 @@ async def test_error_snapshot_through_statistics(server_url: URL) -> None:
 
     # One error, three time retried.
     content_key = next(iter(kvs_content))
-    assert crawler.statistics.error_tracker.total == 4
+    assert crawler.statistics.error_tracker_retry.total == 3
+    assert crawler.statistics.error_tracker.total == 1
     assert crawler.statistics.error_tracker.unique_error_count == 1
     assert len(kvs_content) == 1
     assert content_key.endswith('.html')

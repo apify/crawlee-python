@@ -16,13 +16,13 @@ async def test_request_max_duration_tracks_maximum() -> None:
     async with Statistics.with_default_state() as statistics:
         # Record a short request
         statistics.record_request_processing_start('request_1')
-        statistics.record_request_processing_success('request_1')
+        statistics.record_request_processing_success('request_1', retry_count=0)
         first_duration = statistics.state.request_max_duration
 
         # Record a longer request
         statistics.record_request_processing_start('request_2')
         await asyncio.sleep(sleep_time)  # 200ms delay
-        statistics.record_request_processing_success('request_2')
+        statistics.record_request_processing_success('request_2', retry_count=0)
         second_duration = statistics.state.request_max_duration
 
         # The max duration should be updated to the longer request's duration
@@ -33,7 +33,7 @@ async def test_request_max_duration_tracks_maximum() -> None:
 
         # Record another short request - max should NOT decrease
         statistics.record_request_processing_start('request_3')
-        statistics.record_request_processing_success('request_3')
+        statistics.record_request_processing_success('request_3', retry_count=0)
         third_duration = statistics.state.request_max_duration
 
         # The max duration should remain unchanged (still the longest request)

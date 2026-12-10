@@ -197,6 +197,42 @@ When the error handler sets `context.request.no_retry`, the request now fails ri
 
 In the error handler, `context.request.retry_count` is the number of retries before the failed attempt. In v1, for errors other than `SessionError`, the crawler increased it before it called the error handler.
 
+## A timeout in the error handling retries the request
+
+The crawler gives the handling of a failed request `internal_timeout` to finish, which `context.extend_timeout()` extends. The handling covers the `error_handler`, the `failed_request_handler`, and giving the request back to the request manager or marking it as failed. When the time runs out for a request that can still be retried, the crawler now logs a warning and retries the request. The attempt counts towards `max_request_retries`, and a `SessionError` retires the session. When the time runs out in the `failed_request_handler`, the request stays failed, and the crawler logs a warning and goes on. In v1, both timeouts ended the crawl, and the handling of a `SessionError` had no time limit. Any other timeout for a request with no retries left, such as in marking it as failed, still ends the crawl.
+
+## The crawler doesn't retry request manager or session pool calls
+
+The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, marking a request as handled, giving it back, and taking a session. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `SqlStorageBackend` and `RedisStorageBackend` make up to 3 attempts at a failed database call. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, except an error in taking a session or in marking a request as handled after its handler succeeded, which fails only that request.
+
+## An error in taking a session or storing the results retries the request
+
+An error in taking a session for a request, in storing the results of its request handler or in marking it as handled after the handler succeeded now fails only that request. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`, the same as Crawlee JS. In v1, such an error ended the crawl. The results are the records written to `context.get_key_value_store()`, the requests from `context.add_requests` and the items from `context.push_data`. Storing them now gets `internal_timeout` to finish, and a timeout retries the request like any other error.
+
+The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. When taking the session failed, its session is a retired one without a proxy, which isn't in the session pool. An error in storing the results or in marking the request doesn't mark the session as bad, since the session didn't cause it. In Crawlee JS, both errors mark the session as bad. An error from a session pool that is no longer active, such as one exited during the run, still ends the crawl.
+
+The crawler now writes the key-value store records first, then adds the requests, and pushes the dataset items last. In v1, it wrote the records last. A retry after a failed commit runs the request handler again. Its records overwrite the ones already written, and the request queue doesn't add the same request twice. The dataset items go last, so they're pushed twice only when pushing them failed after some of them were stored. Requests created with `always_enqueue=True` are added again, since each run of the handler gives them a new unique key. A retry after a failed mark as handled stores the results of the handler a second time, the same as in Crawlee JS.
+
+An outage of the session pool, the key-value store or the dataset now fails every request that needs it while the outage lasts. A failed request is marked as handled, so a later `run()` doesn't retry it. `run()` returns as usual, so check `requests_failed` in the statistics it returns. With `abort_on_error=True`, the crawler stops at the first such error.
+
+## An error in a middleware cleanup retries the request
+
+An error in the cleanup of a context pipeline middleware, the code after its `yield`, now fails only that request. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`. In v1, such an error ended the crawl, and in Crawlee JS it still does. The results of the request handler are stored only after the cleanups, so the failed attempt's results are dropped and the retry runs the handler again. The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. The error doesn't mark the session as bad, since the session didn't cause it.
+
+The pipeline also runs the remaining cleanups after one fails, while Crawlee JS stops at the first failed cleanup. A cleanup error doesn't replace a cancellation or an error that the request handler or a middleware has already raised. The crawler handles the earlier error or cancellation as usual and logs the cleanup error as a warning. The same goes for every cleanup error after the first one. In v1, the remaining cleanups didn't run, and the cleanup error replaced the earlier error or cancellation.
+
+## `PersistentRateLimitError` is a `CriticalError`
+
+`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
+
+## A request with no matching handler fails without a retry
+
+When no handler matches the label of a request and the router has no default handler, the router raises the new `MissingRouteError` instead of a `RuntimeError`. It's a `NonRetryableError`, so the request fails right away without calling the `error_handler`, and the crawl goes on. It doesn't mark the session as bad, since the session didn't cause it. In v1, the crawler retried the request up to `max_request_retries` times and marked the session of every attempt as bad. Crawlee JS ends the crawl instead.
+
+## An error in `predict()`, `result_checker` or `result_comparator` retries the request
+
+An error in the `predict()` method of the rendering type predictor, or in the `result_checker` or the `result_comparator` of `AdaptivePlaywrightCrawler`, now fails only that request, like an error of the request handler. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`, the same as Crawlee JS. The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. An error in `store_result()` of the rendering type predictor is logged as a warning, and the request keeps its result. Crawlee JS fails the request instead. A `CriticalError` from `store_result()` ends the crawl, as one from the request handler does. In v1, an error in any of them ended the crawl.
+
 ## `BasicCrawlingContext` requires `extend_timeout`
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
@@ -586,7 +622,7 @@ async def main() -> None:
 
 ### A timeout or cancellation around `run()` raises
 
-In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. Each further cancellation cancels one of the requests in progress, so an anyio cancel scope, which keeps sending it, cancels them all. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics.
+In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. Each further cancellation cancels one of the requests in progress, so an anyio cancel scope, which keeps sending it, cancels them all. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a run that fails with an error other than a `CriticalError`. Ctrl+C still ends the crawl gracefully and returns the statistics.
 
 To limit how long a crawl runs and still get the statistics, stop the crawler when the time is up. The requests in progress still finish, so the crawl can end after the limit.
 
@@ -854,7 +890,7 @@ async def main() -> None:
         await crawler.run(['https://crawlee.dev/'])
 ```
 
-A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler. A `context.send_request` call there goes without a proxy.
+A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler. So does a request for which taking a session failed, in its `error_handler` and `failed_request_handler`. A `context.send_request` call there goes without a proxy.
 
 ### `create_session_function` gets the session options
 
@@ -904,7 +940,6 @@ A session error now goes through the same error handling as other errors:
 - The `error_handler` runs only while the request has retries left. In v1, it also ran once the session rotations ran out.
 - For a `SessionError` raised in the `request_handler`, the `error_handler` and the `failed_request_handler` get the crawler's own context, such as a `PlaywrightCrawlingContext` with `page`. In v1, they got a `BasicCrawlingContext`.
 - The session is retired on the last attempt too, before the `failed_request_handler` runs.
-- A session error that leads to a retry is recorded in `statistics.error_tracker` instead of `statistics.error_tracker_retry`, which nothing records into anymore.
 - The crawler logs the same retry WARNING as for other errors. For the log changes, see [Log messages](#log-messages).
 - The message of a `SessionError` starts with `Detected a session error, retiring session...`, followed by the message it was raised with. A `ProxyError` raised by an HTTP client also includes the message of the original error.
 - With `abort_on_error=True`, a session error aborts the crawler run. In v1, session errors didn't abort it.
@@ -1401,9 +1436,29 @@ The per-minute rates of `StatisticsState`, `requests_succeeded_per_minute` and `
 
 `StatisticsState.crawler_runtime_for_serialization` is removed, and the persisted `crawlerRuntimeMillis` value is a number of milliseconds instead of an ISO 8601 duration string. Read the runtime from the `crawler_runtime` property instead. Statistics persisted by v1 are still restored.
 
+### A failed request is counted before the failed request handler runs
+
+The crawler now counts a request as failed in its statistics before the `failed_request_handler` runs. In v1, it counted the failure after the handler, so a handler that raised left it uncounted.
+
 ### `persistence_enabled` no longer accepts `'explicit_only'`
 
 `persistence_enabled` of `Statistics` no longer accepts `'explicit_only'`. Pass `True` or `False`. The value isn't validated, so `'explicit_only'` now acts as `True` and saves the statistics on every `PERSIST_STATE` event and on exit. In v1, it restored them but never saved them.
+
+### `error_tracker` records only the errors that fail a request
+
+`Statistics.error_tracker` now records only the error that fails a request, on its last attempt or when it isn't retried. The errors of the attempts that are retried go to `Statistics.error_tracker_retry`, as in Crawlee JS. In v1, `error_tracker` recorded the errors of all failed attempts except the session errors that led to a retry, which went to `error_tracker_retry`. The `Error analysis` line that the crawler logs at the end of a run counts the errors in `error_tracker`, so its counts now include only the failed requests, and it isn't logged until a request fails. To count every failed attempt, add up the `total` of both trackers.
+
+The crawler records the error of a failed attempt after the `error_handler` has run. An error for which the `error_handler` sets `no_retry` therefore goes only to `error_tracker`, while Crawlee JS records it in both trackers. An error whose `error_handler` raises, which ends the crawl, goes to neither tracker. In v1, every such error except a session error went to `error_tracker` before the `error_handler` ran.
+
+With `save_error_snapshots=True`, `error_tracker_retry` saves the snapshots of the retried attempts, and `error_tracker` saves one only for a request that fails without a retry. An error that first appears on the last attempt of a retried request therefore gets no snapshot. In v1, only `error_tracker` saved snapshots. A snapshot is taken when the error is recorded, so for an attempt that is retried, it shows the page after the `error_handler` has run. In v1, it was taken before the `error_handler` ran.
+
+### Retry statistics are updated on every retry
+
+`request_retry_histogram` is now updated each time a request is retried, and `requests_retries` on the first retry of each request, the same as in Crawlee JS. The periodic statistics log and the persisted statistics show the retries while the crawl runs. In v1, they changed only once a request succeeded or failed for good. Index 0 of the histogram counts the requests that finished without a retry. Each other index counts the requests retried that many times, including the ones that haven't finished yet.
+
+The number of retries comes from `Request.retry_count`, so the retries that a request made before a migration still count once the statistics are restored. In v1, the statistics counted only the attempts they saw themselves, and such a request counted as not retried.
+
+`Statistics.record_request_processing_success()` and `record_request_processing_failure()` take the number of retries as a required keyword-only `retry_count` argument. If you call them yourself, also report each retry when it happens with the new `register_retry()`. Without it, the statistics count a retried request only if no request before it finished with the same number of retries. `record_request_processing_deferral()` is removed, since deferring a request doesn't change its `retry_count`.
 
 ## Autoscaling
 
@@ -1584,6 +1639,8 @@ The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tas
 
 The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
 
+The `Error analysis` message at the end of a run counts only the errors that failed requests, so it isn't logged until a request fails. In v1, it also counted the errors of retried attempts other than session errors. For details, see [`error_tracker` records only the errors that fail a request](#error_tracker-records-only-the-errors-that-fail-a-request).
+
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 
 Messages that mentioned a storage client name the storage backend instead. The DEBUG message about the implicit default backend now reads `No storage backend set, implicitly creating and using default FileSystemStorageBackend.` The warning about unsupported arguments of a dataset backend ends with the backend class name, for example `... of get_data are not supported by MemoryDatasetBackend.`
@@ -1591,6 +1648,20 @@ Messages that mentioned a storage client name the storage backend instead. The D
 Each dataset logs the warning about unsupported arguments once for each set of arguments, where v1 logged it on every call. For `iterate_items` and `list_items`, it reads `... of get_data are not supported by ...` with every backend, where v1 logged `of iterate` with the memory and file-system backends and `of iterate_items` with the Redis backend. `FileSystemStorageBackend` logs `File disappeared during get_data(): ...` where v1 logged `File disappeared during iterate_items(): ...`. The file-system, SQL and Redis backends log a new warning, `Dataset item ... in ... is not a dict, skipping`, for a stored dataset item that isn't a dict, which they skip. For details, see [Iteration reads the items a page at a time](#iteration-reads-the-items-a-page-at-a-time) and [Pushed items are checked and copied](#pushed-items-are-checked-and-copied).
 
 `RequestQueue.purge()` no longer logs the `Storage client "..." does not support purging the request queue.` warnings. It raises `NotImplementedError` instead. For details, see [`RequestQueue.purge` raises when the storage backend can't purge](#requestqueuepurge-raises-when-the-storage-backend-cant-purge).
+
+The WARNING `<error>: retrying (<attempt>/3)` that the crawler logged before another attempt at fetching a request, taking a session or marking a request as handled is removed, since the crawler no longer retries these calls. For details, see [The crawler doesn't retry request manager or session pool calls](#the-crawler-doesnt-retry-request-manager-or-session-pool-calls).
+
+When the handling of a failed request that can still be retried times out, the crawler logs the WARNING `Retrying request to <url> due to: <error>` and retries the request. When the `failed_request_handler` times out, the crawler logs the WARNING `The failed request handler of <url> was cancelled: <error>`. In v1, the crawler logged the ERROR `An exception occurred during handling of failed request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` and ended the crawl. For details, see [A timeout in the error handling retries the request](#a-timeout-in-the-error-handling-retries-the-request).
+
+An error in taking a session, in storing the results of the request handler or in marking a request as handled after the handler succeeded now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. In v1, an error in storing the results or in marking the request logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` An error in storing the results or in marking the request also logs the new DEBUG message `Failed to store the request result` with the traceback. A commit that times out fails with `Committing the request handler result timed out after <seconds> seconds`. For details, see [An error in taking a session or storing the results retries the request](#an-error-in-taking-a-session-or-storing-the-results-retries-the-request).
+
+An error in a middleware cleanup now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. It also logs the new DEBUG message `An exception occurred during the finalization of crawling context` with the traceback. A cleanup error after a cancellation, after an error that the request handler or a middleware raised, or after an earlier cleanup error, logs the new WARNING `Failed to clean up a middleware for the request <url>` with the traceback instead. In v1, a cleanup error logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
+
+When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when requests failed. In v1, `run()` raised `PersistentRateLimitError` without logging them. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
+
+A request with no matching handler no longer logs the WARNING `Retrying request to <url> due to: No handler matches label ...`. It logs the ERROR `Request to <url> failed and reached maximum retries` after the first attempt, and its error message now also names `router.handler()` and `router.default_handler` as the fix. For details, see [A request with no matching handler fails without a retry](#a-request-with-no-matching-handler-fails-without-a-retry).
+
+An error in `predict()` of the rendering type predictor, or in the `result_checker` or the `result_comparator` of `AdaptivePlaywrightCrawler`, now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. An error in `store_result()` of the rendering type predictor logs the new WARNING `Failed to store the rendering type detection result for <url>` with the traceback. In v1, an error in any of them logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in `predict()`, `result_checker` or `result_comparator` retries the request](#an-error-in-predict-result_checker-or-result_comparator-retries-the-request).
 
 A cancelled `run()` doesn't log `Final request statistics` or `Error analysis`. For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
 

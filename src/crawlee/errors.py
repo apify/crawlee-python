@@ -11,13 +11,17 @@ __all__ = [
     'ContextPipelineFinalizationError',
     'ContextPipelineInitializationError',
     'ContextPipelineInterruptedError',
+    'CriticalError',
     'HttpClientStatusCodeError',
     'HttpStatusCodeError',
+    'MissingRouteError',
+    'NonRetryableError',
     'PersistentRateLimitError',
     'ProxyError',
     'RequestCollisionError',
     'RequestHandlerError',
     'RequestThrottledError',
+    'RetryRequestError',
     'ServiceConflictError',
     'SessionError',
     'UserDefinedErrorHandlerError',
@@ -28,11 +32,49 @@ TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, defau
 
 @docs_group('Errors')
 class UserDefinedErrorHandlerError(Exception):
-    """Wraps an exception thrown from an user-defined error handler."""
+    """Wraps an exception thrown from a user-defined error handler, unless it's a `CriticalError`."""
 
 
 class UserHandlerTimeoutError(UserDefinedErrorHandlerError):
     """Raised when a router fails due to user raised timeout. This is different from user-defined handler timing out."""
+
+
+@docs_group('Errors')
+class NonRetryableError(Exception):
+    """Raise it from the request handler to fail the request without a retry.
+
+    The crawler skips the error handler and passes the request to the failed request handler right away.
+    """
+
+
+@docs_group('Errors')
+class CriticalError(NonRetryableError):
+    """Raise it from the request handler, a navigation hook or one of the error handlers to end the crawl.
+
+    The crawler doesn't retry the request or call the error handlers for it. It lets the requests in progress finish,
+    and then `run()` logs the final statistics and raises the error.
+    """
+
+
+@docs_group('Errors')
+class MissingRouteError(NonRetryableError):
+    """Raised when no handler matches the request's label and the router has no default handler.
+
+    The request fails without a retry, and the crawl goes on.
+    """
+
+
+@docs_group('Errors')
+class RetryRequestError(Exception):
+    """Raise it from the request handler to retry the request even when it has no retries left.
+
+    The retry increments `retry_count`, but neither `max_request_retries` nor the request's `max_retries` limits it, so
+    a request handler that raises it on every attempt retries the request forever. A request with `no_retry` set isn't
+    retried.
+    """
+
+    def __init__(self, message: str = "Request is being retried at the user's request") -> None:
+        super().__init__(message)
 
 
 @docs_group('Errors')
@@ -76,8 +118,8 @@ class HttpStatusCodeError(Exception):
 
 
 @docs_group('Errors')
-class HttpClientStatusCodeError(HttpStatusCodeError):
-    """Raised when the response status code indicates an client error."""
+class HttpClientStatusCodeError(HttpStatusCodeError, NonRetryableError):
+    """Raised when the response status code indicates a client error, which fails the request without a retry."""
 
 
 @docs_group('Errors')
@@ -147,7 +189,7 @@ class RequestThrottledError(Exception):
 
 
 @docs_group('Errors')
-class PersistentRateLimitError(Exception):
+class PersistentRateLimitError(CriticalError):
     """Raised when a domain has rate-limited every request for longer than `max_domain_stall`.
 
     Raised only once no other requests are left. The domain's requests stay queued.
