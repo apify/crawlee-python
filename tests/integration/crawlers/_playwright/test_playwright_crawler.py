@@ -9,6 +9,7 @@ from unittest import mock
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from yarl import URL
 
 from crawlee import (
     ConcurrencySettings,
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from playwright.async_api import Request as PlaywrightRequest
-    from yarl import URL
+    from playwright.async_api import Route
 
     from crawlee._request import RequestOptions
     from crawlee._types import HttpMethod, HttpPayload
@@ -408,6 +409,97 @@ async def test_custom_headers_sent_on_cross_origin_redirect(
 
     assert received_headers.get('authorization') == 'Bearer secret-token'
     assert received_headers.get('x-custom-header') == 'custom-value'
+
+
+@pytest.mark.parametrize(
+    ('same_origin', 'expected_authorization'),
+    [
+        pytest.param(True, 'Bearer secret-token', id='same-origin-redirect'),
+        pytest.param(False, None, id='cross-origin-redirect'),
+    ],
+)
+async def test_cdp_session_hook_limits_custom_headers_to_request_origin(
+    *, same_origin: bool, expected_authorization: str | None, server_url: URL, redirect_server_url: URL
+) -> None:
+    """A CDP session in a pre-navigation hook adds custom headers only on the origin of the request URL."""
+    crawler = PlaywrightCrawler(browser_type='chromium')
+    custom_headers = {'Authorization': 'Bearer secret-token'}
+    received_headers = dict[str, str]()
+
+    @crawler.pre_navigation_hook
+    async def set_same_origin_headers(context: PlaywrightPreNavCrawlingContext) -> None:
+        page = context.page
+        request_origin = URL(context.request.url).origin()
+        cdp_session = await page.context.new_cdp_session(page)
+
+        async def continue_request(event: dict[str, Any]) -> None:
+            paused_request = event['request']
+            params: dict[str, Any] = {'requestId': event['requestId']}
+
+            if URL(paused_request['url']).origin() == request_origin:
+                headers = {**paused_request['headers'], **custom_headers}
+                params['headers'] = [{'name': name, 'value': value} for name, value in headers.items()]
+
+            await cdp_session.send('Fetch.continueRequest', params)
+
+        cdp_session.on('Fetch.requestPaused', continue_request)
+        await cdp_session.send('Fetch.enable', {'patterns': [{'resourceType': 'Document'}]})
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        # The `/headers` endpoint echoes what the redirect target received.
+        received_headers.update(json.loads(await context.response.text()))
+
+    target_server_url = redirect_server_url if same_origin else server_url
+    target_url = str(target_server_url / 'headers')
+    start_url = str((redirect_server_url / 'redirect').with_query(url=target_url))
+    await crawler.run([start_url])
+
+    assert received_headers
+    assert received_headers.get('authorization') == expected_authorization
+
+
+@pytest.mark.parametrize(
+    ('redirect', 'expected_authorization'),
+    [
+        pytest.param(None, 'Bearer secret-token', id='no-redirect'),
+        pytest.param('same-origin', None, id='same-origin-redirect'),
+        pytest.param('cross-origin', None, id='cross-origin-redirect'),
+    ],
+)
+async def test_page_headers_hook_sends_custom_headers_with_navigation_request_only(
+    redirect: str | None, expected_authorization: str | None, server_url: URL, redirect_server_url: URL
+) -> None:
+    """In Firefox, page headers removed while the navigation request is paused don't reach its redirect targets."""
+    crawler = PlaywrightCrawler(browser_type='firefox')
+    received_headers = dict[str, str]()
+
+    @crawler.pre_navigation_hook
+    async def set_first_request_headers(context: PlaywrightPreNavCrawlingContext) -> None:
+        page = context.page
+        await page.set_extra_http_headers({'Authorization': 'Bearer secret-token'})
+
+        async def remove_page_headers(route: Route) -> None:
+            await page.set_extra_http_headers({})
+            await route.continue_()
+
+        await page.route('**/*', remove_page_headers, times=1)
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        # The `/headers` endpoint echoes what the server received with the last request of the navigation.
+        received_headers.update(json.loads(await context.response.text()))
+
+    target_url = str(server_url / 'headers')
+    start_urls = {
+        None: target_url,
+        'same-origin': str((server_url / 'redirect').with_query(url=target_url)),
+        'cross-origin': str((redirect_server_url / 'redirect').with_query(url=target_url)),
+    }
+    await crawler.run([start_urls[redirect]])
+
+    assert received_headers
+    assert received_headers.get('authorization') == expected_authorization
 
 
 async def test_pre_navigation_hook() -> None:
