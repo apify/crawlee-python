@@ -1387,7 +1387,7 @@ async def test_multiple_alias_isolation(
         await kvs.drop()
 
 
-async def test_purge_on_start_enabled(storage_backend: StorageBackend) -> None:
+async def test_purge_on_start_enabled(storage_backend: StorageBackend, monkeypatch: pytest.MonkeyPatch) -> None:
     """Test purge behavior when purge_on_start=True: named storages retain data, unnamed storages are purged."""
 
     # Skip this test for memory storage since it doesn't persist data between backend instances.
@@ -1436,8 +1436,9 @@ async def test_purge_on_start_enabled(storage_backend: StorageBackend) -> None:
     assert alias_metadata.name is None
     assert named_metadata.name == 'purge-test-named'
 
-    # Clear storage cache to simulate "reopening" storages
+    # Clear the storage cache and the storages the backend purged to simulate the next run.
     service_locator.storage_instance_manager.clear_cache()
+    monkeypatch.setattr(storage_backend, '_purged_storages', None)
 
     # Now "reopen" all storages
     default_kvs_2 = await KeyValueStore.open(
@@ -1471,6 +1472,22 @@ async def test_purge_on_start_enabled(storage_backend: StorageBackend) -> None:
     await named_kvs_2.drop()
     await alias_kvs_2.drop()
     await default_kvs_2.drop()
+
+
+async def test_purge_on_start_purges_once(storage_backend: StorageBackend) -> None:
+    """Opening a store by alias after by ID keeps what was written to it in between."""
+    if isinstance(storage_backend, MemoryStorageBackend):
+        raise pytest.skip.Exception('Memory storage creates a new store on each open.')
+
+    configuration = Configuration(purge_on_start=True)
+    kvs = await KeyValueStore.open(storage_backend=storage_backend, configuration=configuration)
+    service_locator.storage_instance_manager.clear_cache()
+
+    kvs_by_id = await KeyValueStore.open(id=kvs.id, storage_backend=storage_backend, configuration=configuration)
+    await kvs_by_id.set_value('key', 'value')
+    kvs_by_alias = await KeyValueStore.open(storage_backend=storage_backend, configuration=configuration)
+
+    assert await kvs_by_alias.get_value('key') == 'value'
 
 
 async def test_purge_on_start_disabled(storage_backend: StorageBackend) -> None:
