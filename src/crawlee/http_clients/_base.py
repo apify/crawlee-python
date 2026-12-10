@@ -108,7 +108,7 @@ def _add_cookie_header(headers: HttpHeaders, cookies: SessionCookies, url: str) 
 
 @docs_group('Other')
 class HttpResponse(ABC):
-    """Base class for the HTTP responses returned by an `HttpClient`.
+    """Base class for the HTTP responses returned by HTTP clients.
 
     The body is not read when the response is received. Read it with `read` or `read_stream`, or release the connection
     with `aclose` when the body is not needed. Used as an async context manager, the response is closed on exit.
@@ -184,7 +184,7 @@ class HttpResponse(ABC):
 
 
 @docs_group('HTTP clients')
-class HttpClient(ABC):
+class BaseHttpClient(ABC):
     """An abstract base class for HTTP clients used in crawlers (`BasicCrawler` subclasses).
 
     A subclass implements `_fetch`, which sends a single request. `send_request` builds on it, and follows redirects and
@@ -267,7 +267,7 @@ class HttpClient(ABC):
             raise TypeError(f"`timeout` must be a `timedelta`, 'default' or `None`, got {timeout!r}.")
 
         # The headers of the client go through the redirect rules below too, so its credentials never leave the origin.
-        headers = self._headers | HttpHeaders(headers or {})
+        headers = self._combine_headers(HttpHeaders(headers or {}))
 
         if cookies is None:
             cookies = session.cookies if session is not None else SessionCookies()
@@ -329,6 +329,14 @@ class HttpClient(ABC):
 
         raise RuntimeError(f'Too many redirects ({_MAX_REDIRECTS}) while requesting {url}.')
 
+    def _combine_headers(self, explicit_headers: HttpHeaders) -> HttpHeaders:
+        """Merge the headers of the client with the explicit headers passed to `send_request`.
+
+        It's called once per `send_request` call, so every request of a redirect chain starts from the same headers. The
+        explicit headers win over the headers of the client.
+        """
+        return self._headers | explicit_headers
+
     @abstractmethod
     async def _fetch(
         self,
@@ -376,7 +384,7 @@ class HttpClient(ABC):
         releasing file handles, or other resource deallocation.
         """
 
-    async def __aenter__(self) -> HttpClient:
+    async def __aenter__(self) -> BaseHttpClient:
         """Initialize the client when entering the context manager.
 
         Raises:

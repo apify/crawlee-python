@@ -40,7 +40,6 @@ class _QueueMetadataUpdateParams(MetadataUpdateParams):
     delta_pending_request_count: NotRequired[int]
     delta_total_request_count: NotRequired[int]
     recalculate: NotRequired[bool]
-    update_had_multiple_clients: NotRequired[bool]
 
 
 class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
@@ -213,7 +212,6 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             storage_backend=storage_backend,
             metadata_model=RequestQueueMetadata,
             extra_metadata_fields={
-                'had_multiple_clients': False,
                 'handled_request_count': 0,
                 'pending_request_count': 0,
                 'total_request_count': 0,
@@ -583,7 +581,6 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         new_pending_request_count: int | None = None,
         delta_total_request_count: int | None = None,
         new_total_request_count: int | None = None,
-        update_had_multiple_clients: bool = False,
         **_kwargs: Any,
     ) -> None:
         """Update the dataset metadata with current information.
@@ -596,7 +593,6 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             delta_handled_request_count: If provided, add this value to the handled_request_count.
             delta_pending_request_count: If provided, add this value to the pending_request_count.
             delta_total_request_count: If provided, add this value to the total_request_count.
-            update_had_multiple_clients: If True, set had_multiple_clients to True.
         """
         if new_pending_request_count is not None:
             await await_redis_response(
@@ -629,11 +625,4 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         elif delta_total_request_count is not None:
             await await_redis_response(
                 pipeline.json().numincrby(self.metadata_key, '$.total_request_count', delta_total_request_count)
-            )
-
-        if update_had_multiple_clients:
-            await await_redis_response(
-                pipeline.json().set(
-                    self.metadata_key, '$.had_multiple_clients', update_had_multiple_clients, nx=False, xx=True
-                )
             )

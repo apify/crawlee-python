@@ -9,6 +9,7 @@ from itertools import chain, repeat
 from typing import TYPE_CHECKING, TypeVar
 from unittest.mock import AsyncMock, Mock, patch
 
+import anyio
 import pytest
 
 from crawlee import ConcurrencySettings
@@ -567,7 +568,7 @@ async def test_passes_task_id_to_task(make_concurrency_system: type[ConcurrencyS
 
 
 async def test_abort_works(make_concurrency_system: type[ConcurrencySystem]) -> None:
-    """An abort interrupts the tasks in progress and returns their slots to the system."""
+    """An abort interrupts the tasks in progress, and their slots are back by the time `abort` and `run` return."""
 
     async def run(_task_id: str) -> None:
         await asyncio.sleep(60)
@@ -583,13 +584,17 @@ async def test_abort_works(make_concurrency_system: type[ConcurrencySystem]) -> 
             is_finished_function=lambda: future(False),
         )
 
+        async def run_pool() -> int:
+            await pool.run()
+            return pool.current_concurrency
+
         with measure_time() as elapsed:
-            run_task = asyncio.create_task(pool.run(), name='pool run task')
+            run_task = asyncio.create_task(run_pool(), name='pool run task')
             await asyncio.sleep(0.1)
             assert pool.current_concurrency == 10
             await pool.abort()
             assert pool.current_concurrency == 0
-            await run_task
+            assert await run_task == 0
 
     assert elapsed.wall is not None
     assert elapsed.wall < 5
@@ -782,16 +787,36 @@ async def test_propagates_exceptions_after_finished(make_concurrency_system: typ
     is_finished.assert_not_awaited()
 
 
-async def test_propagates_task_timeout_error(
+@pytest.mark.parametrize(
+    ('raised', 'expected_error', 'match'),
+    [
+        pytest.param(
+            TimeoutError('Fetching a session from the pool timed out after 10 seconds'),
+            TimeoutError,
+            r'Fetching a session from the pool timed out',
+            id='timeout-error-propagates',
+        ),
+        pytest.param(
+            asyncio.CancelledError(),
+            RuntimeError,
+            r'nothing cancelled the task',
+            id='cancelled-error-fails-run',
+        ),
+    ],
+)
+async def test_propagates_task_function_error(
     make_concurrency_system: type[ConcurrencySystem],
+    raised: BaseException,
+    expected_error: type[Exception],
+    match: str,
 ) -> None:
-    """A `TimeoutError` raised by the task function propagates instead of being swallowed by the pool."""
+    """A `TimeoutError` or `CancelledError` raised by the task function fails the run instead of being swallowed."""
     started_count = 0
 
     async def run(_task_id: str) -> None:
         nonlocal started_count
         started_count += 1
-        raise TimeoutError('Fetching a session from the pool timed out after 10 seconds')
+        raise raised
 
     async with make_concurrency_system(
         ConcurrencySettings(min_concurrency=1, max_concurrency=1, desired_concurrency=1)
@@ -804,7 +829,7 @@ async def test_propagates_task_timeout_error(
             is_finished_function=lambda: future(started_count > 0),
         )
 
-        with pytest.raises(TimeoutError, match=r'Fetching a session from the pool timed out'):
+        with pytest.raises(expected_error, match=match):
             await pool.run()
 
 
@@ -835,6 +860,52 @@ async def test_allows_multiple_run_calls(make_concurrency_system: type[Concurren
 
         await pool.run()
         assert done_count == 4
+
+
+async def test_cancel_scope_resets_run(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """A run ended by an anyio cancel scope releases a waiting abort and leaves the pool free to run again."""
+    worker_started = asyncio.Event()
+    worker_unwinding = asyncio.Event()
+    never_set = asyncio.Event()
+    is_finished = AsyncMock(return_value=False)
+
+    async def run(_task_id: str) -> None:
+        worker_started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            # Hold the worker until cancelled again, so that the cancel scope fires while the pool is still cleaning up.
+            worker_unwinding.set()
+            await never_set.wait()
+            raise
+
+    settings = ConcurrencySettings(min_concurrency=1, max_concurrency=1, desired_concurrency=1)
+
+    async with make_concurrency_system(settings) as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=run,
+            is_task_ready_function=lambda: future(not worker_started.is_set()),
+            is_finished_function=is_finished,
+        )
+        cancel_scope = anyio.CancelScope()
+
+        async def run_in_scope() -> None:
+            with cancel_scope:
+                await pool.run()
+
+        pool_run_task = asyncio.create_task(run_in_scope(), name='pool run task')
+        await worker_started.wait()
+        abort_task = asyncio.create_task(pool.abort(), name='pool abort task')
+        await worker_unwinding.wait()
+        cancel_scope.cancel()
+
+        await asyncio.wait_for(abort_task, timeout=5)
+        await pool_run_task
+
+        is_finished.return_value = True
+        await asyncio.wait_for(pool.run(), timeout=5)
 
 
 async def test_fails_when_system_closes(

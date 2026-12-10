@@ -31,7 +31,8 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
 from crawlee.errors import RequestThrottledError
-from crawlee.http_clients import HttpClient, HttpResponse, ImpitHttpClient
+from crawlee.http_clients import HttpResponse, ImpitHttpClient
+from crawlee.http_clients._types import HttpClientInterface
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import SqlStorageBackend
@@ -1101,7 +1102,7 @@ async def test_change_context_state_after_handling(
 
         assert used_session_id is not None
 
-        session = await session_pool.get_session_by_id(used_session_id)
+        session = await session_pool.get_session(used_session_id)
         check_request = await request_queue.get_request(request.unique_key)
 
         assert session is not None
@@ -1172,7 +1173,7 @@ async def test_throttled_static_429_is_deferred(monkeypatch: pytest.MonkeyPatch)
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     record_pacing_signal = Mock(wraps=throttler.record_pacing_signal)
     monkeypatch.setattr(throttler, 'record_pacing_signal', record_pacing_signal)
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.side_effect = [
         Mock(
             spec=HttpResponse,
@@ -1221,7 +1222,7 @@ async def test_static_handler_raised_throttled_error_is_deferred(monkeypatch: py
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     record_pacing_signal = Mock(wraps=throttler.record_pacing_signal)
     monkeypatch.setattr(throttler, 'record_pacing_signal', record_pacing_signal)
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.return_value = Mock(
         spec=HttpResponse,
         status_code=200,

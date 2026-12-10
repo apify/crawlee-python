@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Literal
 from typing_extensions import override
 
 from crawlee.crawlers._playwright._types import PlaywrightHttpResponse
-from crawlee.http_clients import HttpClient
+from crawlee.http_clients import BaseHttpClient
 from crawlee.sessions._cookies import PlaywrightCookieParam, SessionCookies
 
 if TYPE_CHECKING:
@@ -38,13 +38,13 @@ async def browser_page_context(page: Page) -> AsyncGenerator[None, None]:
         _browser_page_context_var.reset(token)
 
 
-class PlaywrightHttpClient(HttpClient):
+class PlaywrightHttpClient(BaseHttpClient):
     """HTTP client based on the Playwright library.
 
     This client uses the Playwright library to perform HTTP requests in crawlers (`BasicCrawler` subclasses)
     and to manage sessions, proxies, and error handling.
 
-    See the `HttpClient` class for more common information about HTTP clients.
+    See the `BaseHttpClient` class for more common information about HTTP clients.
 
     Note: This class is pre-designated for use in `PlaywrightCrawler` only
     """

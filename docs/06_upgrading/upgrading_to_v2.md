@@ -55,6 +55,7 @@ Secondary arguments of the public API are now keyword-only. The main argument of
 - `KeyValueStore.iterate_keys`, `iterate_values`, `iterate_entries` and `list_keys`, which take `exclusive_start_key` and `limit` by keyword only.
 - `Dataset.export_to(key, *, content_type, to_kvs_id, ...)`.
 - `ConcurrencySettings(*, min_concurrency, max_concurrency, max_tasks_per_minute, desired_concurrency)`.
+- `ServiceLocator(*, configuration, storage_backend)`.
 - `RequestList(requests, *, name, persist_state_key, persist_requests_key, ...)`.
 - `AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(*, ...)` and `with_parsel_static_parser(*, ...)`.
 - `AdaptivePlaywrightCrawlingContext.wait_for_selector`, `query_selector_one`, `query_selector_all` and `parse_with_static_parser`, which take `timeout` by keyword only.
@@ -137,10 +138,6 @@ service_locator.set_configuration(Configuration(purge_on_start=False))
 
 To get a modified copy of an existing instance, use `model_copy(update=...)`. It takes field names, not the `CRAWLEE_` aliases, and doesn't validate the values.
 
-## `Event` is a `StrEnum`
-
-`Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`. In v1, `str()` returned `'Event.SYSTEM_INFO'`, and so did an f-string on Python 3.11 and newer. Comparisons with plain strings work the same way as in v1.
-
 ## A zero timeout cancels right away
 
 A zero `close_timeout` of an event manager, or a zero `timeout` passed to `EventManager.wait_for_all_listeners_to_complete()`, cancels the running listeners right away. A zero `wait_for_all_requests_to_be_added_timeout` in `add_requests()` with `wait_for_all_requests_to_be_added=True` does the same for the requests still being added. In v1, a zero timeout meant no limit. To wait without a limit, pass `None`.
@@ -207,7 +204,7 @@ In the error handler, `context.request.retry_count` is the number of retries bef
 
 The storage backends now write their JSON data with camelCase keys, the same as Crawlee JS. The change covers the metadata, request and record metadata files of `FileSystemStorageBackend`, the request and record metadata JSON stored by `RedisStorageBackend`, and the request JSON stored by `SqlStorageBackend`. For example, `item_count` in a dataset's `__metadata__.json` becomes `itemCount`. The storage metadata documents and request locks of `RedisStorageBackend` keep their snake_case keys. So does the `CRAWLEE_REQUEST_QUEUE_STATE_<id>` record that `FileSystemStorageBackend` keeps for each request queue in the default key-value store.
 
-Data written by v1 still loads, so an existing storage directory, Redis instance or database keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
+Data written by v1 still loads, so an existing storage directory or Redis instance keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
 
 ### Each SQL and Redis backend opens its own storages
 
@@ -310,6 +307,10 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 ### `RequestQueueBackend.is_finished` is abstract
 
 `RequestQueueBackend.is_finished` is now an abstract method. In v1, it fell back to `is_empty`, which ignores requests still being processed and could report the queue as finished too early. A subclass that doesn't implement it raises `TypeError` on instantiation. If you have a custom request queue backend, implement `is_finished` so that it returns `True` only when the queue is empty and no requests are in progress. The built-in backends already implement it.
+
+### `RequestQueueMetadata.had_multiple_clients` is removed
+
+`RequestQueueMetadata` no longer has the `had_multiple_clients` field, the same as in Crawlee JS. In v1, only `SqlStorageClient` set it to `True`, and the other built-in storage clients always reported `False`. A custom request queue backend can stop setting it. `SqlStorageBackend` no longer creates the `had_multiple_clients` column of the `request_queues` table and the `client_id` column of the `request_queue_metadata_buffer` table, so request queues don't work in a database created by v1. Datasets and key-value stores in such a database keep working.
 
 ## Datasets
 
@@ -491,7 +492,7 @@ A custom `KeyValueStoreBackend` no longer serializes or parses the values:
 
 ### Only the first crawler uses the default request queue
 
-Only the first crawler created in a process opens the default request queue, the same as Crawlee JS. Every later crawler without a `request_manager` opens its own queue under the alias `__default_{id}__`. A crawler without an `id` uses its creation index there, such as `__default_1__`. In v1, all these crawlers shared the default queue, so a URL one crawler handled was skipped by the others.
+Only the first crawler created in a process opens the default request queue, the same as Crawlee JS. Every later crawler without a `request_manager` opens its own queue under the alias `__default_{id}__`. A crawler without an `id` uses its generated ID there, such as `__default_1__`. In v1, all these crawlers shared the default queue, so a URL one crawler handled was skipped by the others.
 
 To reach a crawler's queue, call `crawler.get_request_manager()` instead of `RequestQueue.open()`. If your crawlers relied on the shared queue, open it yourself and pass it to each of them.
 
@@ -562,7 +563,7 @@ async def main() -> None:
 
 `RequestManagerTandem.purge()` now purges the manager it wraps, where v1 did nothing. The loader isn't purged, so requests it has already passed to the manager don't come back.
 
-Instead of purging, you can create a new crawler for each crawl. Every crawler after the first opens a request queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). Later crawlers created with the same `id` share one queue, so leave `id` unset or give each crawler a different one.
+Instead of purging, you can create a new crawler for each crawl. Every crawler after the first opens a request queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). Leave `id` unset or give each crawler a different one. A crawler created with the `id` of a destroyed one continues that crawl instead of starting a new one: without a `request_manager`, it reopens the `__default_{id}__` request queue, and its default statistics continue the persisted ones.
 
 **Now (v2):**
 
@@ -582,7 +583,7 @@ async def main() -> None:
 
 ### A timeout or cancellation around `run()` raises
 
-In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. Each further cancellation cancels one of the requests in progress, so an anyio cancel scope, which keeps sending it, cancels them all. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics.
+In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. Each further cancellation cancels one of the requests in progress, so an anyio cancel scope, which keeps sending it, cancels them all. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics.
 
 To limit how long a crawl runs and still get the statistics, stop the crawler when the time is up. The requests in progress still finish, so the crawl can end after the limit.
 
@@ -624,13 +625,15 @@ The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a
 
 The crawler `id` is part of key-value store keys, such as `CRAWLEE_STATE_{id}`, so the constructor now raises `ValueError` for an `id` that can't be part of a valid key. The `id` must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`. The limit leaves room for the longest key prefix, `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_`, within the 256-character key limit. Crawlee JS checks the same characters but allows 256 characters. A non-string `id`, such as an `int` from v1, raises `TypeError`. `SessionPool`, `Statistics` and `DefaultRenderingTypePredictor` check an explicit `id` the same way.
 
-The statistics a crawler creates by default now use the `id` you pass to the crawler. Crawlers that share an `id` therefore share the state returned by `use_state` and the persisted statistics and session pool. In v1, they shared only the state. `AdaptivePlaywrightCrawler` instances with the same `id` also share the persisted rendering type predictor. A later crawler with the same `id` continues the statistics of the earlier one, so its `max_requests_per_crawl` counts their requests too.
+The statistics a crawler creates by default now use the `id` you pass to the crawler. A later crawler with the `id` of a destroyed one continues its persisted statistics, so its `max_requests_per_crawl` counts their requests too.
+
+Two crawlers can't share an `id` anymore: the `id` also names their statistics and session pool records, so creating a crawler with the `id` of a live one raises `ValueError`. This covers the IDs generated for crawlers without an `id` too. A finished `run()` doesn't free the `id`; `crawler.destroy()` or leaving an `async with crawler:` block does. Entering a crawler is optional. In v1, crawlers with the same `id` shared the state returned by `use_state`. To share state between crawlers, call the standalone `use_state` function from `crawlee.storages` with an explicit key.
 
 A crawler without an `id` gets its creation index, such as `'0'`, and crawlers with an explicit `id` now count towards that index too. If you resume a v1 run with `purge_on_start=False` and mix both kinds of crawlers, a generated `id` can differ from the one v1 assigned, and the crawler won't find the state that `use_state` stored under the old one. The default statistics of a crawler without an `id` get their `id` from a per-process counter of the `Statistics` instances created without one. v2 doesn't read the statistics that v1 persisted, as described in [Internal key-value store records are renamed](#internal-key-value-store-records-are-renamed).
 
 ### Crawlers manage only what they create
 
-A crawler now enters and exits only the objects it creates, the same as Crawlee JS. An object you pass is yours to enter and exit. The `Statistics` and the event managers are the exceptions, since the crawler enters them on every run. You can enter an event manager yourself as well. In v1, the crawler entered a passed object that wasn't active yet and exited it when its run finished, even while another crawler still used it.
+A crawler now enters and exits only the objects it creates, the same as Crawlee JS. An object you pass is yours to enter and exit. `Statistics` is the exception, since the crawler enters it on every run. In v1, the crawler entered a passed object that wasn't active yet and exited it when its run finished, even while another crawler still used it.
 
 What you do with an object you pass depends on its type:
 
@@ -799,11 +802,11 @@ Session state, including the persisted session pool state, has a new `retired` f
 
 ### The session pool creates sessions on demand
 
-`SessionPool` no longer fills itself up to `max_pool_size` when you enter it. `get_session()` creates a new session while the pool has fewer than `max_pool_size` sessions, and picks a random one after that. `get_session_by_id()` no longer creates sessions, so a request bound by `session_id` to a session that the pool hasn't created yet fails with a `RequestCollisionError`. To bind requests to sessions up front, create the sessions with `get_session()` before you run the crawler.
+`SessionPool` no longer fills itself up to `max_pool_size` when you enter it. `get_session()` creates a new session while the pool has fewer than `max_pool_size` sessions, and picks a random one after that. `get_session()` with a session ID doesn't create sessions, so a request bound by `session_id` to a session that the pool hasn't created yet fails with a `RequestCollisionError`. To bind requests to sessions up front, add the sessions with `add_session()` before you run the crawler.
 
 ### Sessions carry their proxy
 
-A `Session` has a new `proxy_info` property. The session pool sets it when it creates the session and saves it with the session state, with `'**********'` in place of the password. When the pool restores the session, it passes the saved proxy to `ProxyConfiguration.new_proxy_info`, which takes the password from the matching URL in `proxy_urls`, or picks a new proxy when no URL matches. Without a `proxy_configuration`, the pool drops a restored session whose proxy needs a password, unless its `create_session_function` puts the password back into both `url` and `password` of `proxy_info`. `context.proxy_info` is the proxy of `context.session`, and the HTTP crawlers and `context.send_request` send the requests through it. `PlaywrightCrawler` applies it to a page only with `use_incognito_pages=True`, since by default all pages share one browser context with the proxy of the first page. In v1, the proxy of a session lived in `ProxyConfiguration`, so it was lost on a restart even with a persisted session pool.
+A `Session` has a new `proxy_info` property. The session pool sets it when it creates the session and saves it with the session state, with `'**********'` in place of the password. When the pool restores the session, it passes the saved proxy to `ProxyConfiguration.new_proxy_info`, which takes the password from the matching URL in `proxy_urls`, or picks a new proxy when no URL matches. When several URLs in `proxy_urls` differ only in the password, such as the sticky sessions of some proxy providers, the restored sessions get them in turn. Without a `proxy_configuration`, the pool drops a restored session whose proxy needs a password, unless its `create_session_function` puts the password back into both `url` and `password` of `proxy_info`. `context.proxy_info` is the proxy of `context.session`, and the HTTP crawlers and `context.send_request` send the requests through it. `PlaywrightCrawler` applies it to a page only with `use_incognito_pages=True`, since by default all pages share one browser context with the proxy of the first page. In v1, the proxy of a session lived in `ProxyConfiguration`, so it was lost on a restart even with a persisted session pool.
 
 - `ProxyConfiguration.new_url()` takes no arguments. `ProxyConfiguration.new_proxy_info()` takes an optional `ProxyInfo` instead of `session_id` and `request`, and returns it unchanged unless it's a restored proxy without its password. A subclass whose proxies depend on the environment returns an equivalent `ProxyInfo` that works in the current one.
 - `new_url_function` is called without arguments whenever a new proxy is needed, such as for a new session. It can't pick a proxy by the request anymore.
@@ -891,6 +894,54 @@ def create_session(options: SessionOptions) -> Session:
 session_pool = SessionPool(create_session_function=create_session)
 ```
 
+### `get_session()` takes the session ID
+
+`SessionPool.get_session_by_id()` is removed. Pass the ID to `get_session()` instead. With an ID, `get_session()` returns the usable session with this ID or `None`, and doesn't create a session.
+
+### `add_session()` is async and takes session options
+
+`SessionPool.add_session()` is a coroutine and returns the added session. Besides a `Session`, it takes the options of a new session and builds the session from them the same way as the sessions the pool creates: merged over `create_session_settings`, with a proxy from `proxy_configuration`, by `create_session_function`. A passed `Session` is added as it is.
+
+When the pool already holds a usable session with the same ID, `add_session()` raises a `ValueError`. A session with the same ID that's no longer usable is replaced. In v1, `add_session()` logged a warning and kept the old session in both cases.
+
+**Before (v1):**
+
+```python
+session_pool.add_session(Session(id='login'))
+session = await session_pool.get_session_by_id('login')
+```
+
+**Now (v2):**
+
+```python
+# highlight-next-line
+await session_pool.add_session({'id': 'login'})
+# highlight-next-line
+session = await session_pool.get_session('login')
+```
+
+When `add_session()` has grown the pool beyond `max_pool_size`, `get_session()` creates a new session only if removing the retired sessions leaves room for it. Otherwise, it returns one of the remaining sessions. In v1, it created a new session every time it removed retired sessions.
+
+### A session ID is unique in the pool
+
+The pool holds one usable session per ID. It raises a `ValueError` when:
+
+- `get_session()` gets a session from `create_session_function` with the ID of a usable session already in the pool. For example, a function that returns the same `Session` object on every call makes the second `get_session()` raise when `max_pool_size` is over 1.
+- The pool is entered, and the function gives two restored sessions the same ID.
+- `create_session_settings` holds an `id`, and `max_pool_size` is over 1.
+
+In v1, a new session silently replaced the session with its ID, so a pool with a fixed session ID and a `max_pool_size` over 1 created new sessions, without the cookies of the old one, on every `get_session()` call. To share one session, pass `max_pool_size=1`. To use several sessions with fixed IDs, add them with `add_session()`.
+
+`get_session()` and `add_session()` also raise a `ValueError` for a session that's no longer usable: one they build, such as a shared session that `create_session_function` returns after it was retired, or a `Session` passed to `add_session()`. In v1, the pool returned or added such a session. When the pool is entered, it drops a restored session that the function recreates unusable and logs a warning.
+
+`add_session()` raises a `ValueError` too when the function ignores the `id` in the options, so that the requests bound to this ID don't fail later.
+
+In a crawler, a `ValueError` from `get_session()` ends the crawl: `run()` raises it after the crawler has tried to get a session three times.
+
+### Exiting the session pool waits for its entry
+
+When another task exits `SessionPool` while the pool is still being entered, the exit waits for the entry to finish, and raises a `RuntimeError` if the entry fails. In v1, it didn't wait. A `get_session()` or `add_session()` call that builds a session while the pool is exited raises a `RuntimeError` and doesn't add the session.
+
 ### `max_session_rotations` is removed
 
 Session errors no longer have their own retry budget, the same as in Crawlee JS v4. The `max_session_rotations` crawler option and the `Request.session_rotation_count` property are removed. A `SessionError`, which includes a `ProxyError` and a blocked response, retires the session and counts towards `max_request_retries` like any other error. With the defaults, a request that keeps failing with session errors gets 4 attempts instead of 10. To allow more attempts on blocked requests, raise `max_request_retries`.
@@ -926,7 +977,7 @@ crawler = ParselCrawler(blocked_status_codes=[])
 
 ## HTTP clients
 
-`HttpClient` follows the design of Crawlee JS v4. A client sends a single request, and the base class handles redirects and cookies the same way for every client.
+The HTTP clients follow the design of Crawlee JS v4. A client sends a single request, and the base class handles redirects and cookies the same way for every client. The base class `HttpClient` is now `BaseHttpClient`, because it only helps implement the new `HttpClientInterface` protocol. Update your imports and subclasses.
 
 ### Responses are read lazily
 
@@ -979,6 +1030,10 @@ In v1, `ImpitHttpClient` and `CurlImpersonateHttpClient` disabled the timeout wh
 ### Client headers follow the redirect rules
 
 The `headers` argument of a client still applies to every request. Its `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped when a redirect leaves the origin, the same as the headers passed with a request. With `HttpxHttpClient`, the headers of the client now win over the generated browser headers. In v1, the generated browser headers replaced them.
+
+### Headers keep their order
+
+`HttpHeaders` keeps the headers in the order they were passed. In v1, it sorted them by name. `HttpxHttpClient` sends the generated browser headers, then the headers of the client, then the headers passed with a request. `CurlImpersonateHttpClient` does the same with the headers of the impersonated browser in place of the generated ones. A header that overrides an earlier one keeps the earlier one's position. `ImpitHttpClient` sends the passed headers in an order of its own.
 
 ### A `Cookie` header is merged with the session cookies
 
@@ -1054,9 +1109,9 @@ The following keyword arguments of the underlying libraries are now ignored with
 
 ### Custom clients implement `_fetch`
 
-A custom client implements `_fetch` and `cleanup` instead of `crawl`, `send_request` and `stream`. `_fetch` sends one request and returns the response without following redirects or keeping cookies. The client inherits `send_request` from `HttpClient`. `_fetch` gets `timeout` as a `timedelta`, as `'default'` for the default timeout of the library, or as `None` for no timeout. Crawlers stop a request by cancelling it, so a cancelled `_fetch`, `read` or `read_stream` must release the connection. For details, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
+A subclass of `BaseHttpClient` implements `_fetch` and `cleanup` instead of `crawl`, `send_request` and `stream`. `_fetch` sends one request and returns the response without following redirects or keeping cookies. The client inherits `send_request` from `BaseHttpClient`. `_fetch` gets `timeout` as a `timedelta`, as `'default'` for the default timeout of the library, or as `None` for no timeout. Crawlers stop a request by cancelling it, so a cancelled `_fetch`, `read` or `read_stream` must release the connection. For details, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
 
-`HttpClient.__init__` is no longer abstract, so a custom client doesn't have to define it. A custom `__init__` must call `super().__init__()`, because the base `__init__` stores the `follow_redirects` and `headers` options that `send_request` reads.
+`BaseHttpClient.__init__` is no longer abstract, so a custom client doesn't have to define it. A custom `__init__` must call `super().__init__()`, because the base `__init__` stores the `follow_redirects` and `headers` options that `send_request` reads.
 
 `HttpResponse` is now an abstract base class instead of a protocol, so a custom response subclasses it. It has three new abstract members, `url`, `headers_set_cookie` and `aclose`, and works as an async context manager that closes the response.
 
@@ -1081,16 +1136,22 @@ class MyHttpClient(HttpClient):
 **Now (v2):**
 
 ```python
-from crawlee.http_clients import HttpClient
+from crawlee.http_clients import BaseHttpClient
 
 
-class MyHttpClient(HttpClient):
+class MyHttpClient(BaseHttpClient):
     async def _fetch(
         self, url, *, method, headers, payload, proxy_info, timeout, ignore_tls_errors
     ): ...
 
     async def cleanup(self): ...
 ```
+
+### A crawler takes any HTTP client
+
+The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client that implements the `HttpClientInterface` protocol from `crawlee.http_clients`: an async context manager with an `active` property and an async `send_request()` method with the arguments of `BaseHttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the session cookies and the redirects in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
+
+`BasicCrawlerOptions.http_client` is typed by `HttpClientInterface`, so a type checker flags any other `BaseHttpClient` method called through it, such as `cleanup()`.
 
 ## URL filters and unique keys
 
@@ -1276,6 +1337,69 @@ The `inner` argument of `ThrottlingRequestManager` is now optional, the same as 
 
 Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Each throttler opens its per-domain queues under the alias `throttled-{id}-{domain}`, with both parts percent-encoded, where `{id}` is its new `id` argument or a per-process counter, so throttlers that list the same domain no longer share its queue. v2 doesn't open the `throttled-{domain}` queues that a v1 run left, so their requests are neither crawled nor purged. To keep them, add them to the new per-domain queues, or crawl them with a v1 run first.
 
+## Events
+
+### One event manager per process
+
+The whole process shares a single event manager. The `event_manager` argument is removed from `BasicCrawler` and its subclasses, from `SessionPool` and from `ServiceLocator`. In v1, a crawler could get an event manager of its own, but statistics, storages and autoscaling kept listening to the global one. To use a custom event manager, register it with `service_locator.set_event_manager()` before anything uses the event manager.
+
+**Before (v1):**
+
+```python
+from datetime import timedelta
+
+from crawlee.crawlers import ParselCrawler
+from crawlee.events import LocalEventManager
+
+event_manager = LocalEventManager(persist_state_interval=timedelta(seconds=30))
+crawler = ParselCrawler(event_manager=event_manager)
+```
+
+**Now (v2):**
+
+```python
+from datetime import timedelta
+
+from crawlee import service_locator
+from crawlee.crawlers import ParselCrawler
+from crawlee.events import LocalEventManager
+
+event_manager = LocalEventManager(persist_state_interval=timedelta(seconds=30))
+service_locator.set_event_manager(event_manager)
+crawler = ParselCrawler()
+```
+
+### The event manager starts on first use
+
+The event manager starts by itself on the first `on()` call in a running event loop, and keeps running until the event loop shuts down. `emit()` never starts it. In v1, it ran only while a crawler or your own `async with` block held it, so a request queue, a `RequestList` or a `use_state` dictionary used outside of them didn't save its state. Note that:
+
+- A crawler no longer enters the event manager. It emits a `PERSIST_STATE` event at the end of every run and waits for the listeners that event invokes, up to the `close_timeout` of the event manager.
+- Listeners stay registered until `off()` removes them or the event loop shuts down. In v1, all of them were removed when the event manager stopped.
+- A `use_state` dictionary keeps listening until the event loop shuts down. If its storage backend is closed before that, such as a `SqlStorageBackend` or `RedisStorageBackend` used with `async with`, the final `PERSIST_STATE` event at the shutdown logs a warning that the state failed to persist. The state saved at the end of the crawler run stays in the store.
+- The event manager runs in one event loop at a time, and using it from another one while it runs raises a `RuntimeError`. That goes for anything that listens to events, such as a crawler, a request queue on the file system or a `use_state` dictionary. Run them in one event loop or in separate processes, not in threads with their own event loops.
+- The event manager stops when its event loop cancels the remaining tasks on shutdown, as `asyncio.run()` does. Cancelling all tasks of an event loop that keeps running stops it the same way, for the rest of that loop. It emits no more periodic events there, and `on()` in that loop registers nothing and logs a warning.
+- An event loop driven by `loop.run_until_complete()` that never shuts down leaves the tasks of the event manager pending. No final `PERSIST_STATE` event comes, and Python logs `Task was destroyed but it is pending!` for them at exit.
+- A process killed by a signal that `asyncio.run()` doesn't handle, such as `SIGTERM`, gets no final `PERSIST_STATE` event either.
+
+Other changes:
+
+- The first `PERSIST_STATE` event comes one `persist_state_interval` after the event manager starts, where v1 emitted one right away.
+- The `LocalEventManager` emits `SYSTEM_INFO` events only while something listens to them.
+- `emit()` returns the tasks of the listeners it starts.
+- A stop waits for the listeners in two rounds, each limited by `close_timeout`, so it can take up to twice as long.
+
+### Entering the event manager takes over its lifecycle
+
+Entering the event manager with `async with` takes over its lifecycle, also when it already started by itself, so it stops when the block exits. After the exit, the next `on()` starts it again. Entering it again while someone has entered it raises a `RuntimeError`, where v1 counted the entries.
+
+### Custom event managers and `supports_lazy_start`
+
+A custom event manager that has to await something to start, such as a connection, sets the `supports_lazy_start` class attribute to `False`. Whoever enters it with `async with` owns it, and calling `on()` while nobody has entered it raises a `RuntimeError`. A crawler no longer enters the event manager, so enter such a manager yourself around every `run()`. A subclass that starts its work in `__aenter__()` doesn't get that work on a lazy start, so it needs `supports_lazy_start = False` too.
+
+### `Event` is a `StrEnum`
+
+`Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`. In v1, `str()` returned `'Event.SYSTEM_INFO'`, and so did an f-string on Python 3.11 and newer. Comparisons with plain strings work the same way as in v1.
+
 ## Statistics and persisted state
 
 ### Persistence is on by default
@@ -1417,6 +1541,7 @@ If you create an `AutoscaledPool` yourself, note that:
 
 - `system_status` and `concurrency_settings` are replaced by `concurrency_system`, which has to be active when the pool runs, and `consumer`, which identifies the pool to the system.
 - `run_task_function` receives the id the task is booked under.
+- A `CancelledError` that `run_task_function` raises while nothing cancels its task, such as by awaiting a future that something else cancelled, ends the run, and `run()` raises a `RuntimeError`. In v1, the pool skipped such a task and went on.
 - `current_concurrency` comes from the concurrency system, so a shared system may count the tasks of other pools too. The pool's own tasks are counted by the new `own_concurrency`.
 - `is_finished_function` is called only when no new task can start and none of the pool's own tasks are in flight, and never while the pool is paused. In v1, it was called on every loop iteration, so a paused pool could finish. A pool whose `is_task_ready_function` keeps resolving to `True` doesn't finish, so make it resolve to `False` once the work runs out.
 - The `cpu_overload_threshold`, `memory_overload_threshold`, `event_loop_overload_threshold` and `client_overload_threshold` options of `SystemStatus` are now the `overloaded_ratio` of the matching signal options in the `load_signals` option of the `ConcurrencySystem`, such as `CpuLoadSignalOptions`, or `StorageBackendLoadSignalOptions` for `client_overload_threshold`. The `max_snapshot_age` of `SystemStatus` is now the `current_history` of the `ConcurrencySystem`. For details, see [Load signals](../concepts/scaling-crawlers#load-signals).
@@ -1512,6 +1637,8 @@ Every crawler logs to a logger named after its class under `crawlee.crawlers`, s
 
 The autoscaled pool of a crawler logs to the `autoscaled_pool` child of the crawler's logger, for example `crawlee.crawlers.ParselCrawler.autoscaled_pool`. A standalone `AutoscaledPool` logs to `crawlee.autoscaling._autoscaled_pool` unless you pass it a `logger`.
 
+When the wait for the `PERSIST_STATE` listeners at the end of a run is cancelled, the warning `Asyncio wait was cancelled; canceling unfinished tasks.` comes from the crawler's logger, and so does `Waiting timeout reached; canceling unfinished tasks.` when that wait reaches the `close_timeout` of the event manager. In v1, both came from `crawlee.events._event_manager`, which ran that wait when the crawler exited the event manager.
+
 ### Custom crawler logger
 
 The private `_logger` argument of the crawlers is replaced by a public `logger` argument. The crawler logs to it, and so do the periodic statistics when the crawler creates its default `Statistics`. Its autoscaled pool logs to the `autoscaled_pool` child of that logger.
@@ -1580,6 +1707,8 @@ The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tas
 
 The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
 
+The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now starts with `Implicit creation of the event manager will implicitly set the global configuration as side effect.` It comes when something first uses the event manager, such as a crawler run, where v1 logged it when a crawler was created.
+
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 
 Messages that mentioned a storage client name the storage backend instead. The DEBUG message about the implicit default backend now reads `No storage backend set, implicitly creating and using default FileSystemStorageBackend.` The warning about unsupported arguments of a dataset backend ends with the backend class name, for example `... of get_data are not supported by MemoryDatasetBackend.`
@@ -1601,6 +1730,8 @@ The warnings about an HTTP 429 that the request manager doesn't pace are reworde
 The `ThrottlingRequestManager` warning about capping a delay now calls it a "requested wait" delay instead of a "Retry-After header" delay. Its DEBUG messages about a 429 ignored during an active backoff and about resetting a domain's rate limit state are removed. Its DEBUG message about a domain's crawl-delay shows the delay with one decimal place, and it's logged again when a longer delay replaces a shorter one. A new DEBUG message is logged when a signal scoped to a hostname applies to the whole registrable domain.
 
 The WARNING `Encountered "<error>", rotating session and retrying...` is removed. Session errors log the same `Retrying request to <url> due to: <error>. <location>` WARNING as other errors. For the other session error changes, see [`max_session_rotations` is removed](#max_session_rotations-is-removed).
+
+`SessionPool.add_session()` no longer logs the `Session with ID ... already exists in the pool.` warning. It raises a `ValueError` for a usable session with the same ID and replaces one that's no longer usable. For details, see [`add_session()` is async and takes session options](#add_session-is-async-and-takes-session-options).
 
 The `Retrying request to ...` WARNING is now logged after the `error_handler` runs, and only when the request is retried. In v1, it was logged before the error handler, so it also appeared when the handler then raised.
 

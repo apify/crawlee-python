@@ -19,7 +19,7 @@ from crawlee.proxy_configuration import ProxyInfo
 from crawlee.sessions import Session
 
 if TYPE_CHECKING:
-    from crawlee.http_clients import HttpClient
+    from crawlee.http_clients import BaseHttpClient
 
 
 @pytest.mark.parametrize(
@@ -72,7 +72,7 @@ async def test_cookies_of_non_ascii_host_sent_back(monkeypatch: pytest.MonkeyPat
         pytest.param(CurlImpersonateHttpClient, 'params', id='curl_params'),
     ],
 )
-def test_ignored_argument_warns(client_class: type[HttpClient], kwarg: str) -> None:
+def test_ignored_argument_warns(client_class: type[BaseHttpClient], kwarg: str) -> None:
     """Test that an argument of the underlying library that the client ignores raises a warning."""
     with pytest.warns(UserWarning, match=f'`{kwarg}` argument'):
         client_class(**{kwarg: Mock()})
@@ -116,7 +116,7 @@ async def test_aclose_closes_when_cancelled_while_reading(
     library_response.aclose.assert_awaited_once()
 
 
-async def test_send_request_rejects_non_http_scheme(http_client: HttpClient) -> None:
+async def test_send_request_rejects_non_http_scheme(http_client: BaseHttpClient) -> None:
     with pytest.raises(ValidationError):
         await http_client.send_request('gopher://127.0.0.1:6379/_PING')
 
@@ -289,7 +289,7 @@ def test_create_client_gets_prepared_arguments(
 )
 async def test_ignore_tls_errors_reaches_fetch(
     monkeypatch: pytest.MonkeyPatch,
-    client_class: type[HttpClient],
+    client_class: type[BaseHttpClient],
     *,
     request_flag: bool,
     proxy_flag: bool,

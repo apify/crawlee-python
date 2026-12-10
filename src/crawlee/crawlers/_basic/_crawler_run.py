@@ -81,7 +81,7 @@ class CrawlerRun(Generic[TStatisticsState]):
 
     @property
     def failed(self) -> bool:
-        """Whether a request has failed while the crawler aborts on an error."""
+        """Whether the run has failed, so that it takes no new requests."""
         return self._failed
 
     async def dispatch_requests(self) -> None:
@@ -136,6 +136,10 @@ class CrawlerRun(Generic[TStatisticsState]):
         """Mark the run as failed, so that it takes no new requests. A paused run resumes, so that it can finish."""
         self._failed = True
         self._release_if_ending()
+
+    async def abort(self) -> None:
+        """Abort the task loop and cancel the requests in progress. The run has to be dispatching."""
+        await self._autoscaled_pool.abort()
 
     def _release_if_ending(self) -> None:
         """Lift a pause once the run is stopped or failed, since a paused pool never checks whether the run is over."""
