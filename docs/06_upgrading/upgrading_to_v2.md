@@ -586,7 +586,7 @@ async def main() -> None:
 
 ### A timeout or cancellation around `run()` raises
 
-In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. Each further cancellation cancels one of the requests in progress, so an anyio cancel scope, which keeps sending it, cancels them all. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics.
+In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. Each further cancellation cancels one of the requests in progress, so an anyio cancel scope, which keeps sending it, cancels them all. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics.
 
 To limit how long a crawl runs and still get the statistics, stop the crawler when the time is up. The requests in progress still finish, so the crawl can end after the limit.
 
@@ -805,7 +805,7 @@ Session state, including the persisted session pool state, has a new `retired` f
 
 ### The session pool creates sessions on demand
 
-`SessionPool` no longer fills itself up to `max_pool_size` when you enter it. `get_session()` creates a new session while the pool has fewer than `max_pool_size` sessions, and picks a random one after that. `get_session_by_id()` no longer creates sessions, so a request bound by `session_id` to a session that the pool hasn't created yet fails with a `RequestCollisionError`. To bind requests to sessions up front, create the sessions with `get_session()` before you run the crawler.
+`SessionPool` no longer fills itself up to `max_pool_size` when you enter it. `get_session()` creates a new session while the pool has fewer than `max_pool_size` sessions, and picks a random one after that. `get_session()` with a session ID doesn't create sessions, so a request bound by `session_id` to a session that the pool hasn't created yet fails with a `RequestCollisionError`. To bind requests to sessions up front, add the sessions with `add_session()` before you run the crawler.
 
 ### Sessions carry their proxy
 
@@ -897,6 +897,54 @@ def create_session(options: SessionOptions) -> Session:
 session_pool = SessionPool(create_session_function=create_session)
 ```
 
+### `get_session()` takes the session ID
+
+`SessionPool.get_session_by_id()` is removed. Pass the ID to `get_session()` instead. With an ID, `get_session()` returns the usable session with this ID or `None`, and doesn't create a session.
+
+### `add_session()` is async and takes session options
+
+`SessionPool.add_session()` is a coroutine and returns the added session. Besides a `Session`, it takes the options of a new session and builds the session from them the same way as the sessions the pool creates: merged over `create_session_settings`, with a proxy from `proxy_configuration`, by `create_session_function`. A passed `Session` is added as it is.
+
+When the pool already holds a usable session with the same ID, `add_session()` raises a `ValueError`. A session with the same ID that's no longer usable is replaced. In v1, `add_session()` logged a warning and kept the old session in both cases.
+
+**Before (v1):**
+
+```python
+session_pool.add_session(Session(id='login'))
+session = await session_pool.get_session_by_id('login')
+```
+
+**Now (v2):**
+
+```python
+# highlight-next-line
+await session_pool.add_session({'id': 'login'})
+# highlight-next-line
+session = await session_pool.get_session('login')
+```
+
+When `add_session()` has grown the pool beyond `max_pool_size`, `get_session()` creates a new session only if removing the retired sessions leaves room for it. Otherwise, it returns one of the remaining sessions. In v1, it created a new session every time it removed retired sessions.
+
+### A session ID is unique in the pool
+
+The pool holds one usable session per ID. It raises a `ValueError` when:
+
+- `get_session()` gets a session from `create_session_function` with the ID of a usable session already in the pool. For example, a function that returns the same `Session` object on every call makes the second `get_session()` raise when `max_pool_size` is over 1.
+- The pool is entered, and the function gives two restored sessions the same ID.
+- `create_session_settings` holds an `id`, and `max_pool_size` is over 1.
+
+In v1, a new session silently replaced the session with its ID, so a pool with a fixed session ID and a `max_pool_size` over 1 created new sessions, without the cookies of the old one, on every `get_session()` call. To share one session, pass `max_pool_size=1`. To use several sessions with fixed IDs, add them with `add_session()`.
+
+`get_session()` and `add_session()` also raise a `ValueError` for a session that's no longer usable: one they build, such as a shared session that `create_session_function` returns after it was retired, or a `Session` passed to `add_session()`. In v1, the pool returned or added such a session. When the pool is entered, it drops a restored session that the function recreates unusable and logs a warning.
+
+`add_session()` raises a `ValueError` too when the function ignores the `id` in the options, so that the requests bound to this ID don't fail later.
+
+In a crawler, a `ValueError` from `get_session()` ends the crawl: `run()` raises it after the crawler has tried to get a session three times.
+
+### Exiting the session pool waits for its entry
+
+When another task exits `SessionPool` while the pool is still being entered, the exit waits for the entry to finish, and raises a `RuntimeError` if the entry fails. In v1, it didn't wait. A `get_session()` or `add_session()` call that builds a session while the pool is exited raises a `RuntimeError` and doesn't add the session.
+
 ### `max_session_rotations` is removed
 
 Session errors no longer have their own retry budget, the same as in Crawlee JS v4. The `max_session_rotations` crawler option and the `Request.session_rotation_count` property are removed. A `SessionError`, which includes a `ProxyError` and a blocked response, retires the session and counts towards `max_request_retries` like any other error. With the defaults, a request that keeps failing with session errors gets 4 attempts instead of 10. To allow more attempts on blocked requests, raise `max_request_retries`.
@@ -985,6 +1033,10 @@ In v1, `ImpitHttpClient` and `CurlImpersonateHttpClient` disabled the timeout wh
 ### Client headers follow the redirect rules
 
 The `headers` argument of a client still applies to every request. Its `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped when a redirect leaves the origin, the same as the headers passed with a request. With `HttpxHttpClient`, the headers of the client now win over the generated browser headers. In v1, the generated browser headers replaced them.
+
+### Headers keep their order
+
+`HttpHeaders` keeps the headers in the order they were passed. In v1, it sorted them by name. `HttpxHttpClient` sends the generated browser headers, then the headers of the client, then the headers passed with a request. `CurlImpersonateHttpClient` does the same with the headers of the impersonated browser in place of the generated ones. A header that overrides an earlier one keeps the earlier one's position. `ImpitHttpClient` sends the passed headers in an order of its own.
 
 ### A `Cookie` header is merged with the session cookies
 
@@ -1423,6 +1475,7 @@ If you create an `AutoscaledPool` yourself, note that:
 
 - `system_status` and `concurrency_settings` are replaced by `concurrency_system`, which has to be active when the pool runs, and `consumer`, which identifies the pool to the system.
 - `run_task_function` receives the id the task is booked under.
+- A `CancelledError` that `run_task_function` raises while nothing cancels its task, such as by awaiting a future that something else cancelled, ends the run, and `run()` raises a `RuntimeError`. In v1, the pool skipped such a task and went on.
 - `current_concurrency` comes from the concurrency system, so a shared system may count the tasks of other pools too. The pool's own tasks are counted by the new `own_concurrency`.
 - `is_finished_function` is called only when no new task can start and none of the pool's own tasks are in flight, and never while the pool is paused. In v1, it was called on every loop iteration, so a paused pool could finish. A pool whose `is_task_ready_function` keeps resolving to `True` doesn't finish, so make it resolve to `False` once the work runs out.
 - The `cpu_overload_threshold`, `memory_overload_threshold`, `event_loop_overload_threshold` and `client_overload_threshold` options of `SystemStatus` are now the `overloaded_ratio` of the matching signal options in the `load_signals` option of the `ConcurrencySystem`, such as `CpuLoadSignalOptions`, or `StorageBackendLoadSignalOptions` for `client_overload_threshold`. The `max_snapshot_age` of `SystemStatus` is now the `current_history` of the `ConcurrencySystem`. For details, see [Load signals](../concepts/scaling-crawlers#load-signals).
@@ -1607,6 +1660,8 @@ The warnings about an HTTP 429 that the request manager doesn't pace are reworde
 The `ThrottlingRequestManager` warning about capping a delay now calls it a "requested wait" delay instead of a "Retry-After header" delay. Its DEBUG messages about a 429 ignored during an active backoff and about resetting a domain's rate limit state are removed. Its DEBUG message about a domain's crawl-delay shows the delay with one decimal place, and it's logged again when a longer delay replaces a shorter one. A new DEBUG message is logged when a signal scoped to a hostname applies to the whole registrable domain.
 
 The WARNING `Encountered "<error>", rotating session and retrying...` is removed. Session errors log the same `Retrying request to <url> due to: <error>. <location>` WARNING as other errors. For the other session error changes, see [`max_session_rotations` is removed](#max_session_rotations-is-removed).
+
+`SessionPool.add_session()` no longer logs the `Session with ID ... already exists in the pool.` warning. It raises a `ValueError` for a usable session with the same ID and replaces one that's no longer usable. For details, see [`add_session()` is async and takes session options](#add_session-is-async-and-takes-session-options).
 
 The `Retrying request to ...` WARNING is now logged after the `error_handler` runs, and only when the request is retried. In v1, it was logged before the error handler, so it also appeared when the handler then raised.
 

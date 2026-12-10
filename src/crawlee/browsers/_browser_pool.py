@@ -57,6 +57,7 @@ class BrowserPool:
         identify_inactive_browsers_interval: timedelta = timedelta(seconds=20),
         close_inactive_browsers_interval: timedelta = timedelta(seconds=30),
         retire_browser_after_page_count: int = 100,
+        browser_per_proxy: bool = False,
     ) -> None:
         """Initialize a new instance.
 
@@ -75,8 +76,14 @@ class BrowserPool:
                 pages count greater than or equal to `retire_browser_after_page_count`.
             retire_browser_after_page_count: The maximum number of processed pages after which the browser is considered
                 as retired.
+            browser_per_proxy: If True, a page reuses only a browser that was opened with the same proxy URL (or with
+                no proxy, when the page has none). Otherwise a new browser is launched. By default any browser with
+                free capacity is reused, so with `use_incognito_pages=False` the proxy of the first page applies to
+                all later pages of that browser.
         """
         self._plugins = plugins or [PlaywrightBrowserPlugin()]
+        self._browser_per_proxy = browser_per_proxy
+        self._browser_proxy_urls = dict[BrowserController, str | None]()
         self._operation_timeout = operation_timeout
         self._browser_inactive_threshold = browser_inactive_threshold
 
@@ -262,6 +269,7 @@ class BrowserPool:
                 finally:
                     self._active_browsers.clear()
                     self._inactive_browsers.clear()
+                    self._browser_proxy_urls.clear()
 
                     try:
                         plugin_exits = (
@@ -338,11 +346,13 @@ class BrowserPool:
         browser with the provided proxy settings.
         """
         timeout = self._operation_timeout.total_seconds()
-        browser_controller = self._pick_browser_with_free_capacity(plugin)
+        proxy_url = proxy_info.url if proxy_info else None
+        browser_controller = self._pick_browser_with_free_capacity(plugin, proxy_url)
 
         try:
             if not browser_controller:
                 browser_controller = await asyncio.wait_for(self._launch_new_browser(page_id, plugin), timeout)
+                self._browser_proxy_urls[browser_controller] = proxy_url
             browser_new_context_options = dict(plugin.browser_new_context_options)
 
             await self._execute_hooks(
@@ -377,10 +387,13 @@ class BrowserPool:
     def _pick_browser_with_free_capacity(
         self,
         browser_plugin: BrowserPlugin,
+        proxy_url: str | None = None,
     ) -> BrowserController | None:
-        """Pick a browser with free capacity that matches the specified plugin."""
+        """Pick a browser with free capacity that matches the specified plugin (and proxy, if `browser_per_proxy`)."""
         for browser in self._active_browsers:
             if browser.has_free_capacity and browser.AUTOMATION_LIBRARY == browser_plugin.AUTOMATION_LIBRARY:
+                if self._browser_per_proxy and self._browser_proxy_urls.get(browser) != proxy_url:
+                    continue
                 return browser
 
         return None
@@ -423,6 +436,7 @@ class BrowserPool:
             if not browser.pages and not browser.is_opening_pages:
                 await browser.close()
                 self._inactive_browsers.remove(browser)
+                self._browser_proxy_urls.pop(browser, None)
 
     async def _stop_recurring_tasks(self) -> None:
         try:

@@ -127,7 +127,8 @@ def _get_headers_hash(headers: HttpHeaders | None) -> str:
     if headers is None:
         normalized_headers = b''
     else:
-        filtered_headers = {key: value for key, value in headers.items() if key in whitelisted_headers}
-        normalized_headers = '|'.join(f'{k}:{v}' for k, v in filtered_headers.items()).encode('utf-8')
+        # Sorted, so that the same headers in a different order give the same unique key.
+        filtered_headers = sorted((key, value) for key, value in headers.items() if key in whitelisted_headers)
+        normalized_headers = '|'.join(f'{k}:{v}' for k, v in filtered_headers).encode('utf-8')
 
     return compute_short_hash(normalized_headers)

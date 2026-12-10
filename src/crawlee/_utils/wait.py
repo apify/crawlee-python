@@ -104,3 +104,18 @@ async def wait_for_all_tasks_to_finish(
                     pass
                 except Exception as e:
                     logger.warning('Task raised an exception: %s', e)
+
+
+def as_error_unless_cancelled(exc: asyncio.CancelledError) -> RuntimeError | None:
+    """Turn a `CancelledError` that no cancellation of the current task explains into an ordinary error.
+
+    Code raises one when it awaits a future that something else cancelled. Returns `None` when the task is being
+    cancelled.
+    """
+    task = asyncio.current_task()
+    if task is None or task.cancelling() > 0:
+        return None
+
+    error = RuntimeError('`CancelledError` was raised, although nothing cancelled the task')
+    error.__cause__ = exc
+    return error
