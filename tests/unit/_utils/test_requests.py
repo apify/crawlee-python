@@ -141,6 +141,17 @@ def test_compute_unique_key_handles_headers() -> None:
     assert uk == extended_uk_expected
 
 
+def test_compute_unique_key_ignores_header_order() -> None:
+    """Test that the extended unique key doesn't depend on the order of the headers."""
+    url = 'https://crawlee.dev'
+    headers = HttpHeaders({'Accept': '*/*', 'Content-Type': 'application/json'})
+    reversed_headers = HttpHeaders({'Content-Type': 'application/json', 'Accept': '*/*'})
+
+    uk = compute_unique_key(url, headers=headers, use_extended_unique_key=True)
+    reversed_uk = compute_unique_key(url, headers=reversed_headers, use_extended_unique_key=True)
+    assert uk == reversed_uk
+
+
 def test_compute_unique_key_complex() -> None:
     url = 'https://crawlee.dev'
     headers = HttpHeaders({'Accept': '*/*', 'Content-Type': 'application/json'})
