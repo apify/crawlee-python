@@ -382,6 +382,34 @@ async def test_custom_headers_survive_redirect(server_url: URL) -> None:
     assert received_headers.get('authorization') == 'Bearer secret-token'
 
 
+@pytest.mark.parametrize(
+    'browser_type',
+    [
+        pytest.param('chromium', id='chromium'),
+        pytest.param('firefox', id='firefox'),
+    ],
+)
+async def test_custom_headers_sent_on_cross_origin_redirect(
+    browser_type: BrowserType, server_url: URL, redirect_server_url: URL
+) -> None:
+    """Custom headers, including `Authorization`, reach a redirect target on another origin."""
+    crawler = PlaywrightCrawler(browser_type=browser_type)
+    received_headers = dict[str, str]()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        # The `/headers` endpoint echoes what the server on the other origin received after the redirect hop.
+        received_headers.update(json.loads(await context.response.text()))
+
+    target_url = str(server_url / 'headers')
+    start_url = str((redirect_server_url / 'redirect').with_query(url=target_url))
+    request_headers = {'Authorization': 'Bearer secret-token', 'X-Custom-Header': 'custom-value'}
+    await crawler.run([Request.from_url(start_url, headers=request_headers)])
+
+    assert received_headers.get('authorization') == 'Bearer secret-token'
+    assert received_headers.get('x-custom-header') == 'custom-value'
+
+
 async def test_pre_navigation_hook() -> None:
     crawler = PlaywrightCrawler(request_handler=mock.AsyncMock())
     visit = mock.Mock()
