@@ -9,7 +9,6 @@ from collections.abc import Awaitable, Callable
 from logging import getLogger
 from typing import TYPE_CHECKING, Literal, cast, overload
 
-from crawlee import service_locator
 from crawlee._utils.context import ensure_context
 from crawlee._utils.docs import docs_group
 from crawlee._utils.ids import validate_id
@@ -21,7 +20,6 @@ if TYPE_CHECKING:
     from collections.abc import Coroutine
     from types import TracebackType
 
-    from crawlee.events import EventManager
     from crawlee.proxy_configuration import ProxyConfiguration
     from crawlee.storages import KeyValueStore
 
@@ -49,7 +47,6 @@ class SessionPool:
         create_session_settings: SessionOptions | None = None,
         create_session_function: CreateSessionFunctionType | None = None,
         proxy_configuration: ProxyConfiguration | None = None,
-        event_manager: EventManager | None = None,
         persistence_enabled: bool = True,
         persist_state_kvs_name: str | None = None,
         persist_state_key: str | None = None,
@@ -79,7 +76,6 @@ class SessionPool:
                 session without a proxy, for example because `new_url_function` returned `None` for it, gets a new one,
                 and so does one whose password `new_proxy_info()` can't recover, since the persisted state doesn't store
                 it. The cookies of such a session then go out through a new IP.
-            event_manager: The event manager to handle events like persist state.
             persistence_enabled: Flag to enable or disable state persistence of the pool.
             persist_state_kvs_name: The name of the `KeyValueStore` used for state persistence.
             persist_state_key: The key under which the session pool's state is stored in the `KeyValueStore`.
@@ -107,9 +103,6 @@ class SessionPool:
 
         if id is not None:
             validate_id(id, type(self).__name__)
-
-        if event_manager:
-            service_locator.set_event_manager(event_manager)
 
         # A generated ID is taken only after the calls that can raise, so a failed construction doesn't skip one.
         if id is None:
