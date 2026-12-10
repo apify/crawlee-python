@@ -24,7 +24,7 @@ async def main() -> None:
     print(f'Status codes: {state.requests_with_status_code}')
     print(f'Slowest request: {state.request_max_duration}')
 
-    # Errors grouped by similarity.
+    # Errors that failed requests, grouped by similarity.
     error_tracker = crawler.statistics.error_tracker
     print(f'Total errors: {error_tracker.total}')
     print(f'Most common errors: {error_tracker.get_most_common_errors()}')

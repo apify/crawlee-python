@@ -411,6 +411,8 @@ The pipeline also runs the remaining cleanups after one fails, while Crawlee JS 
 
 Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of an earlier error, which is then logged as a warning, and ends the crawl. It doesn't take the place of a cancellation, another `BaseException` that isn't an `Exception`, an earlier `CriticalError` or the error of a middleware that never yields.
 
+The `yield` in a middleware now always returns `None`. In v1, it returned the error that the request handler raised, if any, which the type hints of `ContextPipeline.compose()` didn't show.
+
 ## `PersistentRateLimitError` is a `CriticalError`
 
 `PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
@@ -1277,7 +1279,6 @@ A session error now goes through the same error handling as other errors:
 - The `error_handler` runs only while the request has retries left. In v1, it also ran once the session rotations ran out.
 - For a `SessionError` raised in the `request_handler`, the `error_handler` and the `failed_request_handler` get the crawler's own context, such as a `PlaywrightCrawlingContext` with `page`. In v1, they got a `BasicCrawlingContext`.
 - The session is retired on the last attempt too, before the `failed_request_handler` runs.
-- A session error that leads to a retry is recorded in `statistics.error_tracker` instead of `statistics.error_tracker_retry`, which nothing records into anymore.
 - The crawler logs the same retry WARNING as for other errors. For the log changes, see [Log messages](#log-messages).
 - The message of a `SessionError` starts with `Detected a session error, retiring session...`, followed by the message it was raised with. A `ProxyError` raised by an HTTP client or by `PlaywrightCrawler` also includes the message of the original error.
 - With `abort_on_error=True`, a session error aborts the crawler run. In v1, session errors didn't abort it.
@@ -1918,6 +1919,22 @@ The crawler now counts a request as failed in its statistics before the `failed_
 
 `persistence_enabled` of `Statistics` no longer accepts `'explicit_only'`. Pass `True` or `False`. The value isn't validated, so `'explicit_only'` now acts as `True` and saves the statistics on every `PERSIST_STATE` event and on exit. In v1, it restored them but never saved them.
 
+### `error_tracker` records only the errors that fail a request
+
+`Statistics.error_tracker` now records only the error that fails a request, on its last attempt or when it isn't retried. The errors of the attempts that have a retry left go to `Statistics.error_tracker_retry`, as in Crawlee JS. In v1, `error_tracker` recorded the errors of all failed attempts except the session errors that led to a retry, which went to `error_tracker_retry`. The `Error analysis` line that the crawler logs at the end of a run counts the errors in `error_tracker`, so its counts now include only the failed requests, and it isn't logged until a request fails.
+
+The crawler records an error in `error_tracker_retry` before the `error_handler` runs. An error for which the `error_handler` sets `no_retry` therefore goes to both trackers, so the sum of their `total` counts it twice. An error whose `error_handler` raises, which ends the crawl, goes only to `error_tracker_retry`.
+
+With `save_error_snapshots=True`, both trackers save a snapshot on the first occurrence of each unique error. When a retried request keeps failing with the same error, the snapshot of its last attempt replaces the earlier one. In v1, only `error_tracker` saved snapshots, so the first one was kept. A snapshot that takes longer than a minute is now given up and logged as an error. In v1, a hanging snapshot ended the crawl.
+
+### Retry statistics are updated on every retry
+
+`request_retry_histogram` is now updated each time a request is retried, and `requests_retries` on the first retry of each request, the same as in Crawlee JS. The periodic statistics log and the persisted statistics show the retries while the crawl runs. In v1, they changed only once a request succeeded or failed for good. Index 0 of the histogram counts the requests that finished without a retry. Each other index counts the requests retried that many times, including the ones that haven't finished yet.
+
+The number of retries comes from `Request.retry_count`, so the retries that a request made before a migration still count, also when the statistics aren't restored. In v1, the statistics counted only the attempts they saw themselves, and such a request counted as not retried.
+
+`Statistics.record_request_processing_success()` and `record_request_processing_failure()` take the number of retries as a required keyword-only `retry_count` argument. If you call them yourself, also report each retry when it happens with the new `register_retry()`. Without it, the statistics count the retries of a request only once it finishes. `record_request_processing_deferral()` is removed, since deferring a request doesn't change its `retry_count`.
+
 ## Autoscaling
 
 ### Concurrency is managed by `ConcurrencySystem`
@@ -2102,6 +2119,8 @@ The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tas
 
 The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
 
+The `Error analysis` message at the end of a run counts only the errors that failed requests, so it isn't logged until a request fails. In v1, it also counted the errors of retried attempts other than session errors. For details, see [`error_tracker` records only the errors that fail a request](#error_tracker-records-only-the-errors-that-fail-a-request).
+
 The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now reads `Implicit creation of the event manager will implicitly set the configuration as side effect. It is advised to explicitly first set the configuration or the event manager instead.` It comes when something outside the crawler's methods first uses the event manager while no global configuration is set, where v1 logged it when a crawler was created. Likewise, the warning about the implicit creation of the storage backend comes when a crawler that got a `configuration` but no `storage_backend` first uses a storage backend while no global configuration is set, where v1 logged it when such a crawler was created.
 
 The DEBUG message that a `RecoverableState` without a key-value store factory logs now reads `No explicit key_value_store set for recoverable state. Recovery will use a KeyValueStore opened with the active service locator, potentially retrieving its storage backend in the process. It is recommended to initialize RecoverableState with explicit key_value_store to avoid side effects.`
@@ -2136,7 +2155,7 @@ An error in a middleware cleanup now leads to the WARNING `Retrying request to <
 
 The SQL request queue no longer recounts its requests after a failed add, since the add leaves the counts right. It no longer logs the DEBUG message `Failed to recount requests after a failed add: ...`.
 
-When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when there were errors. In v1, `run()` raised `PersistentRateLimitError` without logging them. When saving the crawler state fails before `run()` raises a `CriticalError`, the crawler logs the new ERROR `Failed to save the crawler state` with the traceback and still raises the `CriticalError`. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
+When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when requests failed. In v1, `run()` raised `PersistentRateLimitError` without logging them. When saving the crawler state fails before `run()` raises a `CriticalError`, the crawler logs the new ERROR `Failed to save the crawler state` with the traceback and still raises the `CriticalError`. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
 
 When a `CriticalError` from a middleware cleanup takes the place of an error of the request handler or a middleware, the crawler logs that error with the new WARNING `A critical error in a middleware cleanup replaces the error of the request <url>` and its traceback. For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 

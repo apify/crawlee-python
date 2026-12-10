@@ -54,7 +54,7 @@ class _Middleware(Generic[TMiddlewareCrawlingContext, TCrawlingContext]):
         self,
         middleware: Callable[
             [TCrawlingContext],
-            AsyncGenerator[TMiddlewareCrawlingContext, Exception | None],
+            AsyncGenerator[TMiddlewareCrawlingContext, None],
         ],
         input_context: TCrawlingContext,
     ) -> None:
@@ -66,9 +66,9 @@ class _Middleware(Generic[TMiddlewareCrawlingContext, TCrawlingContext]):
         self.output_context = await self.generator.__anext__()
         return self.output_context
 
-    async def cleanup(self, final_consumer_exception: Exception | None) -> None:
+    async def cleanup(self) -> None:
         try:
-            await self.generator.asend(final_consumer_exception)
+            await self.generator.__anext__()
         except StopAsyncIteration:
             pass
         except ContextPipelineInterruptedError as e:
@@ -95,7 +95,7 @@ class ContextPipeline(Generic[TCrawlingContext]):
         *,
         _middleware: Callable[
             [TCrawlingContext],
-            AsyncGenerator[TMiddlewareCrawlingContext, Exception | None],
+            AsyncGenerator[TMiddlewareCrawlingContext, None],
         ]
         | None = None,
         _parent: ContextPipeline[BasicCrawlingContext] | None = None,
@@ -125,7 +125,6 @@ class ContextPipeline(Generic[TCrawlingContext]):
         """
         chain = list(self._middleware_chain())
         cleanup_stack: list[_Middleware[Any]] = []
-        final_consumer_exception: Exception | None = None
         pipeline_error: BaseException | None = None
 
         try:
@@ -151,12 +150,10 @@ class ContextPipeline(Generic[TCrawlingContext]):
             try:
                 await final_context_consumer(cast('TCrawlingContext', crawling_context))
             except Exception as e:
-                final_consumer_exception = e
                 raise RequestHandlerError(e, crawling_context) from e
             except asyncio.CancelledError as e:
                 if (error := as_error_unless_cancelled(e)) is None:
                     raise
-                final_consumer_exception = error
                 raise RequestHandlerError(error, crawling_context) from error
         except BaseException as e:
             pipeline_error = e
@@ -165,7 +162,7 @@ class ContextPipeline(Generic[TCrawlingContext]):
             cleanup_error: ContextPipelineFinalizationError | None = None
             for middleware_instance in reversed(cleanup_stack):
                 try:
-                    await middleware_instance.cleanup(final_consumer_exception)
+                    await middleware_instance.cleanup()
                 except ContextPipelineFinalizationError as e:
                     first_on_success = pipeline_error is None and cleanup_error is None
                     first_critical = _is_critical(e) and not _is_critical(cleanup_error)
@@ -208,7 +205,7 @@ class ContextPipeline(Generic[TCrawlingContext]):
         """
         return ContextPipeline[TMiddlewareCrawlingContext](
             _middleware=cast(
-                'Callable[[BasicCrawlingContext], AsyncGenerator[TMiddlewareCrawlingContext, Exception | None]]',
+                'Callable[[BasicCrawlingContext], AsyncGenerator[TMiddlewareCrawlingContext, None]]',
                 middleware,
             ),
             _parent=cast('ContextPipeline[BasicCrawlingContext]', self),

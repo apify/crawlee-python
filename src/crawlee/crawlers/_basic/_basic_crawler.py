@@ -1589,14 +1589,16 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             self._logger.error('Aborting crawler run due to error (abort_on_error=True)', exc_info=error)
             self._run.fail()
 
-        await self._statistics.error_tracker.add(error=error, context=context)
-
-        if self._should_retry_request(context, error):
+        should_retry = self._should_retry_request(context, error)
+        if should_retry:
+            # Recorded first, so that the snapshot shows the page before the error handler can change it.
+            await self._statistics.error_tracker_retry.add(error=error, context=context)
             await self._call_error_handler(context, error)
 
             # The error handler can set `no_retry` to fail the request without another attempt.
             if not request.no_retry:
                 request.retry_count += 1
+                self._statistics.register_retry(request.unique_key, retry_count=request.retry_count)
                 reduced_error = str(error).split('\n')[0]
                 self.log.warning(
                     'Retrying request to %s due to: %s. %s',
@@ -1609,11 +1611,14 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 await self._reclaim_request(request)
                 return
 
+        # `error_tracker_retry` has captured the error of an attempt that had a retry left. Another snapshot would
+        # replace that one with the page as the error handler left it.
+        await self._statistics.error_tracker.add(error=error, context=None if should_retry else context)
         if retire_session:
             context.session.retire()
         request.state = RequestState.ERROR
         await mark_as_failed()
-        self._statistics.record_request_processing_failure(request.unique_key)
+        self._statistics.record_request_processing_failure(request.unique_key, retry_count=request.retry_count)
         await self._handle_failed_request(context, error)
 
     async def _handle_request_error(
@@ -1658,6 +1663,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                     # unless the error is a `RetryRequestError`.
                     if request.retry_count == retry_count_before:
                         request.retry_count += 1
+                        self._statistics.register_retry(request.unique_key, retry_count=request.retry_count)
                     if isinstance(error, SessionError):
                         context.session.retire()
                     await self._reclaim_request(request)
@@ -2021,6 +2027,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
             request.state = RequestState.SKIPPED
             await self._mark_request_as_handled(request)
+            self._statistics.discard_request_record(request.unique_key)
             await self._handle_skipped_request(request, 'robots_txt')
             return
 
@@ -2117,6 +2124,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             self._logger.debug('The context pipeline was interrupted', exc_info=interrupted_error)
 
             await self._mark_request_as_handled(request)
+            self._statistics.discard_request_record(request.unique_key)
 
         except ContextPipelineInitializationError as initialization_error:
             wrapped = initialization_error.wrapped_exception
@@ -2171,7 +2179,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             if session.is_usable:
                 session.mark_good()
 
-            self._statistics.record_request_processing_success(request.unique_key)
+            self._statistics.record_request_processing_success(request.unique_key, retry_count=request.retry_count)
             self._logger.debug('Request handled', extra=request_log_extra(request))
 
     async def _report_rate_limit(self, request: CrawlingRequest, error: RequestThrottledError) -> bool:
@@ -2221,7 +2229,6 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             'Deferring request because its domain is rate-limiting us. %s', error, extra=request_log_extra(request)
         )
         await self._reclaim_request(request, forefront=True)
-        self._statistics.record_request_processing_deferral(request.unique_key)
 
     async def _run_request_handler(self, context: BasicCrawlingContext) -> None:
         context.request.state = RequestState.BEFORE_NAV

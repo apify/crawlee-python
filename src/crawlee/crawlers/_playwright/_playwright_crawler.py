@@ -392,7 +392,7 @@ class PlaywrightCrawler(
     async def _navigate(
         self,
         context: TPreNavContext,
-    ) -> AsyncGenerator[TPostNavContext, Exception | None]:
+    ) -> AsyncGenerator[TPostNavContext, None]:
         """Execute an HTTP request utilizing the `BrowserPool` and the `Playwright` library.
 
         Args:
