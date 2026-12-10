@@ -140,7 +140,7 @@ async def test_retry_failed_download(server_url: URL, http_client: HttpClient) -
     assert handler_call.call_args.kwargs['body'] == generate_file_content(FILE_SIZE)
 
 
-@pytest.mark.parametrize('stream', [False, True], ids=['buffered', 'stream'])
+@pytest.mark.parametrize('stream', [pytest.param(False, id='buffered'), pytest.param(True, id='stream')])
 async def test_error_status_code(server_url: URL, *, stream: bool) -> None:
     """An error status code fails the request without calling the handler."""
     handler = AsyncMock()
@@ -152,7 +152,14 @@ async def test_error_status_code(server_url: URL, *, stream: bool) -> None:
     handler.assert_not_called()
 
 
-@pytest.mark.parametrize('content_type', ['application/pdf', 'image/png', 'video/mp4'])
+@pytest.mark.parametrize(
+    'content_type',
+    [
+        pytest.param('application/pdf', id='pdf'),
+        pytest.param('image/png', id='png'),
+        pytest.param('video/mp4', id='mp4'),
+    ],
+)
 async def test_any_content_type(server_url: URL, content_type: str) -> None:
     """Any content type is downloaded as-is."""
     crawler = FileDownloadCrawler()

@@ -40,8 +40,8 @@ def crawl_result(status_code: int) -> HttpCrawlingResult:
     'crawler_kwargs',
     [
         pytest.param({}, id='default'),
-        pytest.param({'retry_on_blocked': False}, id='no_retry_on_blocked'),
-        pytest.param({'ignore_http_error_status_codes': {429}}, id='ignored_429'),
+        pytest.param({'retry_on_blocked': False}, id='no-retry-on-blocked'),
+        pytest.param({'ignore_http_error_status_codes': {429}}, id='ignored-429'),
     ],
 )
 async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

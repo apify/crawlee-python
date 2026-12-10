@@ -159,11 +159,11 @@ async def test_rotates_proxies_with_sessions() -> None:
     ('url', 'expected_port'),
     [
         # Default ports based on the URL scheme
-        ('http://proxy.com', 80),
-        ('https://proxy.com', 443),
+        pytest.param('http://proxy.com', 80, id='http-default-port'),
+        pytest.param('https://proxy.com', 443, id='https-default-port'),
         # Explicit ports specified in the URL
-        ('http://proxy.com:80', 80),
-        ('http://proxy.com:1234', 1234),
+        pytest.param('http://proxy.com:80', 80, id='explicit-default-port'),
+        pytest.param('http://proxy.com:1234', 1234, id='explicit-custom-port'),
     ],
 )
 async def test_sets_port(url: str, expected_port: int) -> None:

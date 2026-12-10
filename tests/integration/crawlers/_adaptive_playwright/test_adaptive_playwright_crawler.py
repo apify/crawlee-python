@@ -138,7 +138,7 @@ class TestInput:
                 rendering_types=cycle(['static']),
                 detection_probability_recommendation=cycle([0]),
             ),
-            id='Static only',
+            id='static-only',
         ),
         pytest.param(
             TestInput(
@@ -147,7 +147,7 @@ class TestInput:
                 rendering_types=cycle(['client only']),
                 detection_probability_recommendation=cycle([0]),
             ),
-            id='Client only',
+            id='client-only',
         ),
         pytest.param(
             TestInput(
@@ -156,7 +156,7 @@ class TestInput:
                 rendering_types=cycle(['static', 'client only']),
                 detection_probability_recommendation=cycle([0]),
             ),
-            id='Mixed',
+            id='mixed',
         ),
         pytest.param(
             TestInput(
@@ -165,7 +165,7 @@ class TestInput:
                 rendering_types=cycle(['static', 'client only']),
                 detection_probability_recommendation=cycle([1]),
             ),
-            id='Enforced rendering type detection',
+            id='enforced-rendering-type-detection',
         ),
     ],
 )
@@ -415,8 +415,8 @@ async def test_adaptive_crawling_result(test_urls: list[str]) -> None:
 @pytest.mark.parametrize(
     ('pw_saved_data', 'static_saved_data', 'expected_result_rendering_type'),
     [
-        pytest.param({'some': 'data'}, {'some': 'data'}, 'static', id='Same results from sub crawlers'),
-        pytest.param({'some': 'data'}, {'different': 'data'}, 'client only', id='Different results from sub crawlers'),
+        pytest.param({'some': 'data'}, {'some': 'data'}, 'static', id='same-results-from-sub-crawlers'),
+        pytest.param({'some': 'data'}, {'different': 'data'}, 'client only', id='different-results-from-sub-crawlers'),
     ],
 )
 async def test_adaptive_crawling_predictor_calls(
@@ -560,8 +560,8 @@ async def test_adaptive_crawling_statistics(test_urls: list[str]) -> None:
 @pytest.mark.parametrize(
     'error_in_pw_crawler',
     [
-        pytest.param(False, id='Error only in static sub crawler'),
-        pytest.param(True, id='Error in both sub crawlers'),
+        pytest.param(False, id='error-only-in-static-sub-crawler'),
+        pytest.param(True, id='error-in-both-sub-crawlers'),
     ],
 )
 async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawler: bool, test_urls: list[str]) -> None:
@@ -703,7 +703,7 @@ async def test_adaptive_playwright_crawler_default_predictor(test_urls: list[str
     [
         pytest.param('static', 0, True, id='static'),
         pytest.param('client only', 0, True, id='browser'),
-        pytest.param('static', 0, False, id='static result rejected'),
+        pytest.param('static', 0, False, id='static-result-rejected'),
         pytest.param('static', 1, True, id='detection'),
     ],
 )
@@ -956,7 +956,7 @@ async def test_adaptive_context_query_non_existing_element(test_urls: list[str])
                 detection_probability_recommendation=cycle([0]),
             ),
             ['initial', 'static'],
-            id='Static only',
+            id='static-only',
         ),
         pytest.param(
             TestInput(
@@ -966,7 +966,7 @@ async def test_adaptive_context_query_non_existing_element(test_urls: list[str])
                 detection_probability_recommendation=cycle([0]),
             ),
             ['initial', 'browser'],
-            id='Client only',
+            id='client-only',
         ),
         pytest.param(
             TestInput(
@@ -978,7 +978,7 @@ async def test_adaptive_context_query_non_existing_element(test_urls: list[str])
             # Both sub crawlers run on the same request: browser first, then the static detection probe.
             # Mutations from both handlers persist.
             ['initial', 'browser', 'static'],
-            id='Enforced rendering type detection',
+            id='enforced-rendering-type-detection',
         ),
     ],
 )

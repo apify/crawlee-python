@@ -41,14 +41,14 @@ def mock_download(
     [
         pytest.param('www.example.com', 'example.com', id='subdomain'),
         pytest.param('example.com', 'example.com', id='registrable'),
-        pytest.param('a.b.example.co.uk', 'example.co.uk', id='multi_label_suffix'),
-        pytest.param('co.uk', None, id='public_suffix'),
-        pytest.param('a.kawasaki.jp', None, id='wildcard_suffix'),
-        pytest.param('b.a.kawasaki.jp', 'b.a.kawasaki.jp', id='wildcard_registrable'),
+        pytest.param('a.b.example.co.uk', 'example.co.uk', id='multi-label-suffix'),
+        pytest.param('co.uk', None, id='public-suffix'),
+        pytest.param('a.kawasaki.jp', None, id='wildcard-suffix'),
+        pytest.param('b.a.kawasaki.jp', 'b.a.kawasaki.jp', id='wildcard-registrable'),
         pytest.param('foo.city.kawasaki.jp', 'city.kawasaki.jp', id='exception'),
-        pytest.param('foo.example.local', 'example.local', id='unknown_tld'),
-        pytest.param('www.example.com.', 'example.com', id='trailing_dot'),
-        pytest.param('localhost', None, id='single_label'),
+        pytest.param('foo.example.local', 'example.local', id='unknown-tld'),
+        pytest.param('www.example.com.', 'example.com', id='trailing-dot'),
+        pytest.param('localhost', None, id='single-label'),
         pytest.param('127.0.0.1', None, id='ipv4'),
         pytest.param('::1', None, id='ipv6'),
     ],
@@ -81,9 +81,9 @@ def test_private_section_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     'download',
     [
-        pytest.param({'error': impit.TimeoutException('Request timeout exceeded.')}, id='request_error'),
-        pytest.param({'status_code': 503}, id='error_status'),
-        pytest.param({'body': '<html>Captive portal</html>'}, id='no_icann_section'),
+        pytest.param({'error': impit.TimeoutException('Request timeout exceeded.')}, id='request-error'),
+        pytest.param({'status_code': 503}, id='error-status'),
+        pytest.param({'body': '<html>Captive portal</html>'}, id='no-icann-section'),
     ],
 )
 def test_lookup_falls_back_to_snapshot(

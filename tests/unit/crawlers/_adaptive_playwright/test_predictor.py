@@ -13,16 +13,16 @@ from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import (
 from crawlee.storages import KeyValueStore
 
 
-@pytest.mark.parametrize('label', ['some label', None])
+@pytest.mark.parametrize('label', [pytest.param('some label', id='with-label'), pytest.param(None, id='without-label')])
 @pytest.mark.parametrize(
     ('url', 'expected_prediction'),
     [
-        ('http://www.aaa.com/some/stuff/extra', 'static'),
-        ('http://www.aab.com/some/otherstuff', 'static'),
-        ('http://www.aac.com/some', 'static'),
-        ('http://www.ddd.com/some/stuff/extra', 'client only'),
-        ('http://www.dde.com/some/otherstuff', 'client only'),
-        ('http://www.ddf.com/some', 'client only'),
+        pytest.param('http://www.aaa.com/some/stuff/extra', 'static', id='static-extra-path'),
+        pytest.param('http://www.aab.com/some/otherstuff', 'static', id='static-other-path'),
+        pytest.param('http://www.aac.com/some', 'static', id='static-short-path'),
+        pytest.param('http://www.ddd.com/some/stuff/extra', 'client only', id='client-only-extra-path'),
+        pytest.param('http://www.dde.com/some/otherstuff', 'client only', id='client-only-other-path'),
+        pytest.param('http://www.ddf.com/some', 'client only', id='client-only-short-path'),
     ],
 )
 async def test_predictor_same_label(url: str, expected_prediction: RenderingType, label: str | None) -> None:
@@ -196,12 +196,12 @@ async def test_recovered_new_label_detection() -> None:
             'https://docs.python.org/3/library/itertools.html#itertools.zip_longest',
             'https://docs.python.org/3.7/library/itertools.html#itertools.zip_longest',
             0.67,
-            id='different path segment',
+            id='different-path-segment',
         ),
-        pytest.param('https://differente.com/same', 'https://differenta.com/same', 0, id='different domain'),
-        pytest.param('https://same.com/almost_the_same', 'https://same.com/almost_the_sama', 1, id='similar path'),
-        pytest.param('https://same.com/same/extra', 'https://same.com/same', 0.5, id='extra path segment'),
-        pytest.param('https://same.com/item/12345', 'https://same.com/item/12399', 1, id='shared numeric prefix'),
+        pytest.param('https://differente.com/same', 'https://differenta.com/same', 0, id='different-domain'),
+        pytest.param('https://same.com/almost_the_same', 'https://same.com/almost_the_sama', 1, id='similar-path'),
+        pytest.param('https://same.com/same/extra', 'https://same.com/same', 0.5, id='extra-path-segment'),
+        pytest.param('https://same.com/item/12345', 'https://same.com/item/12399', 1, id='shared-numeric-prefix'),
     ],
 )
 def test_url_similarity(url_1: str, url_2: str, expected_rounded_similarity: float) -> None:

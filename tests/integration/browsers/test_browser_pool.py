@@ -240,8 +240,8 @@ async def test_with_plugin_contains_page_options(server_url: URL) -> None:
 @pytest.mark.parametrize(
     ('retire_after_page_count', 'expect_equal_browsers'),
     [
-        pytest.param(2, True, id='Two pages opened in the same browser'),
-        pytest.param(1, False, id='Each page opened in a new browser.'),
+        pytest.param(2, True, id='two-pages-in-same-browser'),
+        pytest.param(1, False, id='each-page-in-new-browser'),
     ],
 )
 async def test_browser_pool_retire_browser_after_page_count(

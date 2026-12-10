@@ -85,12 +85,12 @@ async def test_get_fractional_crawl_delay() -> None:
     ('robots_url', 'url'),
     [
         pytest.param(
-            'https://example.com/robots.txt', 'https://example.com:443/private/page.html', id='https_port_in_url'
+            'https://example.com/robots.txt', 'https://example.com:443/private/page.html', id='https-port-in-url'
         ),
         pytest.param(
-            'https://example.com:443/robots.txt', 'https://example.com/private/page.html', id='https_port_in_robots'
+            'https://example.com:443/robots.txt', 'https://example.com/private/page.html', id='https-port-in-robots'
         ),
-        pytest.param('http://example.com/robots.txt', 'http://example.com:80/private/page.html', id='http_port_in_url'),
+        pytest.param('http://example.com/robots.txt', 'http://example.com:80/private/page.html', id='http-port-in-url'),
     ],
 )
 async def test_default_port_matches_robots_txt_origin(robots_url: str, url: str) -> None:
@@ -119,13 +119,13 @@ async def test_bind_robots_txt_url() -> None:
             b'# Copyright \xa9 2026\nUser-agent: *\nDisallow: /private/\n',
             '/private/page.html',
             '/public/page.html',
-            id='byte_in_comment',
+            id='byte-in-comment',
         ),
         pytest.param(
             b'User-agent: *\nDisallow: /men\xfc/\n',
             '/men%FC/page.html',
             '/men/page.html',
-            id='byte_in_rule_path',
+            id='byte-in-rule-path',
         ),
     ],
 )

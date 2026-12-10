@@ -34,7 +34,7 @@ class TestInput:
                     'https://c.placeholder.com',
                 },
             ),
-            id='basic_usage',
+            id='basic-usage',
         ),
         pytest.param(
             TestInput(
@@ -52,7 +52,7 @@ class TestInput:
                     'http://d.com',
                 },
             ),
-            id='wait_for_read_only_source',
+            id='wait-for-read-only-source',
         ),
     ],
 )

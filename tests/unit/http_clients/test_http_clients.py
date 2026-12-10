@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize(
     ('optional_module_name', 'import_path'),
     [
-        pytest.param('curl_cffi', 'crawlee.http_clients._curl_impersonate', id='curl_impersonate'),
+        pytest.param('curl_cffi', 'crawlee.http_clients._curl_impersonate', id='curl-impersonate'),
         pytest.param('httpx2', 'crawlee.http_clients._httpx', id='httpx'),
     ],
 )

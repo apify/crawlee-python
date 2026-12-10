@@ -70,11 +70,11 @@ async def test_processes_requests_from_explicit_queue() -> None:
 
 @pytest.mark.parametrize(
     'method',
-    [pytest.param('is_empty', id='is_empty'), pytest.param('is_finished', id='is_finished')],
+    [pytest.param('is_empty', id='is-empty'), pytest.param('is_finished', id='is-finished')],
 )
 @pytest.mark.parametrize(
     'error_type',
-    [pytest.param(RuntimeError, id='runtime error'), pytest.param(asyncio.TimeoutError, id='timeout error')],
+    [pytest.param(RuntimeError, id='runtime-error'), pytest.param(asyncio.TimeoutError, id='timeout-error')],
 )
 async def test_propagates_request_queue_status_errors(
     monkeypatch: pytest.MonkeyPatch, method: str, error_type: type[Exception]
@@ -570,7 +570,13 @@ async def test_calls_failed_request_handler() -> None:
     assert isinstance(calls[0][1], RuntimeError)
 
 
-@pytest.mark.parametrize('handler', ['failed_request_handler', 'error_handler'])
+@pytest.mark.parametrize(
+    'handler',
+    [
+        pytest.param('failed_request_handler', id='failed-request-handler'),
+        pytest.param('error_handler', id='error-handler'),
+    ],
+)
 async def test_handlers_use_context_helpers(tmp_path: Path, handler: str) -> None:
     """Test that context helpers used in `failed_request_handler` and in `error_handler` have effect."""
     # Prepare crawler
@@ -713,7 +719,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(),
                 expected_urls=STRATEGY_TEST_URLS[1:],
             ),
-            id='enqueue_strategy_default',
+            id='enqueue-strategy-default',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -723,7 +729,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(strategy='all'),
                 expected_urls=STRATEGY_TEST_URLS[1:],
             ),
-            id='enqueue_strategy_all',
+            id='enqueue-strategy-all',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -733,7 +739,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(strategy='same-domain'),
                 expected_urls=STRATEGY_TEST_URLS[1:4],
             ),
-            id='enqueue_strategy_same_domain',
+            id='enqueue-strategy-same-domain',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -743,7 +749,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(strategy='same-hostname'),
                 expected_urls=[STRATEGY_TEST_URLS[1]],
             ),
-            id='enqueue_strategy_same_hostname',
+            id='enqueue-strategy-same-hostname',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -753,7 +759,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(strategy='same-origin'),
                 expected_urls=[],
             ),
-            id='enqueue_strategy_same_origin',
+            id='enqueue-strategy-same-origin',
         ),
         # Enqueue strategy with redirect
         pytest.param(
@@ -764,7 +770,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(),
                 expected_urls=STRATEGY_TEST_URLS[:3] + STRATEGY_TEST_URLS[4:],
             ),
-            id='redirect_enqueue_strategy_default',
+            id='redirect-enqueue-strategy-default',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -774,7 +780,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(strategy='all'),
                 expected_urls=STRATEGY_TEST_URLS[:3] + STRATEGY_TEST_URLS[4:],
             ),
-            id='redirect_enqueue_strategy_all',
+            id='redirect-enqueue-strategy-all',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -784,7 +790,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(strategy='same-domain'),
                 expected_urls=STRATEGY_TEST_URLS[:3],
             ),
-            id='redirect_enqueue_strategy_same_domain',
+            id='redirect-enqueue-strategy-same-domain',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -794,7 +800,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(strategy='same-hostname'),
                 expected_urls=[],
             ),
-            id='redirect_enqueue_strategy_same_hostname',
+            id='redirect-enqueue-strategy-same-hostname',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -804,7 +810,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(strategy='same-origin'),
                 expected_urls=[],
             ),
-            id='redirect_enqueue_strategy_same_origin',
+            id='redirect-enqueue-strategy-same-origin',
         ),
         # Include/exclude
         pytest.param(
@@ -815,7 +821,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(include=[Glob('https://someplace.com/**/cats')]),
                 expected_urls=[INCLUDE_TEST_URLS[1], INCLUDE_TEST_URLS[4]],
             ),
-            id='include_exclude_1',
+            id='include-exclude-1',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -825,7 +831,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(exclude=[Glob('https://someplace.com/**/cats')]),
                 expected_urls=[INCLUDE_TEST_URLS[2], INCLUDE_TEST_URLS[3]],
             ),
-            id='include_exclude_2',
+            id='include-exclude-2',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -837,7 +843,7 @@ INCLUDE_TEST_URLS = (
                 ),
                 expected_urls=[INCLUDE_TEST_URLS[1]],
             ),
-            id='include_exclude_3',
+            id='include-exclude-3',
         ),
     ],
 )
@@ -1210,7 +1216,7 @@ async def test_context_handlers_use_state(key_value_store: KeyValueStore) -> Non
 
 
 @pytest.mark.parametrize(
-    'use_failed_requests', [pytest.param(True, id='failed requests'), pytest.param(False, id='finished requests')]
+    'use_failed_requests', [pytest.param(True, id='failed-requests'), pytest.param(False, id='finished-requests')]
 )
 async def test_max_requests_per_crawl(*, use_failed_requests: bool) -> None:
     start_urls = [
@@ -1274,12 +1280,8 @@ async def test_max_crawl_depth() -> None:
 @pytest.mark.parametrize(
     ('total_requests', 'fail_at_request', 'expected_starts', 'expected_finished'),
     [
-        (3, None, 3, 3),
-        (3, 2, 2, 1),
-    ],
-    ids=[
-        'all_requests_successful',
-        'abort_on_second_request',
+        pytest.param(3, None, 3, 3, id='all-requests-successful'),
+        pytest.param(3, 2, 2, 1, id='abort-on-second-request'),
     ],
 )
 async def test_abort_on_error(
@@ -1413,8 +1415,8 @@ async def test_consecutive_runs_do_not_purge_named_queue_wrapped_in_throttling_m
 @pytest.mark.parametrize(
     ('statistics_log_format'),
     [
-        pytest.param('table', id='With table for logs'),
-        pytest.param('inline', id='With inline logs'),
+        pytest.param('table', id='with-table-for-logs'),
+        pytest.param('inline', id='with-inline-logs'),
     ],
 )
 async def test_logs_final_statistics(
@@ -1744,8 +1746,12 @@ async def test_context_use_state_race_condition_in_handlers(key_value_store: Key
 @pytest.mark.parametrize(
     'sleep_type',
     [
-        pytest.param('async_sleep'),
-        pytest.param('sync_sleep', marks=pytest.mark.skip(reason='https://github.com/apify/crawlee-python/issues/908')),
+        pytest.param('async_sleep', id='async-sleep'),
+        pytest.param(
+            'sync_sleep',
+            marks=pytest.mark.skip(reason='https://github.com/apify/crawlee-python/issues/908'),
+            id='sync-sleep',
+        ),
     ],
 )
 async def test_timeout_in_handler(sleep_type: str) -> None:
@@ -1797,9 +1803,9 @@ async def test_timeout_in_handler(sleep_type: str) -> None:
 @pytest.mark.parametrize(
     ('keep_alive', 'max_requests_per_crawl', 'expected_handled_requests_count'),
     [
-        pytest.param(True, 2, 2, id='keep_alive, 2 requests'),
-        pytest.param(True, 1, 1, id='keep_alive, but max_requests_per_crawl achieved after 1 request'),
-        pytest.param(False, 2, 0, id='Crawler without keep_alive (default), crawler finished before adding requests'),
+        pytest.param(True, 2, 2, id='keep-alive-2-requests'),
+        pytest.param(True, 1, 1, id='keep-alive-max-requests-reached'),
+        pytest.param(False, 2, 0, id='no-keep-alive-finished-early'),
     ],
 )
 async def test_keep_alive(
@@ -1865,8 +1871,8 @@ async def test_keep_alive(
 @pytest.mark.parametrize(
     ('retire'),
     [
-        pytest.param(False, id='without retire'),
-        pytest.param(True, id='with retire'),
+        pytest.param(False, id='without-retire'),
+        pytest.param(True, id='with-retire'),
     ],
 )
 async def test_session_retire_in_user_handler(*, retire: bool) -> None:
@@ -2151,9 +2157,9 @@ async def test_status_message_new_failures() -> None:
 @pytest.mark.parametrize(
     ('queue_name', 'queue_alias', 'by_id'),
     [
-        pytest.param('named-queue', None, False, id='with rq_name'),
-        pytest.param(None, 'alias-queue', False, id='with rq_alias'),
-        pytest.param('id-queue', None, True, id='with rq_id'),
+        pytest.param('named-queue', None, False, id='with-rq-name'),
+        pytest.param(None, 'alias-queue', False, id='with-rq-alias'),
+        pytest.param('id-queue', None, True, id='with-rq-id'),
     ],
 )
 async def test_add_requests_with_rq_param(queue_name: str | None, queue_alias: str | None, *, by_id: bool) -> None:
@@ -2192,10 +2198,10 @@ async def test_add_requests_with_rq_param(queue_name: str | None, queue_alias: s
 @pytest.mark.parametrize(
     ('queue_name', 'queue_alias', 'queue_id'),
     [
-        pytest.param('named-queue', 'alias-queue', None, id='rq_name and rq_alias'),
-        pytest.param('named-queue', None, 'id-queue', id='rq_name and rq_id'),
-        pytest.param(None, 'alias-queue', 'id-queue', id='rq_alias and rq_id'),
-        pytest.param('named-queue', 'alias-queue', 'id-queue', id='rq_name and rq_alias and rq_id'),
+        pytest.param('named-queue', 'alias-queue', None, id='rq-name-and-rq-alias'),
+        pytest.param('named-queue', None, 'id-queue', id='rq-name-and-rq-id'),
+        pytest.param(None, 'alias-queue', 'id-queue', id='rq-alias-and-rq-id'),
+        pytest.param('named-queue', 'alias-queue', 'id-queue', id='rq-name-and-rq-alias-and-rq-id'),
     ],
 )
 async def test_add_requests_error_with_multi_params(
@@ -2970,11 +2976,11 @@ def _create_robots_txt_http_client() -> Mock:
 @pytest.mark.parametrize(
     'proxy_configuration_kwargs',
     [
-        pytest.param({'proxy_urls': ['http://proxy.placeholder.com:8000']}, id='proxy_urls'),
-        pytest.param({'tiered_proxy_urls': [['http://proxy.placeholder.com:8000']]}, id='tiered_proxy_urls'),
+        pytest.param({'proxy_urls': ['http://proxy.placeholder.com:8000']}, id='proxy-urls'),
+        pytest.param({'tiered_proxy_urls': [['http://proxy.placeholder.com:8000']]}, id='tiered-proxy-urls'),
         pytest.param(
             {'new_url_function': lambda session_id=None, request=None: 'http://proxy.placeholder.com:8000'},  # noqa: ARG005
-            id='new_url_function',
+            id='new-url-function',
         ),
     ],
 )

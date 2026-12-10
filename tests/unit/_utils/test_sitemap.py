@@ -198,9 +198,9 @@ async def test_malformed_sitemap_keeps_urls() -> None:
 @pytest.mark.parametrize(
     'unparsable_url',
     [
-        pytest.param('http://not-exists.com:99999/page', id='port_out_of_range'),
-        pytest.param('http://[::1', id='unclosed_ipv6_bracket'),
-        pytest.param('http://xn--a.com/', id='invalid_idna_host'),
+        pytest.param('http://not-exists.com:99999/page', id='port-out-of-range'),
+        pytest.param('http://[::1', id='unclosed-ipv6-bracket'),
+        pytest.param('http://xn--a.com/', id='invalid-idna-host'),
     ],
 )
 async def test_unparsable_url_does_not_drop_rest_of_sitemap(unparsable_url: str) -> None:
@@ -465,7 +465,7 @@ async def test_gzip_text_sitemap_parsed_by_extension_when_served_as_gzip() -> No
     [
         pytest.param(False, None, id='plain'),
         pytest.param(True, None, id='gzip'),
-        pytest.param(False, 1, id='split across chunks'),
+        pytest.param(False, 1, id='split-across-chunks'),
     ],
 )
 async def test_text_sitemap_ignores_utf8_byte_order_mark(*, compressed: bool, chunk_size: int | None) -> None:

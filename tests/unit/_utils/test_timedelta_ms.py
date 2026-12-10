@@ -16,15 +16,20 @@ class _ModelWithTimedeltaMs(BaseModel):
 @pytest.mark.parametrize(
     ('time_delta_input', 'expected_time_delta', 'expected_model_dump_value'),
     [
-        (1.0, timedelta(milliseconds=1), 1),
-        (1, timedelta(milliseconds=1), 1),
-        ('1', timedelta(milliseconds=1), 1),
-        (timedelta(milliseconds=1), timedelta(milliseconds=1), 1),
-        (3.01, timedelta(microseconds=3010), 3),
-        (3.5, timedelta(microseconds=3500), 4),
-        (3.99, timedelta(microseconds=3990), 4),
-        (None, None, None),
-        (float('inf'), timedelta(days=999999999, seconds=3600 * 24 - 1, microseconds=999999), float('inf')),
+        pytest.param(1.0, timedelta(milliseconds=1), 1, id='float'),
+        pytest.param(1, timedelta(milliseconds=1), 1, id='int'),
+        pytest.param('1', timedelta(milliseconds=1), 1, id='str'),
+        pytest.param(timedelta(milliseconds=1), timedelta(milliseconds=1), 1, id='timedelta'),
+        pytest.param(3.01, timedelta(microseconds=3010), 3, id='float-rounds-down'),
+        pytest.param(3.5, timedelta(microseconds=3500), 4, id='float-rounds-half-up'),
+        pytest.param(3.99, timedelta(microseconds=3990), 4, id='float-rounds-up'),
+        pytest.param(None, None, None, id='none'),
+        pytest.param(
+            float('inf'),
+            timedelta(days=999999999, seconds=3600 * 24 - 1, microseconds=999999),
+            float('inf'),
+            id='infinity',
+        ),
     ],
 )
 def test_model_with_timedelta_ms_input_types(

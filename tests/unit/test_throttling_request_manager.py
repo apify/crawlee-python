@@ -199,15 +199,15 @@ async def test_is_throttled(manager: ThrottlingRequestManager[RequestQueue], url
 @pytest.mark.parametrize(
     ('configured', 'url'),
     [
-        pytest.param('xn--hky-ela4t.cz', 'https://háčky.cz/page', id='punycode entry'),
-        pytest.param('háčky.cz', 'https://xn--hky-ela4t.cz/page', id='punycode url'),
-        pytest.param('example.com', 'http://example.com./page', id='root dot in url'),
-        pytest.param('example.com.', 'http://example.com/page', id='root dot in entry'),
-        pytest.param('[::1]', 'http://[::1]:8080/page', id='bracketed ipv6'),
-        pytest.param('::1', 'http://[::1]:8080/page', id='bare ipv6'),
-        pytest.param('https://example.com/products', 'https://example.com/page', id='full url'),
-        pytest.param('example.com:8080/path:1', 'https://example.com:8080/page', id='scheme-less url with colons'),
-        pytest.param(' example.com ', 'https://example.com/page', id='padded entry'),
+        pytest.param('xn--hky-ela4t.cz', 'https://háčky.cz/page', id='punycode-entry'),
+        pytest.param('háčky.cz', 'https://xn--hky-ela4t.cz/page', id='punycode-url'),
+        pytest.param('example.com', 'http://example.com./page', id='root-dot-in-url'),
+        pytest.param('example.com.', 'http://example.com/page', id='root-dot-in-entry'),
+        pytest.param('[::1]', 'http://[::1]:8080/page', id='bracketed-ipv6'),
+        pytest.param('::1', 'http://[::1]:8080/page', id='bare-ipv6'),
+        pytest.param('https://example.com/products', 'https://example.com/page', id='full-url'),
+        pytest.param('example.com:8080/path:1', 'https://example.com:8080/page', id='scheme-less-url-with-colons'),
+        pytest.param(' example.com ', 'https://example.com/page', id='padded-entry'),
     ],
 )
 async def test_domain_matching_normalizes_spelling(
@@ -230,10 +230,10 @@ async def test_domain_matching_normalizes_spelling(
 @pytest.mark.parametrize(
     'configured',
     [
-        pytest.param('.', id='bare root dot'),
-        pytest.param('[::1', id='unclosed ipv6 bracket'),
-        pytest.param('*.example.com', id='subdomain wildcard'),
-        pytest.param('example.com:8080:9090', id='stray colons'),
+        pytest.param('.', id='bare-root-dot'),
+        pytest.param('[::1', id='unclosed-ipv6-bracket'),
+        pytest.param('*.example.com', id='subdomain-wildcard'),
+        pytest.param('example.com:8080:9090', id='stray-colons'),
     ],
 )
 async def test_unmatchable_domain_is_rejected(
@@ -359,9 +359,9 @@ async def test_backoff_decays_when_quiet(manager: ThrottlingRequestManager[Reque
 @pytest.mark.parametrize(
     ('base_delay', 'windows'),
     [
-        pytest.param(timedelta(seconds=2), 20, id='default base delay'),
-        pytest.param(timedelta(seconds=2), 60, id='sustained rate limiting'),
-        pytest.param(timedelta(hours=6), 40, id='base delay in hours'),
+        pytest.param(timedelta(seconds=2), 20, id='default-base-delay'),
+        pytest.param(timedelta(seconds=2), 60, id='sustained-rate-limiting'),
+        pytest.param(timedelta(hours=6), 40, id='base-delay-in-hours'),
     ],
 )
 async def test_max_delay_cap(

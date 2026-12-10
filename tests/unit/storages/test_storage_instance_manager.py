@@ -19,7 +19,13 @@ def clean_storage_instance_manager() -> None:
     service_locator.storage_instance_manager.clear_cache()
 
 
-@pytest.fixture(params=[KeyValueStore, Dataset, RequestQueue])
+@pytest.fixture(
+    params=[
+        pytest.param(KeyValueStore, id='key-value-store'),
+        pytest.param(Dataset, id='dataset'),
+        pytest.param(RequestQueue, id='request-queue'),
+    ]
+)
 def storage_type(request: pytest.FixtureRequest) -> type[Storage]:
     return cast('type[Storage]', request.param)
 
@@ -191,8 +197,8 @@ async def test_concurrent_open_datasets_with_same_name_and_alias() -> None:
     await dataset.drop()
 
 
-@pytest.mark.parametrize('name', ['my-storage', None], ids=['named', 'default'])
-@pytest.mark.parametrize('drop_first', [True, False], ids=['drop-first', 'drop-second'])
+@pytest.mark.parametrize('name', [pytest.param('my-storage', id='named'), pytest.param(None, id='default')])
+@pytest.mark.parametrize('drop_first', [pytest.param(True, id='drop-first'), pytest.param(False, id='drop-second')])
 async def test_drop_only_evicts_own_cache_entry(
     tmp_path: Path, storage_type: type[Storage], name: str | None, *, drop_first: bool
 ) -> None:
