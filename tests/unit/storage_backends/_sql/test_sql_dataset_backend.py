@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import asyncio
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from sqlalchemy import func, inspect, select
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
+from crawlee.storage_backends._sql import _backend_mixin
 from crawlee.storage_backends._sql._db_models import DatasetItemDb, DatasetMetadataBufferDb, DatasetMetadataDb
 
 if TYPE_CHECKING:
@@ -169,48 +170,38 @@ async def test_drop_removes_records(dataset_backend: SqlDatasetBackend) -> None:
         assert metadata is None
 
 
-async def test_metadata_record_updates(dataset_backend: SqlDatasetBackend) -> None:
-    """Test that metadata record is updated correctly after operations."""
-    # Record initial timestamps
+async def test_metadata_record_updates(dataset_backend: SqlDatasetBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read records `accessed_at` at most every 5 s, and a push records both times at once."""
     metadata = await dataset_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
 
-    # Perform an operation that updates accessed_at
+    read_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = read_time
+    await dataset_backend.get_data()
+    clock.now.return_value = read_time + timedelta(seconds=4)
     await dataset_backend.get_data()
 
-    # Verify timestamps
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
+    assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    accessed_after_get = metadata.accessed_at
-
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform an operation that updates modified_at
+    # The second push comes within the interval of the first, but it records the item count anyway.
+    clock.now.return_value = read_time + timedelta(seconds=4)
+    await dataset_backend.push_data([{'new': 'item'}])
+    push_time = read_time + timedelta(seconds=5)
+    clock.now.return_value = push_time
     await dataset_backend.push_data([{'new': 'item'}])
 
-    # Verify timestamps again
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_get
-
-    # Verify metadata record is updated in db
-    async with dataset_backend.get_session() as session:
-        orm_metadata = await session.get(DatasetMetadataDb, metadata.id)
-        assert orm_metadata is not None
-        orm_metadata.item_count = 1
-        assert orm_metadata.created_at == initial_created
-        assert orm_metadata.accessed_at == metadata.accessed_at
-        assert orm_metadata.modified_at == metadata.modified_at
+    assert metadata.accessed_at == push_time
+    assert metadata.modified_at == push_time
+    assert metadata.item_count == 2
 
 
 async def test_data_persistence_across_reopens(configuration: Configuration) -> None:
