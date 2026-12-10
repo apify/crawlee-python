@@ -4345,6 +4345,40 @@ async def test_finished_message_is_the_last_log_line_of_a_run(caplog: pytest.Log
 
 
 @pytest.mark.parametrize(
+    ('failing_target', 'expected_messages'),
+    [
+        pytest.param(
+            (AutoscaledPool, 'run'),
+            ['Finished! Total 0 requests: 0 succeeded, 0 failed.'],
+            id='crawl-fails',
+        ),
+        pytest.param((Statistics, '__aenter__'), [], id='start-fails'),
+    ],
+)
+async def test_status_message_terminal_on_failure(
+    monkeypatch: pytest.MonkeyPatch, failing_target: tuple[type, str], expected_messages: list[str]
+) -> None:
+    """A crawl that fails ends with the terminal `STATUS_MESSAGE` event, and a run that fails to start doesn't."""
+    monkeypatch.setattr(*failing_target, AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    event_manager = service_locator.get_event_manager()
+    status_message_listener = Mock()
+
+    async def listener(event_data: EventStatusMessageData) -> None:
+        status_message_listener(event_data)
+
+    event_manager.on(event=Event.STATUS_MESSAGE, listener=listener)
+    crawler = BasicCrawler(request_handler=AsyncMock())
+
+    with pytest.raises(RuntimeError, match=r'Arbitrary crash for testing purposes'):
+        await crawler.run(['https://a.placeholder.com'])
+
+    event_manager.off(event=Event.STATUS_MESSAGE, listener=listener)
+
+    events = [call.args[0] for call in status_message_listener.call_args_list]
+    assert [event.message for event in events if event.is_status_message_terminal] == expected_messages
+
+
+@pytest.mark.parametrize(
     ('callback_result', 'expected_events'),
     [
         pytest.param('Custom status.', [('Custom status.', 'INFO')], id='message'),

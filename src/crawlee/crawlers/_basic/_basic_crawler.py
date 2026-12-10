@@ -1082,23 +1082,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                         level=logging.WARNING,
                     )
 
-            # The last line of the run, as in Crawlee JS. The event manager no longer needs to be active to emit.
-            terminal_tasks = self._set_status_message(
-                f'Finished! Total {final_statistics.requests_total} requests: '
-                f'{final_statistics.requests_succeeded} succeeded, {final_statistics.requests_failed} failed.',
-                level='INFO',
-                is_terminal=True,
-            )
-            await wait_for_all_tasks_to_finish(
-                tasks=terminal_tasks,
-                logger=self._logger,
-                timeout=self._service_locator.get_event_manager().close_timeout,
-            )
-
             return final_statistics
         finally:
-            # A failed run must leave the instance usable, so that the caller can retry after handling the error.
-            self._run.finish()
+            try:
+                # The last line of the run, as in Crawlee JS. A crawl that failed or was cancelled ends with it too,
+                # while a run that failed to start doesn't.
+                if self._run.dispatch_started:
+                    await self._set_terminal_status_message()
+            finally:
+                # A failed run must leave the instance usable, so that the caller can retry after handling the error.
+                self._run.finish()
 
     def _create_run(self) -> CrawlerRun[TStatisticsState]:
         if self._borrowed_concurrency_system is not None:
@@ -2307,6 +2300,21 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             level=level,
         )
         return event_manager.emit(event=Event.STATUS_MESSAGE, event_data=event_data)
+
+    async def _set_terminal_status_message(self) -> None:
+        """Log and emit the final status message of the run and wait for its listeners, up to `close_timeout`."""
+        state = self._statistics.state
+        listener_tasks = self._set_status_message(
+            f'Finished! Total {state.requests_succeeded + state.requests_failed} requests: '
+            f'{state.requests_succeeded} succeeded, {state.requests_failed} failed.',
+            level='INFO',
+            is_terminal=True,
+        )
+        await wait_for_all_tasks_to_finish(
+            tasks=listener_tasks,
+            logger=self._logger,
+            timeout=self._service_locator.get_event_manager().close_timeout,
+        )
 
     async def _crawler_state_task(self) -> None:
         """Log and emit the periodic status message of the crawler."""
