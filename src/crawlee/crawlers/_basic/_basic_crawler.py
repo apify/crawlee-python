@@ -13,12 +13,13 @@ import traceback
 from asyncio import CancelledError
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, suppress
+from dataclasses import dataclass
 from datetime import timedelta
 from functools import cached_property, partial
 from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Generic, Literal, NotRequired, ParamSpec, TypedDict, Unpack, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, NotRequired, ParamSpec, Self, TypedDict, Unpack, cast
 from weakref import WeakKeyDictionary
 
 from cachetools import LRUCache
@@ -87,6 +88,7 @@ from ._logging_utils import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, MutableMapping
+    from types import TracebackType
 
     from crawlee._types import (
         ConcurrencySettings,
@@ -222,11 +224,12 @@ class _BasicCrawlerOptions(TypedDict):
     Returning `None` suppresses the status message."""
 
     id: NotRequired[str]
-    """Identifier of the crawler. Crawlers with the same ID share the `use_state` state and the persisted default
-    statistics and session pool, and every crawler but the first uses it in the alias of its default request queue. The
-    crawler also passes it to the default statistics and session pool. Without it, the ID follows the order in which
-    crawlers are created, and the statistics and the session pool generate their own IDs. Explicit IDs share one
-    namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. The ID is part of key-value store
+    """Identifier of the crawler. The crawler keeps its `use_state` state under it, every crawler but the first uses it
+    in the alias of its default request queue, and the crawler passes it to the default statistics and session pool.
+    Without it, the ID follows the order in which crawlers are created, and the statistics and the session pool generate
+    their own IDs. Two live crawler instances can't use the same ID, and `BasicCrawler.destroy` or leaving an
+    `async with` block frees it. Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like
+    `'0'` or `'1'`. To share state between crawlers, use `crawlee.storages.use_state`. The ID is part of key-value store
     keys, so it must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`."""
 
 
@@ -254,6 +257,20 @@ class BasicCrawlerOptions(
 
     It is intended for typing forwarded `__init__` arguments in the subclasses.
     """
+
+
+@dataclass(frozen=True, eq=False)
+class _CrawlerIdentity:
+    """Identifies a crawler instance for the state it persists under its ID."""
+
+    instance_index: int
+    """0-based creation order across all crawlers in the process."""
+
+    id: str
+    """The user-supplied `id` option, or one generated from `instance_index`."""
+
+    has_explicit_id: bool
+    """Whether `id` came from the user."""
 
 
 @docs_group('Crawlers')
@@ -288,6 +305,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     _ROBOTS_TXT_MAX_ATTEMPTS = 3
     _request_handler_timeout_text = 'Request handler timed out after'
     __next_id = 0
+    __ids_in_use: ClassVar[dict[str, _CrawlerIdentity]] = {}
+    """IDs of live crawlers, mapped to the identity of the crawler holding each. Explicit and generated IDs share this
+    namespace."""
 
     _SAFE_MIGRATION_WAIT = timedelta(seconds=20)
     """How long a migration or an abort waits for the requests in progress."""
@@ -401,18 +421,20 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             status_message_logging_interval: Interval for logging the crawler status messages.
             status_message_callback: Allows overriding the default status message. The default status message is
                 provided in the parameters. Returning `None` suppresses the status message.
-            id: Identifier of the crawler. Crawlers with the same ID share the `use_state` state and the persisted
-                default statistics and session pool, and every crawler but the first uses it in the alias of its default
-                request queue. The crawler also passes it to the default statistics and session pool. Without it, the ID
-                follows the order in which crawlers are created, and the statistics and the session pool generate their
-                own IDs. Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or
-                `'1'`. The ID is part of key-value store keys, so it must be at most 217 characters long and contain
-                only the characters `a-zA-Z0-9!-_.'()`.
+            id: Identifier of the crawler. The crawler keeps its `use_state` state under it, every crawler but the
+                first uses it in the alias of its default request queue, and the crawler passes it to the default
+                statistics and session pool. Without it, the ID follows the order in which crawlers are created, and the
+                statistics and the session pool generate their own IDs. Two live crawler instances can't use the same
+                ID, and `BasicCrawler.destroy` or leaving an `async with` block frees it. Explicit IDs share one
+                namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. To share state between
+                crawlers, use `crawlee.storages.use_state`. The ID is part of key-value store keys, so it must be at
+                most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`.
             _context_pipeline: Enables extending the request lifecycle and modifying the crawling context.
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
 
         Raises:
-            ValueError: If both `session_pool` and `proxy_configuration` are passed.
+            ValueError: If both `session_pool` and `proxy_configuration` are passed, or if `id` is already in use by
+                another live crawler.
         """
         if session_pool is not None and proxy_configuration is not None:
             raise ValueError(
@@ -423,9 +445,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         if id is not None:
             validate_id(id, type(self).__name__)
-        self._id = str(BasicCrawler.__next_id) if id is None else id
-        self._default_rq_alias = None if BasicCrawler.__next_id == 0 else f'__default_{self._id}__'
-        BasicCrawler.__next_id += 1
+        self.__identity = BasicCrawler.__create_identity(id)
+        self._id = self.__identity.id
+        self._default_rq_alias = None if self.__identity.instance_index == 0 else f'__default_{self._id}__'
         self._consumer = ConcurrencyConsumer(id=self._id)
 
         implicit_event_manager_with_explicit_config = False
@@ -576,6 +598,78 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         # The last run started on this instance, which stays readable after it finishes.
         self._last_run: CrawlerRun[TStatisticsState] | None = None
+
+        # Claimed last, so that a constructor that fails earlier leaves the ID free for a retry.
+        BasicCrawler.__ids_in_use[self._id] = self.__identity
+
+    @staticmethod
+    def __create_identity(id: str | None) -> _CrawlerIdentity:
+        """Create the identity of a new crawler.
+
+        An explicit ID must not be in use yet, and a generated one skips the creation indices that other crawlers
+        already hold as their ID.
+        """
+        holder = None if id is None else BasicCrawler.__ids_in_use.get(id)
+
+        if holder is not None:
+            if holder.has_explicit_id:
+                other_crawler = 'another crawler instance'
+                remedy = 'a different `id`'
+            else:
+                other_crawler = 'a crawler created without an `id`, which gets a generated numeric ID'
+                remedy = 'an `id` that is not a plain number'
+
+            raise ValueError(
+                f'Crawler ID "{id}" is already in use by {other_crawler}. A crawler keeps its persisted state under '
+                f'its ID (e.g. the "{BasicCrawler._CRAWLEE_STATE_KEY}_{id}" record of `use_state`), so two crawlers '
+                f'cannot share one. Pass {remedy}, or call `destroy()` on the other crawler first.'
+            )
+
+        instance_index = BasicCrawler.__next_id
+        BasicCrawler.__next_id += 1
+
+        if id is not None:
+            return _CrawlerIdentity(instance_index=instance_index, id=id, has_explicit_id=True)
+
+        generated_id = instance_index
+        while str(generated_id) in BasicCrawler.__ids_in_use:
+            generated_id += 1
+
+        return _CrawlerIdentity(instance_index=instance_index, id=str(generated_id), has_explicit_id=False)
+
+    async def __aenter__(self) -> Self:
+        """Return the crawler. Leaving the `async with` block calls `destroy`."""
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        exc_traceback: TracebackType | None,
+    ) -> None:
+        await self.destroy()
+
+    async def destroy(self) -> None:
+        """Free the crawler's `id` for a new crawler.
+
+        A run in progress takes no new requests and has its requests in progress cancelled first. A finished `run`
+        keeps the ID taken, so call this before replacing a crawler with a new one that uses the same ID. A repeated
+        call doesn't free the ID of a crawler created in the meantime.
+        """
+        try:
+            if self._live_run is not None:
+                # A run that hasn't started dispatching yet, such as one still adding its start requests, ends as soon
+                # as it starts.
+                self._live_run.stop()
+                if self._live_run.is_dispatching:
+                    await self._live_run.abort()
+        finally:
+            self._release_id()
+
+    def _release_id(self) -> None:
+        """Free the crawler's ID, unless a newer crawler has taken it since."""
+        if BasicCrawler.__ids_in_use.get(self._id) is self.__identity:
+            del BasicCrawler.__ids_in_use[self._id]
 
     @cached_property
     def _owned_collaborators(self) -> list[Collaborator]:

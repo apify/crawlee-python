@@ -254,3 +254,37 @@ def test_one_shot_status_codes_reach_sub_crawlers(monkeypatch: pytest.MonkeyPatc
     assert len(crawlers) == 3
     assert all(crawler._blocked_status_codes == frozenset({402}) for crawler in crawlers)
     assert all(crawler._ignore_http_error_status_codes == {418} for crawler in crawlers)
+
+
+async def test_explicit_id_is_held_only_by_adaptive_crawler() -> None:
+    """An adaptive crawler takes its explicit ID without its sub crawlers, and `destroy` frees every ID it holds."""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(id='adaptive')
+    assert crawler._id == 'adaptive'
+
+    with pytest.raises(ValueError, match='Crawler ID "adaptive" is already in use'):
+        BasicCrawler(id='adaptive')
+
+    await crawler.destroy()
+
+    BasicCrawler(id='1')
+    BasicCrawler(id='adaptive')
+
+
+def test_explicit_id_cannot_take_id_of_sub_crawler() -> None:
+    """An explicit ID equal to the ID generated for a sub crawler of a live adaptive crawler is rejected."""
+    AdaptivePlaywrightCrawler.with_parsel_static_parser()
+
+    with pytest.raises(ValueError, match='Crawler ID "1" is already in use by a crawler created without an `id`'):
+        BasicCrawler(id='1')
+
+
+def test_ids_are_free_when_sub_crawler_fails() -> None:
+    """A failing Playwright sub crawler frees the IDs of the adaptive crawler and the static sub crawler."""
+    with pytest.raises(ValueError, match='You cannot provide'):
+        AdaptivePlaywrightCrawler.with_parsel_static_parser(
+            id='adaptive',
+            playwright_crawler_specific_kwargs={'browser_pool': BrowserPool(), 'browser_type': 'firefox'},
+        )
+
+    BasicCrawler(id='adaptive')
+    BasicCrawler(id='1')

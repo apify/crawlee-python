@@ -152,8 +152,8 @@ class AdaptivePlaywrightCrawler(
         Args:
             rendering_type_predictor: Object that implements RenderingTypePredictor and is capable of predicting which
                 rendering method should be used. If None, then `DefaultRenderingTypePredictor` is used, with the
-                crawler's `id` if you pass one, so crawlers with the same `id` share its persisted model. Keep a
-                predictor passed in open with `async with` until every crawler using it has finished.
+                crawler's `id` if you pass one, so a crawler created later with the same `id` continues its persisted
+                model. Keep a predictor passed in open with `async with` until every crawler using it has finished.
             result_checker: Function that evaluates whether crawling result is valid or not.
             result_comparator: Function that compares two crawling results and decides whether they are equivalent.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
@@ -221,6 +221,8 @@ class AdaptivePlaywrightCrawler(
         kwargs['session_pool'] = self._session_pool
         kwargs['http_client'] = self._http_client
         kwargs.pop('proxy_configuration', None)
+        # Not forwarded to the sub crawlers, since an ID may only be held by one live crawler.
+        kwargs.pop('id', None)
 
         # The sub crawlers log under the adaptive crawler's logger, and only errors, since the adaptive crawler reports
         # the outcome of each request itself.
@@ -235,19 +237,29 @@ class AdaptivePlaywrightCrawler(
         # Initialize sub crawlers to create their pipelines.
         static_crawler_class = AbstractHttpCrawler.create_parsed_http_crawler_class(static_parser=static_parser)
 
-        # The sub crawlers never run themselves, so this crawler enters and exits their statistics.
-        static_crawler = static_crawler_class(
-            parser=static_parser,
-            save_response_cookies=save_response_cookies,
-            statistics=self._own_or_borrow(None, _NonPersistentStatistics),
-            **basic_crawler_kwargs_for_static_crawler,
-        )
-        playwright_crawler = PlaywrightCrawler(
-            save_response_cookies=save_response_cookies,
-            statistics=self._own_or_borrow(None, _NonPersistentStatistics),
-            **playwright_crawler_specific_kwargs,
-            **basic_crawler_kwargs_for_pw_crawler,
-        )
+        # The sub crawlers never run themselves, so this crawler enters and exits their statistics. If one of them
+        # fails to build, the IDs that this crawler and the sub crawlers built so far hold are freed for a retry.
+        sub_crawlers: list[BasicCrawler[Any, Any]] = []
+        try:
+            static_crawler = static_crawler_class(
+                parser=static_parser,
+                save_response_cookies=save_response_cookies,
+                statistics=self._own_or_borrow(None, _NonPersistentStatistics),
+                **basic_crawler_kwargs_for_static_crawler,
+            )
+            sub_crawlers.append(static_crawler)
+            playwright_crawler = PlaywrightCrawler(
+                save_response_cookies=save_response_cookies,
+                statistics=self._own_or_borrow(None, _NonPersistentStatistics),
+                **playwright_crawler_specific_kwargs,
+                **basic_crawler_kwargs_for_pw_crawler,
+            )
+            sub_crawlers.append(playwright_crawler)
+        except BaseException:
+            self._release_id()
+            for sub_crawler in sub_crawlers:
+                sub_crawler._release_id()  # noqa: SLF001
+            raise
 
         # Register pre navigation hooks on sub crawlers
         self._pre_navigation_hooks = list[Callable[[AdaptivePlaywrightPreNavCrawlingContext], Awaitable[None]]]()
@@ -302,11 +314,18 @@ class AdaptivePlaywrightCrawler(
         self._pw_context_pipeline = playwright_crawler._context_pipeline  # noqa:SLF001  # Intentional access to private member.
         self._static_context_pipeline = static_crawler._context_pipeline  # noqa:SLF001  # Intentional access to private member.
         self._static_parser = static_parser
+        self._sub_crawlers = (static_crawler, playwright_crawler)
 
     @property
     def rendering_type_predictor(self) -> RenderingTypePredictor:
         """The predictor that decides which sub crawler processes a request."""
         return self._rendering_type_predictor
+
+    @override
+    async def destroy(self) -> None:
+        await super().destroy()
+        for sub_crawler in self._sub_crawlers:
+            await sub_crawler.destroy()
 
     @classmethod
     def with_beautifulsoup_static_parser(
