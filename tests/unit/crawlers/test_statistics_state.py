@@ -2,16 +2,22 @@ from __future__ import annotations
 
 from typing import assert_type
 
+from parsel import Selector
 from pydantic_ai.models.test import TestModel
 
 from crawlee.crawlers import (
+    AbstractHttpCrawler,
     AdaptivePlaywrightCrawler,
     AdaptivePlaywrightCrawlerStatisticState,
     BeautifulSoupCrawler,
     FileDownloadCrawler,
     HttpCrawler,
+    ParsedHttpCrawlingContext,
     ParselCrawler,
     PlaywrightCrawler,
+    PlaywrightCrawlingContext,
+    PlaywrightPostNavCrawlingContext,
+    PlaywrightPreNavCrawlingContext,
     PydanticAiCrawler,
     StagehandCrawler,
 )
@@ -75,3 +81,18 @@ def test_stats_typed_by_default_state() -> None:
         AdaptivePlaywrightCrawler.with_parsel_static_parser().statistics,
         Statistics[AdaptivePlaywrightCrawlerStatisticState],
     )
+
+
+def test_subclass_with_old_type_args() -> None:
+    """Subclasses that leave out the statistics state type argument can be defined."""
+
+    class _HttpCrawler(AbstractHttpCrawler[ParsedHttpCrawlingContext[bytes], bytes, bytes]):
+        pass
+
+    class _PlaywrightCrawler(
+        PlaywrightCrawler[PlaywrightPreNavCrawlingContext, PlaywrightPostNavCrawlingContext, PlaywrightCrawlingContext]
+    ):
+        pass
+
+    class _AdaptiveCrawler(AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector]):
+        pass
