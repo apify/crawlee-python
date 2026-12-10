@@ -1083,11 +1083,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     )
 
             # The last line of the run, as in Crawlee JS. The event manager no longer needs to be active to emit.
-            self._set_status_message(
+            terminal_tasks = self._set_status_message(
                 f'Finished! Total {final_statistics.requests_total} requests: '
                 f'{final_statistics.requests_succeeded} succeeded, {final_statistics.requests_failed} failed.',
                 level='INFO',
                 is_terminal=True,
+            )
+            await wait_for_all_tasks_to_finish(
+                tasks=terminal_tasks,
+                logger=self._logger,
+                timeout=self._service_locator.get_event_manager().close_timeout,
             )
 
             return final_statistics
@@ -2281,13 +2286,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         *,
         level: LogLevel,
         is_terminal: bool = False,
-    ) -> None:
+    ) -> list[asyncio.Task[None]]:
         """Log a status message for the crawler and emit it as a `STATUS_MESSAGE` event.
 
         Args:
             message: The status message.
             level: The logging level for the message.
             is_terminal: Whether this is the final status message of the run.
+
+        Returns:
+            The tasks of the listeners that the event started.
         """
         self.log.log(string_to_log_level(level), message)
 
@@ -2298,7 +2306,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             is_status_message_terminal=is_terminal,
             level=level,
         )
-        event_manager.emit(event=Event.STATUS_MESSAGE, event_data=event_data)
+        return event_manager.emit(event=Event.STATUS_MESSAGE, event_data=event_data)
 
     async def _crawler_state_task(self) -> None:
         """Log and emit the periodic status message of the crawler."""

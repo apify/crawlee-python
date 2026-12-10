@@ -4328,6 +4328,22 @@ async def test_status_message_terminal_on_finish() -> None:
     )
 
 
+async def test_finished_message_is_the_last_log_line_of_a_run(caplog: pytest.LogCaptureFixture) -> None:
+    """The terminal `Finished!` message comes after the final statistics, as the last line that a run logs."""
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        pass
+
+    crawler = BasicCrawler(request_handler=handler)
+
+    with caplog.at_level(logging.INFO, logger=crawler.log.name):
+        await crawler.run(['https://a.placeholder.com'])
+
+    messages = [record.getMessage() for record in caplog.records if record.name == crawler.log.name]
+    assert messages[-1] == 'Finished! Total 1 requests: 1 succeeded, 0 failed.'
+    assert any(message.startswith('Final request statistics') for message in messages[:-1])
+
+
 @pytest.mark.parametrize(
     ('callback_result', 'expected_events'),
     [
@@ -4810,8 +4826,9 @@ async def test_run_end_waits_own_listeners() -> None:
     async def blocked_listener() -> None:
         await release.wait()
 
-    event_manager.on(event=Event.STATUS_MESSAGE, listener=blocked_listener)
-    [blocked_task] = event_manager.emit(event=Event.STATUS_MESSAGE, event_data=None)
+    # The crawler emits no `EXIT` event, while it waits for the listeners of the `STATUS_MESSAGE` that ends a run.
+    event_manager.on(event=Event.EXIT, listener=blocked_listener)
+    [blocked_task] = event_manager.emit(event=Event.EXIT, event_data=None)
     crawler = BasicCrawler(request_handler=AsyncMock())
 
     await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=10)
