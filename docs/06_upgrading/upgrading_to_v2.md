@@ -138,6 +138,47 @@ service_locator.set_configuration(Configuration(purge_on_start=False))
 
 To get a modified copy of an existing instance, use `model_copy(update=...)`. It takes field names, not the `CRAWLEE_` aliases, and doesn't validate the values.
 
+## `STATUS_MESSAGE` replaces `CRAWLER_STATUS`
+
+The `Event.CRAWLER_STATUS` event is replaced by `Event.STATUS_MESSAGE`, whose value is `'statusMessage'`, the same as in Crawlee JS. Its payload model `EventCrawlerStatusData` is replaced by `EventStatusMessageData`, which keeps `crawler_id` and `message` and adds two fields:
+
+- `is_status_message_terminal` is `True` for the final status message of a run, and `False` for the periodic ones.
+- `level` is the log level the message was logged with.
+
+When a `status_message_callback` returns `None`, the crawler neither logs nor emits that status message. In v1, it still emitted the event with the default message. The terminal message is emitted with or without a callback.
+
+When a run finishes, the crawler logs and emits a terminal message at INFO, such as `Finished! Total 3 requests: 2 succeeded, 1 failed.` Integrations such as the Apify SDK can use it as the final status of the run.
+
+A crawl that fails or is cancelled also ends with the terminal message, while a run that fails to start doesn't send it. `run()` waits for the listeners of the terminal message, up to the `close_timeout` of the event manager. With the default `close_timeout` of `None`, the wait has no limit.
+
+**Before (v1):**
+
+```python
+from crawlee import service_locator
+from crawlee.events import Event, EventCrawlerStatusData
+
+
+def on_status(event_data: EventCrawlerStatusData) -> None:
+    print(event_data.message)
+
+
+service_locator.get_event_manager().on(event=Event.CRAWLER_STATUS, listener=on_status)
+```
+
+**Now (v2):**
+
+```python
+from crawlee import service_locator
+from crawlee.events import Event, EventStatusMessageData
+
+
+def on_status(event_data: EventStatusMessageData) -> None:
+    print(event_data.message, event_data.is_status_message_terminal)
+
+
+service_locator.get_event_manager().on(event=Event.STATUS_MESSAGE, listener=on_status)
+```
+
 ## A zero timeout cancels right away
 
 A zero `close_timeout` of an event manager, or a zero `timeout` passed to `EventManager.wait_for_all_listeners_to_complete()`, cancels the running listeners right away. A zero `wait_for_all_requests_to_be_added_timeout` in `add_requests()` with `wait_for_all_requests_to_be_added=True` does the same for the requests still being added. In v1, a zero timeout meant no limit. To wait without a limit, pass `None`.
@@ -621,7 +662,7 @@ async def main() -> None:
 
 ### Crawler `id` is a string
 
-The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a string wherever you passed an integer. `StatisticsState.stats_id` and `EventCrawlerStatusData.crawler_id` are strings too, and `crawler_id` holds the crawler's `id`. In v1, it held the Python object ID of the crawler.
+The `id` argument of `BasicCrawler` and its subclasses is now a `str`, so pass a string wherever you passed an integer. `StatisticsState.stats_id` and `EventStatusMessageData.crawler_id` are strings too, and `crawler_id` holds the crawler's `id`. In v1, it held the Python object ID of the crawler.
 
 The crawler `id` is part of key-value store keys, such as `CRAWLEE_STATE_{id}`, so the constructor now raises `ValueError` for an `id` that can't be part of a valid key. The `id` must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`. The limit leaves room for the longest key prefix, `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_`, within the 256-character key limit. Crawlee JS checks the same characters but allows 256 characters. A non-string `id`, such as an `int` from v1, raises `TypeError`. `SessionPool`, `Statistics` and `DefaultRenderingTypePredictor` check an explicit `id` the same way.
 
@@ -1373,7 +1414,7 @@ crawler = ParselCrawler()
 
 The event manager starts by itself on the first `on()` call in a running event loop, and keeps running until the event loop shuts down. `emit()` never starts it. In v1, it ran only while a crawler or your own `async with` block held it, so a request queue, a `RequestList` or a `use_state` dictionary used outside of them didn't save its state. Note that:
 
-- A crawler no longer enters the event manager. It emits a `PERSIST_STATE` event at the end of every run and waits for the listeners that event invokes, up to the `close_timeout` of the event manager.
+- A crawler no longer enters the event manager. It emits a `PERSIST_STATE` event and a terminal `STATUS_MESSAGE` event at the end of every run, and waits for the listeners those events invoke, up to the `close_timeout` of the event manager.
 - Listeners stay registered until `off()` removes them or the event loop shuts down. In v1, all of them were removed when the event manager stopped.
 - A `use_state` dictionary keeps listening until the event loop shuts down. If its storage backend is closed before that, such as a `SqlStorageBackend` or `RedisStorageBackend` used with `async with`, the final `PERSIST_STATE` event at the shutdown logs a warning that the state failed to persist. The state saved at the end of the crawler run stays in the store.
 - The event manager runs in one event loop at a time, and using it from another one while it runs raises a `RuntimeError`. That goes for anything that listens to events, such as a crawler, a request queue on the file system or a `use_state` dictionary. Run them in one event loop or in separate processes, not in threads with their own event loops.
@@ -1708,6 +1749,8 @@ The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tas
 The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
 
 The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now starts with `Implicit creation of the event manager will implicitly set the global configuration as side effect.` It comes when something first uses the event manager, such as a crawler run, where v1 logged it when a crawler was created.
+
+When a run finishes, the crawler logs a new INFO message `Finished! Total <n> requests: <succeeded> succeeded, <failed> failed.` For details, see [`STATUS_MESSAGE` replaces `CRAWLER_STATUS`](#status_message-replaces-crawler_status).
 
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 
