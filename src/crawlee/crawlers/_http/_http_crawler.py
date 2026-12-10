@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from typing_extensions import TypeVar
+
 from crawlee._utils.docs import docs_group
 from crawlee.crawlers._abstract_http import AbstractHttpCrawler, ParsedHttpCrawlingContext
+from crawlee.statistics import StatisticsState
 
 from ._http_parser import NoParser
 
@@ -13,8 +16,11 @@ if TYPE_CHECKING:
     from crawlee.crawlers import HttpCrawlerOptions
 
 
+TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
+
+
 @docs_group('Crawlers')
-class HttpCrawler(AbstractHttpCrawler[ParsedHttpCrawlingContext[bytes], bytes, bytes]):
+class HttpCrawler(AbstractHttpCrawler[ParsedHttpCrawlingContext[bytes], bytes, bytes, TStatisticsState]):
     """Specific version of generic `AbstractHttpCrawler`.
 
     It uses a dummy parser that simply returns the HTTP response body as-is. Use this only if you know what you are
@@ -48,7 +54,7 @@ class HttpCrawler(AbstractHttpCrawler[ParsedHttpCrawlingContext[bytes], bytes, b
 
     def __init__(
         self,
-        **kwargs: Unpack[HttpCrawlerOptions[ParsedHttpCrawlingContext[bytes]]],
+        **kwargs: Unpack[HttpCrawlerOptions[ParsedHttpCrawlingContext[bytes], TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
 

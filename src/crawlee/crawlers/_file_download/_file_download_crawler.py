@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from typing_extensions import TypeVar
+
 from crawlee._utils.docs import docs_group
 from crawlee.crawlers._abstract_http import AbstractHttpCrawler
 from crawlee.crawlers._basic import ContextPipeline
 from crawlee.crawlers._http._http_parser import NoParser
+from crawlee.statistics import StatisticsState
 
 from ._file_download_crawling_context import FileDownloadCrawlingContext
 
@@ -17,8 +20,11 @@ if TYPE_CHECKING:
     from crawlee.crawlers._abstract_http._http_crawling_context import HttpCrawlingContext
 
 
+TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
+
+
 @docs_group('Crawlers')
-class FileDownloadCrawler(AbstractHttpCrawler[FileDownloadCrawlingContext, bytes, bytes]):
+class FileDownloadCrawler(AbstractHttpCrawler[FileDownloadCrawlingContext, bytes, bytes, TStatisticsState]):
     """A crawler for downloading files with plain HTTP requests.
 
     The `FileDownloadCrawler` builds on top of the `AbstractHttpCrawler`, which means it inherits all of its
@@ -86,7 +92,7 @@ class FileDownloadCrawler(AbstractHttpCrawler[FileDownloadCrawlingContext, bytes
         self,
         *,
         stream: bool = False,
-        **kwargs: Unpack[HttpCrawlerOptions[FileDownloadCrawlingContext]],
+        **kwargs: Unpack[HttpCrawlerOptions[FileDownloadCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
 
