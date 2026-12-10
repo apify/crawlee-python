@@ -193,7 +193,7 @@ async def test_stores_cookies(http_client: HttpClient, server_url: URL) -> None:
         session_ids = {call[0][0] for call in track_session_usage.call_args_list}
         assert len(session_ids) == 1
 
-        session = await session_pool.get_session_by_id(session_ids.pop())
+        session = await session_pool.get_session(session_ids.pop())
         assert session is not None
         assert {cookie['name']: cookie['value'] for cookie in session.cookies.get_cookies_as_dicts()} == {
             'a': '1',
@@ -571,7 +571,7 @@ async def test_store_complex_cookies(server_url: URL) -> None:
         session_ids = {call[0][0] for call in track_session_usage.call_args_list}
         assert len(session_ids) == 1
 
-        session = await session_pool.get_session_by_id(session_ids.pop())
+        session = await session_pool.get_session(session_ids.pop())
         assert session is not None
 
         session_cookies_dict = {cookie['name']: cookie for cookie in session.cookies.get_cookies_as_dicts()}

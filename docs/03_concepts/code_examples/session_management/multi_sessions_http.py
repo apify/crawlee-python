@@ -50,9 +50,13 @@ async def main() -> None:
             )
 
     async with session_pool:
-        # The pool creates sessions on demand, so create them before binding
-        # the first requests to them, for example for authentication
-        sessions = [await session_pool.get_session() for _ in range(10)]
+        # Add the sessions before binding the first requests to them,
+        # for example one session per authenticated profile
+        profile_ids = [f'profile-{i}' for i in range(10)]
+        for profile_id in profile_ids:
+            # A resumed run restores the usable sessions from the persisted state
+            if await session_pool.get_session(profile_id) is None:
+                await session_pool.add_session({'id': profile_id})
 
         # Create a pool of requests bound to their respective sessions
         # Use `always_enqueue=True` if session initialization happens on a non-unique
@@ -61,10 +65,10 @@ async def main() -> None:
             Request.from_url(
                 'https://example.org/',
                 label='session_init',
-                session_id=session.id,
+                session_id=profile_id,
                 use_extended_unique_key=True,
             )
-            for session in sessions
+            for profile_id in profile_ids
         ]
 
         await crawler.run(init_requests)
