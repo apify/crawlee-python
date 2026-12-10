@@ -1494,6 +1494,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self,
         context: TCrawlingContext | BasicCrawlingContext,
         error: Exception,
+        mark_as_failed: Callable[[], Awaitable[None]],
     ) -> None:
         request = context.request
         # The session is retired before the request goes back to the queue, so that its retry can't get the same one.
@@ -1526,7 +1527,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if retire_session:
             context.session.retire()
         request.state = RequestState.ERROR
-        await self._mark_request_as_handled(request)
+        await mark_as_failed()
         self._statistics.record_request_processing_failure(request.unique_key)
         await self._handle_failed_request(context, error)
 
@@ -1534,12 +1535,21 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         request = context.request
         retry_count_before = request.retry_count
         can_retry = self._should_retry_request(context, error)
+        # Tracked here rather than read from `handled_at`, since a request manager can set that before a mark that
+        # times out has finished.
+        marked_as_failed = False
+
+        async def mark_as_failed() -> None:
+            nonlocal marked_as_failed
+            await self._mark_request_as_handled(request)
+            marked_as_failed = True
+
         try:
             context.request.state = RequestState.ERROR_HANDLER
 
             try:
                 await wait_for_extendable(
-                    partial(self._handle_request_retries, context, error),
+                    partial(self._handle_request_retries, context, error, mark_as_failed),
                     timeout=self._internal_timeout,
                     timeout_message=lambda timeout: (
                         f'Handling request failure timed out after {timeout.total_seconds()} seconds'
@@ -1547,15 +1557,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 )
             except TimeoutError as timeout_error:
                 request.state = RequestState.ERROR
-                # A request that has already failed keeps its failure. One that can still be retried is retried, and
-                # the retry is counted, so that an error handler that always times out can't retry it forever. Any
-                # other timeout ends the crawl, as any other error here does.
-                if request.was_already_handled:
+                if marked_as_failed:
                     self._logger.warning(
                         'The failed request handler of %s was cancelled: %s', request.url, timeout_error
                     )
-                elif can_retry:
+                elif can_retry and not request.no_retry:
                     self._logger.warning('Retrying request to %s due to: %s', request.url, timeout_error)
+                    # The retry is counted, so that an error handler that always times out can't retry it forever.
                     if request.retry_count == retry_count_before:
                         request.retry_count += 1
                     if isinstance(error, SessionError):

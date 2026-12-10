@@ -54,6 +54,8 @@ async def wait_for_extendable(
         async with shared_timeout:
             return await operation()
     except TimeoutError as ex:
+        if not shared_timeout.expired():
+            raise
         raise TimeoutError(timeout_message(shared_timeout.total_timeout)) from ex
 
 

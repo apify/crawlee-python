@@ -847,17 +847,33 @@ async def test_failure_timeout_reclaim_fails() -> None:
             await crawler.run(['https://a.placeholder.com'])
 
 
-async def test_final_failure_timeout_ends_crawl() -> None:
-    """A failure handling that times out for a request with no retries left ends the crawl."""
+@pytest.mark.parametrize(
+    ('max_request_retries', 'mark_sets_handled_at'),
+    [
+        pytest.param(0, False, id='no-retries-left'),
+        pytest.param(0, True, id='mark-sets-handled-at'),
+        pytest.param(1, False, id='no-retry-set'),
+    ],
+)
+async def test_final_failure_timeout_ends_crawl(max_request_retries: int, *, mark_sets_handled_at: bool) -> None:
+    """A failure handling that times out for a request that can't be retried ends the crawl without another attempt."""
+    request_handler = AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes'))
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
-        max_request_retries=0,
-        request_handler=AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')),
+        max_request_retries=max_request_retries,
+        request_handler=request_handler,
     )
+
+    @crawler.error_handler
+    async def error_handler(context: BasicCrawlingContext, _error: Exception) -> None:
+        context.request.no_retry = True
+
     request_manager = await crawler.get_request_manager()
 
-    async def hanging_mark(_request: Request) -> None:
+    async def hanging_mark(request: Request) -> None:
+        if mark_sets_handled_at:
+            request.handled_at = datetime.now(UTC)
         await asyncio.Event().wait()
 
     with (
@@ -866,6 +882,8 @@ async def test_final_failure_timeout_ends_crawl() -> None:
     ):
         async with asyncio.timeout(10):
             await crawler.run(['https://a.placeholder.com'])
+
+    assert request_handler.await_count == 1
 
 
 async def test_failed_handler_timeout_warns(caplog: pytest.LogCaptureFixture) -> None:
