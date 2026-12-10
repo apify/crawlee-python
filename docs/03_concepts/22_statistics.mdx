@@ -17,7 +17,7 @@ Every crawler collects runtime statistics about the requests it processes. It co
 The raw data lives in a <ApiLink to="class/StatisticsState">`StatisticsState`</ApiLink> model. Its main fields are:
 
 - `requests_succeeded` and `requests_failed` count requests that succeeded or failed after exhausting their retries.
-- `requests_retries` counts requests that needed at least one retry, and `request_retry_histogram` shows how many requests succeeded or failed after 0, 1, 2, and more retries.
+- `requests_retries` counts requests that needed at least one retry. `request_retry_histogram` counts at index 0 the requests that finished without a retry, and at each other index the requests retried that many times. The histogram is updated on every retry and `requests_retries` on the first retry of a request, so both include the requests that haven't finished yet.
 - `request_total_succeeded_duration`, `request_total_failed_duration`, `request_min_duration`, and `request_max_duration` measure request processing time.
 - `requests_with_status_code` maps HTTP status codes to the number of responses that returned them.
 - `crawler_started_at`, `crawler_finished_at`, and the computed `crawler_runtime` describe the crawl itself.
@@ -74,6 +74,6 @@ A custom `Statistics` logs its periodic messages through the `crawlee.statistics
 
 ## Error tracking
 
-Each `Statistics` instance holds an `error_tracker`, which groups errors from failed request attempts by their type, the place in the code where they were raised, and a similar message. Its `total` and `unique_error_count` properties count all errors and the distinct groups, and `get_most_common_errors()` returns the most frequent groups with their counts. At the end of a run, the crawler logs both counts if there are any errors. A repeated `run()` keeps the errors of the earlier runs in the tracker, so the counts include them too.
+Each `Statistics` instance holds two error trackers, which group errors by their type, the place in the code where they were raised, and a similar message. The `error_tracker` records the error that fails a request, on its last attempt or when it isn't retried. The `error_tracker_retry` records the errors of the attempts that are retried. Their `total` and `unique_error_count` properties count all errors and the distinct groups, and `get_most_common_errors()` returns the most frequent groups with their counts. At the end of a run, the crawler logs both counts of the `error_tracker` if it holds any errors. A repeated `run()` keeps the errors of the earlier runs in the trackers, so the counts include them too.
 
-With `save_error_snapshots=True`, the error tracker also saves a snapshot of the page on the first occurrence of each unique error. For details and examples, see [Capturing page snapshots on errors](./error-handling#capturing-page-snapshots-on-errors).
+With `save_error_snapshots=True`, the trackers also save a snapshot of the page on the first occurrence of each unique error. The `error_tracker` saves one only for a request that wasn't retried. For details and examples, see [Capturing page snapshots on errors](./error-handling#capturing-page-snapshots-on-errors).

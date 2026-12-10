@@ -1431,14 +1431,14 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             self._logger.error('Aborting crawler run due to error (abort_on_error=True)', exc_info=error)
             self._run.fail()
 
-        await self._statistics.error_tracker.add(error=error, context=context)
-
         if self._should_retry_request(context, error):
             await self._call_error_handler(context, error)
 
             # The error handler can set `no_retry` to fail the request without another attempt.
             if not request.no_retry:
                 request.retry_count += 1
+                self._statistics.register_retry(request.retry_count)
+                await self._statistics.error_tracker_retry.add(error=error, context=context)
                 reduced_error = str(error).split('\n')[0]
                 self.log.warning(
                     'Retrying request to %s due to: %s. %s',
@@ -1451,11 +1451,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 await self._reclaim_request(request)
                 return
 
+        # A retried request took its snapshot in `error_tracker_retry`, so only one that wasn't retried takes it here.
+        if request.retry_count == 0:
+            await self._statistics.error_tracker.add(error=error, context=context)
+        else:
+            await self._statistics.error_tracker.add(error=error)
         if retire_session:
             context.session.retire()
         request.state = RequestState.ERROR
         await self._mark_request_as_handled(request)
-        self._statistics.record_request_processing_failure(request.unique_key)
+        self._statistics.record_request_processing_failure(request.unique_key, retry_count=request.retry_count)
         await self._handle_failed_request(context, error)
 
     async def _handle_request_error(
@@ -1492,6 +1497,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     self._logger.warning('Retrying request to %s due to: %s', request.url, timeout_error)
                     if request.retry_count == retry_count_before:
                         request.retry_count += 1
+                        self._statistics.register_retry(request.retry_count)
+                        # Without the context, so that no snapshot is taken outside the timeout.
+                        await self._statistics.error_tracker_retry.add(error=error)
                     if isinstance(error, SessionError):
                         context.session.retire()
                     await self._reclaim_request(request)
@@ -1913,6 +1921,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             self._logger.debug('The context pipeline was interrupted', exc_info=interrupted_error)
 
             await self._mark_request_as_handled(request)
+            self._statistics.discard_request_record(request.unique_key)
 
         except ContextPipelineInitializationError as initialization_error:
             wrapped = initialization_error.wrapped_exception
@@ -1964,7 +1973,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             if session.is_usable:
                 session.mark_good()
 
-            self._statistics.record_request_processing_success(request.unique_key)
+            self._statistics.record_request_processing_success(request.unique_key, retry_count=request.retry_count)
             self._logger.debug('Request handled', extra=request_log_extra(request))
 
     async def _report_rate_limit(self, request: Request, error: RequestThrottledError) -> bool:
@@ -2014,7 +2023,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             'Deferring request because its domain is rate-limiting us. %s', error, extra=request_log_extra(request)
         )
         await self._reclaim_request(request, forefront=True)
-        self._statistics.record_request_processing_deferral(request.unique_key)
 
     async def _run_request_handler(self, context: BasicCrawlingContext) -> None:
         context.request.state = RequestState.BEFORE_NAV

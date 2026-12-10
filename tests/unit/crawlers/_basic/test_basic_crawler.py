@@ -68,6 +68,7 @@ from crawlee.request_loaders import (
 from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
+from crawlee.statistics._error_snapshotter import ErrorSnapshotter
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
 from crawlee.storages import _utils as storages_utils
@@ -865,8 +866,9 @@ async def test_critical_error_ends_crawl(caplog: pytest.LogCaptureFixture, site:
     assert [record.levelno for record in critical_logs] == [logging.ERROR]
     assert 'unknown state' not in caplog.text
     assert 'Final request statistics' in caplog.text
-    # The error tracker doesn't count a `CriticalError`, only the `RuntimeError` that reached the error handlers.
-    assert ('Error analysis' in caplog.text) == (site in {'error-handler', 'failed-request-handler'})
+    # The error tracker doesn't count a `CriticalError`. It counts the `RuntimeError` only when it fails the request,
+    # not when the error handler ends the crawl.
+    assert ('Error analysis' in caplog.text) == (site == 'failed-request-handler')
 
     request_manager = await crawler.get_request_manager()
     next_request = await request_manager.fetch_next_request()
@@ -989,6 +991,9 @@ async def test_failure_timeout_retries_request(
     )
     assert messages.count(expected_warning) == 1
     assert observe.call_args_list == [call(retry_count=0, retired=False), call(retry_count=1, retired=session_retired)]
+    # The retry after the timeout put the request in bucket 1, and the next retry moved it to bucket 2.
+    assert crawler.statistics.state.request_retry_histogram == {1: 0, 2: 1}
+    assert crawler.statistics.error_tracker_retry.total == 2
 
 
 async def test_failure_timeout_counts_one_retry() -> None:
@@ -1015,6 +1020,8 @@ async def test_failure_timeout_counts_one_retry() -> None:
 
     context = failed_request_handler.call_args.args[0]
     assert context.request.retry_count == 1
+    assert crawler.statistics.state.requests_retries == 1
+    assert crawler.statistics.error_tracker_retry.total == 1
 
 
 async def test_failure_timeout_skips_limit() -> None:
@@ -1641,6 +1648,44 @@ async def test_final_statistics() -> None:
 
     assert final_statistics.requests_succeeded_per_minute > 0
     assert final_statistics.requests_failed_per_minute > 0
+
+
+async def test_retries_counted_as_they_happen() -> None:
+    """The retry statistics count each retry when it happens, before the request finishes."""
+    crawler = BasicCrawler(max_request_retries=2)
+    seen_statistics = list[tuple[list[int], int]]()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        retry_histogram = crawler.statistics.calculate().retry_histogram
+        seen_statistics.append((retry_histogram, crawler.statistics.state.requests_retries))
+        if context.request.retry_count < 2:
+            raise RuntimeError('Handler failed')
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert seen_statistics == [([0], 0), ([0, 1], 1), ([0, 0, 1], 1)]
+
+
+@pytest.mark.parametrize(
+    ('handler_side_effect', 'expected_histogram'),
+    [
+        pytest.param(None, [0, 0, 1], id='succeeds-at-once'),
+        pytest.param([RuntimeError('Handler failed'), None], [0, 0, 0, 1], id='retried-again'),
+    ],
+)
+async def test_carried_retries_counted(
+    handler_side_effect: list[Exception | None] | None, expected_histogram: list[int]
+) -> None:
+    """A request retried before the crawler got it, such as before a migration, counts with those retries."""
+    crawler = BasicCrawler(max_request_retries=3, request_handler=AsyncMock(side_effect=handler_side_effect))
+    request = Request.from_url('https://a.placeholder.com')
+    request.retry_count = 2
+
+    final_statistics = await crawler.run([request])
+
+    assert final_statistics.retry_histogram == expected_histogram
+    assert crawler.statistics.state.requests_retries == 1
 
 
 async def test_crawler_get_storages() -> None:
@@ -2389,6 +2434,34 @@ async def test_repeated_run_keeps_errors() -> None:
     await crawler.run(['https://b.placeholder.com'])
 
     assert crawler.statistics.error_tracker.total == 2
+
+
+@pytest.mark.parametrize(
+    ('handler_side_effect', 'expected_retry_errors', 'expected_errors', 'expected_snapshots'),
+    [
+        pytest.param(RuntimeError('Handler failed'), 2, 1, 1, id='fails-every-attempt'),
+        pytest.param([RuntimeError('Handler failed'), None], 1, 0, 1, id='succeeds-on-retry'),
+        pytest.param(NonRetryableError('Handler failed'), 0, 1, 1, id='fails-without-retry'),
+    ],
+)
+async def test_error_trackers_split_retries(
+    monkeypatch: pytest.MonkeyPatch,
+    handler_side_effect: Exception | list[Exception | None],
+    expected_retry_errors: int,
+    expected_errors: int,
+    expected_snapshots: int,
+) -> None:
+    """Retried and failing attempts go to separate trackers, and only a request never retried snapshots its failure."""
+    capture_snapshot = AsyncMock()
+    monkeypatch.setattr(ErrorSnapshotter, 'capture_snapshot', capture_snapshot)
+    crawler = BasicCrawler(max_request_retries=2, statistics=Statistics.with_default_state(save_error_snapshots=True))
+    crawler.router.default_handler(AsyncMock(side_effect=handler_side_effect))
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert crawler.statistics.error_tracker_retry.total == expected_retry_errors
+    assert crawler.statistics.error_tracker.total == expected_errors
+    assert capture_snapshot.await_count == expected_snapshots
 
 
 async def test_stats_reset_between_runs() -> None:

@@ -878,7 +878,8 @@ async def test_error_snapshot_through_statistics(server_url: URL) -> None:
             assert kvs_content[key_info.key] == HELLO_WORLD.decode('utf-8')
 
     # Three errors twice retried errors, but only 2 unique -> 4 (2 x (html and jpg)) artifacts expected.
-    assert crawler.statistics.error_tracker.total == 3 * (max_retries + 1)
+    assert crawler.statistics.error_tracker_retry.total == 3 * max_retries
+    assert crawler.statistics.error_tracker.total == 3
     assert crawler.statistics.error_tracker.unique_error_count == 2
     assert len(list(kvs_content.keys())) == 4
 

@@ -940,7 +940,6 @@ A session error now goes through the same error handling as other errors:
 - The `error_handler` runs only while the request has retries left. In v1, it also ran once the session rotations ran out.
 - For a `SessionError` raised in the `request_handler`, the `error_handler` and the `failed_request_handler` get the crawler's own context, such as a `PlaywrightCrawlingContext` with `page`. In v1, they got a `BasicCrawlingContext`.
 - The session is retired on the last attempt too, before the `failed_request_handler` runs.
-- A session error that leads to a retry is recorded in `statistics.error_tracker` instead of `statistics.error_tracker_retry`, which nothing records into anymore.
 - The crawler logs the same retry WARNING as for other errors. For the log changes, see [Log messages](#log-messages).
 - The message of a `SessionError` starts with `Detected a session error, retiring session...`, followed by the message it was raised with. A `ProxyError` raised by an HTTP client also includes the message of the original error.
 - With `abort_on_error=True`, a session error aborts the crawler run. In v1, session errors didn't abort it.
@@ -1445,6 +1444,22 @@ The crawler now counts a request as failed in its statistics before the `failed_
 
 `persistence_enabled` of `Statistics` no longer accepts `'explicit_only'`. Pass `True` or `False`. The value isn't validated, so `'explicit_only'` now acts as `True` and saves the statistics on every `PERSIST_STATE` event and on exit. In v1, it restored them but never saved them.
 
+### `error_tracker` records only the errors that fail a request
+
+`Statistics.error_tracker` now records only the error that fails a request, on its last attempt or when it isn't retried. The errors of the attempts that are retried go to `Statistics.error_tracker_retry`, as in Crawlee JS. In v1, `error_tracker` recorded the errors of all failed attempts except the session errors that led to a retry, which went to `error_tracker_retry`. The `Error analysis` line that the crawler logs at the end of a run counts the errors in `error_tracker`, so its counts now include only the failed requests, and it isn't logged until a request fails. To count every failed attempt, add up the `total` of both trackers.
+
+The crawler records the error of a failed attempt after the `error_handler` has run. An error for which the `error_handler` sets `no_retry` therefore goes only to `error_tracker`, while Crawlee JS records it in both trackers. An error whose `error_handler` raises, which ends the crawl, goes to neither tracker. In v1, every such error except a session error went to `error_tracker` before the `error_handler` ran.
+
+With `save_error_snapshots=True`, `error_tracker_retry` saves the snapshots of the retried attempts, and `error_tracker` saves one only for a request that fails without a retry. An error that first appears on the last attempt of a retried request therefore gets no snapshot. In v1, only `error_tracker` saved snapshots. A snapshot is taken when the error is recorded, so for an attempt that is retried, it shows the page after the `error_handler` has run. In v1, it was taken before the `error_handler` ran.
+
+### Retry statistics are updated on every retry
+
+`request_retry_histogram` is now updated each time a request is retried, and `requests_retries` on the first retry of each request, the same as in Crawlee JS. The periodic statistics log and the persisted statistics show the retries while the crawl runs. In v1, they changed only once a request succeeded or failed for good. Index 0 of the histogram counts the requests that finished without a retry. Each other index counts the requests retried that many times, including the ones that haven't finished yet.
+
+The number of retries comes from `Request.retry_count`, so the retries that a request made before a migration still count once the statistics are restored. In v1, the statistics counted only the attempts they saw themselves, and such a request counted as not retried.
+
+`Statistics.record_request_processing_success()` and `record_request_processing_failure()` take the number of retries as a required keyword-only `retry_count` argument. If you call them yourself, also report each retry when it happens with the new `register_retry()`. Without it, the statistics count a retried request only if no request before it finished with the same number of retries. `record_request_processing_deferral()` is removed, since deferring a request doesn't change its `retry_count`.
+
 ## Autoscaling
 
 ### Concurrency is managed by `ConcurrencySystem`
@@ -1624,6 +1639,8 @@ The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tas
 
 The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
 
+The `Error analysis` message at the end of a run counts only the errors that failed requests, so it isn't logged until a request fails. In v1, it also counted the errors of retried attempts other than session errors. For details, see [`error_tracker` records only the errors that fail a request](#error_tracker-records-only-the-errors-that-fail-a-request).
+
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 
 Messages that mentioned a storage client name the storage backend instead. The DEBUG message about the implicit default backend now reads `No storage backend set, implicitly creating and using default FileSystemStorageBackend.` The warning about unsupported arguments of a dataset backend ends with the backend class name, for example `... of get_data are not supported by MemoryDatasetBackend.`
@@ -1640,7 +1657,7 @@ An error in taking a session, in storing the results of the request handler or i
 
 An error in a middleware cleanup now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. It also logs the new DEBUG message `An exception occurred during the finalization of crawling context` with the traceback. A cleanup error after a cancellation, after an error that the request handler or a middleware raised, or after an earlier cleanup error, logs the new WARNING `Failed to clean up a middleware for the request <url>` with the traceback instead. In v1, a cleanup error logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 
-When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when there were errors. In v1, `run()` raised `PersistentRateLimitError` without logging them. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
+When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when requests failed. In v1, `run()` raised `PersistentRateLimitError` without logging them. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
 
 A request with no matching handler no longer logs the WARNING `Retrying request to <url> due to: No handler matches label ...`. It logs the ERROR `Request to <url> failed and reached maximum retries` after the first attempt, and its error message now also names `router.handler()` and `router.default_handler` as the fix. For details, see [A request with no matching handler fails without a retry](#a-request-with-no-matching-handler-fails-without-a-retry).
 

@@ -33,18 +33,11 @@ class RequestProcessingRecord:
 
     def __init__(self) -> None:
         self._last_run_at_ns: int | None = None
-        self._runs = 0
         self.duration: timedelta | None = None
 
-    def run(self) -> int:
+    def run(self) -> None:
         """Mark the job as started."""
         self._last_run_at_ns = time.perf_counter_ns()
-        self._runs += 1
-        return self._runs
-
-    def undo_run(self) -> None:
-        """Stop counting the most recent run towards `retry_count`."""
-        self._runs -= 1
 
     def finish(self) -> timedelta:
         """Mark the job as finished."""
@@ -53,11 +46,6 @@ class RequestProcessingRecord:
 
         self.duration = timedelta(microseconds=math.ceil((time.perf_counter_ns() - self._last_run_at_ns) / 1000))
         return self.duration
-
-    @property
-    def retry_count(self) -> int:
-        """Number of times the job has been retried."""
-        return max(0, self._runs - 1)
 
 
 @docs_group('Statistics')
@@ -98,7 +86,10 @@ class Statistics(Generic[TStatisticsState]):
             save_error_snapshots=save_error_snapshots,
             snapshot_kvs_name=persist_state_kvs_name,
         )
-        self.error_tracker_retry = ErrorTracker(save_error_snapshots=False)
+        self.error_tracker_retry = ErrorTracker(
+            save_error_snapshots=save_error_snapshots,
+            snapshot_kvs_name=persist_state_kvs_name,
+        )
 
         self._requests_in_progress = dict[str, RequestProcessingRecord]()
 
@@ -163,10 +154,6 @@ class Statistics(Generic[TStatisticsState]):
             raise RuntimeError(f'The {self.__class__.__name__} is already active.')
 
         self._active = True
-
-        # Records of requests that an earlier run left unfinished, including ones waiting for a retry, are dropped, the
-        # same as after a restore.
-        self._requests_in_progress.clear()
 
         try:
             await self._state.initialize()
@@ -234,8 +221,8 @@ class Statistics(Generic[TStatisticsState]):
         self._requests_in_progress[request_id_or_key] = record
 
     @ensure_context
-    def record_request_processing_success(self, request_id_or_key: str) -> None:
-        """Mark a request as succeeded."""
+    def record_request_processing_success(self, request_id_or_key: str, *, retry_count: int) -> None:
+        """Mark a request as succeeded after `retry_count` retries."""
         record = self._requests_in_progress.get(request_id_or_key)
         if record is None:
             return
@@ -245,7 +232,7 @@ class Statistics(Generic[TStatisticsState]):
 
         state.requests_succeeded += 1
         state.request_total_succeeded_duration += duration
-        self._save_retry_count_for_request(record)
+        self._save_retry_count_for_request(retry_count)
         state.request_min_duration = min(
             state.request_min_duration if state.request_min_duration is not None else timedelta.max, duration
         )
@@ -256,15 +243,8 @@ class Statistics(Generic[TStatisticsState]):
         del self._requests_in_progress[request_id_or_key]
 
     @ensure_context
-    def record_request_processing_deferral(self, request_id_or_key: str) -> None:
-        """Mark a request as deferred, so this attempt doesn't count as a retry."""
-        record = self._requests_in_progress.get(request_id_or_key)
-        if record is not None:
-            record.undo_run()
-
-    @ensure_context
-    def record_request_processing_failure(self, request_id_or_key: str) -> None:
-        """Mark a request as failed."""
+    def record_request_processing_failure(self, request_id_or_key: str, *, retry_count: int) -> None:
+        """Mark a request as failed after `retry_count` retries."""
         record = self._requests_in_progress.get(request_id_or_key)
         if record is None:
             return
@@ -273,9 +253,34 @@ class Statistics(Generic[TStatisticsState]):
 
         state.request_total_failed_duration += record.finish()
         state.requests_failed += 1
-        self._save_retry_count_for_request(record)
+        self._save_retry_count_for_request(retry_count)
 
         del self._requests_in_progress[request_id_or_key]
+
+    @ensure_context
+    def discard_request_record(self, request_id_or_key: str) -> None:
+        """Forget a started request without counting it as succeeded or failed, such as one that is skipped."""
+        self._requests_in_progress.pop(request_id_or_key, None)
+
+    @ensure_context
+    def register_retry(self, retry_count: int) -> None:
+        """Count a retry when it happens, `retry_count` being the number of retries of the request including this one.
+
+        The request moves to the next bucket of `request_retry_histogram`, so the histogram also counts the requests
+        that haven't finished yet.
+        """
+        state = self._state.current_value
+        histogram = state.request_retry_histogram
+        previous_retry_count = retry_count - 1
+
+        # Bucket 0 counts only the requests that finished without a retry. An empty previous bucket means that the
+        # earlier retries of the request weren't counted, such as ones made before the statistics were reset.
+        if previous_retry_count > 0 and histogram.get(previous_retry_count):
+            histogram[previous_retry_count] -= 1
+        else:
+            state.requests_retries += 1
+
+        histogram[retry_count] = histogram.get(retry_count, 0) + 1
 
     def calculate(self) -> FinalStatistics:
         """Calculate the current statistics."""
@@ -335,12 +340,14 @@ class Statistics(Generic[TStatisticsState]):
         else:
             self._periodic_message_logger.info(self._log_message, extra=stats.to_dict())
 
-    def _save_retry_count_for_request(self, record: RequestProcessingRecord) -> None:
-        retry_count = record.retry_count
+    def _save_retry_count_for_request(self, retry_count: int) -> None:
         state = self._state.current_value
+        histogram = state.request_retry_histogram
 
-        if retry_count:
+        if retry_count == 0:
+            histogram[0] = histogram.get(0, 0) + 1
+        elif not histogram.get(retry_count):
+            # `register_retry` keeps every request it counted in a bucket, so an empty bucket means that the retries of
+            # this request weren't counted, such as ones made before the statistics were reset.
+            histogram[retry_count] = 1
             state.requests_retries += 1
-
-        state.request_retry_histogram.setdefault(retry_count, 0)
-        state.request_retry_histogram[retry_count] += 1
