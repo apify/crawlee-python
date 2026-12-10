@@ -34,7 +34,15 @@ def test_get_random_user_agent_header() -> None:
     assert headers['User-Agent']
 
 
-@pytest.mark.parametrize('browser_type', ['chrome', 'firefox', 'edge', 'safari'])
+@pytest.mark.parametrize(
+    'browser_type',
+    [
+        pytest.param('chrome', id='chrome'),
+        pytest.param('firefox', id='firefox'),
+        pytest.param('edge', id='edge'),
+        pytest.param('safari', id='safari'),
+    ],
+)
 def test_get_user_agent_header_stress_test(browser_type: SupportedBrowserType, header_network: dict) -> None:
     """Test that the User-Agent header is consistently generated correctly.
 

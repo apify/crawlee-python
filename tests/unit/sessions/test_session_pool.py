@@ -112,7 +112,7 @@ async def test_create_session_function() -> None:
         assert session.user_data == user_data
 
 
-@pytest.mark.parametrize('kvs_name', [KVS_NAME, None])
+@pytest.mark.parametrize('kvs_name', [pytest.param(KVS_NAME, id='named-kvs'), pytest.param(None, id='default-kvs')])
 async def test_session_pool_persist(event_manager: EventManager, kvs_name: str | None) -> None:
     """Test persistence of session pool state to KVS and validate stored data integrity."""
     service_locator.set_event_manager(event_manager)

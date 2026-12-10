@@ -136,37 +136,63 @@ But,
 """
 
 
-@pytest.mark.parametrize('html_to_text', [html_to_text_parsel, html_to_text_beautifulsoup])
+@pytest.mark.parametrize(
+    'html_to_text',
+    [pytest.param(html_to_text_parsel, id='parsel'), pytest.param(html_to_text_beautifulsoup, id='beautifulsoup')],
+)
 @pytest.mark.parametrize(
     ('source', 'expected_text'),
     [
-        pytest.param(_EXAMPLE_HTML, _EXPECTED_TEXT, id='Complex html'),
-        ('   Plain    text     node    ', 'Plain text node'),
-        ('   \nPlain    text     node  \n  ', 'Plain text node'),
-        ('<h1>Header 1</h1> <h2>Header 2</h2>', 'Header 1\nHeader 2'),
-        ('<h1>Header 1</h1> <h2>Header 2</h2><br>', 'Header 1\nHeader 2'),
-        ('<h1>Header 1</h1> <h2>Header 2</h2><br><br>', 'Header 1\nHeader 2'),
-        ('<h1>Header 1</h1> <h2>Header 2</h2><br><br><br>', 'Header 1\nHeader 2'),
-        ('<h1>Header 1</h1><br><h2>Header 2</h2><br><br><br>', 'Header 1\n\nHeader 2'),
-        ('<h1>Header 1</h1> <br> <h2>Header 2</h2><br><br><br>', 'Header 1\n\nHeader 2'),
-        ('<h1>Header 1</h1>  \n <br>\n<h2>Header 2</h2><br><br><br>', 'Header 1\n\nHeader 2'),
-        ('<h1>Header 1</h1>  \n <br>\n<br><h2>Header 2</h2><br><br><br>', 'Header 1\n\n\nHeader 2'),
-        ('<h1>Header 1</h1>  \n <br>\n<br><br><h2>Header 2</h2><br><br><br>', 'Header 1\n\n\n\nHeader 2'),
-        ('<div><div>Div</div><p>Paragraph</p></div>', 'Div\nParagraph'),
-        ('<div>Div1</div><!-- Some comments --><div>Div2</div>', 'Div1\nDiv2'),
-        ('<div>Div1</div><style>Skip styles</style>', 'Div1'),
-        ('<script>Skip_scripts();</script><div>Div1</div>', 'Div1'),
-        ('<SCRIPT>Skip_scripts();</SCRIPT><div>Div1</div>', 'Div1'),
-        ('<svg>Skip svg</svg><div>Div1</div>', 'Div1'),
-        ('<canvas>Skip canvas</canvas><div>Div1</div>', 'Div1'),
-        ('<b>A  B  C  D  E\n\nF  G</b>', 'A B C D E F G'),
-        ('<pre>A  B  C  D  E\n\nF  G</pre>', 'A  B  C  D  E\n\nF  G'),
-        (
+        pytest.param(_EXAMPLE_HTML, _EXPECTED_TEXT, id='complex-html'),
+        pytest.param('   Plain    text     node    ', 'Plain text node', id='plain-text'),
+        pytest.param('   \nPlain    text     node  \n  ', 'Plain text node', id='plain-text-with-newlines'),
+        pytest.param('<h1>Header 1</h1> <h2>Header 2</h2>', 'Header 1\nHeader 2', id='headers'),
+        pytest.param('<h1>Header 1</h1> <h2>Header 2</h2><br>', 'Header 1\nHeader 2', id='headers-one-br'),
+        pytest.param('<h1>Header 1</h1> <h2>Header 2</h2><br><br>', 'Header 1\nHeader 2', id='headers-two-br'),
+        pytest.param('<h1>Header 1</h1> <h2>Header 2</h2><br><br><br>', 'Header 1\nHeader 2', id='headers-three-br'),
+        pytest.param(
+            '<h1>Header 1</h1><br><h2>Header 2</h2><br><br><br>', 'Header 1\n\nHeader 2', id='br-between-headers'
+        ),
+        pytest.param(
+            '<h1>Header 1</h1> <br> <h2>Header 2</h2><br><br><br>',
+            'Header 1\n\nHeader 2',
+            id='br-with-spaces-between-headers',
+        ),
+        pytest.param(
+            '<h1>Header 1</h1>  \n <br>\n<h2>Header 2</h2><br><br><br>',
+            'Header 1\n\nHeader 2',
+            id='br-with-newlines-between-headers',
+        ),
+        pytest.param(
+            '<h1>Header 1</h1>  \n <br>\n<br><h2>Header 2</h2><br><br><br>',
+            'Header 1\n\n\nHeader 2',
+            id='two-br-between-headers',
+        ),
+        pytest.param(
+            '<h1>Header 1</h1>  \n <br>\n<br><br><h2>Header 2</h2><br><br><br>',
+            'Header 1\n\n\n\nHeader 2',
+            id='three-br-between-headers',
+        ),
+        pytest.param('<div><div>Div</div><p>Paragraph</p></div>', 'Div\nParagraph', id='nested-div-and-paragraph'),
+        pytest.param('<div>Div1</div><!-- Some comments --><div>Div2</div>', 'Div1\nDiv2', id='skip-comments'),
+        pytest.param('<div>Div1</div><style>Skip styles</style>', 'Div1', id='skip-style'),
+        pytest.param('<script>Skip_scripts();</script><div>Div1</div>', 'Div1', id='skip-script'),
+        pytest.param('<SCRIPT>Skip_scripts();</SCRIPT><div>Div1</div>', 'Div1', id='skip-uppercase-script'),
+        pytest.param('<svg>Skip svg</svg><div>Div1</div>', 'Div1', id='skip-svg'),
+        pytest.param('<canvas>Skip canvas</canvas><div>Div1</div>', 'Div1', id='skip-canvas'),
+        pytest.param('<b>A  B  C  D  E\n\nF  G</b>', 'A B C D E F G', id='collapse-whitespace'),
+        pytest.param('<pre>A  B  C  D  E\n\nF  G</pre>', 'A  B  C  D  E\n\nF  G', id='keep-pre-whitespace'),
+        pytest.param(
             '<h1>Heading 1</h1><div><div><div><div>Deep  Div</div></div></div></div><h2>Heading       2</h2>',
             'Heading 1\nDeep Div\nHeading 2',
+            id='deeply-nested-div',
         ),
-        ('<a>this_word</a>_should_<b></b>be_<span>one</span>', 'this_word_should_be_one'),
-        ('<span attributes="should" be="ignored">some <span>text</span></span>', 'some text'),
+        pytest.param(
+            '<a>this_word</a>_should_<b></b>be_<span>one</span>', 'this_word_should_be_one', id='inline-elements-joined'
+        ),
+        pytest.param(
+            '<span attributes="should" be="ignored">some <span>text</span></span>', 'some text', id='ignore-attributes'
+        ),
         pytest.param(
             (
                 """<table>
@@ -180,16 +206,19 @@ But,
 </table>"""
             ),
             'Cell A1\tCell A2\tCell A3 \t\nCell B1\tCell B2',
-            id='Table',
+            id='table',
         ),
-        ('<span>&aacute; &eacute;</span>', 'á é'),
+        pytest.param('<span>&aacute; &eacute;</span>', 'á é', id='html-entities'),
     ],
 )
 def test_html_to_text(source: str, expected_text: str, html_to_text: Callable[[str], str]) -> None:
     assert html_to_text(source) == expected_text
 
 
-@pytest.mark.parametrize('html_to_text', [html_to_text_parsel, html_to_text_beautifulsoup])
+@pytest.mark.parametrize(
+    'html_to_text',
+    [pytest.param(html_to_text_parsel, id='parsel'), pytest.param(html_to_text_beautifulsoup, id='beautifulsoup')],
+)
 def test_html_to_text_raises_on_wrong_input_type(html_to_text: Callable[[str], str]) -> None:
     with pytest.raises(TypeError):
         # Intentional wrong type test.

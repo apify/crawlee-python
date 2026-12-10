@@ -419,9 +419,9 @@ async def test_extract_non_href_links(server_url: URL, http_client: HttpClient) 
 @pytest.mark.parametrize(
     ('queue_name', 'queue_alias', 'by_id'),
     [
-        pytest.param('named-queue', None, False, id='with rq_name'),
-        pytest.param(None, 'alias-queue', False, id='with rq_alias'),
-        pytest.param('id-queue', None, True, id='with rq_id'),
+        pytest.param('named-queue', None, False, id='with-rq-name'),
+        pytest.param(None, 'alias-queue', False, id='with-rq-alias'),
+        pytest.param('id-queue', None, True, id='with-rq-id'),
     ],
 )
 async def test_enqueue_links_with_rq_param(
@@ -456,9 +456,9 @@ async def test_enqueue_links_with_rq_param(
 @pytest.mark.parametrize(
     ('queue_name', 'queue_alias', 'by_id'),
     [
-        pytest.param('named-queue', None, False, id='with rq_name'),
-        pytest.param(None, 'alias-queue', False, id='with rq_alias'),
-        pytest.param('id-queue', None, True, id='with rq_id'),
+        pytest.param('named-queue', None, False, id='with-rq-name'),
+        pytest.param(None, 'alias-queue', False, id='with-rq-alias'),
+        pytest.param('id-queue', None, True, id='with-rq-id'),
     ],
 )
 async def test_enqueue_links_requests_with_rq_param(
@@ -501,10 +501,10 @@ async def test_enqueue_links_requests_with_rq_param(
 @pytest.mark.parametrize(
     ('queue_id', 'queue_name', 'queue_alias'),
     [
-        pytest.param('named-queue', 'alias-queue', None, id='rq_name and rq_alias'),
-        pytest.param('named-queue', None, 'id-queue', id='rq_name and rq_id'),
-        pytest.param(None, 'alias-queue', 'id-queue', id='rq_alias and rq_id'),
-        pytest.param('named-queue', 'alias-queue', 'id-queue', id='rq_name and rq_alias and rq_id'),
+        pytest.param('named-queue', 'alias-queue', None, id='rq-name-and-rq-alias'),
+        pytest.param('named-queue', None, 'id-queue', id='rq-name-and-rq-id'),
+        pytest.param(None, 'alias-queue', 'id-queue', id='rq-alias-and-rq-id'),
+        pytest.param('named-queue', 'alias-queue', 'id-queue', id='rq-name-and-rq-alias-and-rq-id'),
     ],
 )
 async def test_enqueue_links_error_with_multi_params(

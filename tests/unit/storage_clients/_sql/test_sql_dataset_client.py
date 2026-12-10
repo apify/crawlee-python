@@ -261,8 +261,8 @@ async def test_push_data_over_bind_limit(dataset_client: SqlDatasetClient) -> No
 @pytest.mark.parametrize(
     ('offset', 'limit', 'expected_limit'),
     [
-        pytest.param(0, 0, 0, id='zero limit'),
-        pytest.param(10, None, 0, id='offset past the end'),
+        pytest.param(0, 0, 0, id='zero-limit'),
+        pytest.param(10, None, 0, id='offset-past-the-end'),
     ],
 )
 async def test_get_data_page_limit(

@@ -20,32 +20,32 @@ from tests.e2e.project_template.utils import patch_crawlee_version_in_project
 @pytest.mark.parametrize(
     'crawler_type',
     [
-        pytest.param('playwright-camoufox', marks=pytest.mark.playwright_camoufox),
-        pytest.param('playwright-chrome', marks=pytest.mark.playwright_chrome),
-        pytest.param('playwright-firefox', marks=pytest.mark.playwright_firefox),
-        pytest.param('playwright-webkit', marks=pytest.mark.playwright_webkit),
-        pytest.param('playwright', marks=pytest.mark.playwright),
-        pytest.param('parsel', marks=pytest.mark.parsel),
-        pytest.param('beautifulsoup', marks=pytest.mark.beautifulsoup),
-        pytest.param('adaptive-beautifulsoup', marks=pytest.mark.adaptive_beautifulsoup),
-        pytest.param('adaptive-parsel', marks=pytest.mark.adaptive_parsel),
-        pytest.param('stagehand', marks=pytest.mark.stagehand),
+        pytest.param('playwright-camoufox', marks=pytest.mark.playwright_camoufox, id='playwright-camoufox'),
+        pytest.param('playwright-chrome', marks=pytest.mark.playwright_chrome, id='playwright-chrome'),
+        pytest.param('playwright-firefox', marks=pytest.mark.playwright_firefox, id='playwright-firefox'),
+        pytest.param('playwright-webkit', marks=pytest.mark.playwright_webkit, id='playwright-webkit'),
+        pytest.param('playwright', marks=pytest.mark.playwright, id='playwright'),
+        pytest.param('parsel', marks=pytest.mark.parsel, id='parsel'),
+        pytest.param('beautifulsoup', marks=pytest.mark.beautifulsoup, id='beautifulsoup'),
+        pytest.param('adaptive-beautifulsoup', marks=pytest.mark.adaptive_beautifulsoup, id='adaptive-beautifulsoup'),
+        pytest.param('adaptive-parsel', marks=pytest.mark.adaptive_parsel, id='adaptive-parsel'),
+        pytest.param('stagehand', marks=pytest.mark.stagehand, id='stagehand'),
     ],
 )
 @pytest.mark.parametrize(
     'http_client',
     [
-        pytest.param('httpx', marks=pytest.mark.httpx),
-        pytest.param('curl-impersonate', marks=pytest.mark.curl_impersonate),
-        pytest.param('impit', marks=pytest.mark.impit),
+        pytest.param('httpx', marks=pytest.mark.httpx, id='httpx'),
+        pytest.param('curl-impersonate', marks=pytest.mark.curl_impersonate, id='curl-impersonate'),
+        pytest.param('impit', marks=pytest.mark.impit, id='impit'),
     ],
 )
 @pytest.mark.parametrize(
     'package_manager',
     [
-        pytest.param('pip', marks=pytest.mark.pip),
-        pytest.param('uv', marks=pytest.mark.uv),
-        pytest.param('poetry', marks=pytest.mark.poetry),
+        pytest.param('pip', marks=pytest.mark.pip, id='pip'),
+        pytest.param('uv', marks=pytest.mark.uv, id='uv'),
+        pytest.param('poetry', marks=pytest.mark.poetry, id='poetry'),
     ],
 )
 @pytest.mark.flaky(

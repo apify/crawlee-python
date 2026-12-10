@@ -64,8 +64,8 @@ async def test_export_csv_to_stream_collects_all_keys_when_requested() -> None:
 @pytest.mark.parametrize(
     'collect_all_keys',
     [
-        pytest.param(False, id='header from first item'),
-        pytest.param(True, id='all keys collected'),
+        pytest.param(False, id='header-from-first-item'),
+        pytest.param(True, id='all-keys-collected'),
     ],
 )
 async def test_export_csv_to_stream_skips_empty_items(*, collect_all_keys: bool) -> None:
@@ -92,8 +92,8 @@ async def test_export_csv_to_stream_handles_empty_iterator() -> None:
 @pytest.mark.parametrize(
     'items',
     [
-        pytest.param([], id='no items'),
-        pytest.param([{}, {}], id='only empty items'),
+        pytest.param([], id='no-items'),
+        pytest.param([{}, {}], id='only-empty-items'),
     ],
 )
 async def test_export_csv_to_stream_collects_all_keys_without_writable_items(
@@ -187,8 +187,8 @@ async def test_export_csv_to_stream_does_not_warn_when_nothing_is_dropped(
 @pytest.mark.parametrize(
     'collect_all_keys',
     [
-        pytest.param(False, id='header from first item'),
-        pytest.param(True, id='all keys collected'),
+        pytest.param(False, id='header-from-first-item'),
+        pytest.param(True, id='all-keys-collected'),
     ],
 )
 async def test_export_csv_to_stream_rejects_invalid_writer_options_for_empty_iterator(

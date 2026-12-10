@@ -43,7 +43,7 @@ def _lose_first_reply(script: AsyncScript | None) -> AsyncMock:
     return lossy_script
 
 
-@pytest.fixture(params=['default', 'bloom'])
+@pytest.fixture(params=[pytest.param('default', id='default'), pytest.param('bloom', id='bloom')])
 async def rq_client(
     redis_client: FakeAsyncRedis,
     request: pytest.FixtureRequest,
