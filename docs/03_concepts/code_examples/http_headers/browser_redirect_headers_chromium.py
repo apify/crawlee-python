@@ -9,11 +9,12 @@ from crawlee.crawlers import (
 )
 
 CUSTOM_HEADERS = {'Authorization': 'Bearer my-token', 'X-Api-Key': 'my-key'}
+DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 
-def get_origin(url: str) -> tuple[str, str]:
+def get_origin(url: str) -> tuple[str, str | None, int | None]:
     parts = urlsplit(url)
-    return parts.scheme, parts.netloc
+    return parts.scheme, parts.hostname, parts.port or DEFAULT_PORTS.get(parts.scheme)
 
 
 async def main() -> None:
@@ -21,6 +22,11 @@ async def main() -> None:
 
     @crawler.pre_navigation_hook
     async def set_same_origin_headers(context: PlaywrightPreNavCrawlingContext) -> None:
+        # Crawlee applies the headers and the method of a request with its own route,
+        # and Playwright then sends the headers of that route to every redirect.
+        if context.request.headers or context.request.method != 'GET':
+            raise ValueError('This hook supports only GET requests without headers.')
+
         page = context.page
         request_origin = get_origin(context.request.url)
         cdp_session = await page.context.new_cdp_session(page)

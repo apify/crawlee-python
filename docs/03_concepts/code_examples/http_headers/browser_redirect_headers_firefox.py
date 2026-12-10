@@ -16,6 +16,11 @@ async def main() -> None:
 
     @crawler.pre_navigation_hook
     async def set_first_request_headers(context: PlaywrightPreNavCrawlingContext) -> None:
+        # Crawlee applies the headers and the method of a request with its own route,
+        # which handles the navigation request before the route of this hook.
+        if context.request.headers or context.request.method != 'GET':
+            raise ValueError('This hook supports only GET requests without headers.')
+
         page = context.page
 
         # Firefox adds the page headers to a request when it creates the request.

@@ -163,7 +163,9 @@ In Chromium and Firefox, Playwright adds the custom headers to every redirect ag
 
 ### Limiting custom headers on redirects
 
-To keep custom headers away from redirect targets, leave them out of the <ApiLink to="class/Request">`Request`</ApiLink> and set them in a [pre-navigation hook](./request-router#pre-navigation-hooks). The way to do it depends on the browser.
+To keep custom headers away from redirect targets, leave them out of the <ApiLink to="class/Request">`Request`</ApiLink> and set them in a [pre-navigation hook](./request-router#pre-navigation-hooks). The hook depends on the browser.
+
+The hooks in this section work only for a `GET` request that has no `headers` of its own, so put every custom header into the hook. For any other request, Crawlee routes the navigation request itself, and the custom headers still reach redirect targets or the requests the page makes by itself. The examples raise an error for such a request.
 
 In Chromium, a [CDP session](https://playwright.dev/python/docs/api/class-cdpsession) pauses the navigation request and each of its redirects, so the hook decides about each of them separately. The following example adds the headers only while the navigation stays on the origin of the request URL. The session pauses every document request of the page, so an iframe on that origin gets the headers too:
 
@@ -177,13 +179,13 @@ Firefox can't pause a redirect. The following example sets the headers as page h
     {BrowserRedirectHeadersFirefoxExample}
 </RunnableCodeBlock>
 
-The call of `page.set_extra_http_headers()` in this hook replaces the page headers that an earlier hook set.
+Calling `page.set_extra_http_headers()` in this hook replaces the page headers that an earlier hook set.
 
 WebKit keeps `Authorization` away from other origins by itself. To protect another header in WebKit, forbid redirects as the next section describes.
 
 ### Forbidding redirects
 
-When a request with custom headers must not be redirected at all, make its navigation fail on a redirect. Crawlee then handles it like any other failed request: it retries the request, and calls the failed request handler when the retries run out. For details, see [Error handling](./error-handling).
+When a request with custom headers must not be redirected at all, make its navigation fail on a redirect. Crawlee then handles it like any other failed request: it retries the request and calls the failed request handler when the retries run out. For details, see [Error handling](./error-handling).
 
 In Chromium, the event of a paused redirect has a `redirectedRequestId` key. In the handler from the example above, answer such a request with `Fetch.failRequest` in place of `Fetch.continueRequest`:
 
@@ -207,7 +209,7 @@ crawler = PlaywrightCrawler(
 )
 ```
 
-In any browser, a pre-navigation hook can route the navigation request to a handler that sends it with [`Route.fetch()`](https://playwright.dev/python/docs/api/class-route#route-fetch) and `max_redirects=0`. Playwright then sends the request in place of the browser, so the request doesn't have the TLS and HTTP fingerprint of the browser:
+In any browser, a pre-navigation hook can route the navigation request to a handler that sends it with [`Route.fetch()`](https://playwright.dev/python/docs/api/class-route#route-fetch) and `max_redirects=0`, which needs Playwright 1.31 or newer:
 
 ```python
 from playwright.async_api import Request as PlaywrightRequest
@@ -226,7 +228,10 @@ async def forbid_redirects(route: Route, request: PlaywrightRequest) -> None:
         await route.fulfill(response=response)
 ```
 
-Register the handler for the navigation request with `await context.page.route('**/*', forbid_redirects, times=1)`.
+Register the handler for the navigation request with `await context.page.route('**/*', forbid_redirects, times=1)`. Like the hooks in the previous section, it works only for a `GET` request without `headers`. This approach has two costs:
+
+- Playwright sends the request in place of the browser, so the request doesn't have the TLS and HTTP fingerprint of the browser.
+- In Chromium, a page from a local address that is served this way can't load resources from another local origin.
 
 ## Header order and fingerprinting
 
