@@ -289,7 +289,7 @@ async def test_navigation_hooks(server_url: URL) -> None:
     ],
 )
 async def test_suggested_filename(
-    server_url: URL, http_client: HttpClient, content_disposition: str | None, path: str, expected: str
+    server_url: URL, http_client: BaseHttpClient, content_disposition: str | None, path: str, expected: str
 ) -> None:
     """The context has a safe file name from the `Content-Disposition` header or the URL."""
     crawler = FileDownloadCrawler(stream=True, http_client=http_client)
