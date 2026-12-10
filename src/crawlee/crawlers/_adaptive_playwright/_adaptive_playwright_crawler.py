@@ -6,11 +6,11 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
 from random import random
-from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, get_args
+from typing import TYPE_CHECKING, Any, Generic, Self, cast, get_args
 
 from bs4 import BeautifulSoup, Tag
 from parsel import Selector
-from typing_extensions import override
+from typing_extensions import TypeVar, override
 
 from crawlee._types import BasicCrawlingContext, ConcurrencySettings, JsonSerializable, RequestHandlerRunResult
 from crawlee._utils.docs import docs_group
@@ -62,6 +62,16 @@ if TYPE_CHECKING:
 TStaticParseResult = TypeVar('TStaticParseResult')
 TStaticSelectResult = TypeVar('TStaticSelectResult')
 TStaticCrawlingContext = TypeVar('TStaticCrawlingContext', bound=ParsedHttpCrawlingContext)
+TStatisticsState = TypeVar(
+    'TStatisticsState',
+    bound=AdaptivePlaywrightCrawlerStatisticState,
+    default=AdaptivePlaywrightCrawlerStatisticState,
+)
+TFactoryStatisticsState = TypeVar(
+    'TFactoryStatisticsState',
+    bound=AdaptivePlaywrightCrawlerStatisticState,
+    default=AdaptivePlaywrightCrawlerStatisticState,
+)
 
 _run_skipped_requests: ContextVar[list[tuple[Request, SkippedReason]]] = ContextVar('_run_skipped_requests')
 """Requests skipped in the current sub crawler run. They are reported only if the result of the run is committed."""
@@ -96,8 +106,8 @@ class _NonPersistentStatistics(Statistics):
 
 @docs_group('Crawlers')
 class AdaptivePlaywrightCrawler(
-    BasicCrawler[AdaptivePlaywrightCrawlingContext, AdaptivePlaywrightCrawlerStatisticState],
-    Generic[TStaticCrawlingContext, TStaticParseResult, TStaticSelectResult],
+    BasicCrawler[AdaptivePlaywrightCrawlingContext, TStatisticsState],
+    Generic[TStaticCrawlingContext, TStaticParseResult, TStaticSelectResult, TStatisticsState],
 ):
     """An adaptive web crawler capable of using both static HTTP request based crawling and browser based crawling.
 
@@ -142,7 +152,7 @@ class AdaptivePlaywrightCrawler(
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
-        statistics: Statistics[AdaptivePlaywrightCrawlerStatisticState] | None = None,
+        statistics: Statistics[TStatisticsState] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> None:
         """Initialize a new instance. Recommended way to create instance is to call factory methods.
@@ -161,12 +171,14 @@ class AdaptivePlaywrightCrawler(
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
             save_response_cookies: Whether to save the response cookies to the session, in both the static and the
                 browser sub crawler.
-            statistics: A custom `Statistics[AdaptivePlaywrightCrawlerStatisticState]` instance, allowing the use of
-                non-default configuration. The crawler enters it on every run, so don't enter it yourself.
+            statistics: A custom `Statistics` instance, allowing the use of non-default configuration. Its state model
+                is `AdaptivePlaywrightCrawlerStatisticState` or a subclass of it. The crawler enters it on every run, so
+                don't enter it yourself.
             kwargs: Additional keyword arguments to pass to the underlying `BasicCrawler`.
 
         Raises:
-            ValueError: If the state model of `statistics` isn't `AdaptivePlaywrightCrawlerStatisticState`.
+            ValueError: If the state model of `statistics` isn't `AdaptivePlaywrightCrawlerStatisticState` or a subclass
+                of it.
         """
         # Adaptive crawling related.
         self.result_checker = result_checker or (lambda _: True)
@@ -179,8 +191,9 @@ class AdaptivePlaywrightCrawler(
         # The crawler counts its own fields in the statistics, which would fail on every request with another model.
         if statistics is not None and not issubclass(statistics.state_model, AdaptivePlaywrightCrawlerStatisticState):
             raise ValueError(
-                'The `statistics` of `AdaptivePlaywrightCrawler` must use `AdaptivePlaywrightCrawlerStatisticState` as '
-                'their state model, e.g. `Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState)`.'
+                'The `statistics` of `AdaptivePlaywrightCrawler` must use `AdaptivePlaywrightCrawlerStatisticState` or '
+                'a subclass of it as their state model, e.g. '
+                '`Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState)`.'
             )
 
         # Check the `id` before the statistics below do, so the error names the crawler. `BasicCrawler` checks it later.
@@ -188,12 +201,15 @@ class AdaptivePlaywrightCrawler(
         if crawler_id is not None:
             validate_id(crawler_id, type(self).__name__)
 
-        adaptive_statistics = statistics or Statistics(
-            state_model=AdaptivePlaywrightCrawlerStatisticState,
-            periodic_message_logger=kwargs.get('logger')
-            or logging.getLogger(f'crawlee.crawlers.{type(self).__name__}'),
-            persist_state_kvs_factory=self.get_key_value_store,
-            id=crawler_id,
+        adaptive_statistics = statistics or cast(
+            'Statistics[TStatisticsState]',
+            Statistics(
+                state_model=AdaptivePlaywrightCrawlerStatisticState,
+                periodic_message_logger=kwargs.get('logger')
+                or logging.getLogger(f'crawlee.crawlers.{type(self).__name__}'),
+                persist_state_kvs_factory=self.get_key_value_store,
+                id=crawler_id,
+            ),
         )
 
         # This crawler and both sub crawlers read the same status code options, so a one-shot iterable must survive the
@@ -337,11 +353,15 @@ class AdaptivePlaywrightCrawler(
         parser_type: BeautifulSoupParserType = 'lxml',
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
-        statistics: Statistics[AdaptivePlaywrightCrawlerStatisticState] | None = None,
+        statistics: Statistics[TFactoryStatisticsState] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
-    ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag]:
+    ) -> AdaptivePlaywrightCrawler[
+        ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag, TFactoryStatisticsState
+    ]:
         """Create `AdaptivePlaywrightCrawler` that uses `BeautifulSoup` for parsing static content."""
-        return AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag](
+        return AdaptivePlaywrightCrawler[
+            ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag, TFactoryStatisticsState
+        ](
             rendering_type_predictor=rendering_type_predictor,
             result_checker=result_checker,
             result_comparator=result_comparator,
@@ -361,11 +381,13 @@ class AdaptivePlaywrightCrawler(
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
-        statistics: Statistics[AdaptivePlaywrightCrawlerStatisticState] | None = None,
+        statistics: Statistics[TFactoryStatisticsState] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
-    ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector]:
+    ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector, TFactoryStatisticsState]:
         """Create `AdaptivePlaywrightCrawler` that uses `Parsel` for parsing static content."""
-        return AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector](
+        return AdaptivePlaywrightCrawler[
+            ParsedHttpCrawlingContext[Selector], Selector, Selector, TFactoryStatisticsState
+        ](
             rendering_type_predictor=rendering_type_predictor,
             result_checker=result_checker,
             result_comparator=result_comparator,

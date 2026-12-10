@@ -4,11 +4,13 @@ import warnings
 from typing import TYPE_CHECKING
 
 from parsel import Selector
+from typing_extensions import TypeVar
 
 from crawlee._utils.docs import docs_group
 from crawlee.crawlers import AbstractHttpCrawler, HttpCrawlerOptions
 from crawlee.crawlers._parsel._parsel_crawling_context import ParselCrawlingContext
 from crawlee.crawlers._parsel._parsel_parser import ParselParser
+from crawlee.statistics import StatisticsState
 
 from ._direct_extractor import PydanticAiDirectExtractor
 from ._pydantic_ai_crawling_context import PydanticAiCrawlingContext
@@ -29,8 +31,11 @@ if TYPE_CHECKING:
 _DEFAULT_AI_MODEL = 'openai:gpt-5.4-nano'
 
 
+TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
+
+
 @docs_group('Crawlers')
-class PydanticAiCrawler(AbstractHttpCrawler[PydanticAiCrawlingContext, Selector, Selector]):
+class PydanticAiCrawler(AbstractHttpCrawler[PydanticAiCrawlingContext, Selector, Selector, TStatisticsState]):
     """A web crawler that extracts structured data from pages using an AI model.
 
     Builds on `AbstractHttpCrawler` and parses responses with Parsel, so the request handler has both the usual
@@ -77,7 +82,7 @@ class PydanticAiCrawler(AbstractHttpCrawler[PydanticAiCrawlingContext, Selector,
         *,
         model: str | Model | None = None,
         extractor: PydanticAiHtmlExtractor | None = None,
-        **kwargs: Unpack[HttpCrawlerOptions[PydanticAiCrawlingContext]],
+        **kwargs: Unpack[HttpCrawlerOptions[PydanticAiCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
 

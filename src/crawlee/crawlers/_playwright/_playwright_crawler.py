@@ -63,8 +63,8 @@ TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=St
 
 @docs_group('Crawlers')
 class PlaywrightCrawler(
-    BasicCrawler[TCrawlingContext, StatisticsState],
-    Generic[TPreNavContext, TPostNavContext, TCrawlingContext],
+    BasicCrawler[TCrawlingContext, TStatisticsState],
+    Generic[TPreNavContext, TPostNavContext, TCrawlingContext, TStatisticsState],
 ):
     """A web crawler that leverages the `Playwright` browser automation library.
 
@@ -125,7 +125,7 @@ class PlaywrightCrawler(
         browser_per_proxy: bool | None = None,
         navigation_timeout: timedelta | None = None,
         save_response_cookies: bool = True,
-        **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, StatisticsState]],
+        **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
 
@@ -725,7 +725,7 @@ class _PlaywrightCrawlerAdditionalOptions(TypedDict):
 
 class PlaywrightCrawlerOptions(
     _PlaywrightCrawlerAdditionalOptions,
-    BasicCrawlerOptions[TCrawlingContext, StatisticsState],
+    BasicCrawlerOptions[TCrawlingContext, TStatisticsState],
     Generic[TCrawlingContext, TStatisticsState],
 ):
     """Arguments for the `AbstractHttpCrawler` constructor.
