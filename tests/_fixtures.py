@@ -73,7 +73,6 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
         assert os.environ.get('CRAWLEE_STORAGE_DIR') == str(tmp_path)
 
         # Reset global class variables to ensure test isolation.
-        KeyValueStore._autosaved_values = {}
         Statistics._Statistics__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         BasicCrawler._BasicCrawler__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         SessionPool._SessionPool__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
