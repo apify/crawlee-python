@@ -1206,6 +1206,10 @@ The `http_client` option of a crawler and the `http_client` argument of `Sitemap
 
 `BasicCrawlerOptions.http_client` is typed by `HttpClientInterface`, so a type checker flags any other `BaseHttpClient` method called through it, such as `cleanup()`.
 
+### `CurlImpersonateHttpClient` requires `curl-cffi` 0.17.1
+
+The `curl-impersonate` extra requires `curl-cffi` 0.17.1 or newer. In v1, it accepted 0.9.0 and newer. If you pin `curl-cffi` to an older version, raise the pin.
+
 ## URL filters and unique keys
 
 The `include` and `exclude` arguments of `enqueue_links`, `extract_links` and `context.add_requests` now match URLs the same way as in Crawlee JS. `SitemapRequestLoader` follows the same matching rules for its `include` and `exclude`.
