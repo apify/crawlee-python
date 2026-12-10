@@ -64,15 +64,14 @@ class FileDownloadCrawler(AbstractHttpCrawler[FileDownloadCrawlingContext, bytes
     ```python
     from pathlib import Path
 
-    from yarl import URL
-
     from crawlee.crawlers import FileDownloadCrawler, FileDownloadCrawlingContext
 
     crawler = FileDownloadCrawler(stream=True)
 
     @crawler.router.default_handler
     async def request_handler(context: FileDownloadCrawlingContext) -> None:
-        file_name = URL(context.request.url).name
+        # A name from the `Content-Disposition` header or the URL, safe to use as a file name.
+        file_name = context.suggested_filename or 'download'
 
         # Write chunks to disk as they arrive.
         with Path(file_name).open('wb') as file:
