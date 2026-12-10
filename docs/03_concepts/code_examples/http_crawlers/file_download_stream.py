@@ -2,8 +2,6 @@ import asyncio
 from datetime import timedelta
 from pathlib import Path
 
-from yarl import URL
-
 from crawlee.crawlers import FileDownloadCrawler, FileDownloadCrawlingContext
 
 DOWNLOAD_DIR = Path('downloads')
@@ -25,7 +23,11 @@ async def main() -> None:
     async def request_handler(context: FileDownloadCrawlingContext) -> None:
         context.log.info('Downloading %s ...', context.request.url)
 
-        file_name = URL(context.request.url).name
+        # A safe file name from the Content-Disposition header or the URL.
+        file_name = context.suggested_filename
+        if file_name is None:
+            context.log.warning('Skipping %s: no usable file name', context.request.url)
+            return
 
         # Write each chunk to disk as it arrives, without buffering the whole file.
         with (DOWNLOAD_DIR / file_name).open('wb') as file:
