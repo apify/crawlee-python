@@ -545,6 +545,8 @@ Here is an example of a custom storage backend that implements the <ApiLink to="
 
 Custom storage backends can implement any storage logic, such as connecting to a database, using a cloud storage service, or integrating with other systems. They must implement the required methods for creating, reading, updating, and deleting data in the respective storages.
 
+A custom storage backend that holds connections, such as a database pool, overrides `close()` and releases them after `await super().close()`. The base `close()` lets the key-value stores opened through the backend save their autosaved values, and they still need the connections for it.
+
 ## Registering storage backends
 
 Storage backends can be registered in multiple ways:

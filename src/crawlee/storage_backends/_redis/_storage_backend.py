@@ -118,18 +118,24 @@ class RedisStorageBackend(StorageBackend):
 
         return self._redis
 
+    @override
     async def close(self) -> None:
         """Close the Redis client, unless it was passed in.
 
-        The storage backend and the storages opened with it can't be used afterwards.
+        Key-value stores opened with the storage backend save their autosaved values first. Until `close` returns, don't
+        cancel it, call it again or open storages through the storage backend, or some of them may lose their last save
+        and warn on every later `PERSIST_STATE` event. The storage backend and the storages can't be used afterwards.
         """
         if self._closed:
             return
 
-        self._closed = True
+        try:
+            await super().close()
+        finally:
+            self._closed = True
 
-        if self._owns_redis:
-            await self._redis.aclose()
+            if self._owns_redis:
+                await self._redis.aclose()
 
     @override
     def get_storage_backend_cache_key(self, configuration: Configuration) -> Hashable:

@@ -168,24 +168,30 @@ class SqlStorageBackend(StorageBackend):
 
             self._initialized = True
 
+    @override
     async def close(self) -> None:
         """Close the database connection pool, unless the engine was passed in.
 
-        The storage backend and the storages opened with it can't be used afterwards.
+        Key-value stores opened with the storage backend save their autosaved values first. Until `close` returns, don't
+        cancel it, call it again or open storages through the storage backend, or some of them may lose their last save
+        and warn on every later `PERSIST_STATE` event. The storage backend and the storages can't be used afterwards.
         """
         if self._closed:
             return
 
-        self._closed = True
-        self.session_maker = None
+        try:
+            await super().close()
+        finally:
+            self._closed = True
+            self.session_maker = None
 
-        if self._engine is not None and self._owns_engine:
-            if self._listeners_registered:
-                event.remove(self._engine.sync_engine, 'connect', self._on_connect)
-                self._listeners_registered = False
+            if self._engine is not None and self._owns_engine:
+                if self._listeners_registered:
+                    event.remove(self._engine.sync_engine, 'connect', self._on_connect)
+                    self._listeners_registered = False
 
-            await self._engine.dispose()
-        self._engine = None
+                await self._engine.dispose()
+            self._engine = None
 
     def create_session(self) -> AsyncSession:
         """Create a new database session.

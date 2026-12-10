@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from asyncio import Lock
 from collections import defaultdict
-from collections.abc import Coroutine, Hashable
+from collections.abc import Awaitable, Callable, Coroutine, Hashable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, TypeVar
-from weakref import WeakValueDictionary
+from weakref import WeakValueDictionary, ref
 
 from crawlee._utils.raise_if_too_many_kwargs import raise_if_too_many_kwargs
 from crawlee.storage_backends._base import DatasetBackend, KeyValueStoreBackend, RequestQueueBackend
@@ -65,6 +66,13 @@ class _StorageCache:
 BackendOpenerCoro = Coroutine[None, None, DatasetBackend | KeyValueStoreBackend | RequestQueueBackend]
 """Type alias for the backend opener function."""
 
+CloseCallbackRegistrar = Callable[[Callable[[], Awaitable[None]]], None]
+"""Type alias for the function that registers a callback awaited when the storage backend closes."""
+
+
+async def _release_nothing(_storage: Storage) -> None:
+    """Release nothing, for storages that hold no resources."""
+
 
 class StorageInstanceManager:
     """Manager for caching and managing storage instances.
@@ -88,6 +96,8 @@ class StorageInstanceManager:
         name: str | None,
         alias: str | None,
         backend_opener_coro: BackendOpenerCoro,
+        register_close_callback: CloseCallbackRegistrar,
+        release_resources: Callable[[T], Awaitable[None]] = _release_nothing,
         storage_backend_cache_key: Hashable = '',
     ) -> T:
         """Open a storage instance with caching support.
@@ -100,6 +110,10 @@ class StorageInstanceManager:
                 (e.g. "my-value-1").
             alias: Storage alias (run scope, creates unnamed storage).
             backend_opener_coro: Coroutine to open the dataset, KVS or RQ backend when the instance is not cached.
+            register_close_callback: Function that registers a callback awaited when the storage backend closes. The
+                callback removes the storage from the cache and releases its resources.
+            release_resources: Function that the close callback awaits with the storage after removing it from the
+                cache. Does nothing by default.
             storage_backend_cache_key: Additional optional key from storage backend to differentiate cache entries.
 
         Returns:
@@ -189,6 +203,9 @@ class StorageInstanceManager:
                 if alias is not None:
                     self._cache.by_alias[cls][alias][storage_backend_cache_key] = instance
 
+                # A weak reference, so that a dropped storage isn't kept alive until the storage backend closes.
+                register_close_callback(partial(self._close_storage_instance, ref(instance), release_resources))
+
                 return instance
 
         finally:
@@ -207,6 +224,17 @@ class StorageInstanceManager:
     def clear_cache(self) -> None:
         """Clear all cached storage instances."""
         self._cache = _StorageCache()
+
+    async def _close_storage_instance(
+        self, instance_ref: ref[T], release_resources: Callable[[T], Awaitable[None]]
+    ) -> None:
+        """Remove a storage of a closing storage backend from the cache and release its resources."""
+        instance = instance_ref()
+        if instance is None:
+            return
+
+        self.remove_from_cache(instance)
+        await release_resources(instance)
 
     def _get_from_cache(
         self,
