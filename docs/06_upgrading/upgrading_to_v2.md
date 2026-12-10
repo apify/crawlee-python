@@ -149,6 +149,8 @@ When a `status_message_callback` returns `None`, the crawler neither logs nor em
 
 When a run finishes, the crawler logs and emits a terminal message at INFO, such as `Finished! Total 3 requests: 2 succeeded, 1 failed.` Integrations such as the Apify SDK can use it as the final status of the run.
 
+A crawl that fails or is cancelled also ends with the terminal message, while a run that fails to start doesn't send it. `run()` waits for the listeners of the terminal message, up to the `close_timeout` of the event manager. With the default `close_timeout` of `None`, the wait has no limit.
+
 **Before (v1):**
 
 ```python
@@ -1412,7 +1414,7 @@ crawler = ParselCrawler()
 
 The event manager starts by itself on the first `on()` call in a running event loop, and keeps running until the event loop shuts down. `emit()` never starts it. In v1, it ran only while a crawler or your own `async with` block held it, so a request queue, a `RequestList` or a `use_state` dictionary used outside of them didn't save its state. Note that:
 
-- A crawler no longer enters the event manager. It emits a `PERSIST_STATE` event at the end of every run and waits for the listeners that event invokes, up to the `close_timeout` of the event manager.
+- A crawler no longer enters the event manager. It emits a `PERSIST_STATE` event and a terminal `STATUS_MESSAGE` event at the end of every run, and waits for the listeners those events invoke, up to the `close_timeout` of the event manager.
 - Listeners stay registered until `off()` removes them or the event loop shuts down. In v1, all of them were removed when the event manager stopped.
 - A `use_state` dictionary keeps listening until the event loop shuts down. If its storage backend is closed before that, such as a `SqlStorageBackend` or `RedisStorageBackend` used with `async with`, the final `PERSIST_STATE` event at the shutdown logs a warning that the state failed to persist. The state saved at the end of the crawler run stays in the store.
 - The event manager runs in one event loop at a time, and using it from another one while it runs raises a `RuntimeError`. That goes for anything that listens to events, such as a crawler, a request queue on the file system or a `use_state` dictionary. Run them in one event loop or in separate processes, not in threads with their own event loops.
