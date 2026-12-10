@@ -76,7 +76,7 @@ class _CurlImpersonateResponse:
 
         Args:
             response: The `curl_cffi` response to adapt.
-            is_stream: Whether the response was requested with `stream=True`, so its body has not been read yet.
+            is_stream: Whether the response comes from the `stream` method.
         """
         self._response = response
         self._is_stream = is_stream
