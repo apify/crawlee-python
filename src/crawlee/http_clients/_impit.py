@@ -122,7 +122,7 @@ class ImpitHttpClient(BaseHttpClient):
         ignore_tls_errors: bool = False,
         browser: Browser | None = 'firefox',
         follow_redirects: bool = True,
-        client_cache_size: int | None = 256,
+        client_cache_size: int | None = 1000,
         **async_client_kwargs: Any,
     ) -> None:
         """Initialize a new instance.

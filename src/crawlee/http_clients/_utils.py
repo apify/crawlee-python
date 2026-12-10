@@ -77,7 +77,7 @@ class ClientCache(Generic[TKey, TClient]):
         self._close_released()
 
         if self._closing:
-            await asyncio.wait(self._closing)
+            await asyncio.gather(*self._closing, return_exceptions=True)
 
     def _close_released(self) -> None:
         while self._released:

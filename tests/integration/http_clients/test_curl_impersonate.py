@@ -12,6 +12,7 @@ from curl_cffi.requests.exceptions import IncompleteRead
 from crawlee import HttpHeaders
 from crawlee.http_clients import CurlImpersonateHttpClient
 from crawlee.http_clients._curl_impersonate import _CurlImpersonateResponse
+from crawlee.http_clients._utils import ClientLease
 from crawlee.sessions import Session
 
 if TYPE_CHECKING:
@@ -41,7 +42,9 @@ async def test_read_after_failed_read_raises() -> None:
     """Test that a body whose reading failed halfway can't be read again as an empty body."""
     curl_response = Mock(spec=Response)
     curl_response.acontent.side_effect = [IncompleteRead('Connection dropped'), b'']
-    response = _CurlImpersonateResponse(curl_response, deadline=None)
+    response = _CurlImpersonateResponse(
+        curl_response, deadline=None, lease=ClientLease(Mock(spec=AsyncSession), Mock())
+    )
 
     with pytest.raises(IncompleteRead):
         await response.read()

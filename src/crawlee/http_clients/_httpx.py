@@ -35,13 +35,13 @@ class _HttpxResponse(HttpResponse):
     """Adapter class for `httpx2.Response` to implement `HttpResponse`."""
 
     def __init__(
-        self, response: httpx2.Response, *, deadline: float | None, lease: ClientLease[httpx2.AsyncClient] | None = None
+        self, response: httpx2.Response, *, deadline: float | None, lease: ClientLease[httpx2.AsyncClient]
     ) -> None:
         self._response = response
         self._deadline = deadline
         self._streamed = False
         # An evicted client that serves the response stays open until the response is closed or gone.
-        self._lease = lease
+        self._lease: ClientLease[httpx2.AsyncClient] | None = lease
 
     @property
     def url(self) -> str:
@@ -133,7 +133,7 @@ class HttpxHttpClient(BaseHttpClient):
         ignore_tls_errors: bool = False,
         header_generator: HeaderGenerator | None = _DEFAULT_HEADER_GENERATOR,
         follow_redirects: bool = True,
-        client_cache_size: int | None = 256,
+        client_cache_size: int | None = 1000,
         **async_client_kwargs: Any,
     ) -> None:
         """Initialize a new instance.
@@ -145,8 +145,8 @@ class HttpxHttpClient(BaseHttpClient):
             header_generator: Header generator instance to use for generating browser-like headers.
             follow_redirects: Whether to follow HTTP redirects.
             client_cache_size: How many clients of `httpx2`, one per proxy URL and TLS setting, are kept for reuse, or
-                `None` for no limit. The least recently used one is closed after its last response is closed or gone.
-                With `0`, every request gets a client of its own.
+                `None` for no limit. Over the limit, the least recently used one is dropped, but it isn't closed while a
+                request or response still uses it. With `0`, every request gets a client of its own.
             async_client_kwargs: Additional keyword arguments for `httpx2.AsyncClient`. Some of them are ignored with a
                 warning. The `mounts` and `transport` arguments would bypass the proxy of a `ProxyInfo`. Cookies are
                 kept in sessions, so `cookies` is ignored. The `auth` and `params` arguments would reach every request

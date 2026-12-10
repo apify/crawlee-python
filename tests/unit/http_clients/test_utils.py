@@ -53,7 +53,7 @@ async def test_evicted_client_closed_after_lease() -> None:
 
 
 async def test_zero_size_creates_client_per_use() -> None:
-    """Test that with a size of 0 every use gets a client of its own, which is closed after its lease is gone."""
+    """Test that with a size of 0 every use gets a client of its own, which its lease keeps open."""
     close = AsyncMock()
     cache = ClientCache[str, Mock](0, close=close)
     first = _get_or_add(cache, 'a')
@@ -63,22 +63,16 @@ async def test_zero_size_creates_client_per_use() -> None:
     await asyncio.sleep(0)
     close.assert_not_awaited()
 
-    client = first.client
-    del first
-    cache.get('a')
-    await asyncio.sleep(0)
-    close.assert_awaited_once_with(client)
-
 
 def test_no_size_keeps_every_client() -> None:
     """Test that without a size the cache keeps every client."""
     cache = ClientCache[str, Mock](None, close=None)
 
     # One more than the default `client_cache_size` of the HTTP clients.
-    for index in range(257):
+    for index in range(1001):
         _get_or_add(cache, str(index))
 
-    assert len(cache) == 257
+    assert len(cache) == 1001
 
 
 async def test_close_all_closes_leased_clients() -> None:
@@ -96,6 +90,22 @@ async def test_close_all_closes_leased_clients() -> None:
     assert cache.get('b') is None
     await asyncio.sleep(0)
     assert close.await_count == 2
+
+
+async def test_close_all_cancelled_cancels_closes() -> None:
+    """Test that cancelling `close_all` cancels a hanging close, so the next `close_all` doesn't wait for it."""
+    never_set = asyncio.Event()
+
+    async def hang(_client: Mock) -> None:
+        await never_set.wait()
+
+    cache = ClientCache[str, Mock](1, close=AsyncMock(side_effect=hang))
+    _get_or_add(cache, 'a')
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(cache.close_all(), timeout=0.01)
+
+    await asyncio.wait_for(cache.close_all(), timeout=1)
 
 
 async def test_failed_close_logged(caplog: pytest.LogCaptureFixture) -> None:

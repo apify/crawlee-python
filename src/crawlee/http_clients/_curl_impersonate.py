@@ -67,16 +67,14 @@ class _AsyncSession(AsyncSession):
 class _CurlImpersonateResponse(HttpResponse):
     """Adapter class for `curl_cffi.requests.Response` to implement `HttpResponse`."""
 
-    def __init__(
-        self, response: Response, *, deadline: float | None, lease: ClientLease[AsyncSession] | None = None
-    ) -> None:
+    def __init__(self, response: Response, *, deadline: float | None, lease: ClientLease[AsyncSession]) -> None:
         self._response = response
         self._deadline = deadline
         # `curl_cffi` does not keep the body of a streamed response once it was read.
         self._content: bytes | None = None
         self._consumed = False
         # An evicted session that serves the response stays open until the response is closed or gone.
-        self._lease = lease
+        self._lease: ClientLease[AsyncSession] | None = lease
 
     @property
     def url(self) -> str:
@@ -184,7 +182,7 @@ class CurlImpersonateHttpClient(BaseHttpClient):
         *,
         ignore_tls_errors: bool = False,
         follow_redirects: bool = True,
-        client_cache_size: int | None = 256,
+        client_cache_size: int | None = 1000,
         **async_session_kwargs: Any,
     ) -> None:
         """Initialize a new instance.
@@ -193,8 +191,8 @@ class CurlImpersonateHttpClient(BaseHttpClient):
             ignore_tls_errors: Whether to ignore TLS certificate errors for every request.
             follow_redirects: Whether to follow HTTP redirects.
             client_cache_size: How many sessions of `curl_cffi`, one per proxy URL, are kept for reuse, or `None` for
-                no limit. The least recently used one is closed after its last response is closed or gone. With `0`,
-                every request gets a session of its own.
+                no limit. Over the limit, the least recently used one is dropped, but it isn't closed while a request or
+                response still uses it. With `0`, every request gets a session of its own.
             async_session_kwargs: Additional keyword arguments for `curl_cffi.requests.AsyncSession`. Some of them are
                 ignored with a warning. Cookies are kept in sessions, so `cookies` is ignored. The `auth` and `params`
                 arguments would reach every request of a redirect chain, so pass credentials in the `Authorization`

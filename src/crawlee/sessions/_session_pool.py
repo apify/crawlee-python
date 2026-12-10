@@ -154,6 +154,11 @@ class SessionPool:
         return f'<{self.__class__.__name__} {self.get_state(as_dict=False)}>'
 
     @property
+    def max_pool_size(self) -> int:
+        """Get the maximum number of sessions that the pool creates. The `add_session` method can add more."""
+        return self._max_pool_size
+
+    @property
     def session_count(self) -> int:
         """Get the total number of sessions currently maintained in the pool."""
         return len(self._state.current_value.sessions)

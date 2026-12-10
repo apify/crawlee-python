@@ -149,7 +149,8 @@ class _BasicCrawlerOptions(TypedDict):
     http_client: NotRequired[HttpClientInterface]
     """A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in HTTP crawlers, for
     robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with` until every crawler using it
-    has finished."""
+    has finished. Without one, the crawler opens an `ImpitHttpClient` with `client_cache_size` set to the
+    `max_pool_size` of the session pool."""
 
     max_request_retries: NotRequired[int]
     """Specifies the maximum number of retries allowed for a request if its processing fails.
@@ -374,7 +375,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
             http_client: A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in
                 HTTP crawlers, for robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with`
-                until every crawler using it has finished.
+                until every crawler using it has finished. Without one, the crawler opens an `ImpitHttpClient` with
+                `client_cache_size` set to the `max_pool_size` of the session pool.
             request_handler: A callable responsible for handling requests.
             max_request_retries: Specifies the maximum number of retries allowed for a request if its processing fails.
                 This includes retries due to navigation errors, session and proxy errors, or errors thrown from
@@ -489,7 +491,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             self._DEFAULT_BLOCKED_STATUS_CODES if blocked_status_codes is None else frozenset(blocked_status_codes)
         ) - self._ignore_http_error_status_codes
 
-        self._http_client = self._own_or_borrow(http_client, ImpitHttpClient)
+        self._http_client = self._own_or_borrow(
+            http_client,
+            lambda: ImpitHttpClient(client_cache_size=self._session_pool.max_pool_size),
+        )
         self._robots_txt_http_client: HttpClientInterface = self._http_client
 
         # Request router setup
