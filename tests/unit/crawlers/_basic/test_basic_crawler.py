@@ -32,6 +32,7 @@ from crawlee._utils.time import SharedTimeout
 from crawlee.autoscaling import AutoscaledPool, ConcurrencyConsumer, ConcurrencySystem
 from crawlee.configuration import Configuration
 from crawlee.crawlers import BasicCrawler
+from crawlee.crawlers._basic._crawler_run import CrawlerRun
 from crawlee.errors import (
     ContextPipelineInterruptedError,
     PersistentRateLimitError,
@@ -6057,6 +6058,125 @@ async def test_sigint_after_caught_cancellation() -> None:
     stats = await run_task
 
     assert stats.requests_succeeded == 1
+
+
+@pytest.mark.parametrize(
+    'presses_apart',
+    [
+        pytest.param(True, id='presses-apart'),
+        pytest.param(False, id='presses-in-one-loop-iteration'),
+    ],
+)
+async def test_sigint_twice_cancels_requests(caplog: pytest.LogCaptureFixture, *, presses_apart: bool) -> None:
+    """A second SIGINT cancels every request in progress and stops the crawler from handling SIGINT."""
+    crawler = BasicCrawler(
+        configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=3, max_concurrency=3),
+    )
+    sigint_handler_before_run = signal.getsignal(signal.SIGINT)
+    handler_started = Mock()
+    handler_cancelled = Mock()
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        handler_started()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            handler_cancelled(signal.getsignal(signal.SIGINT))
+            raise
+
+    # Without loop signal handlers, as on Windows, the crawler sets the SIGINT handler that the test can read.
+    with (
+        patch.object(asyncio.get_running_loop(), 'add_signal_handler', side_effect=NotImplementedError),
+        caplog.at_level(logging.INFO, logger='crawlee'),
+    ):
+        urls = ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
+        run_task = asyncio.create_task(crawler.run(urls))
+        await poll_until_condition(lambda: handler_started.call_count == 3)
+        signal.raise_signal(signal.SIGINT)
+        if presses_apart:
+            await poll_until_condition(lambda: 'Pausing...' in caplog.text)
+        signal.raise_signal(signal.SIGINT)
+        done, _ = await asyncio.wait([run_task], timeout=5)
+
+    assert run_task in done
+    assert isinstance(run_task.result(), FinalStatistics)
+    assert handler_cancelled.call_args_list == [call(sigint_handler_before_run)] * 3
+
+
+async def test_sigint_cancels_after_timeout(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """SIGINT cancels the requests that don't finish in time, and then returns the final statistics."""
+    monkeypatch.setattr(BasicCrawler, '_SAFE_MIGRATION_WAIT', timedelta(milliseconds=50))
+    crawler = BasicCrawler(configure_logging=False)
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        signal.raise_signal(signal.SIGINT)
+        await asyncio.Event().wait()
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
+        done, _ = await asyncio.wait([run_task], timeout=5)
+
+    assert run_task in done
+    assert isinstance(run_task.result(), FinalStatistics)
+    assert 'Cancelling the requests that did not finish within 0.05 seconds' in caplog.text
+
+
+@pytest.mark.parametrize(
+    'sigint_during',
+    [
+        pytest.param('request', id='timeout-during-teardown'),
+        pytest.param('teardown', id='sigint-during-teardown'),
+    ],
+)
+async def test_sigint_spares_teardown(monkeypatch: pytest.MonkeyPatch, sigint_during: str) -> None:
+    """Neither SIGINT nor its timeout cuts short the teardown that starts after the requests in progress finished."""
+    monkeypatch.setattr(BasicCrawler, '_SAFE_MIGRATION_WAIT', timedelta(milliseconds=50))
+    persisted = AsyncMock()
+
+    async def slow_listener() -> None:
+        if sigint_during == 'teardown':
+            signal.raise_signal(signal.SIGINT)
+
+        await asyncio.sleep(0.2)
+        await persisted()
+
+    event_manager = service_locator.get_event_manager()
+    event_manager.on(event=Event.PERSIST_STATE, listener=slow_listener)
+    crawler = BasicCrawler(configure_logging=False)
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        if sigint_during == 'request':
+            signal.raise_signal(signal.SIGINT)
+
+    try:
+        await crawler.run(['https://a.placeholder.com'])
+    finally:
+        # The event manager emits the event again when it closes, with no crawler left to handle the SIGINT.
+        event_manager.off(event=Event.PERSIST_STATE, listener=slow_listener)
+
+    assert persisted.call_count == 1
+
+
+async def test_sigint_before_dispatch_ends_crawl() -> None:
+    """SIGINT before the dispatch starts ends the crawl without processing any request."""
+    crawler = BasicCrawler(configure_logging=False)
+    handler = AsyncMock()
+    crawler.router.default_handler(handler)
+    dispatch_requests = CrawlerRun.dispatch_requests
+
+    async def delayed_dispatch(run: CrawlerRun) -> None:
+        signal.raise_signal(signal.SIGINT)
+        await asyncio.sleep(1)
+        await dispatch_requests(run)
+
+    with patch.object(CrawlerRun, 'dispatch_requests', delayed_dispatch):
+        await crawler.run(['https://a.placeholder.com'])
+
+    handler.assert_not_called()
 
 
 async def test_concurrency_system_excludes_settings() -> None:

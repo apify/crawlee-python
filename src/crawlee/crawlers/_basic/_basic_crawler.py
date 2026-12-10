@@ -308,7 +308,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     namespace."""
 
     _SAFE_MIGRATION_WAIT = timedelta(seconds=20)
-    """How long a migration or an abort waits for the requests in progress."""
+    """How long a migration, an abort or Ctrl+C waits for the requests in progress."""
 
     _MAX_EXPECTED_PROCESSING_TIME = timedelta(days=1)
     """The longest time the crawler asks the request manager to keep a fetched request locked."""
@@ -947,7 +947,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         Cancelling the task that awaits `run()`, such as with a timeout around it, raises `CancelledError` once the
         requests in progress finish. A repeated cancellation, which anyio cancel scopes keep sending, cancels them.
-        Ctrl+C also lets them finish, and then returns the final statistics.
+        Ctrl+C gives them at most 20 seconds to finish, cancels the rest, and then returns the final statistics. A
+        second Ctrl+C cancels them right away, and the crawler doesn't handle a third one.
 
         Args:
             requests: The requests to be enqueued before the crawler starts.
@@ -987,13 +988,45 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             await request_manager.set_expected_request_processing_time(self._get_expected_processing_time())
 
             interrupted = False
+            interrupt_timer: asyncio.TimerHandle | None = None
+
+            def cancel_unfinished_requests() -> None:
+                # Only the pool waits for the requests in progress, so once it's done, a cancellation would cut the
+                # teardown short instead.
+                if self._dispatching_run is not None:
+                    self._logger.warning(
+                        'Cancelling the requests that did not finish within %s seconds after CTRL+C.',
+                        self._SAFE_MIGRATION_WAIT.total_seconds(),
+                    )
+                    run_task.cancel()
 
             def sigint_handler() -> None:
-                nonlocal interrupted
+                nonlocal interrupted, interrupt_timer
 
                 if not interrupted:
                     interrupted = True
                     self._logger.info('Pausing... Press CTRL+C again to force exit.')
+
+                    # Once the dispatch is over, the crawl is ending anyway, and a cancellation would only cut the
+                    # teardown short.
+                    if self._run.dispatch_started and not self._run.is_dispatching:
+                        return
+
+                    interrupt_timer = loop.call_later(
+                        self._SAFE_MIGRATION_WAIT.total_seconds(), cancel_unfinished_requests
+                    )
+                else:
+                    if interrupt_timer is not None:
+                        interrupt_timer.cancel()
+
+                    # The crawler stops handling Ctrl+C, in case the cancelled requests don't end.
+                    if remove_sigint_handler is not None:
+                        remove_sigint_handler()
+
+                    # Both presses can reach the loop in one iteration, such as while a sync call blocks it, and a
+                    # cancellation that the task hasn't taken yet would absorb this one.
+                    loop.call_soon(run_task.cancel)
+                    return
 
                 run_task.cancel()
 
@@ -1029,6 +1062,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             finally:
                 if remove_sigint_handler is not None:
                     remove_sigint_handler()
+
+                if interrupt_timer is not None:
+                    interrupt_timer.cancel()
 
             # SIGINT cancels only `run_task`, and the crawl then ends gracefully. A cancellation of the task that awaits
             # `run()`, such as a timeout around it, propagates, also when the crawl swallowed it. An earlier one that
