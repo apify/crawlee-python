@@ -9,10 +9,11 @@ import pytest
 
 from crawlee.crawlers import HttpCrawler, HttpCrawlingContext
 from crawlee.errors import HttpClientStatusCodeError, SessionError
-from crawlee.http_clients import HttpClient, HttpResponse
+from crawlee.http_clients import HttpResponse
+from crawlee.http_clients._types import HttpClientInterface
 from crawlee.request_loaders import RateLimitedSignal, RequestList, RequestManagerTandem
 from crawlee.sessions import Session, SessionPool
-from tests._utils import open_throttler_held_until_reclaim
+from tests._utils import PlainHttpClient, open_throttler_held_until_reclaim
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -50,8 +51,8 @@ async def test_navigation_response_closed_after_request(*, status_code: int, exp
     """Test that the response of the navigation request stays open in the handler and is closed after the request."""
     url = 'https://a.placeholder.com'
     response = mock_response(status_code, url)
-    http_client = AsyncMock(spec=HttpClient, active=True)
-    http_client.send_request.return_value = response
+    http_client = PlainHttpClient()
+    http_client.send.return_value = response
     crawler = HttpCrawler(http_client=http_client, max_request_retries=0)
     handler_call = Mock()
 
@@ -59,7 +60,8 @@ async def test_navigation_response_closed_after_request(*, status_code: int, exp
     async def handler(_context: HttpCrawlingContext) -> None:
         handler_call(closed=response.aclose.called)
 
-    await crawler.run([url])
+    async with http_client:
+        await crawler.run([url])
 
     assert handler_call.call_args_list == expected_handler_calls
     response.aclose.assert_awaited_once()
@@ -70,7 +72,7 @@ async def test_body_read_bound_by_navigation_timeout() -> None:
     url = 'https://a.placeholder.com'
     response = mock_response(200, url)
     response.read.side_effect = asyncio.Event().wait
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.return_value = response
     crawler = HttpCrawler(
         http_client=http_client,
@@ -100,7 +102,7 @@ async def test_blocked_code_rotates_session(
 ) -> None:
     """Test that a blocked status code retires the session without `mark_bad()` and retries with another one."""
     url = 'https://a.placeholder.com'
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.side_effect = [mock_response(status_code, url), mock_response(200, url)]
     mark_bad = Mock()
     monkeypatch.setattr(Session, 'mark_bad', mark_bad)
@@ -129,7 +131,7 @@ async def test_blocked_code_rotates_session(
 async def test_non_blocked_code_fails(blocked_status_codes: list[int]) -> None:
     """Test that a 403 missing from `blocked_status_codes` fails the request as a client error."""
     url = 'https://a.placeholder.com'
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.return_value = mock_response(403, url)
     crawler = HttpCrawler(http_client=http_client, blocked_status_codes=blocked_status_codes)
     handler = AsyncMock()
@@ -155,7 +157,7 @@ async def test_non_blocked_code_fails(blocked_status_codes: list[int]) -> None:
 async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """A throttled 429 is retried later without spending a retry or session reputation."""
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     url = 'https://throttled.placeholder.com/page'
     http_client.send_request.side_effect = [mock_response(429, url), mock_response(200, url)]
     failed_request_handler = AsyncMock()
@@ -189,7 +191,7 @@ async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeyp
 async def test_tandem_429_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
     """A 429 reaches a throttler wrapped in a `RequestManagerTandem`, so the request is deferred without a retry."""
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     url = 'https://throttled.placeholder.com/page'
     http_client.send_request.side_effect = [mock_response(429, url), mock_response(200, url)]
     failed_request_handler = AsyncMock()
@@ -217,7 +219,7 @@ async def test_429_reported_once(monkeypatch: pytest.MonkeyPatch) -> None:
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     record_pacing_signal = Mock(wraps=throttler.record_pacing_signal)
     monkeypatch.setattr(throttler, 'record_pacing_signal', record_pacing_signal)
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     url = 'https://throttled.placeholder.com/page'
     http_client.send_request.side_effect = [mock_response(429, url), mock_response(200, url)]
     crawler = HttpCrawler(http_client=http_client, request_manager=throttler)
@@ -231,7 +233,7 @@ async def test_429_reported_once(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_session_error_handlers_get_crawler_context() -> None:
     """For a `SessionError` from the request handler, the error handlers get the crawler's own context."""
     url = 'https://a.placeholder.com'
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.side_effect = [mock_response(200, url) for _ in range(2)]
     error_handler = AsyncMock(return_value=None)
     failed_request_handler = AsyncMock()

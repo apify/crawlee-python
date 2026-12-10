@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from xml.sax.xmlreader import AttributesImpl
 
     from crawlee import EnqueueStrategy
-    from crawlee.http_clients import HttpClient
+    from crawlee.http_clients._types import HttpClientInterface
     from crawlee.proxy_configuration import ProxyInfo
 
 logger = getLogger(__name__)
@@ -396,7 +396,7 @@ async def _process_raw_source(
 
 async def _fetch_and_process_sitemap(
     *,
-    http_client: HttpClient,
+    http_client: HttpClientInterface,
     source: SitemapSource,
     depth: int,
     visited_sitemap_urls: set[str],
@@ -549,7 +549,9 @@ class Sitemap:
         return self._urls
 
     @classmethod
-    async def try_common_names(cls, url: str, http_client: HttpClient, proxy_info: ProxyInfo | None = None) -> Sitemap:
+    async def try_common_names(
+        cls, url: str, http_client: HttpClientInterface, proxy_info: ProxyInfo | None = None
+    ) -> Sitemap:
         base_url = URL(url)
         sitemap_urls = [str(base_url.with_path(path)) for path in COMMON_SITEMAP_PATHS]
         return await cls.load(sitemap_urls, http_client, proxy_info)
@@ -558,7 +560,7 @@ class Sitemap:
     async def load(
         cls,
         urls: str | list[str],
-        http_client: HttpClient,
+        http_client: HttpClientInterface,
         proxy_info: ProxyInfo | None = None,
         parse_sitemap_options: ParseSitemapOptions | None = None,
     ) -> Sitemap:
@@ -594,7 +596,7 @@ class Sitemap:
     async def parse(
         cls,
         sources: list[SitemapSource],
-        http_client: HttpClient | None = None,
+        http_client: HttpClientInterface | None = None,
         proxy_info: ProxyInfo | None = None,
         parse_sitemap_options: ParseSitemapOptions | None = None,
     ) -> Sitemap:
@@ -604,7 +606,7 @@ class Sitemap:
 
 async def parse_sitemap(
     initial_sources: list[SitemapSource],
-    http_client: HttpClient | None = None,
+    http_client: HttpClientInterface | None = None,
     proxy_info: ProxyInfo | None = None,
     options: ParseSitemapOptions | None = None,
 ) -> AsyncGenerator[SitemapUrl | NestedSitemap, None]:
@@ -669,7 +671,7 @@ async def parse_sitemap(
 
         elif source['type'] == 'url' and 'url' in source:
             if http_client is None:
-                raise RuntimeError('HttpClient must be provided for URL-based sitemap sources.')
+                raise RuntimeError('An HTTP client must be provided for URL-based sitemap sources.')
 
             parsed_ok: list[bool] = []
 
@@ -734,7 +736,7 @@ async def _discover_for_hostname(
     hostname: str,
     hostname_urls: list[str],
     *,
-    http_client: HttpClient,
+    http_client: HttpClientInterface,
     proxy_info: ProxyInfo | None = None,
     request_timeout: timedelta,
     method_for_checking: Literal['HEAD', 'GET'] = 'HEAD',
@@ -797,7 +799,7 @@ async def _discover_for_hostname(
 async def discover_valid_sitemaps(
     urls: list[str],
     *,
-    http_client: HttpClient,
+    http_client: HttpClientInterface,
     proxy_info: ProxyInfo | None = None,
     request_timeout: timedelta = timedelta(seconds=20),
     method_for_checking: Literal['HEAD', 'GET'] = 'HEAD',
@@ -806,7 +808,7 @@ async def discover_valid_sitemaps(
 
     Args:
         urls: List of URLs to discover sitemaps for.
-        http_client: `HttpClient` to use for making requests.
+        http_client: The HTTP client to use for making requests.
         proxy_info: Proxy configuration to use for requests.
         request_timeout: Timeout for each request when checking for sitemaps.
         method_for_checking: HTTP method to use when checking for sitemap existence (HEAD or GET).

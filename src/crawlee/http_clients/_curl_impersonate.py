@@ -20,7 +20,7 @@ from crawlee._types import HttpHeaders, HttpMethod, HttpPayload
 from crawlee._utils.blocked import ROTATE_PROXY_ERRORS
 from crawlee._utils.docs import docs_group
 from crawlee.errors import ProxyError
-from crawlee.http_clients import HttpClient, HttpResponse
+from crawlee.http_clients import BaseHttpClient, HttpResponse
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -148,13 +148,13 @@ class _CurlImpersonateResponse(HttpResponse):
 
 
 @docs_group('HTTP clients')
-class CurlImpersonateHttpClient(HttpClient):
+class CurlImpersonateHttpClient(BaseHttpClient):
     """HTTP client based on the `curl-cffi` library.
 
     This client uses the `curl-cffi` library to perform HTTP requests in crawlers (`BasicCrawler` subclasses)
     and to manage sessions, proxies, and error handling.
 
-    See the `HttpClient` class for more common information about HTTP clients.
+    See the `BaseHttpClient` class for more common information about HTTP clients.
 
     ### Usage
 
