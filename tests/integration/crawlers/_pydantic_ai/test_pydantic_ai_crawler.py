@@ -19,14 +19,14 @@ from crawlee.crawlers._pydantic_ai._types import PydanticAiUsageStats
 if TYPE_CHECKING:
     from yarl import URL
 
-    from crawlee.http_clients._base import HttpClient
+    from crawlee.http_clients._base import BaseHttpClient
 
 
 class _Article(BaseModel):
     title: str
 
 
-async def test_context_extract(server_url: URL, http_client: HttpClient) -> None:
+async def test_context_extract(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = PydanticAiCrawler(model=TestModel(custom_output_args={'title': 'Hello'}), http_client=http_client)
     extracted = AsyncMock()
 
@@ -40,7 +40,7 @@ async def test_context_extract(server_url: URL, http_client: HttpClient) -> None
     assert crawler.ai_usage.requests == 1
 
 
-async def test_crawling_context_type(server_url: URL, http_client: HttpClient) -> None:
+async def test_crawling_context_type(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = PydanticAiCrawler(model=TestModel(custom_output_args={'title': 'Hello'}), http_client=http_client)
     handler = AsyncMock()
     crawler.router.default_handler(handler)
@@ -57,7 +57,7 @@ async def test_crawling_context_type(server_url: URL, http_client: HttpClient) -
     assert isinstance(context.ai_usage, PydanticAiUsageStats)
 
 
-async def test_context_extractor_forwards_arguments(server_url: URL, http_client: HttpClient) -> None:
+async def test_context_extractor_forwards_arguments(server_url: URL, http_client: BaseHttpClient) -> None:
     extractor = PydanticAiDirectExtractor(TestModel())
     crawler = PydanticAiCrawler(extractor=extractor, http_client=http_client)
     extract_mock = AsyncMock(return_value=_Article(title='test'))

@@ -34,7 +34,8 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
 from crawlee.crawlers._beautifulsoup._beautifulsoup_parser import BeautifulSoupParser
 from crawlee.errors import ProxyError, RequestThrottledError
-from crawlee.http_clients import HttpClient, HttpResponse, ImpitHttpClient
+from crawlee.http_clients import HttpResponse, ImpitHttpClient
+from crawlee.http_clients._types import HttpClientInterface
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import SqlStorageBackend
@@ -504,7 +505,7 @@ async def test_detection_run_static_fetch_failure(
 ) -> None:
     """Test that only a static detection run that is blocked or gets an error status code trains the predictor."""
     predictor = _SimpleRenderingTypePredictor()
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.side_effect = [static_fetch_outcome]
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         rendering_type_predictor=predictor,
@@ -563,7 +564,7 @@ async def test_detection_run_hook_accessing_page_is_stored_as_client_only(test_u
 async def test_detection_run_static_handler_timeout_is_not_stored(test_urls: list[str]) -> None:
     """Test that a static detection run that exceeds the request handler timeout does not train the predictor."""
     predictor = _SimpleRenderingTypePredictor()
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.side_effect = [_http_response(200)]
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         rendering_type_predictor=predictor,
@@ -1288,7 +1289,7 @@ async def test_throttled_static_429_is_deferred(monkeypatch: pytest.MonkeyPatch)
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     record_pacing_signal = Mock(wraps=throttler.record_pacing_signal)
     monkeypatch.setattr(throttler, 'record_pacing_signal', record_pacing_signal)
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.side_effect = [
         Mock(
             spec=HttpResponse,
@@ -1337,7 +1338,7 @@ async def test_static_handler_raised_throttled_error_is_deferred(monkeypatch: py
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     record_pacing_signal = Mock(wraps=throttler.record_pacing_signal)
     monkeypatch.setattr(throttler, 'record_pacing_signal', record_pacing_signal)
-    http_client = AsyncMock(spec=HttpClient, active=True)
+    http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.return_value = Mock(
         spec=HttpResponse,
         status_code=200,
@@ -1431,8 +1432,8 @@ async def test_static_crawler_specific_kwargs_applied(
     crawler_factory: Callable[..., AdaptivePlaywrightCrawler[Any, Any, Any]],
 ) -> None:
     """Apply `static_crawler_specific_kwargs` only to the static sub crawler without overriding shared settings."""
-    shared_http_client = AsyncMock(spec=HttpClient, active=True)
-    static_http_client = AsyncMock(spec=HttpClient, active=True)
+    shared_http_client = AsyncMock(spec=HttpClientInterface, active=True)
+    static_http_client = AsyncMock(spec=HttpClientInterface, active=True)
     static_http_client.send_request.return_value = Mock(
         spec=HttpResponse,
         status_code=404,

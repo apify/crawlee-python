@@ -4,15 +4,17 @@ import asyncio
 import inspect
 import time
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast, overload
 from unittest.mock import AsyncMock, MagicMock, Mock
 
-from crawlee.http_clients._base import HttpClient, HttpResponse
+from crawlee.http_clients._base import HttpResponse
+from crawlee.http_clients._types import HttpClientInterface
 from crawlee.request_loaders import ThrottlingRequestManager, _throttling_request_manager
 from crawlee.storages import RequestQueue
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
+    from types import TracebackType
 
     import pytest
     from yarl import URL
@@ -21,6 +23,36 @@ if TYPE_CHECKING:
     from crawlee.storage_backends.models import ProcessedRequest
 
 T = TypeVar('T')
+
+
+class PlainHttpClient:
+    """An HTTP client that matches `HttpClientInterface` without inheriting from `BaseHttpClient`.
+
+    It passes every request to the `send` mock.
+    """
+
+    def __init__(self) -> None:
+        self.send = AsyncMock()
+        self._active = False
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    async def __aenter__(self) -> Self:
+        self._active = True
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        exc_traceback: TracebackType | None,
+    ) -> None:
+        self._active = False
+
+    async def send_request(self, url: str, **kwargs: Any) -> HttpResponse:
+        return await self.send(url, **kwargs)
 
 
 def make_status_stream_client(
@@ -55,7 +87,7 @@ def make_status_stream_client(
         response.read_stream = read_stream
         return cast('HttpResponse', response)
 
-    client = AsyncMock(spec=HttpClient)
+    client = AsyncMock(spec=HttpClientInterface)
     client.send_request.side_effect = send_request
     return client, attempts
 

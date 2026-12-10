@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
     from crawlee._types import BasicCrawlingContext
     from crawlee.crawlers import HttpCrawlingContext
-    from crawlee.http_clients import HttpClient
+    from crawlee.http_clients import BaseHttpClient
 
 # Payload, e.g. data for a form submission.
 
@@ -54,7 +54,7 @@ async def mock_request_handler() -> Callable[[HttpCrawlingContext], Awaitable[No
 
 @pytest.fixture
 async def crawler(
-    http_client: HttpClient, mock_request_handler: Callable[[HttpCrawlingContext], Awaitable[None]]
+    http_client: BaseHttpClient, mock_request_handler: Callable[[HttpCrawlingContext], Awaitable[None]]
 ) -> HttpCrawler:
     return HttpCrawler(http_client=http_client, request_handler=mock_request_handler)
 
@@ -162,7 +162,7 @@ async def test_handles_server_error(crawler: HttpCrawler, mock_request_handler: 
     mock_request_handler.assert_not_called()
 
 
-async def test_stores_cookies(http_client: HttpClient, server_url: URL) -> None:
+async def test_stores_cookies(http_client: BaseHttpClient, server_url: URL) -> None:
     visit = Mock()
     track_session_usage = Mock()
 
@@ -231,7 +231,7 @@ async def test_http_status_statistics(crawler: HttpCrawler, server_url: URL) -> 
     }
 
 
-async def test_sending_payload_as_raw_data(http_client: HttpClient, server_url: URL) -> None:
+async def test_sending_payload_as_raw_data(http_client: BaseHttpClient, server_url: URL) -> None:
     crawler = HttpCrawler(http_client=http_client)
     responses = []
 
@@ -262,7 +262,7 @@ async def test_sending_payload_as_raw_data(http_client: HttpClient, server_url: 
     assert responses[0]['form'] == {}, 'Response form data should be empty when only raw data is sent.'
 
 
-async def test_sending_payload_as_form_data(http_client: HttpClient, server_url: URL) -> None:
+async def test_sending_payload_as_form_data(http_client: BaseHttpClient, server_url: URL) -> None:
     crawler = HttpCrawler(http_client=http_client)
     responses = []
 
@@ -288,7 +288,7 @@ async def test_sending_payload_as_form_data(http_client: HttpClient, server_url:
     assert responses[0]['data'] == '', 'Response raw data should be empty when only form data is sent.'
 
 
-async def test_sending_payload_as_json(http_client: HttpClient, server_url: URL) -> None:
+async def test_sending_payload_as_json(http_client: BaseHttpClient, server_url: URL) -> None:
     crawler = HttpCrawler(http_client=http_client)
     responses = []
 
@@ -315,7 +315,7 @@ async def test_sending_payload_as_json(http_client: HttpClient, server_url: URL)
     assert responses[0]['form'] == {}, 'Response form data should be empty when only JSON data is sent.'
 
 
-async def test_sending_url_query_params(http_client: HttpClient, server_url: URL) -> None:
+async def test_sending_url_query_params(http_client: BaseHttpClient, server_url: URL) -> None:
     crawler = HttpCrawler(http_client=http_client)
     responses = []
 
@@ -405,7 +405,7 @@ async def test_extend_timeout_from_nav_hook(
     assert stats.requests_succeeded == 1
 
 
-async def test_extension_reaches_slow_body(http_client: HttpClient, server_url: URL) -> None:
+async def test_extension_reaches_slow_body(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that `extend_timeout` from a post-navigation hook gives a body that arrives late more time."""
     crawler = HttpCrawler(
         http_client=http_client,
@@ -424,7 +424,7 @@ async def test_extension_reaches_slow_body(http_client: HttpClient, server_url: 
     assert stats.requests_succeeded == 1
 
 
-async def test_nav_timeout_bounds_slow_body(http_client: HttpClient, server_url: URL) -> None:
+async def test_nav_timeout_bounds_slow_body(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the navigation timeout bounds reading a body that arrives late."""
     request_handler = AsyncMock()
     failed_request_handler = AsyncMock()
@@ -485,7 +485,7 @@ async def test_http_crawler_navigation_hooks_order(server_url: URL) -> None:
     ]
 
 
-async def test_isolation_cookies(http_client: HttpClient, server_url: URL) -> None:
+async def test_isolation_cookies(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test isolation cookies for Session with curl"""
     sessions_ids: list[str] = []
     sessions_cookies: dict[str, dict[str, str]] = {}
@@ -871,7 +871,7 @@ async def test_persistent_429_raises_after_stall(
         await crawler.run()
 
 
-async def test_navigation_timeout_cancels_request(http_client: HttpClient, server_url: URL) -> None:
+async def test_navigation_timeout_cancels_request(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that the navigation timeout cancels a request whose response doesn't arrive in time."""
     failed_request_handler = AsyncMock()
     crawler = HttpCrawler(

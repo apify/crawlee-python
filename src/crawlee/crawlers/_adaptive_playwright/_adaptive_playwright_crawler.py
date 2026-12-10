@@ -62,7 +62,7 @@ if TYPE_CHECKING:
     from crawlee._types import SkippedReason, UseStateFunction
     from crawlee.crawlers._abstract_http._abstract_http_crawler import HttpCrawlerOptions
     from crawlee.crawlers._basic._basic_crawler import _BasicCrawlerOptions
-    from crawlee.http_clients import HttpClient
+    from crawlee.http_clients import HttpClientInterface
 
 
 class _StaticCrawlerAdditionalOptions(TypedDict):
@@ -76,7 +76,7 @@ class _StaticCrawlerAdditionalOptions(TypedDict):
     navigation_timeout: NotRequired[timedelta | None]
     """Timeout for the HTTP request."""
 
-    http_client: NotRequired[HttpClient]
+    http_client: NotRequired[HttpClientInterface]
     """HTTP client the static sub-crawler uses to fetch pages. `context.send_request` uses the shared `http_client`."""
 
     ignore_http_error_status_codes: NotRequired[Iterable[int]]

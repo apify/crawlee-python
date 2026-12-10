@@ -13,13 +13,13 @@ if TYPE_CHECKING:
     from yarl import URL
 
     from crawlee.crawlers import HttpCrawlingContext
-    from crawlee.http_clients._base import HttpClient
+    from crawlee.http_clients._base import BaseHttpClient
 
 FILE_SIZE = 256 * 1024
 CHUNK_SIZE = 16 * 1024
 
 
-async def test_read_file(server_url: URL, http_client: HttpClient) -> None:
+async def test_read_file(server_url: URL, http_client: BaseHttpClient) -> None:
     """The whole file is read into memory."""
     crawler = FileDownloadCrawler(http_client=http_client)
     handler_call = Mock()
@@ -40,7 +40,7 @@ async def test_read_file(server_url: URL, http_client: HttpClient) -> None:
     assert handler_call.call_args.kwargs['body'] == generate_file_content(FILE_SIZE)
 
 
-async def test_stream_file(server_url: URL, http_client: HttpClient) -> None:
+async def test_stream_file(server_url: URL, http_client: BaseHttpClient) -> None:
     """The body is read in chunks, with metadata available before consumption."""
     crawler = FileDownloadCrawler(stream=True, http_client=http_client)
     handler_call = Mock()
@@ -83,7 +83,7 @@ async def test_slow_download(server_url: URL) -> None:
     assert handler_call.call_args.kwargs['body'] == generate_file_content(8 * 1024)
 
 
-async def test_unconsumed_body(server_url: URL, http_client: HttpClient) -> None:
+async def test_unconsumed_body(server_url: URL, http_client: BaseHttpClient) -> None:
     """A handler that never reads the body finishes cleanly instead of hanging."""
     crawler = FileDownloadCrawler(stream=True, http_client=http_client)
     handler_call = Mock()
@@ -100,7 +100,7 @@ async def test_unconsumed_body(server_url: URL, http_client: HttpClient) -> None
     assert handler_call.call_args.kwargs['status_code'] == 200
 
 
-async def test_partially_consumed_body(server_url: URL, http_client: HttpClient) -> None:
+async def test_partially_consumed_body(server_url: URL, http_client: BaseHttpClient) -> None:
     """A handler that stops reading early finishes without a retry."""
     crawler = FileDownloadCrawler(stream=True, http_client=http_client)
     handler_call = Mock()
@@ -118,7 +118,7 @@ async def test_partially_consumed_body(server_url: URL, http_client: HttpClient)
     handler_call.assert_called_once()
 
 
-async def test_stream_extension_reaches_body(server_url: URL, http_client: HttpClient) -> None:
+async def test_stream_extension_reaches_body(server_url: URL, http_client: BaseHttpClient) -> None:
     """A handler that extends its timeout can stream a body that arrives after both timeouts."""
     crawler = FileDownloadCrawler(
         stream=True,
@@ -141,7 +141,7 @@ async def test_stream_extension_reaches_body(server_url: URL, http_client: HttpC
     handler_call.assert_called_once_with(body=b'xxx')
 
 
-async def test_stream_body_bounded_by_handler(server_url: URL, http_client: HttpClient) -> None:
+async def test_stream_body_bounded_by_handler(server_url: URL, http_client: BaseHttpClient) -> None:
     """A streamed body counts towards the request handler timeout, not the navigation timeout."""
     crawler = FileDownloadCrawler(
         stream=True,
@@ -165,7 +165,7 @@ async def test_stream_body_bounded_by_handler(server_url: URL, http_client: Http
     assert 'Request handler timed out' in str(failed_request_handler.call_args.args[1])
 
 
-async def test_retry_failed_download(server_url: URL, http_client: HttpClient) -> None:
+async def test_retry_failed_download(server_url: URL, http_client: BaseHttpClient) -> None:
     """A mid-stream failure retries and gets a fresh, complete response."""
     crawler = FileDownloadCrawler(stream=True, http_client=http_client, max_request_retries=1)
     handler_call = Mock()

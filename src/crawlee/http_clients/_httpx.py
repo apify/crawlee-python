@@ -18,7 +18,7 @@ from crawlee._utils.docs import docs_group
 from crawlee._utils.http import drain_small_body
 from crawlee.errors import ProxyError
 from crawlee.fingerprint_suite import HeaderGenerator
-from crawlee.http_clients import HttpClient, HttpResponse
+from crawlee.http_clients import BaseHttpClient, HttpResponse
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -89,13 +89,13 @@ class _HttpxResponse(HttpResponse):
 
 
 @docs_group('HTTP clients')
-class HttpxHttpClient(HttpClient):
+class HttpxHttpClient(BaseHttpClient):
     """HTTP client based on the `HTTPX2` library.
 
     This client uses the `HTTPX2` library to perform HTTP requests in crawlers (`BasicCrawler` subclasses)
     and to manage sessions, proxies, and error handling.
 
-    See the `HttpClient` class for more common information about HTTP clients.
+    See the `BaseHttpClient` class for more common information about HTTP clients.
 
     ### Usage
 

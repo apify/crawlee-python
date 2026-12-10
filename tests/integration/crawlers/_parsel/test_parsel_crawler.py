@@ -15,10 +15,10 @@ if TYPE_CHECKING:
 
     from crawlee._request import RequestOptions
     from crawlee.crawlers import BasicCrawlingContext, ParselCrawlingContext
-    from crawlee.http_clients._base import HttpClient
+    from crawlee.http_clients._base import BaseHttpClient
 
 
-async def test_basic(server_url: URL, http_client: HttpClient) -> None:
+async def test_basic(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(http_client=http_client)
     handler = mock.AsyncMock()
 
@@ -35,7 +35,7 @@ async def test_basic(server_url: URL, http_client: HttpClient) -> None:
     assert len(handler.call_args[0][0]) == 4
 
 
-async def test_enqueue_links(redirect_server_url: URL, server_url: URL, http_client: HttpClient) -> None:
+async def test_enqueue_links(redirect_server_url: URL, server_url: URL, http_client: BaseHttpClient) -> None:
     redirect_target = str(server_url / 'start_enqueue')
     redirect_url = str(redirect_server_url.with_path('redirect').with_query(url=redirect_target))
     requests = [redirect_url]
@@ -65,7 +65,7 @@ async def test_enqueue_links(redirect_server_url: URL, server_url: URL, http_cli
     visit.assert_has_calls(expected_visit_calls, any_order=True)
 
 
-async def test_enqueue_non_href_links(redirect_server_url: URL, server_url: URL, http_client: HttpClient) -> None:
+async def test_enqueue_non_href_links(redirect_server_url: URL, server_url: URL, http_client: BaseHttpClient) -> None:
     redirect_target = str(server_url / 'start_enqueue_non_href')
     redirect_url = str(redirect_server_url.with_path('redirect').with_query(url=redirect_target))
     requests = [redirect_url]
@@ -108,7 +108,7 @@ async def test_enqueue_links_with_incompatible_kwargs_raises_error(server_url: U
     assert type(exceptions[0]) is ValueError
 
 
-async def test_enqueue_links_selector(server_url: URL, http_client: HttpClient) -> None:
+async def test_enqueue_links_selector(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(http_client=http_client)
     visit = mock.Mock()
 
@@ -126,7 +126,7 @@ async def test_enqueue_links_selector(server_url: URL, http_client: HttpClient) 
     visit.assert_has_calls(expected_visit_calls, any_order=True)
 
 
-async def test_enqueue_links_with_max_crawl(server_url: URL, http_client: HttpClient) -> None:
+async def test_enqueue_links_with_max_crawl(server_url: URL, http_client: BaseHttpClient) -> None:
     start_urls = [str(server_url / 'start_enqueue')]
     processed_urls = []
 
@@ -150,7 +150,7 @@ async def test_enqueue_links_with_max_crawl(server_url: URL, http_client: HttpCl
     assert stats.requests_succeeded == 3
 
 
-async def test_enqueue_links_with_transform_request_function(server_url: URL, http_client: HttpClient) -> None:
+async def test_enqueue_links_with_transform_request_function(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(http_client=http_client)
     visit = mock.Mock()
     headers = []
@@ -190,14 +190,14 @@ async def test_enqueue_links_with_transform_request_function(server_url: URL, ht
     assert headers[3]['transform-header'] == 'my-header'
 
 
-async def test_handle_blocked_request(server_url: URL, http_client: HttpClient) -> None:
+async def test_handle_blocked_request(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(max_request_retries=0, http_client=http_client)
 
     stats = await crawler.run([str(server_url / 'incapsula')])
     assert stats.requests_failed == 1
 
 
-async def test_handle_blocked_status_code(server_url: URL, http_client: HttpClient) -> None:
+async def test_handle_blocked_status_code(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(max_request_retries=0, http_client=http_client)
 
     # Patch internal calls and run crawler
@@ -219,7 +219,7 @@ async def test_handle_blocked_status_code(server_url: URL, http_client: HttpClie
     assert crawler._statistics.error_tracker.total == 1
 
 
-async def test_json(server_url: URL, http_client: HttpClient) -> None:
+async def test_json(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(http_client=http_client)
     handler = mock.AsyncMock()
 
@@ -235,7 +235,7 @@ async def test_json(server_url: URL, http_client: HttpClient) -> None:
     assert handler.call_args[0][0] == ['world']
 
 
-async def test_xml(server_url: URL, http_client: HttpClient) -> None:
+async def test_xml(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(http_client=http_client)
     handler = mock.AsyncMock()
 
@@ -251,7 +251,7 @@ async def test_xml(server_url: URL, http_client: HttpClient) -> None:
     assert handler.call_args[0][0] == ['<hello>world</hello>']
 
 
-async def test_respect_robots_txt(server_url: URL, http_client: HttpClient) -> None:
+async def test_respect_robots_txt(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(http_client=http_client, respect_robots_txt_file=True)
     visit = mock.Mock()
 
@@ -275,7 +275,7 @@ async def test_respect_robots_txt_with_problematic_links(
     server_url: URL,
     no_robots_server_url: URL,
     unreachable_url: str,
-    http_client: HttpClient,
+    http_client: BaseHttpClient,
 ) -> None:
     """Test checks the crawler behavior with links that may cause problems when attempting to retrieve robots.txt."""
     no_robots_url = str(no_robots_server_url / 'page')
@@ -316,7 +316,7 @@ async def test_respect_robots_txt_with_problematic_links(
     fail.assert_has_calls(expected_fail_calls, any_order=True)
 
 
-async def test_on_skipped_request(server_url: URL, http_client: HttpClient) -> None:
+async def test_on_skipped_request(server_url: URL, http_client: BaseHttpClient) -> None:
     """Links disallowed by robots.txt reach the skipped request callback as requests with their label and user data."""
     crawler = ParselCrawler(http_client=http_client, respect_robots_txt_file=True)
     skip = mock.Mock()
@@ -340,7 +340,7 @@ async def test_on_skipped_request(server_url: URL, http_client: HttpClient) -> N
     skip.assert_has_calls(expected_skip_calls, any_order=True)
 
 
-async def test_extract_links(server_url: URL, http_client: HttpClient) -> None:
+async def test_extract_links(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(http_client=http_client)
     extracted_links: list[str] = []
 
@@ -364,7 +364,9 @@ async def test_extract_links(server_url: URL, http_client: HttpClient) -> None:
         pytest.param('mailto:a@b.c', '/page', id='non-hierarchical-base'),
     ],
 )
-async def test_extract_links_base_href(server_url: URL, http_client: HttpClient, base: str, expected_path: str) -> None:
+async def test_extract_links_base_href(
+    server_url: URL, http_client: BaseHttpClient, base: str, expected_path: str
+) -> None:
     """Links are resolved against `<base href>`, a relative one against the page URL, and an invalid one is ignored."""
     crawler = ParselCrawler(http_client=http_client)
     handler = mock.AsyncMock()
@@ -380,7 +382,7 @@ async def test_extract_links_base_href(server_url: URL, http_client: HttpClient,
     handler.assert_awaited_once_with([str(server_url.with_path(expected_path))])
 
 
-async def test_extract_form_requests(server_url: URL, http_client: HttpClient) -> None:
+async def test_extract_form_requests(server_url: URL, http_client: BaseHttpClient) -> None:
     """A form request built in the handler submits the form fields with the `Referer` of the page."""
     crawler = ParselCrawler(http_client=http_client)
     responses: list[dict[str, Any]] = []
@@ -402,7 +404,7 @@ async def test_extract_form_requests(server_url: URL, http_client: HttpClient) -
     assert response['headers']['referer'].startswith(str(server_url / 'echo_content'))
 
 
-async def test_extract_non_href_links(server_url: URL, http_client: HttpClient) -> None:
+async def test_extract_non_href_links(server_url: URL, http_client: BaseHttpClient) -> None:
     crawler = ParselCrawler(http_client=http_client)
     extracted_links: list[str] = []
 
@@ -426,7 +428,7 @@ async def test_extract_non_href_links(server_url: URL, http_client: HttpClient) 
     ],
 )
 async def test_enqueue_links_with_rq_param(
-    server_url: URL, http_client: HttpClient, queue_name: str | None, queue_alias: str | None, *, by_id: bool
+    server_url: URL, http_client: BaseHttpClient, queue_name: str | None, queue_alias: str | None, *, by_id: bool
 ) -> None:
     crawler = ParselCrawler(http_client=http_client)
     rq = await RequestQueue.open(name=queue_name, alias=queue_alias)
@@ -463,7 +465,7 @@ async def test_enqueue_links_with_rq_param(
     ],
 )
 async def test_enqueue_links_requests_with_rq_param(
-    server_url: URL, http_client: HttpClient, queue_name: str | None, queue_alias: str | None, *, by_id: bool
+    server_url: URL, http_client: BaseHttpClient, queue_name: str | None, queue_alias: str | None, *, by_id: bool
 ) -> None:
     crawler = ParselCrawler(http_client=http_client)
     rq = await RequestQueue.open(name=queue_name, alias=queue_alias)
@@ -509,7 +511,7 @@ async def test_enqueue_links_requests_with_rq_param(
     ],
 )
 async def test_enqueue_links_error_with_multi_params(
-    server_url: URL, http_client: HttpClient, queue_id: str | None, queue_name: str | None, queue_alias: str | None
+    server_url: URL, http_client: BaseHttpClient, queue_id: str | None, queue_name: str | None, queue_alias: str | None
 ) -> None:
     crawler = ParselCrawler(http_client=http_client)
 
@@ -521,7 +523,7 @@ async def test_enqueue_links_error_with_multi_params(
     await crawler.run([str(server_url / 'start_enqueue')])
 
 
-async def test_enqueue_links_with_limit(server_url: URL, http_client: HttpClient) -> None:
+async def test_enqueue_links_with_limit(server_url: URL, http_client: BaseHttpClient) -> None:
     start_url = str(server_url / 'sub_index')
     requests = [start_url]
 
@@ -543,7 +545,7 @@ async def test_enqueue_links_with_limit(server_url: URL, http_client: HttpClient
     visit.assert_has_calls(expected_visit_calls, any_order=True)
 
 
-async def test_enqueue_links_limit_applied_after_transform(server_url: URL, http_client: HttpClient) -> None:
+async def test_enqueue_links_limit_applied_after_transform(server_url: URL, http_client: BaseHttpClient) -> None:
     """Requests skipped by `transform_request_function` don't count towards the `limit` of `enqueue_links`."""
     crawler = ParselCrawler(http_client=http_client)
     visit = mock.Mock()
