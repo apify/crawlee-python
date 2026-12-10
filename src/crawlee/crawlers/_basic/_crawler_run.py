@@ -81,7 +81,7 @@ class CrawlerRun(Generic[TStatisticsState]):
 
     @property
     def failed(self) -> bool:
-        """Whether a request has failed while the crawler aborts on an error."""
+        """Whether the run has failed, so that it takes no new requests."""
         return self._failed
 
     async def dispatch_requests(self) -> None:

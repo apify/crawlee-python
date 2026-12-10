@@ -8,6 +8,7 @@ from logging import Logger, getLogger
 from typing import TYPE_CHECKING
 
 from crawlee._utils.docs import docs_group
+from crawlee._utils.wait import as_error_unless_cancelled
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -319,3 +320,9 @@ class AutoscaledPool:
                 # Without a timeout, `wait_for` cannot time out - the error comes from the task function itself.
                 raise
             self._logger.warning('Task timed out after %s seconds', self._TASK_TIMEOUT.total_seconds())
+        except asyncio.CancelledError as exc:
+            # The pool skips cancelled tasks, so a `CancelledError` that the task function raised itself, such as by
+            # awaiting a future that something else cancelled, has to end the run as a failure.
+            if (error := as_error_unless_cancelled(exc)) is not None:
+                raise error from exc
+            raise
