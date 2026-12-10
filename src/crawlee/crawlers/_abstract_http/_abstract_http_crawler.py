@@ -54,9 +54,9 @@ class HttpCrawlerOptions(
 
 @docs_group('Crawlers')
 class AbstractHttpCrawler(
-    BasicCrawler[TCrawlingContext, StatisticsState],
+    BasicCrawler[TCrawlingContext, TStatisticsState],
     ABC,
-    Generic[TCrawlingContext, TParseResult, TSelectResult],
+    Generic[TCrawlingContext, TParseResult, TSelectResult, TStatisticsState],
 ):
     """A web crawler for performing HTTP requests.
 
@@ -78,7 +78,7 @@ class AbstractHttpCrawler(
         parser: AbstractHttpParser[TParseResult, TSelectResult],
         navigation_timeout: timedelta | None = None,
         save_response_cookies: bool = True,
-        **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, StatisticsState]],
+        **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, TStatisticsState]],
     ) -> None:
         self._parser = parser
         self._navigation_timeout = navigation_timeout or timedelta(minutes=1)

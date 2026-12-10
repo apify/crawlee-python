@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from typing_extensions import TypeVar
+
 from crawlee._utils.docs import docs_group
 from crawlee.browsers import BrowserPool
 from crawlee.browsers._stagehand_browser_plugin import StagehandBrowserPlugin
 from crawlee.crawlers import PlaywrightCrawler
+from crawlee.statistics import StatisticsState
 
 from ._stagehand_crawling_context import (
     StagehandCrawlingContext,
@@ -21,7 +24,9 @@ if TYPE_CHECKING:
     from crawlee.browsers import StagehandOptions
     from crawlee.crawlers._basic import BasicCrawlerOptions
     from crawlee.crawlers._playwright._types import GotoOptions
-    from crawlee.statistics import StatisticsState
+
+
+TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
 
 
 @docs_group('Crawlers')
@@ -30,6 +35,7 @@ class StagehandCrawler(
         StagehandPreNavCrawlingContext,
         StagehandPostNavCrawlingContext,
         StagehandCrawlingContext,
+        TStatisticsState,
     ]
 ):
     """A web crawler that integrates Stagehand AI-powered browser automation with Crawlee.
@@ -101,7 +107,7 @@ class StagehandCrawler(
         goto_options: GotoOptions | None = None,
         navigation_timeout: timedelta | None = None,
         save_response_cookies: bool = True,
-        **kwargs: Unpack[BasicCrawlerOptions[StagehandCrawlingContext, StatisticsState]],
+        **kwargs: Unpack[BasicCrawlerOptions[StagehandCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
 
