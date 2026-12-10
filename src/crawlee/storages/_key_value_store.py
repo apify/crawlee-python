@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import MutableMapping  # noqa: TC003
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, overload
+from typing import TYPE_CHECKING, Any, TypeVar, overload
 
 from pydantic import RootModel
 from typing_extensions import override
@@ -72,14 +72,6 @@ class KeyValueStore(Storage):
     ```
     """
 
-    _autosaved_values: ClassVar[
-        dict[
-            str,
-            dict[str, RecoverableState[AutosavedValue]],
-        ]
-    ] = {}
-    """Cache for recoverable (auto-saved) values."""
-
     _ITERATE_ENTRIES_BATCH_MAX_KEYS = 100
     """Maximum number of records read with a single storage backend call in `iterate_entries`."""
 
@@ -104,6 +96,9 @@ class KeyValueStore(Storage):
         self._backend = backend
         self._id = id
         self._name = name
+
+        self._autosaved_values: dict[str, RecoverableState[AutosavedValue]] = {}
+        """Cache for recoverable (auto-saved) values by key. Each value saves to this instance's backend."""
 
         self._autosave_lock = asyncio.Lock()
         """Lock for autosaving values to prevent concurrent modifications."""
@@ -442,17 +437,15 @@ class KeyValueStore(Storage):
         default_value = {} if default_value is None else default_value
 
         async with self._autosave_lock:
-            cache = self._autosaved_values.setdefault(self.id, {})
-
-            if key in cache:
+            if key in self._autosaved_values:
                 # Retries the load if an earlier call failed or was cancelled during it.
-                cached_state = await cache[key].initialize()
+                cached_state = await self._autosaved_values[key].initialize()
                 return cached_state.root
 
             async def kvs_factory() -> KeyValueStore:
                 return self
 
-            cache[key] = recoverable_state = RecoverableState(
+            self._autosaved_values[key] = recoverable_state = RecoverableState(
                 default_state=AutosavedValue(default_value),
                 persist_state_key=key,
                 persistence_enabled=True,
@@ -466,11 +459,9 @@ class KeyValueStore(Storage):
 
     async def persist_autosaved_values(self) -> None:
         """Force autosaved values to be saved without waiting for an event in Event Manager."""
-        if self.id in self._autosaved_values:
-            async with self._autosave_lock:
-                cache = self._autosaved_values[self.id]
-                for value in cache.values():
-                    await value.persist_state()
+        async with self._autosave_lock:
+            for value in self._autosaved_values.values():
+                await value.persist_state()
 
     async def _iterate_key_pages(
         self,
@@ -521,8 +512,7 @@ class KeyValueStore(Storage):
         # The autosaved values go with the records, or their next save would write them back. The lock is held until
         # the records are gone, so that a concurrent `get_auto_saved_value` can't load one of them.
         async with self._autosave_lock:
-            cache = self._autosaved_values.get(self.id, {})
-            initialized_values = [value for value in cache.values() if value.is_initialized]
+            initialized_values = [value for value in self._autosaved_values.values() if value.is_initialized]
 
             try:
                 for value in initialized_values:
@@ -535,4 +525,4 @@ class KeyValueStore(Storage):
                     await value.initialize()
                 raise
 
-            cache.clear()
+            self._autosaved_values.clear()

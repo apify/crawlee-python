@@ -1941,3 +1941,18 @@ async def test_cancelled_purge_or_drop_keeps_autosaved_values(
     await _emit_persist_state()
 
     assert await kvs.get_value('state') == {'count': 1}
+
+
+async def test_new_backend_skips_autosaved_values_of_closed_one() -> None:
+    """After a backend closes, a store opened through a new one starts from fresh autosaved values and saves them."""
+    async with SqlStorageBackend() as closed_backend:
+        closed_kvs = await KeyValueStore.open(storage_backend=closed_backend)
+        autosaved_value = await closed_kvs.get_auto_saved_value('state', {'count': 0})
+        autosaved_value['count'] = 1
+
+    async with SqlStorageBackend() as storage_backend:
+        kvs = await KeyValueStore.open(storage_backend=storage_backend)
+        assert kvs.id == closed_kvs.id
+        assert await kvs.get_auto_saved_value('state', {'count': 0}) == {'count': 0}
+        await kvs.persist_autosaved_values()
+        assert await kvs.get_value('state') == {'count': 0}
