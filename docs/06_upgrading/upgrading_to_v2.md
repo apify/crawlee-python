@@ -985,7 +985,7 @@ In v1, a new session silently replaced the session with its ID, so a pool with a
 
 `add_session()` raises a `ValueError` too when the function ignores the `id` in the options, so that the requests bound to this ID don't fail later.
 
-In a crawler, a `ValueError` from `get_session()` ends the crawl: `run()` raises it after the crawler has tried to get a session three times.
+In a crawler, a `ValueError` from `get_session()` ends the crawl: `run()` raises it.
 
 ### Exiting the session pool waits for its entry
 
