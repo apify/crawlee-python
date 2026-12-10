@@ -9,7 +9,7 @@ from crawlee._types import PageSnapshot
 from crawlee._utils.docs import docs_group
 from crawlee.crawlers._abstract_http._http_crawling_context import HttpCrawlingContext
 
-from ._filename import get_suggested_filename
+from ._utils import get_suggested_filename
 
 
 @dataclass(frozen=True)

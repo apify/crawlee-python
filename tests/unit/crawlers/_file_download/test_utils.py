@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 import pytest
 
-from crawlee.crawlers._file_download._filename import get_suggested_filename
+from crawlee.crawlers._file_download._utils import get_suggested_filename
 
 
 @pytest.mark.parametrize(
