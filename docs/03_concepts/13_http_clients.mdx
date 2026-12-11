@@ -97,6 +97,12 @@ Alternatively, you can install all available extras to get access to all HTTP cl
 python -m pip install 'crawlee[all]'
 ```
 
+## Clients per proxy
+
+Each built-in HTTP client keeps a client of its library for every proxy URL, so the requests through one proxy reuse its connections. The `client_cache_size` option caps how many of them it keeps, 1000 by default. Over the limit, it drops the least recently used one. <ApiLink to="class/HttpxHttpClient">`HttpxHttpClient`</ApiLink> and <ApiLink to="class/CurlImpersonateHttpClient">`CurlImpersonateHttpClient`</ApiLink> close a dropped client, but not while a request or response still uses it.
+
+When every session has a proxy URL of its own, as with Apify Proxy, which puts the session ID into the URL, each session needs a client of its own. An HTTP crawler that gets no `http_client` creates an <ApiLink to="class/ImpitHttpClient">`ImpitHttpClient`</ApiLink> that keeps as many as the `max_pool_size` of its <ApiLink to="class/SessionPool">`SessionPool`</ApiLink>. If you pass your own HTTP client, set its `client_cache_size` to at least the number of sessions. With `None`, the client keeps every library client. With `0`, every request gets a new one, which suits a proxy that gives each connection a new IP address.
+
 ## Creating custom HTTP clients
 
 Crawlee provides an abstract base class, <ApiLink to="class/BaseHttpClient">`BaseHttpClient`</ApiLink>, which the built-in HTTP clients inherit from. It lets you create custom HTTP clients tailored to your specific requirements.

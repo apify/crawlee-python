@@ -18,6 +18,8 @@ from crawlee._utils.http import drain_small_body
 from crawlee.errors import ProxyError
 from crawlee.http_clients import BaseHttpClient, HttpResponse
 
+from ._utils import ClientCache, ClientLease
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
@@ -120,6 +122,7 @@ class ImpitHttpClient(BaseHttpClient):
         ignore_tls_errors: bool = False,
         browser: Browser | None = 'firefox',
         follow_redirects: bool = True,
+        client_cache_size: int | None = 1000,
         **async_client_kwargs: Any,
     ) -> None:
         """Initialize a new instance.
@@ -129,6 +132,8 @@ class ImpitHttpClient(BaseHttpClient):
             ignore_tls_errors: Whether to ignore TLS certificate errors for every request.
             browser: Browser to impersonate.
             follow_redirects: Whether to follow HTTP redirects.
+            client_cache_size: How many clients of `impit`, one per proxy URL and TLS setting, are kept for reuse, or
+                `None` for no limit. With `0`, every request gets a client of its own.
             async_client_kwargs: Additional keyword arguments for `impit.AsyncClient`. Some of them are ignored with a
                 warning. Cookies are kept in sessions, so `cookies` and `cookie_jar` are ignored. Redirects are followed
                 by `send_request`, so `max_redirects` is ignored. Use `ignore_tls_errors` instead of `verify`.
@@ -159,7 +164,7 @@ class ImpitHttpClient(BaseHttpClient):
         self._async_client_kwargs = async_client_kwargs
 
         # `impit` verifies the certificates per client, so the clients are kept per proxy URL and TLS setting.
-        self._clients = dict[tuple[str | None, bool], AsyncClient]()
+        self._clients = ClientCache[tuple[str | None, bool], AsyncClient](client_cache_size, close=None)
 
     @override
     async def _fetch(
@@ -176,7 +181,7 @@ class ImpitHttpClient(BaseHttpClient):
         client = self._get_client(
             proxy_info.url if proxy_info else None,
             ignore_tls_errors=ignore_tls_errors or self._ignore_tls_errors,
-        )
+        ).client
 
         # With `'default'`, the request gets the default timeout of the client.
         deadline = None
@@ -205,14 +210,14 @@ class ImpitHttpClient(BaseHttpClient):
 
         return _ImpitResponse(response, deadline=deadline)
 
-    def _get_client(self, proxy_url: str | None, *, ignore_tls_errors: bool) -> AsyncClient:
-        """Retrieve or create an HTTP client for the given proxy URL and TLS setting.
+    def _get_client(self, proxy_url: str | None, *, ignore_tls_errors: bool) -> ClientLease[AsyncClient]:
+        """Retrieve or create an HTTP client for the given proxy URL and TLS setting, and return its lease.
 
         If such a client does not exist, create and store a new one.
         """
         key = (proxy_url, ignore_tls_errors)
-        if client := self._clients.get(key):
-            return client
+        if lease := self._clients.get(key):
+            return lease
 
         # Prepare a default kwargs for the new client.
         kwargs: dict[str, Any] = {
@@ -230,9 +235,7 @@ class ImpitHttpClient(BaseHttpClient):
 
         client = self._create_client(**kwargs)
 
-        self._clients[key] = client
-
-        return client
+        return self._clients.add(key, client)
 
     def _create_client(self, **kwargs: Any) -> AsyncClient:
         """Create the `impit.AsyncClient` from the prepared keyword arguments.
@@ -258,4 +261,4 @@ class ImpitHttpClient(BaseHttpClient):
     @override
     async def cleanup(self) -> None:
         """Clean up resources used by the HTTP client."""
-        self._clients.clear()
+        await self._clients.close_all()
