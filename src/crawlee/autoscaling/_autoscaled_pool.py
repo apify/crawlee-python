@@ -93,8 +93,7 @@ class AutoscaledPool:
 
         If a task or the pool's scheduling loop raises an exception, it will be re-raised.
 
-        A cancellation of `run` waits for the tasks in progress, and a cancellation while it waits for them cancels them
-        all.
+        A cancelled `run` waits for the tasks in progress, and a further cancellation while it waits cancels them all.
 
         Raises:
             RuntimeError: If the pool is already running, or if the concurrency system it borrows is not active.

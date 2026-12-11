@@ -6061,19 +6061,45 @@ async def test_sigint_after_caught_cancellation() -> None:
 
 
 @pytest.mark.parametrize(
+    'loop_signal_handlers',
+    [
+        pytest.param(
+            True,
+            id='loop-signal-handler',
+            marks=pytest.mark.skipif(sys.platform == 'win32', reason='Windows event loops have no signal handlers.'),
+        ),
+        pytest.param(False, id='signal-module-fallback'),
+    ],
+)
+@pytest.mark.parametrize(
     'presses_apart',
     [
         pytest.param(True, id='presses-apart'),
         pytest.param(False, id='presses-in-one-loop-iteration'),
     ],
 )
-async def test_sigint_twice_cancels_requests(caplog: pytest.LogCaptureFixture, *, presses_apart: bool) -> None:
+async def test_sigint_twice_cancels_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    loop_signal_handlers: bool,
+    presses_apart: bool,
+) -> None:
     """A second SIGINT cancels every request in progress and stops the crawler from handling SIGINT."""
     crawler = BasicCrawler(
         configure_logging=False,
         concurrency_settings=ConcurrencySettings(desired_concurrency=3, max_concurrency=3),
     )
-    sigint_handler_before_run = signal.getsignal(signal.SIGINT)
+
+    if loop_signal_handlers:
+        # `loop.remove_signal_handler` sets Python's default SIGINT handler.
+        sigint_handler_after_removal = signal.default_int_handler
+    else:
+        # Without loop signal handlers, as on Windows, the crawler sets its SIGINT handler with `signal.signal` and
+        # puts back the previous one.
+        monkeypatch.setattr(asyncio.get_running_loop(), 'add_signal_handler', Mock(side_effect=NotImplementedError))
+        sigint_handler_after_removal = signal.getsignal(signal.SIGINT)
+
     handler_started = Mock()
     handler_cancelled = Mock()
 
@@ -6086,11 +6112,7 @@ async def test_sigint_twice_cancels_requests(caplog: pytest.LogCaptureFixture, *
             handler_cancelled(signal.getsignal(signal.SIGINT))
             raise
 
-    # Without loop signal handlers, as on Windows, the crawler sets the SIGINT handler that the test can read.
-    with (
-        patch.object(asyncio.get_running_loop(), 'add_signal_handler', side_effect=NotImplementedError),
-        caplog.at_level(logging.INFO, logger='crawlee'),
-    ):
+    with caplog.at_level(logging.INFO, logger='crawlee'):
         urls = ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
         run_task = asyncio.create_task(crawler.run(urls))
         await poll_until_condition(lambda: handler_started.call_count == 3)
@@ -6102,7 +6124,7 @@ async def test_sigint_twice_cancels_requests(caplog: pytest.LogCaptureFixture, *
 
     assert run_task in done
     assert isinstance(run_task.result(), FinalStatistics)
-    assert handler_cancelled.call_args_list == [call(sigint_handler_before_run)] * 3
+    assert handler_cancelled.call_args_list == [call(sigint_handler_after_removal)] * 3
 
 
 async def test_sigint_cancels_after_timeout(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

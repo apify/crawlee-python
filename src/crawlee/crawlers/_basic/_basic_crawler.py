@@ -995,7 +995,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 # teardown short instead.
                 if self._dispatching_run is not None:
                     self._logger.warning(
-                        'Cancelling the requests that did not finish within %s seconds after CTRL+C.',
+                        'Cancelling the requests that did not finish within %g seconds after CTRL+C.',
                         self._SAFE_MIGRATION_WAIT.total_seconds(),
                     )
                     run_task.cancel()
