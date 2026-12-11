@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - **sitemap:** Fetch each nested sitemap only once ([#2560](https://github.com/apify/crawlee-python/pull/2560)) ([0f74a9e](https://github.com/apify/crawlee-python/commit/0f74a9ef5724360e1d7c8b662185a50a42eb000c)) by [@B4nan](https://github.com/B4nan)
 - **adaptive-crawler:** Keep what `DefaultRenderingTypePredictor` learned across restarts ([#2536](https://github.com/apify/crawlee-python/pull/2536)) ([4a5d0f8](https://github.com/apify/crawlee-python/commit/4a5d0f8e2e3f6f712219a84a8a320073fc825703)) by [@Mantisus](https://github.com/Mantisus)
 - Skip unparsable URLs in sitemaps and `robots.txt` ([#2576](https://github.com/apify/crawlee-python/pull/2576)) ([8ab6899](https://github.com/apify/crawlee-python/commit/8ab68996459f4a907df33fa8e6b937fd02de1f04)) by [@shaurya703](https://github.com/shaurya703)
+- **http-clients:** Support `curl-cffi` 0.17.1 in `CurlImpersonateHttpClient` ([#2615](https://github.com/apify/crawlee-python/pull/2615)) ([282c339](https://github.com/apify/crawlee-python/commit/282c339e876e45fbad2da6a09ba795f156afc65e)) by [@Pijukatel](https://github.com/Pijukatel)
 
 <!-- git-cliff-unreleased-end -->
 
