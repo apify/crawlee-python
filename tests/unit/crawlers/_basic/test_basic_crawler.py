@@ -668,6 +668,31 @@ async def test_error_handler_crash_reclaims_request() -> None:
     handler_calls.assert_called_once()
 
 
+async def test_failed_mark_reclaims_request() -> None:
+    """A request whose mark failed after the backend set `handled_at` is reclaimed when its error handler raises."""
+    crawler = BasicCrawler(configure_logging=False, request_handler=AsyncMock())
+
+    @crawler.error_handler
+    async def error_handler(_context: BasicCrawlingContext, _error: Exception) -> None:
+        raise RuntimeError('Crash in error handler')
+
+    request_queue = await crawler.get_request_manager()
+    backend = cast('RequestQueue', request_queue)._backend
+
+    async def mark_and_fail(request: Request) -> None:
+        request.handled_at = datetime.now(UTC)
+        raise RuntimeError('Mark failed')
+
+    with (
+        patch.object(backend, 'mark_request_as_handled', side_effect=mark_and_fail),
+        pytest.raises(UserDefinedErrorHandlerError),
+    ):
+        await crawler.run(['https://a.placeholder.com'])
+
+    request = await request_queue.fetch_next_request()
+    assert request is not None
+
+
 async def test_handled_request_skips_reclaim() -> None:
     """A failed request is counted and isn't reclaimed when its failed request handler raises."""
     crawler = BasicCrawler(configure_logging=False, max_request_retries=0)
@@ -757,13 +782,13 @@ async def test_failed_internal_call_not_retried(method: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ('method', 'bound'),
+    'bound',
     [
-        pytest.param('get_session', False, id='session'),
-        pytest.param('get_session_by_id', True, id='bound-session'),
+        pytest.param(False, id='session'),
+        pytest.param(True, id='bound-session'),
     ],
 )
-async def test_failed_session_lookup_retried(method: str, *, bound: bool) -> None:
+async def test_failed_session_lookup_retried(*, bound: bool) -> None:
     """A failed session lookup retries the request, and the error handler gets a retired session without a proxy."""
     request_handler = AsyncMock()
     error_handler = AsyncMock()
@@ -775,14 +800,14 @@ async def test_failed_session_lookup_retried(method: str, *, bound: bool) -> Non
     async with session_pool:
         session = await session_pool.get_session()
         request = Request.from_url('https://a.placeholder.com', session_id=session.id if bound else None)
-        lookup = getattr(session_pool, method)
+        lookup = session_pool.get_session
 
         async def fail_first_lookup(*args: Any) -> Session | None:
             if lookup_mock.await_count == 1:
                 raise lookup_error
             return await lookup(*args)
 
-        with patch.object(session_pool, method, side_effect=fail_first_lookup) as lookup_mock:
+        with patch.object(session_pool, 'get_session', side_effect=fail_first_lookup) as lookup_mock:
             await crawler.run([request])
 
     request_handler.assert_awaited_once()
