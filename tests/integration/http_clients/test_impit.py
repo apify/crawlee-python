@@ -28,7 +28,7 @@ async def test_timeout_passed_to_impit(
     impit_client = Mock(spec=AsyncClient)
     impit_client.request = AsyncMock(return_value=Mock(spec=Response))
     client = ImpitHttpClient()
-    monkeypatch.setattr(client, '_get_client', Mock(return_value=impit_client))
+    monkeypatch.setattr(client, '_create_client', Mock(return_value=impit_client))
 
     await client._fetch(
         'https://example.com/',

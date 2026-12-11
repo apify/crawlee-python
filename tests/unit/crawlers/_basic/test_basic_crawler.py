@@ -2527,6 +2527,16 @@ async def test_passed_http_client_left_open() -> None:
         assert http_client.active
 
 
+def test_default_http_client_sized_to_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default HTTP client keeps as many clients as the session pool keeps sessions."""
+    http_client_class = Mock(wraps=ImpitHttpClient)
+    monkeypatch.setattr(sys.modules[BasicCrawler.__module__], 'ImpitHttpClient', http_client_class)
+
+    BasicCrawler(session_pool=SessionPool(max_pool_size=5))
+
+    http_client_class.assert_called_once_with(client_cache_size=5)
+
+
 def test_crawler_log() -> None:
     crawler = BasicCrawler()
     assert isinstance(crawler.log, logging.Logger)
