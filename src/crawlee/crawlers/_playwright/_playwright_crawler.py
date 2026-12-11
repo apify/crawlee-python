@@ -379,10 +379,10 @@ class PlaywrightCrawler(
             session_cookies = context.session.cookies.get_cookies_as_playwright_format()
             # A cookie without a domain applies to any domain, but a browser stores every cookie under one, so such
             # a cookie is set for the host of the request.
-            request_host = URL(context.request.url).host_subcomponent
-            for cookie in session_cookies:
-                if not cookie.get('domain') and request_host:
-                    cookie['domain'] = request_host
+            if request_host := URL(context.request.url).host_subcomponent:
+                for cookie in session_cookies:
+                    if not cookie.get('domain'):
+                        cookie['domain'] = request_host
             await self._update_cookies(context.page, session_cookies)
 
         if context.request.method != 'GET':
