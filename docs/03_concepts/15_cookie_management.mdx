@@ -51,6 +51,8 @@ To start every session with a known set of cookies, for example a consent flag o
 
 <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> keeps the session jar and the browser context in sync. Before navigation, the session's cookies are loaded into the browser context. After the handler returns, cookies from the browser context are merged back onto the session. The merge captures whatever the page picked up through `Set-Cookie`, JavaScript, or redirects.
 
+A browser stores every cookie under a domain. A session cookie without a `domain` is set in the browser for the host of the request, so the browser doesn't send it after a redirect to another host.
+
 The first request receives a cookie in the browser. Crawlee merges it onto the session, so a later request on the same session sees it.
 
 <RunnableCodeBlock className="language-python" language="python">
