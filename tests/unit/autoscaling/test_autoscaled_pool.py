@@ -600,13 +600,12 @@ async def test_abort_works(make_concurrency_system: type[ConcurrencySystem]) -> 
     assert elapsed.wall < 5
 
 
-async def test_abort_releases_unstarted_slot(make_concurrency_system: type[ConcurrencySystem]) -> None:
-    """A task aborted before its first step still returns its slot."""
-    run = AsyncMock()
+async def test_aborted_run_books_no_task(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """A task that turns ready only once an abort has decided the run isn't booked."""
     abort_tasks = list[asyncio.Task]()
 
     async def is_task_ready() -> bool:
-        # Abort while this check is pending, so that the task it books is cancelled before it starts.
+        # Abort while this check is pending.
         abort_tasks.append(asyncio.create_task(pool.abort()))
         await asyncio.sleep(0)
         return True
@@ -615,16 +614,18 @@ async def test_abort_releases_unstarted_slot(make_concurrency_system: type[Concu
         pool = AutoscaledPool(
             concurrency_system=concurrency_system,
             consumer=CONSUMER,
-            run_task_function=run,
+            run_task_function=AsyncMock(),
             is_task_ready_function=is_task_ready,
             is_finished_function=lambda: future(False),
         )
 
-        await pool.run()
+        with patch.object(
+            concurrency_system, 'try_register_task_start', wraps=concurrency_system.try_register_task_start
+        ) as try_register_task_start:
+            await pool.run()
         await asyncio.gather(*abort_tasks)
 
-        run.assert_not_called()
-        assert concurrency_system.current_concurrency == 0
+        try_register_task_start.assert_not_called()
 
 
 async def test_repeated_abort_cancels_once(make_concurrency_system: type[ConcurrencySystem]) -> None:
@@ -672,6 +673,112 @@ async def test_repeated_abort_cancels_once(make_concurrency_system: type[Concurr
     finish_cleanup.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    'in_child_task',
+    [
+        pytest.param(False, id='in-task'),
+        pytest.param(True, id='in-child-task'),
+    ],
+)
+async def test_abort_from_task_cleanup_returns(
+    make_concurrency_system: type[ConcurrencySystem], *, in_child_task: bool
+) -> None:
+    """An abort from the cancel cleanup of a task's work returns at once, since the run waits for that task."""
+    worker_started = asyncio.Event()
+    inner_abort_returned = Mock()
+
+    async def work() -> None:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await pool.abort()
+            inner_abort_returned()
+            raise
+
+    async def run(_task_id: str) -> None:
+        worker_started.set()
+        if in_child_task:
+            # Run the work in a task of its own, as `asyncio.wait_for` with a timeout does on Python 3.11.
+            await asyncio.create_task(work())
+        else:
+            await work()
+
+    settings = ConcurrencySettings(min_concurrency=1, max_concurrency=1, desired_concurrency=1)
+
+    async with make_concurrency_system(settings) as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=run,
+            is_task_ready_function=lambda: future(not worker_started.is_set()),
+            is_finished_function=lambda: future(False),
+        )
+
+        pool_run_task = asyncio.create_task(pool.run(), name='pool run task')
+        await worker_started.wait()
+        await asyncio.wait_for(pool.abort(), timeout=5)
+        await pool_run_task
+
+    inner_abort_returned.assert_called_once()
+
+
+async def test_abort_from_task_waits(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """An abort from a task's work outside its cancel cleanup waits, so the run cancels the task there."""
+    abort_returned = Mock()
+
+    async def run(_task_id: str) -> None:
+        await pool.abort()
+        abort_returned()
+
+    async with make_concurrency_system() as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=run,
+            is_task_ready_function=AsyncMock(side_effect=chain([True], repeat(False))),
+            is_finished_function=lambda: future(False),
+        )
+
+        await asyncio.wait_for(pool.run(), timeout=5)
+
+    abort_returned.assert_not_called()
+
+
+async def test_abort_from_caller_cleanup_waits(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """An abort from the cancel cleanup of a task outside the pool waits until the run ends."""
+    checked = asyncio.Event()
+    run_done_on_return = Mock()
+
+    async def is_task_ready() -> bool:
+        checked.set()
+        return False
+
+    async def abort_on_cancel() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await pool.abort()
+            run_done_on_return(pool_run_task.done())
+            raise
+
+    async with make_concurrency_system() as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=AsyncMock(),
+            is_task_ready_function=is_task_ready,
+            is_finished_function=lambda: future(False),
+        )
+
+        pool_run_task = asyncio.create_task(pool.run(), name='pool run task')
+        caller_task = asyncio.create_task(abort_on_cancel(), name='caller task')
+        await asyncio.wait_for(checked.wait(), timeout=5)
+        caller_task.cancel()
+        await asyncio.wait([caller_task, pool_run_task], timeout=5)
+
+    run_done_on_return.assert_called_once_with(True)
+
+
 async def test_abort_after_failure_cancels_tasks(make_concurrency_system: type[ConcurrencySystem]) -> None:
     """An abort after a task failure cancels the tasks still in progress, and `run` raises the failure."""
     started = list[str]()
@@ -707,7 +814,7 @@ async def test_abort_after_failure_cancels_tasks(make_concurrency_system: type[C
             await asyncio.gather(pool_run_task, return_exceptions=True)
 
 
-async def test_abort_without_run() -> None:
+async def test_abort_without_run_does_nothing() -> None:
     """`abort` on a pool that isn't running has nothing to interrupt, so it does nothing."""
     pool = AutoscaledPool(
         concurrency_system=Mock(spec=ConcurrencySystemInterface),
@@ -810,6 +917,35 @@ async def test_failure_awaits_running_tasks(make_concurrency_system: type[Concur
 
         assert sorted(finished) == ['0', '1', '2']
         assert concurrency_system.current_concurrency == 0
+
+
+async def test_decided_run_starts_no_task(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """A task that turns ready only once another task has failed the run isn't started."""
+    started = list[str]()
+    ready = asyncio.Future[bool]()
+
+    async def run(task_id: str) -> None:
+        started.append(task_id)
+        # Resolves the pending readiness check in the loop iteration that handles this failure, so the pool resumes on
+        # a decided run before `run` can cancel it.
+        asyncio.get_running_loop().call_soon(ready.set_result, True)
+        raise RuntimeError('Scheduled crash')
+
+    settings = ConcurrencySettings(min_concurrency=2, max_concurrency=2, desired_concurrency=2)
+
+    async with make_concurrency_system(settings) as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=run,
+            is_task_ready_function=Mock(side_effect=chain([future(True)], repeat(ready))),
+            is_finished_function=lambda: future(False),
+        )
+
+        with pytest.raises(RuntimeError, match=r'Scheduled crash'):
+            await pool.run()
+
+    assert started == ['0']
 
 
 async def test_second_task_error_logged(

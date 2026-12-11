@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from contextvars import ContextVar
 from datetime import timedelta
 from functools import partial
 from logging import Logger, getLogger
@@ -33,6 +34,10 @@ class _AutoscaledPoolRun:
 
         self.aborted = False
         """Set by the first `abort`, so that a repeated one doesn't interrupt the tasks' own cleanup."""
+
+
+_worker_run: ContextVar[_AutoscaledPoolRun | None] = ContextVar('_worker_run', default=None)
+"""The run whose worker task the current context belongs to. The tasks a worker task starts inherit it."""
 
 
 @docs_group('Autoscaling')
@@ -150,10 +155,17 @@ class AutoscaledPool:
             self._logger.debug('Pool cleanup finished')
 
     async def abort(self) -> None:
-        """Interrupt the autoscaled pool and all the tasks in progress. Does nothing if the pool isn't running."""
+        """Interrupt the autoscaled pool and all the tasks in progress, and wait until the run ends.
+
+        Does nothing if the pool isn't running. A repeated call only waits. A call from the cancel cleanup of one of the
+        pool's tasks returns without waiting, since the run waits for that task.
+        """
         run = self._current_run
         if run is None:
             return
+
+        current_task = asyncio.current_task()
+        in_task_cleanup = _worker_run.get() is run and current_task is not None and current_task.cancelling() > 0
 
         if not run.aborted:
             run.aborted = True
@@ -165,7 +177,8 @@ class AutoscaledPool:
             else:
                 run.result.set_exception(AbortError())
 
-        await run.cleanup_done.wait()
+        if not in_task_cleanup:
+            await run.cleanup_done.wait()
 
     async def pause(self, *, timeout: timedelta | None = None) -> None:
         """Stop starting new tasks and wait until the pool's tasks in progress finish.
@@ -250,9 +263,9 @@ class AutoscaledPool:
                 elif not await self._is_task_ready_function():
                     if finished := await self._maybe_finish(run):
                         break
-                elif not self._is_paused:
-                    # The pool may have been paused while `is_task_ready_function` was awaited, and `pause` waits only
-                    # for the tasks that were already running.
+                elif not self._is_paused and not run.result.done():
+                    # The pool may have been paused, or its run decided, while `is_task_ready_function` was awaited.
+                    # `pause` waits only for the tasks that were already running, and a decided run starts no new ones.
                     task_id = str(self._next_task_id)
                     self._next_task_id += 1
 
@@ -260,7 +273,7 @@ class AutoscaledPool:
                     # `is_task_ready_function` gave another pool sharing the system a chance to take the last slot.
                     if self._concurrency_system.try_register_task_start(self._consumer, task_id):
                         worker_task = asyncio.create_task(
-                            self._worker_task(task_id), name='autoscaled pool worker task'
+                            self._worker_task(task_id, run), name='autoscaled pool worker task'
                         )
                         worker_task.add_done_callback(partial(self._reap_worker_task, run=run, task_id=task_id))
                         run.worker_tasks.append(worker_task)
@@ -344,7 +357,8 @@ class AutoscaledPool:
             else:
                 self._logger.exception('Unpropagated exception in `register_task_end`')
 
-    async def _worker_task(self, task_id: str) -> None:
+    async def _worker_task(self, task_id: str, run: _AutoscaledPoolRun) -> None:
+        _worker_run.set(run)
         try:
             await asyncio.wait_for(
                 self._run_task_function(task_id),
