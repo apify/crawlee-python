@@ -140,6 +140,16 @@ Publishing new versions to [PyPI](https://pypi.org/project/crawlee) is automated
 - **Beta releases**: On each commit to the master branch, a new beta release is automatically published. The version number is determined based on the latest release and conventional commits. The beta version suffix is incremented by 1 from the last beta release on PyPI.
 - **Stable releases**: A stable version release may be created by triggering the `release` GitHub Actions workflow. The version number is determined based on the latest release and conventional commits (`auto` release type), or it may be overridden using the `custom` release type.
 
+### When a release fails
+
+A failed release run is not rolled back. It keeps what its finished jobs did, and the remaining jobs reuse the same version and commit. To finish the release, re-run it:
+
+1. Find the cause. The `PyPI publish` job starts a separate `Publish to PyPI` run, and its log has the link.
+2. Fix the cause. If an external service failed, for example Sigstore while the PyPI attestations are signed, wait until it works again.
+3. Re-run the failed jobs of the release run with `gh run rerun <run-id> --failed`. This starts a new `Publish to PyPI` run for the same version.
+
+Don't delete the tag or the GitHub release, and don't revert the changelog commit.
+
 ### Publishing to PyPI manually
 
 1. **Do not do this unless absolutely necessary.** In all conceivable scenarios, you should use the `release` workflow instead.
