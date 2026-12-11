@@ -16,6 +16,7 @@ workflows:
     '.github/workflows/factory_review.yaml':
         - 'apify/actions@v1.10.0'
     '.github/workflows/manual_release_beta.yaml':
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
     '.github/workflows/manual_release_docs.yaml':
         - 'actions/checkout@v7.0.1'
@@ -24,10 +25,11 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'actions/setup-python@v7.1.0'
         - 'actions/upload-pages-artifact@v5.0.0'
-        - 'apify/actions@v1.14.0'
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
         - 'astral-sh/setup-uv@v10.4.2'
     '.github/workflows/manual_release_stable.yaml':
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
         - 'softprops/action-gh-release@v3.0.5'
     '.github/workflows/manual_version_docs.yaml':
@@ -36,6 +38,7 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'actions/setup-python@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
         - 'astral-sh/setup-uv@v10.4.2'
     '.github/workflows/on_issue.yaml':
@@ -59,10 +62,12 @@ workflows:
     '.github/workflows/update_playwright_version.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
     '.github/workflows/update_public_suffix_list.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
 dependencies:
     'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9':
@@ -189,21 +194,11 @@ dependencies:
         commit: 'sha1-62f09e2456d6bfab33891dc37a604c67aeb98298'
         owner_id: 24586296
         repo_id: 1238646352
-    'apify/actions@v1.14.0':
-        ref: 'v1.14.0'
-        commit: 'sha1-80ebbbcc97ebc7387196b95bdf552529ada20033'
+    'apify/actions@v1.15.0':
+        ref: 'v1.15.0'
+        commit: 'sha1-fdcde7e606040a4668377b94402d43f37acd5b19'
         owner_id: 24586296
         repo_id: 1238646352
-        uses:
-            - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
-            - 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262'
-            - 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803'
-            - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
-            - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-            - 'amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50'
-            - 'crate-ci/typos@512fc24f32f44ab01972217aaaf3dc86ec234d53'
-            - 'pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c'
-            - 'pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413'
     'apify/actions@v1.9.0':
         ref: 'v1.9.0'
         commit: 'sha1-994a3e5ec79a5575ac4d81365bab7549c9687c32'

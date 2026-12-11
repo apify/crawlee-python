@@ -69,16 +69,27 @@ jobs:
       deployment: false
     permissions:
       contents: write
+      # For the Open Source Release Bot token.
+      id-token: write
     outputs:
       changelog_commitish: ${{ steps.changelog_update.outputs.changelog-commitish }}
     steps:
+      # Pushes the version and changelog commit.
+      - name: Get Open Source Release Bot token
+        id: app-token
+        uses: apify/actions/get-github-app-token@v1.15.0
+        with:
+          app: apify-open-source-release-bot
+          permissions: |
+            contents: write
+
       - name: Bump version and update changelog
         id: changelog_update
         uses: apify/actions/python-bump-and-update-changelog@v1.9.0
         with:
           version-number: ${{ needs.release_prepare.outputs.version_number }}
           changelog-artifact-name: ${{ needs.release_prepare.outputs.changelog_artifact_name }}
-          apify-service-account-github-token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+          apify-service-account-github-token: ${{ steps.app-token.outputs.token }}
 
   github_release:
     name: GitHub release
@@ -125,6 +136,8 @@ jobs:
     permissions:
       contents: write
       checks: read
+      # For the Open Source Release Bot token of the reusable workflow.
+      id-token: write
     uses: ./.github/workflows/manual_version_docs.yaml
     with:
       # Pass the bumped version explicitly — the job's checkout uses the dispatch ref (pre-bump),

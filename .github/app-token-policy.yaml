@@ -1,0 +1,67 @@
+# Which workflows may get GitHub App tokens for this repository through apify/actions/get-github-app-token.
+# Read from the default branch by https://github.com/apify/github-app-oidc-server, see its README for the format.
+# apify-open-source-release-bot has no organization permissions, but every rule still lists explicit `permissions`.
+version: 1
+apps:
+  apify-open-source-release-bot:
+    # Pushes the version and changelog commit of a beta release. Dispatched by on_master.yaml, or by hand.
+    - workflow: .github/workflows/manual_release_beta.yaml
+      refs:
+        - refs/heads/master
+        - refs/heads/release-v*
+      environments:
+        - automation
+      events:
+        - workflow_dispatch
+      permissions:
+        contents: write
+
+    # Pushes the version and changelog commit of a stable release, and the docs version snapshot (manual_version_docs.yaml).
+    - workflow: .github/workflows/manual_release_stable.yaml
+      refs:
+        - refs/heads/master
+        - refs/heads/release-v*
+      environments:
+        - automation
+      events:
+        - workflow_dispatch
+      permissions:
+        contents: write
+
+    # Pushes the docs version snapshot, when run on its own.
+    - workflow: .github/workflows/manual_version_docs.yaml
+      refs:
+        - refs/heads/master
+        - refs/heads/release-v*
+      environments:
+        - automation
+      events:
+        - workflow_dispatch
+      permissions:
+        contents: write
+
+    # Pushes the Playwright version bump branch, opens its pull request and enables auto-merge.
+    - workflow: .github/workflows/update_playwright_version.yaml
+      refs:
+        - refs/heads/master
+      environments:
+        - automation
+      events:
+        - schedule
+        - workflow_dispatch
+      permissions:
+        contents: write
+        pull_requests: write
+
+    # Pushes the public suffix list update branch, opens its pull request and enables auto-merge.
+    - workflow: .github/workflows/update_public_suffix_list.yaml
+      refs:
+        - refs/heads/master
+      environments:
+        - automation
+      events:
+        - schedule
+        - workflow_dispatch
+      permissions:
+        contents: write
+        pull_requests: write

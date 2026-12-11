@@ -34,7 +34,7 @@ env:
 jobs:
   build_docs:
     name: Build docs
-    # Holds only the docs build tokens, so the docs toolchain never runs where the service account token is available.
+    # Holds only the docs build tokens, so the docs toolchain never runs where an app token can be requested.
     environment:
       name: docs
       deployment: false
@@ -145,7 +145,7 @@ jobs:
     steps:
       - name: Get Docs Deployer token
         id: app-token
-        uses: apify/actions/get-github-app-token@v1.14.0
+        uses: apify/actions/get-github-app-token@v1.15.0
         with:
           app: apify-docs-deployer
           repositories: apify-docs-private
