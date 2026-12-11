@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from unittest import mock
@@ -365,9 +366,32 @@ async def test_custom_headers_sent_when_browser_normalizes_url(server_url: URL) 
     assert navigation_headers.get('authorization') == 'Bearer secret-token'
 
 
-async def test_custom_headers_survive_redirect(server_url: URL) -> None:
-    """Custom headers applied to the navigation request are inherited by redirect hops."""
-    crawler = PlaywrightCrawler()
+_SKIP_WEBKIT_ON_LINUX = pytest.mark.skipif(
+    sys.platform == 'linux', reason='The Linux CI runners lack the system libraries that WebKit needs'
+)
+
+
+@pytest.mark.parametrize(
+    ('browser_type', 'cross_origin', 'expected_authorization'),
+    [
+        pytest.param('chromium', False, 'Bearer secret-token', id='chromium-same-origin'),
+        pytest.param('chromium', True, 'Bearer secret-token', id='chromium-cross-origin'),
+        pytest.param('firefox', False, 'Bearer secret-token', id='firefox-same-origin'),
+        pytest.param('firefox', True, 'Bearer secret-token', id='firefox-cross-origin'),
+        pytest.param('webkit', False, 'Bearer secret-token', id='webkit-same-origin', marks=_SKIP_WEBKIT_ON_LINUX),
+        pytest.param('webkit', True, None, id='webkit-cross-origin', marks=_SKIP_WEBKIT_ON_LINUX),
+    ],
+)
+async def test_custom_headers_sent_on_redirect(
+    *,
+    browser_type: BrowserType,
+    cross_origin: bool,
+    expected_authorization: str | None,
+    server_url: URL,
+    redirect_server_url: URL,
+) -> None:
+    """Redirect targets get the custom headers, except that WebKit drops `Authorization` on another origin."""
+    crawler = PlaywrightCrawler(browser_type=browser_type)
     received_headers = dict[str, str]()
 
     @crawler.router.default_handler
@@ -376,38 +400,13 @@ async def test_custom_headers_survive_redirect(server_url: URL) -> None:
         received_headers.update(json.loads(await context.response.text()))
 
     target_url = str(server_url / 'headers')
-    start_url = str((server_url / 'redirect').with_query(url=target_url))
-    await crawler.run([Request.from_url(start_url, headers={'authorization': 'Bearer secret-token'})])
-
-    assert received_headers.get('authorization') == 'Bearer secret-token'
-
-
-@pytest.mark.parametrize(
-    'browser_type',
-    [
-        pytest.param('chromium', id='chromium'),
-        pytest.param('firefox', id='firefox'),
-    ],
-)
-async def test_custom_headers_sent_on_cross_origin_redirect(
-    browser_type: BrowserType, server_url: URL, redirect_server_url: URL
-) -> None:
-    """Custom headers, including `Authorization`, reach a redirect target on another origin."""
-    crawler = PlaywrightCrawler(browser_type=browser_type)
-    received_headers = dict[str, str]()
-
-    @crawler.router.default_handler
-    async def request_handler(context: PlaywrightCrawlingContext) -> None:
-        # The `/headers` endpoint echoes what the server on the other origin received after the redirect hop.
-        received_headers.update(json.loads(await context.response.text()))
-
-    target_url = str(server_url / 'headers')
-    start_url = str((redirect_server_url / 'redirect').with_query(url=target_url))
+    redirecting_server_url = redirect_server_url if cross_origin else server_url
+    start_url = str((redirecting_server_url / 'redirect').with_query(url=target_url))
     request_headers = {'Authorization': 'Bearer secret-token', 'X-Custom-Header': 'custom-value'}
     await crawler.run([Request.from_url(start_url, headers=request_headers)])
 
-    assert received_headers.get('authorization') == 'Bearer secret-token'
     assert received_headers.get('x-custom-header') == 'custom-value'
+    assert received_headers.get('authorization') == expected_authorization
 
 
 @pytest.mark.parametrize(
@@ -430,7 +429,7 @@ async def test_custom_headers_on_page_controlled_by_service_worker(
     expected_authorization: str | None,
     server_url: URL,
 ) -> None:
-    """Custom headers miss the navigation request of a page that a service worker controls, unless they are blocked."""
+    """Custom headers miss the navigation of a page under a service worker, unless service workers are blocked."""
     # The service worker answers the same-origin requests of its pages, as an offline cache does.
     service_worker = (
         "self.addEventListener('fetch', (event) => {"

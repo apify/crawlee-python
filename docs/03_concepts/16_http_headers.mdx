@@ -163,13 +163,15 @@ In Chromium and Firefox, Playwright adds the custom headers to every redirect ag
 
 Because Crawlee leaves redirects to Playwright, it has no option that changes this behavior.
 
+Crawlee's [check of the host that a request lands on](../guides/security-of-web-scraping#safe-defaults) doesn't protect the headers either. It rejects a request that a redirect took to another host, but it runs after the navigation, when that host has already received the custom headers.
+
 ### Custom headers and service workers
 
 Crawlee applies the custom headers through Playwright's request routing, and [routing doesn't see a request that a service worker answers](https://playwright.dev/python/docs/api/class-page#page-route). A [service worker](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API) is a script that a site registers in the browser to answer the requests of its pages. By default, the pages of a crawler share one browser context, so a service worker that one page registers also controls the pages on its origin that the crawler opens later.
 
 :::caution Custom headers can miss the navigation request
 
-In Chromium and Firefox, the navigation request of a page that a service worker controls is sent without the custom headers. The headers then go with the next navigation of that page that the service worker doesn't answer, for example when a script or a click takes the page to another site.
+In Chromium and Firefox, the navigation request of a page that a service worker controls is sent without the custom headers.
 
 :::
 
