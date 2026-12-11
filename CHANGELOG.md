@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
+## 1.11.7 - **not yet released**
+
+### 🐛 Bug Fixes
+
+- **playwright:** Support session cookies without a domain ([#2593](https://github.com/apify/crawlee-python/pull/2593)) ([682a570](https://github.com/apify/crawlee-python/commit/682a5701c9d31c9a3f21d6a277c9e78ff49f1e56)) by [@Habibeyilmazz](https://github.com/Habibeyilmazz)
+
 <!-- git-cliff-unreleased-end -->
 
 ## [1.11.6](https://github.com/apify/crawlee-python/releases/tag/v1.11.6) (2026-12-11)
