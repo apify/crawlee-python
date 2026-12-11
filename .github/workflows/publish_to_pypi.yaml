@@ -124,9 +124,7 @@ jobs:
           sleep 60
           rm -f dist/*.publish.attestation
 
-      # `skip-existing` covers a failed attempt that uploaded some of the files.
+      # PyPI accepts a byte-identical re-upload, so files the failed attempt already uploaded don't block the retry.
       - name: Retry publishing package to PyPI
         if: steps.publish.outcome == 'failure'
         uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true

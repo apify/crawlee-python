@@ -80,10 +80,9 @@ jobs:
           changelog-artifact-name: ${{ needs.release_prepare.outputs.changelog_artifact_name }}
           apify-service-account-github-token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
 
-  # Runs after the PyPI publish, so a failed publish leaves no tag or GitHub release for a version that is not on PyPI.
   github_release:
     name: GitHub release
-    needs: [release_prepare, changelog_update, pypi_publish]
+    needs: [release_prepare, changelog_update]
     runs-on: ubuntu-latest
     permissions:
       contents: write

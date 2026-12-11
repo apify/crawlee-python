@@ -148,7 +148,7 @@ A failed release run is not rolled back. It keeps what its finished jobs did, an
 2. Fix the cause. If an external service failed, for example Sigstore while the PyPI attestations are signed, wait until it works again.
 3. Re-run the failed jobs of the release run with `gh run rerun <run-id> --failed`. This starts a new `Publish to PyPI` run for the same version.
 
-Don't delete the tag or the GitHub release, and don't revert the changelog commit. The stable release creates the tag and the GitHub release only after the package is on PyPI.
+Don't delete the tag or the GitHub release, and don't revert the changelog commit.
 
 ### Publishing to PyPI manually
 
