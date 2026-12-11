@@ -201,8 +201,8 @@ async def export_csv_to_stream(
     collect_all_keys: bool = False,
     **writer_kwargs: Unpack[ExportDataCsvKwargs],
 ) -> None:
-    # Rows end with '\n' unless `lineterminator` is given. The `csv` module default is '\r\n'.
-    if 'lineterminator' not in writer_kwargs:
+    # Rows end with '\n' unless `lineterminator` or `dialect` is given. The `csv` module default is '\r\n'.
+    if 'lineterminator' not in writer_kwargs and 'dialect' not in writer_kwargs:
         writer_kwargs['lineterminator'] = '\n'
 
     # The real writer cannot be built until the first item's keys are known, so construct a throwaway one up front

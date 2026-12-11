@@ -818,8 +818,8 @@ class ExportDataCsvKwargs(TypedDict):
     if `doublequote` is False. Defaults to None, disabling escaping."""
 
     lineterminator: NotRequired[str]
-    """The string used to terminate lines produced by the writer. Defaults to `os.linesep` in
-    `BasicCrawler.export_data` and to `'\\n'` in `Dataset.export_to`."""
+    """The string used to terminate lines produced by the writer. Defaults to the line terminator of `dialect` when
+    it is given, otherwise to `os.linesep` in `BasicCrawler.export_data` and to `'\\n'` in `Dataset.export_to`."""
 
     quotechar: NotRequired[str]
     """A one-character string used to quote fields containing special characters, like the delimiter or quotechar,

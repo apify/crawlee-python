@@ -986,9 +986,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if path.suffix == '.csv':
             dst = StringIO()
             csv_kwargs = cast('ExportDataCsvKwargs', additional_kwargs)
-            # Rows end with the platform line separator unless `lineterminator` is given. The file is written as bytes,
-            # because the newline translation of a text mode write on Windows would also change line breaks in values.
-            csv_kwargs.setdefault('lineterminator', os.linesep)
+            # Rows end with the platform line separator unless `lineterminator` or `dialect` is given. The file is
+            # written as bytes, because the newline translation of a text mode write on Windows would also change line
+            # breaks in values.
+            if 'dialect' not in csv_kwargs:
+                csv_kwargs.setdefault('lineterminator', os.linesep)
             await export_csv_to_stream(dataset.iterate_items(), dst, collect_all_keys=collect_all_keys, **csv_kwargs)
             await atomic_write(path, dst.getvalue().encode('utf-8'))
         elif path.suffix == '.json':

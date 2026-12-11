@@ -48,6 +48,14 @@ async def test_export_csv_to_stream_keeps_columns_aligned_for_heterogeneous_item
     assert dst.getvalue() == 'name,age\nAlice,30\nBob,25\nCarol,40\n'
 
 
+async def test_export_csv_to_stream_uses_dialect_line_terminator() -> None:
+    """Rows end with the line terminator of the given dialect."""
+    dst = StringIO()
+    await export_csv_to_stream(async_iter([{'id': 1}]), dst, dialect='excel')
+
+    assert dst.getvalue() == 'id\r\n1\r\n'
+
+
 async def test_export_csv_to_stream_collects_all_keys_when_requested() -> None:
     """All item keys are included when key collection is enabled."""
     dst = StringIO()

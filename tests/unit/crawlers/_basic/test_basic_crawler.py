@@ -1067,6 +1067,23 @@ async def test_crawler_export_data_csv_keeps_line_breaks(tmp_path: Path) -> None
     assert lf_path.read_bytes() == b'text\n"a\nb\r\nc"\n'
 
 
+async def test_crawler_export_data_csv_uses_dialect_line_terminator(tmp_path: Path) -> None:
+    """The CSV export ends rows with the line terminator of the given dialect."""
+    crawler = BasicCrawler()
+    dataset = await Dataset.open()
+
+    await dataset.push_data({'id': 1})
+
+    excel_path = tmp_path / 'excel.csv'
+    unix_path = tmp_path / 'unix.csv'
+
+    await crawler.export_data(path=excel_path, dialect='excel')
+    await crawler.export_data(path=unix_path, dialect='unix')
+
+    assert excel_path.read_bytes() == b'id\r\n1\r\n'
+    assert unix_path.read_bytes() == b'"id"\n"1"\n'
+
+
 async def test_context_push_and_export_data(tmp_path: Path) -> None:
     crawler = BasicCrawler()
 
