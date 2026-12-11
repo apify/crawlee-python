@@ -71,8 +71,16 @@ class _AsyncSession(AsyncSession):
 class _CurlImpersonateResponse:
     """Adapter class for `curl_cffi.requests.Response` to conform to the `HttpResponse` protocol."""
 
-    def __init__(self, response: Response) -> None:
+    def __init__(self, response: Response, *, is_stream: bool = False) -> None:
+        """Initialize a new instance.
+
+        Args:
+            response: The `curl_cffi` response to adapt.
+            is_stream: Whether the response comes from the `stream` method.
+        """
         self._response = response
+        self._is_stream = is_stream
+        self._is_stream_consumed = False
 
     @property
     def http_version(self) -> str:
@@ -102,27 +110,29 @@ class _CurlImpersonateResponse:
         return HttpHeaders({key: value for key, value in self._response.headers.items() if value})
 
     async def read(self) -> bytes:
-        if self._response.astream_task:
+        if self._is_stream:
             raise RuntimeError('Use `read_stream` to read the body of the Response received from the `stream` method')
 
         return self._response.content
 
     async def read_stream(self) -> AsyncGenerator[bytes, None]:
-        if not self._response.astream_task:
+        if not self._is_stream:
             raise RuntimeError('Cannot read stream, Response not obtained from `stream` method.')
 
-        # A finished transfer task only means the whole body arrived into the response queue. The stream is consumed
-        # once the queue has also been drained.
-        if (
-            isinstance(self._response.astream_task, asyncio.Future)
-            and self._response.astream_task.done()
-            and self._response.queue is not None
-            and self._response.queue.empty()
-        ):
+        if self._is_stream_consumed:
             raise RuntimeError('Cannot read stream, it was already consumed.')
 
-        async for chunk in self._response.aiter_content():
-            yield chunk
+        try:
+            async for chunk in self._response.aiter_content():
+                yield chunk
+        except GeneratorExit:
+            # The caller stopped iterating early. The rest of the body stays readable by another `read_stream` call.
+            raise
+        except BaseException:
+            self._is_stream_consumed = True
+            raise
+
+        self._is_stream_consumed = True
 
 
 @docs_group('HTTP clients')
@@ -293,7 +303,7 @@ class CurlImpersonateHttpClient(HttpClient):
             session.cookies.store_cookies(response_cookies)
 
         try:
-            yield _CurlImpersonateResponse(response)
+            yield _CurlImpersonateResponse(response, is_stream=True)
         finally:
             await response.aclose()
 
