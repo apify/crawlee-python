@@ -26,8 +26,8 @@ async def test_transport_kwargs_do_not_reach_the_client(client_kwargs: dict[str,
         client = HttpxHttpClient(**client_kwargs)
 
     async with client:
-        assert client._get_client(None, ignore_tls_errors=False)._mounts == {}
-        assert client._get_client(None, ignore_tls_errors=False)._transport is not client_kwargs.get('transport')
+        assert client._get_client(None, ignore_tls_errors=False).client._mounts == {}
+        assert client._get_client(None, ignore_tls_errors=False).client._transport is not client_kwargs.get('transport')
 
 
 @pytest.mark.parametrize(
@@ -143,7 +143,7 @@ async def test_timeout_passed_to_httpx(
     httpx_client = Mock(spec=httpx2.AsyncClient)
     httpx_client.send = AsyncMock(return_value=Mock(spec=httpx2.Response))
     client = HttpxHttpClient()
-    monkeypatch.setattr(client, '_get_client', Mock(return_value=httpx_client))
+    monkeypatch.setattr(client, '_create_client', Mock(return_value=httpx_client))
 
     await client._fetch(
         'https://example.com/',

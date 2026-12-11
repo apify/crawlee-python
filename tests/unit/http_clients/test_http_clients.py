@@ -7,18 +7,25 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx2
 import pytest
+from curl_cffi.requests import AsyncSession
+from curl_cffi.requests import Response as CurlResponse
 from pydantic import ValidationError
 from yarl import URL
 
+from crawlee import HttpHeaders
 from crawlee.http_clients import CurlImpersonateHttpClient, HttpResponse, HttpxHttpClient, ImpitHttpClient
 from crawlee.http_clients._base import _is_cross_origin, _redirect_method
 from crawlee.http_clients._httpx import _HttpxResponse
 from crawlee.http_clients._impit import _ImpitResponse
+from crawlee.http_clients._utils import ClientLease
 from crawlee.proxy_configuration import ProxyInfo
 from crawlee.sessions import Session
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from crawlee.http_clients import BaseHttpClient
 
 
@@ -95,20 +102,25 @@ def test_verify_argument_warns_with_ignore_tls_errors(
 
 
 @pytest.mark.parametrize(
-    'response_class',
+    'create_response',
     [
-        pytest.param(_ImpitResponse, id='impit'),
-        pytest.param(_HttpxResponse, id='httpx'),
+        pytest.param(lambda response: _ImpitResponse(response, deadline=None), id='impit'),
+        pytest.param(
+            lambda response: _HttpxResponse(
+                response, deadline=None, lease=ClientLease(Mock(spec=httpx2.AsyncClient), Mock())
+            ),
+            id='httpx',
+        ),
     ],
 )
 async def test_aclose_closes_when_cancelled_while_reading(
-    response_class: type[_ImpitResponse | _HttpxResponse],
+    create_response: Callable[[Mock], HttpResponse],
 ) -> None:
     """Test that `aclose` closes the response of the library when it is cancelled while reading a small body."""
     library_response = Mock(headers={'content-length': '10'})
     library_response.aread = AsyncMock(side_effect=asyncio.CancelledError)
     library_response.aclose = AsyncMock()
-    response = response_class(library_response, deadline=None)
+    response = create_response(library_response)
 
     with pytest.raises(asyncio.CancelledError):
         await response.aclose()
@@ -241,12 +253,12 @@ async def test_clients_cached_per_tls_setting(client_class: type[ImpitHttpClient
     client = client_class()
 
     async with client:
-        verified = client._get_client(None, ignore_tls_errors=False)
-        unverified = client._get_client(None, ignore_tls_errors=True)
+        verified = client._get_client(None, ignore_tls_errors=False).client
+        unverified = client._get_client(None, ignore_tls_errors=True).client
 
         assert verified is not unverified
-        assert client._get_client(None, ignore_tls_errors=False) is verified
-        assert client._get_client(None, ignore_tls_errors=True) is unverified
+        assert client._get_client(None, ignore_tls_errors=False).client is verified
+        assert client._get_client(None, ignore_tls_errors=True).client is unverified
 
 
 @pytest.mark.parametrize(
@@ -267,7 +279,7 @@ def test_create_client_gets_prepared_arguments(
     create_client = Mock()
     monkeypatch.setattr(client, '_create_client', create_client)
 
-    assert client._get_client(None, **get_client_kwargs) is create_client.return_value
+    assert client._get_client(None, **get_client_kwargs).client is create_client.return_value
     assert create_client.call_args.kwargs['timeout'] == 5
 
 
@@ -334,3 +346,121 @@ async def test_enter_during_exit_raises(monkeypatch: pytest.MonkeyPatch) -> None
 
     release_cleanup.set()
     await exit_task
+
+
+async def _fetch(client: HttpxHttpClient | CurlImpersonateHttpClient, *, proxy_info: ProxyInfo | None) -> HttpResponse:
+    return await client._fetch(
+        'https://example.com/',
+        method='GET',
+        headers=HttpHeaders(),
+        payload=None,
+        proxy_info=proxy_info,
+        timeout='default',
+        ignore_tls_errors=False,
+    )
+
+
+def _httpx_client() -> Mock:
+    """Return an `httpx2` client whose requests succeed."""
+    response = Mock(spec=httpx2.Response, headers=httpx2.Headers())
+    return Mock(spec=httpx2.AsyncClient, send=AsyncMock(return_value=response))
+
+
+def _curl_session() -> Mock:
+    """Return a `curl_cffi` session whose requests succeed."""
+    response = Mock(spec=CurlResponse, astream_task=asyncio.create_task(asyncio.sleep(0)))
+    return Mock(spec=AsyncSession, request=AsyncMock(return_value=response))
+
+
+@pytest.mark.parametrize(
+    ('client_class', 'library_client', 'close_method'),
+    [
+        pytest.param(HttpxHttpClient, _httpx_client, 'aclose', id='httpx'),
+        pytest.param(CurlImpersonateHttpClient, _curl_session, 'close', id='curl'),
+    ],
+)
+@pytest.mark.parametrize(
+    'close_response',
+    [
+        pytest.param(True, id='response-closed'),
+        pytest.param(False, id='response-gone'),
+    ],
+)
+async def test_evicted_client_closed_after_response(
+    monkeypatch: pytest.MonkeyPatch,
+    client_class: type[HttpxHttpClient | CurlImpersonateHttpClient],
+    library_client: Callable[[], Mock],
+    close_method: str,
+    *,
+    close_response: bool,
+) -> None:
+    """Test that a library client evicted under an open response is closed after the response is closed or gone."""
+    evicted = library_client()
+    client = client_class(client_cache_size=1)
+    monkeypatch.setattr(client, '_create_client', Mock(side_effect=[evicted, library_client()]))
+    proxy_info = ProxyInfo(url='http://proxy.example.com:8000', scheme='http', hostname='proxy.example.com', port=8000)
+
+    response = await _fetch(client, proxy_info=None)
+    await _fetch(client, proxy_info=proxy_info)
+    await asyncio.sleep(0)
+    getattr(evicted, close_method).assert_not_awaited()
+
+    if close_response:
+        await response.aclose()
+    else:
+        del response
+    await _fetch(client, proxy_info=proxy_info)
+    await asyncio.sleep(0)
+    getattr(evicted, close_method).assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ('client_class', 'library_client', 'send_method', 'close_method'),
+    [
+        pytest.param(HttpxHttpClient, _httpx_client, 'send', 'aclose', id='httpx'),
+        pytest.param(CurlImpersonateHttpClient, _curl_session, 'request', 'close', id='curl'),
+    ],
+)
+async def test_evicted_client_kept_open_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+    client_class: type[HttpxHttpClient | CurlImpersonateHttpClient],
+    library_client: Callable[[], Mock],
+    send_method: str,
+    close_method: str,
+) -> None:
+    """Test that a library client evicted while its request is in flight isn't closed."""
+    evicted = library_client()
+    library_send = getattr(evicted, send_method)
+    library_response = library_send.return_value
+    request_started = asyncio.Event()
+    request_released = asyncio.Event()
+
+    async def send(*_args: Any, **_kwargs: Any) -> Mock:
+        request_started.set()
+        await request_released.wait()
+        return library_response
+
+    library_send.side_effect = send
+    client = client_class(client_cache_size=1)
+    monkeypatch.setattr(client, '_create_client', Mock(side_effect=[evicted, library_client()]))
+    proxy_info = ProxyInfo(url='http://proxy.example.com:8000', scheme='http', hostname='proxy.example.com', port=8000)
+
+    in_flight = asyncio.create_task(_fetch(client, proxy_info=None))
+    await request_started.wait()
+    await _fetch(client, proxy_info=proxy_info)
+    await asyncio.sleep(0)
+    getattr(evicted, close_method).assert_not_awaited()
+
+    request_released.set()
+    await in_flight
+
+
+async def test_impit_cache_size_limits_clients() -> None:
+    """Test that `ImpitHttpClient` keeps at most `client_cache_size` clients of `impit`."""
+    client = ImpitHttpClient(client_cache_size=1)
+
+    async with client:
+        first = client._get_client(None, ignore_tls_errors=False).client
+        client._get_client(None, ignore_tls_errors=True)
+
+        assert client._get_client(None, ignore_tls_errors=False).client is not first
