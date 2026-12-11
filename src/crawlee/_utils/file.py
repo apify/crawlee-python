@@ -201,10 +201,7 @@ async def export_csv_to_stream(
     collect_all_keys: bool = False,
     **writer_kwargs: Unpack[ExportDataCsvKwargs],
 ) -> None:
-    # Set lineterminator to '\n' if not explicitly provided. This prevents double line endings on Windows. The
-    # `csv.DictWriter` default is '\r\n', which when written to a file in text mode on Windows gets converted to
-    # '\r\r\n' due to newline translation. By using '\n', we let the platform handle the line ending conversion:
-    # '\n' stays as '\n' on Unix, and becomes '\r\n' on Windows.
+    # Rows end with '\n' unless `lineterminator` is given. The `csv` module default is '\r\n'.
     if 'lineterminator' not in writer_kwargs:
         writer_kwargs['lineterminator'] = '\n'
 
