@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 - **adaptive-crawler:** Keep what `DefaultRenderingTypePredictor` learned across restarts ([#2536](https://github.com/apify/crawlee-python/pull/2536)) ([4a5d0f8](https://github.com/apify/crawlee-python/commit/4a5d0f8e2e3f6f712219a84a8a320073fc825703)) by [@Mantisus](https://github.com/Mantisus)
 - Skip unparsable URLs in sitemaps and `robots.txt` ([#2576](https://github.com/apify/crawlee-python/pull/2576)) ([8ab6899](https://github.com/apify/crawlee-python/commit/8ab68996459f4a907df33fa8e6b937fd02de1f04)) by [@shaurya703](https://github.com/shaurya703)
 - **http-clients:** Support `curl-cffi` 0.17.1 in `CurlImpersonateHttpClient` ([#2615](https://github.com/apify/crawlee-python/pull/2615)) ([282c339](https://github.com/apify/crawlee-python/commit/282c339e876e45fbad2da6a09ba795f156afc65e)) by [@Pijukatel](https://github.com/Pijukatel)
+- Keep line breaks in values when exporting CSV on Windows ([#2612](https://github.com/apify/crawlee-python/pull/2612)) ([4925b64](https://github.com/apify/crawlee-python/commit/4925b64111998ea0db9926f2ab9e3f612781229a)) by [@Gaja1595](https://github.com/Gaja1595)
 
 <!-- git-cliff-unreleased-end -->
 
