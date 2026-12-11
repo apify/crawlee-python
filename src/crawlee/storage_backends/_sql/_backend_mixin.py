@@ -14,6 +14,7 @@ from sqlalchemy.dialects.sqlite import insert as lite_insert
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from crawlee._utils.crypto import crypto_random_object_id
+from crawlee.storage_backends._utils import TimestampThrottle
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -82,6 +83,9 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
     def __init__(self, *, id: str, storage_backend: SqlStorageBackend) -> None:
         self._id = id
         self._storage_backend = storage_backend
+
+        self._timestamp_throttle = TimestampThrottle()
+        """Spares the buffer records of timestamps alone that aren't due yet."""
 
     @classmethod
     async def _open(
@@ -195,18 +199,24 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
     @asynccontextmanager
     async def get_session(self, *, with_simple_commit: bool = False) -> AsyncGenerator[AsyncSession]:
         """Create a new SQLAlchemy session for this storage."""
-        async with self._storage_backend.create_session() as session:
-            # For operations where a final commit is mandatory and does not require specific processing conditions
-            if with_simple_commit:
-                try:
+        try:
+            async with self._storage_backend.create_session() as session:
+                # For operations where a final commit is mandatory and does not require specific processing conditions
+                if with_simple_commit:
+                    try:
+                        yield session
+                        await session.commit()
+                    except SQLAlchemyError as e:
+                        logger.warning('Error occurred during session transaction: %s', e)
+                        await session.rollback()
+                        raise
+                else:
                     yield session
-                    await session.commit()
-                except SQLAlchemyError as e:
-                    logger.warning('Error occurred during session transaction: %s', e)
-                    await session.rollback()
-                    raise
-            else:
-                yield session
+        except BaseException:
+            # The timestamps of a failed or cancelled transaction never reach the database, so the next write, such as
+            # a retry, writes them at once.
+            self._timestamp_throttle.reset()
+            raise
 
     def _build_insert_stmt_with_ignore(
         self, table_model: type[DeclarativeBase], insert_values: dict[str, Any] | list[dict[str, Any]]
@@ -387,18 +397,28 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
     ) -> None:
         """Add a record to the buffer table and update metadata.
 
+        A record that would carry only timestamps that aren't due yet isn't added.
+
         Args:
             session: Active database session.
-            update_modified_at: Whether to update modified_at timestamp.
+            update_modified_at: Whether to update modified_at timestamp when it's due.
             **kwargs: Additional arguments for _prepare_buffer_data.
         """
         now = datetime.now(UTC)
+        buffer_data = self._prepare_buffer_data(**kwargs)
+
+        update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
+            now, modified=update_modified_at, with_other_changes=bool(buffer_data)
+        )
+        if not update_accessed_at:
+            return
+
         values_to_set = {
             'storage_id': self._id,
             'accessed_at': now,  # All entries in the buffer require updating `accessed_at`
             'modified_at': now if update_modified_at else None,
         }
-        values_to_set.update(self._prepare_buffer_data(**kwargs))
+        values_to_set.update(buffer_data)
 
         session.add(self._BUFFER_TABLE(**values_to_set))
 

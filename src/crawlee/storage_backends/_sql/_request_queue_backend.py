@@ -398,6 +398,8 @@ class SqlRequestQueueBackend(
                     await session.commit()
                 except (TimeoutError, SQLAlchemyError, OSError) as recount_error:
                     logger.debug('Failed to recount requests after a failed add: %s', recount_error)
+                    # The error doesn't leave `get_session`, which resets the throttle for a failed transaction.
+                    self._timestamp_throttle.reset()
                 transaction_processed_requests.clear()
                 unprocessed_requests.extend(
                     [

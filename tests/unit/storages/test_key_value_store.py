@@ -4,7 +4,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import BaseModel, Field, ValidationError
@@ -939,6 +939,21 @@ async def test_purge(
 
     # Clean up
     await kvs.drop()
+
+
+async def test_purge_updates_timestamps_at_once(storage_backend: StorageBackend, metadata_clock: Mock) -> None:
+    """A purge updates both timestamps at once, also right after a write."""
+    kvs = await KeyValueStore.open(name='purge-timestamps', storage_backend=storage_backend)
+    start = metadata_clock.now.return_value
+    await kvs.set_value('key', 'value')
+
+    purge_time = start + timedelta(seconds=1)
+    metadata_clock.now.return_value = purge_time
+    await kvs.purge()
+
+    metadata = await kvs.get_metadata()
+    assert metadata.accessed_at == purge_time
+    assert metadata.modified_at == purge_time
 
 
 async def test_record_exists_nonexistent(kvs: KeyValueStore) -> None:

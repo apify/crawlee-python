@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from crawlee import Request
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
+from crawlee.storage_backends._sql import _backend_mixin
 from crawlee.storage_backends._sql._db_models import RequestDb, RequestQueueMetadataDb
 from crawlee.storage_backends.models import RequestQueueMetadata
 
@@ -233,46 +234,63 @@ async def test_drop_removes_records(rq_backend: SqlRequestQueueBackend) -> None:
         assert db_metadata is None
 
 
-async def test_metadata_record_updates(rq_backend: SqlRequestQueueBackend) -> None:
-    """Test that metadata record updates correctly after operations."""
-    # Record initial timestamps
+async def test_metadata_record_updates(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read records `accessed_at` at most every 5 s, and an add both times, at once when it adds requests."""
     metadata = await rq_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
 
-    # Perform a read operation
+    read_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = read_time
+    await rq_backend.is_empty()
+    clock.now.return_value = read_time + timedelta(seconds=4)
     await rq_backend.is_empty()
 
-    # Verify accessed timestamp was updated
     metadata = await rq_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
+    assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    accessed_after_read = metadata.accessed_at
+    # The second add comes within the interval of the first, but it records the new request anyway.
+    clock.now.return_value = read_time + timedelta(seconds=4)
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+    add_time = read_time + timedelta(seconds=5)
+    clock.now.return_value = add_time
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/2')])
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    # An add of a known request records nothing new.
+    clock.now.return_value = read_time + timedelta(seconds=6)
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
 
-    # Perform a write operation
-    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
-
-    # Verify modified timestamp was updated
     metadata = await rq_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_read
+    assert metadata.accessed_at == add_time
+    assert metadata.modified_at == add_time
 
-    async with rq_backend.get_session() as session:
-        orm_metadata = await session.get(RequestQueueMetadataDb, metadata.id)
-        assert orm_metadata is not None
-        assert orm_metadata.created_at == metadata.created_at
-        assert orm_metadata.accessed_at == metadata.accessed_at
-        assert orm_metadata.modified_at == metadata.modified_at
+
+async def test_access_after_failed_add_recorded(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read right after an add whose commit and recount fail records `accessed_at`."""
+    metadata = await rq_backend.get_metadata()
+
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+    clock.now.return_value = metadata.accessed_at + timedelta(seconds=1)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=SQLAlchemyError('db error')))
+        await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+
+    read_time = metadata.accessed_at + timedelta(seconds=2)
+    clock.now.return_value = read_time
+    await rq_backend.is_empty()
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.accessed_at == read_time
 
 
 async def test_data_persistence_across_reopens(configuration: Configuration) -> None:

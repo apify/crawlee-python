@@ -203,42 +203,38 @@ async def test_drop_removes_records(rq_backend: RedisRequestQueueBackend) -> Non
 
 
 async def test_metadata_record_updates(rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fetching bumps only `accessed_at`, adding requests bumps `modified_at` too, and `created_at` never changes."""
-    metadata = await rq_backend.get_metadata()
-    initial_created = metadata.created_at
-    initial_modified = metadata.modified_at
-
+    """A fetch stamps `accessed_at` at most every 5 s, and an add both times at most every 5 s."""
     # Stamp the metadata updates from a controlled clock, so the checks don't depend on the wall clock resolution.
     clock = Mock()
     monkeypatch.setattr(_backend_mixin, 'datetime', clock)
 
-    read_time = metadata.accessed_at + timedelta(seconds=1)
+    # Opening the storage stamps an access too, so the clock starts after its interval. `get_metadata()` reads the
+    # record before stamping its own access, so it reports the earlier stamps.
+    read_time = datetime.now(UTC) + timedelta(seconds=5)
     clock.now.return_value = read_time
+    metadata = await rq_backend.get_metadata()
+    initial_created = metadata.created_at
+    initial_modified = metadata.modified_at
+
+    clock.now.return_value = read_time + timedelta(seconds=4)
     await rq_backend.fetch_next_request()
 
-    # `get_metadata()` reads the record before stamping its own access, so it reports the fetch's stamp.
     metadata = await rq_backend.get_metadata()
     assert metadata.created_at == initial_created
     assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    write_time = read_time + timedelta(seconds=1)
+    # The add counts the new requests in a script of its own, so it stamps the times on their own too.
+    write_time = read_time + timedelta(seconds=4)
     clock.now.return_value = write_time
-    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+    clock.now.return_value = write_time + timedelta(seconds=1)
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/2')])
 
     metadata = await rq_backend.get_metadata()
     assert metadata.created_at == initial_created
     assert metadata.accessed_at == write_time
     assert metadata.modified_at == write_time
-
-    # An add of a request already in the queue stamps both times too.
-    duplicate_time = write_time + timedelta(seconds=1)
-    clock.now.return_value = duplicate_time
-    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
-
-    metadata = await rq_backend.get_metadata()
-    assert metadata.accessed_at == duplicate_time
-    assert metadata.modified_at == duplicate_time
 
 
 async def test_get_request(rq_backend: RedisRequestQueueBackend) -> None:

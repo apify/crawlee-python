@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import logging
 from collections import UserString, deque
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -684,6 +684,25 @@ async def test_purge(
 
     # Clean up
     await dataset.drop()
+
+
+async def test_purge_updates_timestamps_at_once(storage_backend: StorageBackend, metadata_clock: Mock) -> None:
+    """A purge updates both timestamps at once, also on an empty dataset right after another purge."""
+    dataset = await Dataset.open(name='purge-timestamps', storage_backend=storage_backend)
+    start = metadata_clock.now.return_value
+    await dataset.push_data({'id': 1})
+
+    metadata_clock.now.return_value = start + timedelta(seconds=1)
+    await dataset.purge()
+
+    # The second purge finds the dataset empty, so it changes no count.
+    purge_time = start + timedelta(seconds=2)
+    metadata_clock.now.return_value = purge_time
+    await dataset.purge()
+
+    metadata = await dataset.get_metadata()
+    assert metadata.accessed_at == purge_time
+    assert metadata.modified_at == purge_time
 
 
 async def test_open_with_alias(

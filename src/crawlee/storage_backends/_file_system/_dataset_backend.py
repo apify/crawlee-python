@@ -19,7 +19,7 @@ from crawlee._utils.file import atomic_write, json_dumps, validate_subdirectory
 from crawlee._utils.log import LoggerOnce
 from crawlee._utils.raise_if_too_many_kwargs import raise_if_too_many_kwargs
 from crawlee.storage_backends._base import DatasetBackend
-from crawlee.storage_backends._utils import slice_dataset_page, warn_unsupported_list_options
+from crawlee.storage_backends._utils import TimestampThrottle, slice_dataset_page, warn_unsupported_list_options
 from crawlee.storage_backends.models import DatasetItemsListPage, DatasetMetadata
 
 if TYPE_CHECKING:
@@ -77,6 +77,9 @@ class FileSystemDatasetBackend(DatasetBackend):
 
         self._logger_once = LoggerOnce(logger)
         """Logs the warning about each set of unsupported list options once for this dataset."""
+
+        self._timestamp_throttle = TimestampThrottle()
+        """Spares the metadata file writes of timestamps alone that aren't due yet."""
 
     @override
     async def get_metadata(self) -> DatasetMetadata:
@@ -229,6 +232,7 @@ class FileSystemDatasetBackend(DatasetBackend):
             await self._update_metadata(
                 update_accessed_at=True,
                 update_modified_at=True,
+                force=True,
                 new_item_count=0,
             )
 
@@ -333,15 +337,26 @@ class FileSystemDatasetBackend(DatasetBackend):
         new_item_count: int | None = None,
         update_accessed_at: bool = False,
         update_modified_at: bool = False,
+        force: bool = False,
     ) -> None:
         """Update the dataset metadata file with current information.
 
         Args:
             new_item_count: If provided, update the item count to this value.
-            update_accessed_at: If True, update the `accessed_at` timestamp to the current time.
-            update_modified_at: If True, update the `modified_at` timestamp to the current time.
+            update_accessed_at: If True, update the `accessed_at` timestamp to the current time when it's due.
+            update_modified_at: If True, update the `modified_at` timestamp to the current time when it's due.
+            force: If True, update the requested timestamps also when they aren't due.
         """
         now = datetime.now(UTC)
+
+        count_changed = new_item_count not in (None, self._metadata.item_count)
+
+        if update_accessed_at or update_modified_at:
+            update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
+                now, modified=update_modified_at, with_other_changes=count_changed or force
+            )
+            if not update_accessed_at:
+                return
 
         if update_accessed_at:
             self._metadata.accessed_at = now
@@ -350,12 +365,17 @@ class FileSystemDatasetBackend(DatasetBackend):
         if new_item_count is not None:
             self._metadata.item_count = new_item_count
 
-        # Ensure the parent directory for the metadata file exists.
-        await asyncio.to_thread(self.path_to_metadata.parent.mkdir, parents=True, exist_ok=True)
+        try:
+            # Ensure the parent directory for the metadata file exists.
+            await asyncio.to_thread(self.path_to_metadata.parent.mkdir, parents=True, exist_ok=True)
 
-        # Dump the serialized metadata to the file.
-        data = await json_dumps(self._metadata.model_dump(by_alias=True))
-        await atomic_write(self.path_to_metadata, data)
+            # Dump the serialized metadata to the file.
+            data = await json_dumps(self._metadata.model_dump(by_alias=True))
+            await atomic_write(self.path_to_metadata, data)
+        except BaseException:
+            # The file keeps the timestamps of the last write that went through, so the next write updates it at once.
+            self._timestamp_throttle.reset()
+            raise
 
     async def _push_item(self, item: Mapping[str, JsonSerializable], item_id: int) -> None:
         """Push a single item to the dataset.

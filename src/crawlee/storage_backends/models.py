@@ -32,13 +32,13 @@ class StorageMetadata(BaseModel):
     """The name of the storage."""
 
     accessed_at: datetime
-    """The timestamp when the storage was last accessed."""
+    """The approximate timestamp when the storage was last accessed."""
 
     created_at: datetime
     """The timestamp when the storage was created."""
 
     modified_at: datetime
-    """The timestamp when the storage was last modified."""
+    """The approximate timestamp when the storage was last modified."""
 
 
 @docs_group('Storage data')
