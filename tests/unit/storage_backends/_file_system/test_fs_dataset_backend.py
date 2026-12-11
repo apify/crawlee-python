@@ -3,15 +3,19 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
+from unittest.mock import DEFAULT, AsyncMock, Mock
 
 import pytest
 
 from crawlee._consts import METADATA_FILENAME
+from crawlee._utils.file import atomic_write
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import FileSystemStorageBackend
+from crawlee.storage_backends._file_system import _dataset_backend
+from crawlee.storage_backends.models import DatasetMetadata
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -166,44 +170,80 @@ async def test_push_after_drop_starts_from_one(
     assert 'File disappeared' not in caplog.text
 
 
-async def test_metadata_file_updates(dataset_backend: FileSystemDatasetBackend) -> None:
-    """Test that metadata file is updated correctly after operations."""
-    # Record initial timestamps
+async def test_metadata_file_updates(
+    dataset_backend: FileSystemDatasetBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read writes `accessed_at` to the metadata file at most every 5 s, and a push writes both times at once."""
     metadata = await dataset_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    clock = Mock()
+    monkeypatch.setattr(_dataset_backend, 'datetime', clock)
+    write_spy = AsyncMock(wraps=atomic_write)
+    monkeypatch.setattr(_dataset_backend, 'atomic_write', write_spy)
 
-    # Perform an operation that updates accessed_at
+    read_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = read_time
     await dataset_backend.get_data()
 
-    # Verify timestamps
+    write_spy.reset_mock()
+    clock.now.return_value = read_time + timedelta(seconds=4)
+    await dataset_backend.get_data()
+    write_spy.assert_not_awaited()
+
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
+    assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    accessed_after_get = metadata.accessed_at
-
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform an operation that updates modified_at
+    # The second push comes within the interval of the first, but it writes the item count anyway.
+    clock.now.return_value = read_time + timedelta(seconds=4)
+    await dataset_backend.push_data([{'new': 'item'}])
+    push_time = read_time + timedelta(seconds=5)
+    clock.now.return_value = push_time
     await dataset_backend.push_data([{'new': 'item'}])
 
-    # Verify timestamps again
     metadata = await dataset_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_get
+    assert metadata.accessed_at == push_time
+    assert metadata.modified_at == push_time
 
-    # Verify metadata file is updated on disk
     with dataset_backend.path_to_metadata.open() as f:
         metadata_json = json.load(f)
-        assert metadata_json['itemCount'] == 1
+        assert metadata_json['itemCount'] == 2
+
+
+async def test_read_after_failed_write_writes_metadata(
+    dataset_backend: FileSystemDatasetBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read right after a failed metadata file write writes the file with the timestamps of both."""
+    metadata = await dataset_backend.get_metadata()
+
+    clock = Mock()
+    monkeypatch.setattr(_dataset_backend, 'datetime', clock)
+
+    def fail_metadata_write(path: Path, _data: str | bytes) -> object:
+        if path == dataset_backend.path_to_metadata:
+            raise OSError('No space left on device')
+        return DEFAULT
+
+    write_spy = AsyncMock(wraps=atomic_write, side_effect=fail_metadata_write)
+    monkeypatch.setattr(_dataset_backend, 'atomic_write', write_spy)
+
+    write_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = write_time
+    with pytest.raises(OSError, match='No space left on device'):
+        await dataset_backend.push_data([{'new': 'item'}])
+
+    write_spy.side_effect = None
+    read_time = write_time + timedelta(seconds=1)
+    clock.now.return_value = read_time
+    await dataset_backend.get_data()
+
+    metadata = DatasetMetadata.model_validate_json(dataset_backend.path_to_metadata.read_text())
+    assert metadata.accessed_at == read_time
+    assert metadata.modified_at == write_time
 
 
 async def test_data_persistence_across_reopens() -> None:

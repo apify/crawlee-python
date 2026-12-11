@@ -18,7 +18,7 @@ from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.file import atomic_write, json_dumps, validate_subdirectory
 from crawlee._utils.raise_if_too_many_kwargs import raise_if_too_many_kwargs
 from crawlee.storage_backends._base import KeyValueStoreBackend
-from crawlee.storage_backends._utils import SortedKeys
+from crawlee.storage_backends._utils import SortedKeys, TimestampThrottle
 from crawlee.storage_backends.models import (
     KeyValueStoreKeysListPage,
     KeyValueStoreMetadata,
@@ -85,6 +85,9 @@ class FileSystemKeyValueStoreBackend(KeyValueStoreBackend):
 
         self._next_exclusive_start_key: str | None = None
         """The `exclusive_start_key` of the next page after the last listed page."""
+
+        self._timestamp_throttle = TimestampThrottle()
+        """Spares the metadata file writes of timestamps alone that aren't due yet."""
 
     @override
     async def get_metadata(self) -> KeyValueStoreMetadata:
@@ -220,6 +223,8 @@ class FileSystemKeyValueStoreBackend(KeyValueStoreBackend):
             async with self._lock:
                 self._sorted_keys = None
                 await asyncio.to_thread(shutil.rmtree, self.path_to_kvs)
+                # A write after the drop recreates the metadata file, whose timestamps would otherwise not be due yet.
+                self._timestamp_throttle.reset()
 
     @override
     async def purge(self) -> None:
@@ -235,6 +240,7 @@ class FileSystemKeyValueStoreBackend(KeyValueStoreBackend):
             await self._update_metadata(
                 update_accessed_at=True,
                 update_modified_at=True,
+                force=True,
             )
 
     @override
@@ -406,26 +412,40 @@ class FileSystemKeyValueStoreBackend(KeyValueStoreBackend):
         *,
         update_accessed_at: bool = False,
         update_modified_at: bool = False,
+        force: bool = False,
     ) -> None:
         """Update the KVS metadata file with current information.
 
         Args:
-            update_accessed_at: If True, update the `accessed_at` timestamp to the current time.
-            update_modified_at: If True, update the `modified_at` timestamp to the current time.
+            update_accessed_at: If True, update the `accessed_at` timestamp to the current time when it's due.
+            update_modified_at: If True, update the `modified_at` timestamp to the current time when it's due.
+            force: If True, update the requested timestamps also when they aren't due.
         """
         now = datetime.now(UTC)
+
+        if update_accessed_at or update_modified_at:
+            update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
+                now, modified=update_modified_at, with_other_changes=force
+            )
+            if not update_accessed_at:
+                return
 
         if update_accessed_at:
             self._metadata.accessed_at = now
         if update_modified_at:
             self._metadata.modified_at = now
 
-        # Ensure the parent directory for the metadata file exists.
-        await asyncio.to_thread(self.path_to_metadata.parent.mkdir, parents=True, exist_ok=True)
+        try:
+            # Ensure the parent directory for the metadata file exists.
+            await asyncio.to_thread(self.path_to_metadata.parent.mkdir, parents=True, exist_ok=True)
 
-        # Dump the serialized metadata to the file.
-        data = await json_dumps(self._metadata.model_dump(by_alias=True))
-        await atomic_write(self.path_to_metadata, data)
+            # Dump the serialized metadata to the file.
+            data = await json_dumps(self._metadata.model_dump(by_alias=True))
+            await atomic_write(self.path_to_metadata, data)
+        except BaseException:
+            # The file keeps the timestamps of the last write that went through, so the next write updates it at once.
+            self._timestamp_throttle.reset()
+            raise
 
     def _read_record(self, key: str) -> KeyValueStoreRecord | None:
         """Read the record of the key from its files, or return `None` when it has none or they can't be read."""

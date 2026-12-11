@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, patch
+from unittest.mock import DEFAULT, AsyncMock, Mock, patch
 
 import pytest
 
 from crawlee._consts import METADATA_FILENAME
+from crawlee._utils.file import atomic_write
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import FileSystemStorageBackend
+from crawlee.storage_backends._file_system import _key_value_store_backend
 from crawlee.storage_backends.models import KeyValueStoreMetadata, KeyValueStoreRecordMetadata
 
 if TYPE_CHECKING:
@@ -159,39 +162,89 @@ async def test_drop_removes_directory(kvs_backend: FileSystemKeyValueStoreBacken
     assert not kvs_backend.path_to_kvs.exists()
 
 
-async def test_metadata_file_updates(kvs_backend: FileSystemKeyValueStoreBackend) -> None:
-    """Test that read/write operations properly update metadata file timestamps."""
-    # Record initial timestamps
+async def test_write_after_drop_writes_metadata(kvs_backend: FileSystemKeyValueStoreBackend) -> None:
+    """A write right after `drop()` creates the metadata file again."""
+    await kvs_backend.set_value(key='first', value=b'first-value', content_type='text/plain')
+    await kvs_backend.drop()
+
+    await kvs_backend.set_value(key='second', value=b'second-value', content_type='text/plain')
+
+    assert kvs_backend.path_to_metadata.exists()
+
+
+async def test_metadata_file_updates(
+    kvs_backend: FileSystemKeyValueStoreBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read writes `accessed_at` to the metadata file at most every 5 s, and a write both times at most every 5 s."""
     metadata = await kvs_backend.get_metadata()
     initial_created = metadata.created_at
-    initial_accessed = metadata.accessed_at
     initial_modified = metadata.modified_at
 
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
+    clock = Mock()
+    monkeypatch.setattr(_key_value_store_backend, 'datetime', clock)
+    write_spy = AsyncMock(wraps=atomic_write)
+    monkeypatch.setattr(_key_value_store_backend, 'atomic_write', write_spy)
 
-    # Perform a read operation
+    read_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = read_time
     await kvs_backend.get_value(key='nonexistent')
 
-    # Verify accessed timestamp was updated
+    write_spy.reset_mock()
+    clock.now.return_value = read_time + timedelta(seconds=4)
+    await kvs_backend.get_value(key='nonexistent')
+    write_spy.assert_not_awaited()
+
     metadata = await kvs_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.accessed_at > initial_accessed
+    assert metadata.accessed_at == read_time
     assert metadata.modified_at == initial_modified
 
-    accessed_after_read = metadata.accessed_at
-
-    # Wait a moment to ensure timestamps can change
-    await asyncio.sleep(0.01)
-
-    # Perform a write operation
+    write_time = read_time + timedelta(seconds=4)
+    clock.now.return_value = write_time
     await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
 
-    # Verify modified timestamp was updated
+    write_spy.reset_mock()
+    clock.now.return_value = write_time + timedelta(seconds=1)
+    await kvs_backend.set_value(key='test', value=b'new-value', content_type='text/plain')
+    written_paths = [write_call.args[0] for write_call in write_spy.await_args_list]
+    assert kvs_backend.path_to_metadata not in written_paths
+
     metadata = await kvs_backend.get_metadata()
     assert metadata.created_at == initial_created
-    assert metadata.modified_at > initial_modified
-    assert metadata.accessed_at > accessed_after_read
+    assert metadata.accessed_at == write_time
+    assert metadata.modified_at == write_time
+
+
+async def test_read_after_failed_write_writes_metadata(
+    kvs_backend: FileSystemKeyValueStoreBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read right after a failed metadata file write writes the file with the timestamps of both."""
+    metadata = await kvs_backend.get_metadata()
+
+    clock = Mock()
+    monkeypatch.setattr(_key_value_store_backend, 'datetime', clock)
+
+    def fail_metadata_write(path: Path, _data: str | bytes) -> object:
+        if path == kvs_backend.path_to_metadata:
+            raise OSError('No space left on device')
+        return DEFAULT
+
+    write_spy = AsyncMock(wraps=atomic_write, side_effect=fail_metadata_write)
+    monkeypatch.setattr(_key_value_store_backend, 'atomic_write', write_spy)
+
+    write_time = metadata.accessed_at + timedelta(seconds=1)
+    clock.now.return_value = write_time
+    with pytest.raises(OSError, match='No space left on device'):
+        await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
+
+    write_spy.side_effect = None
+    read_time = write_time + timedelta(seconds=1)
+    clock.now.return_value = read_time
+    await kvs_backend.get_value(key='test')
+
+    metadata = KeyValueStoreMetadata.model_validate_json(kvs_backend.path_to_metadata.read_text())
+    assert metadata.accessed_at == read_time
+    assert metadata.modified_at == write_time
 
 
 async def test_data_persistence_across_reopens(configuration: Configuration) -> None:
