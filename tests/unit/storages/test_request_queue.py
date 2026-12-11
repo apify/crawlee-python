@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, call, create_autospec, patch
 
@@ -508,17 +508,6 @@ async def test_get_request_by_id(rq: RequestQueue) -> None:
     assert retrieved_request.url == 'https://example.com'
 
 
-async def test_handled_request_records_persistence(rq: RequestQueue) -> None:
-    request = Request.from_url('https://example.com/1')
-    await rq.add_request(request)
-    fetched_request = await rq.fetch_next_request()
-    assert isinstance(fetched_request, Request)
-    await rq.mark_request_as_handled(fetched_request)
-    fetched_request = await rq.get_request(request.unique_key)
-    assert isinstance(fetched_request, Request)
-    assert fetched_request.unique_key == request.unique_key
-
-
 async def test_get_non_existent_request(rq: RequestQueue) -> None:
     """Test retrieving a request that doesn't exist."""
     non_existent_request = await rq.get_request('non-existent-id')
@@ -665,14 +654,29 @@ async def test_get_pending_count(rq: RequestQueue) -> None:
     assert await rq.get_pending_count() == 2
 
 
+async def test_mark_sets_handled_at_on_success(rq: RequestQueue) -> None:
+    """Test that `mark_request_as_handled` sets `handled_at` on the given request and stores it."""
+    await rq.add_request('https://example.com/handled-at')
+    request = await rq.fetch_next_request()
+    assert request is not None
+
+    assert await rq.mark_request_as_handled(request) is not None
+    assert request.handled_at is not None
+
+    stored = await rq.get_request(request.unique_key)
+    assert stored is not None
+    assert stored.handled_at == request.handled_at
+
+
 async def test_mark_non_existent_request_as_handled(rq: RequestQueue) -> None:
-    """Test marking a non-existent request as handled."""
+    """Test that marking a non-existent request as handled returns `None` and leaves the request unhandled."""
     # Create a request that hasn't been added to the queue
     request = Request.from_url(url='https://example.com', id='non-existent-id')
 
     # Attempt to mark it as handled
     result = await rq.mark_request_as_handled(request)
     assert result is None
+    assert request.handled_at is None
 
 
 async def test_reclaim_non_existent_request(rq: RequestQueue) -> None:
@@ -1639,3 +1643,28 @@ async def test_extend_forwards_to_backend() -> None:
 
     assert await rq.extend_request_processing_time(request, timedelta(minutes=1)) is True
     backend.extend_request_processing_time.assert_awaited_once_with(request, timedelta(minutes=1))
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(RuntimeError('Write failed'), id='error'),
+        pytest.param(asyncio.CancelledError(), id='cancelled-error'),
+    ],
+)
+async def test_failed_mark_leaves_request_unhandled(error: BaseException) -> None:
+    """Test that a mark that fails after the backend set `handled_at` leaves the given request unhandled."""
+    backend = create_autospec(RequestQueueBackend, instance=True, spec_set=True)
+
+    def set_handled_at_and_fail(marked_request: Request) -> None:
+        marked_request.handled_at = datetime.now(UTC)
+        raise error
+
+    backend.mark_request_as_handled.side_effect = set_handled_at_and_fail
+    rq = RequestQueue(backend, id='test', name=None)
+    request = Request.from_url('https://example.com/1')
+
+    with pytest.raises(type(error)):
+        await rq.mark_request_as_handled(request)
+
+    assert request.handled_at is None
