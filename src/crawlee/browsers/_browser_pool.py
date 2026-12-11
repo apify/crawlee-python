@@ -7,6 +7,7 @@ import itertools
 from collections import defaultdict
 from datetime import timedelta
 from logging import getLogger
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
@@ -20,7 +21,6 @@ from crawlee.browsers._types import BrowserType, CrawleePage
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
-    from pathlib import Path
     from types import TracebackType
 
     from crawlee.browsers._browser_plugin import BrowserPlugin
@@ -96,6 +96,10 @@ class BrowserPool:
             self._close_inactive_browsers,
             close_inactive_browsers_interval,
         )
+
+        self._profile_locks: dict[Path, asyncio.Lock] = {}
+        self._profile_owners: dict[Path, tuple[BrowserPlugin, BrowserController]] = {}
+        self._profile_pending: dict[int, int] = {}
 
         self._total_pages_count = 0
         self._retire_browser_after_page_count = retire_browser_after_page_count
@@ -247,6 +251,9 @@ class BrowserPool:
             await browser.close(force=True)
         self._active_browsers.clear()
         self._inactive_browsers.clear()
+        self._profile_owners.clear()
+        self._profile_locks.clear()
+        self._profile_pending.clear()
 
         for plugin in self._plugins:
             await plugin.__aexit__(exc_type, exc_value, exc_traceback)
@@ -309,11 +316,20 @@ class BrowserPool:
         browser with the provided proxy settings.
         """
         timeout = self._operation_timeout.total_seconds()
-        browser_controller = self._pick_browser_with_free_capacity(plugin)
+        profile = plugin._persistent_profile  # noqa: SLF001
+        reserved_browser: BrowserController | None = None
 
         try:
-            if not browser_controller:
-                browser_controller = await asyncio.wait_for(self._launch_new_browser(page_id, plugin), timeout)
+            if profile:
+                # The same budget covers lock acquisition, draining, shutdown and allocation.
+                reserved_browser = await asyncio.wait_for(
+                    self._reserve_profile_browser(Path(profile), page_id, plugin), timeout
+                )
+                browser_controller = reserved_browser
+            else:
+                browser_controller = self._pick_browser_with_free_capacity(plugin)
+                if not browser_controller:
+                    browser_controller = await asyncio.wait_for(self._launch_new_browser(page_id, plugin), timeout)
             browser_new_context_options = dict(plugin.browser_new_context_options)
 
             await self._execute_hooks(
@@ -331,6 +347,9 @@ class BrowserPool:
             raise TimeoutError(f'Creating a new page with plugin {plugin} timed out.') from exc
         except RuntimeError as exc:
             raise RuntimeError('Browser pool is not initialized.') from exc
+        finally:
+            if reserved_browser is not None:
+                self._profile_pending[id(reserved_browser)] -= 1
 
         if browser_controller.total_opened_pages >= self._retire_browser_after_page_count:
             self._retire_browser(browser_controller)
@@ -351,10 +370,45 @@ class BrowserPool:
     ) -> BrowserController | None:
         """Pick a browser with free capacity that matches the specified plugin."""
         for browser in self._active_browsers:
-            if browser.has_free_capacity and browser.AUTOMATION_LIBRARY == browser_plugin.AUTOMATION_LIBRARY:
+            if (
+                id(browser) not in self._profile_pending
+                and browser.has_free_capacity
+                and browser.AUTOMATION_LIBRARY == browser_plugin.AUTOMATION_LIBRARY
+            ):
                 return browser
 
         return None
+
+    async def _reserve_profile_browser(self, profile: Path, page_id: str, plugin: BrowserPlugin) -> BrowserController:
+        """Select a controller without letting two live browsers use a fixed profile."""
+        profile = await asyncio.to_thread(profile.resolve)
+        async with self._profile_locks.setdefault(profile, asyncio.Lock()):
+            while (owner := self._profile_owners.get(profile)) is not None:
+                owner_plugin, browser = owner
+                pending = self._profile_pending[id(browser)]
+                if browser in self._active_browsers and owner_plugin is plugin and browser.is_browser_connected:
+                    if browser.has_free_capacity and browser.pages_count + pending < plugin.max_open_pages_per_browser:
+                        self._profile_pending[id(browser)] += 1
+                        return browser
+                elif not browser.pages and not pending and not browser.is_opening_pages:
+                    self._retire_browser(browser)
+                    await self._close_profile_browser(profile, browser)
+                    break
+
+                # Controllers already track actual close events, including browser-initiated page closes.
+                await asyncio.sleep(0.02)
+
+            browser = await self._launch_new_browser(page_id, plugin)
+            self._profile_owners[profile] = (plugin, browser)
+            self._profile_pending[id(browser)] = 1
+            return browser
+
+    async def _close_profile_browser(self, profile: Path, browser: BrowserController) -> None:
+        """Release the profile only after the old browser closes successfully."""
+        await browser.close()
+        self._inactive_browsers.remove(browser)
+        del self._profile_owners[profile]
+        del self._profile_pending[id(browser)]
 
     def _retire_browser(self, browser: BrowserController) -> None:
         """Retire a browser by moving it to the inactive list."""
@@ -384,14 +438,23 @@ class BrowserPool:
     def _identify_inactive_browsers(self) -> None:
         """Identify inactive browsers and move them to the inactive list if their idle time exceeds the threshold."""
         for browser in list(self._active_browsers):
+            if id(browser) in self._profile_pending and (browser.pages or self._profile_pending[id(browser)]):
+                continue
             if browser.idle_time >= self._browser_inactive_threshold and not browser.is_opening_pages:
                 self._active_browsers.remove(browser)
                 self._inactive_browsers.append(browser)
 
     async def _close_inactive_browsers(self) -> None:
         """Close the browsers that have no active pages and have been idle for a certain period."""
+        for profile, (_, browser) in list(self._profile_owners.items()):
+            lock = self._profile_locks[profile]
+            if not lock.locked() and browser in self._inactive_browsers:
+                async with lock:
+                    if not browser.pages and not browser.is_opening_pages and not self._profile_pending[id(browser)]:
+                        await self._close_profile_browser(profile, browser)
+
         for browser in list(self._inactive_browsers):
-            if not browser.pages and not browser.is_opening_pages:
+            if id(browser) not in self._profile_pending and not browser.pages and not browser.is_opening_pages:
                 await browser.close()
                 self._inactive_browsers.remove(browser)
 

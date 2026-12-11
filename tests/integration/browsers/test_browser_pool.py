@@ -15,6 +15,7 @@ from crawlee.browsers._types import CrawleePage
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
     from typing import Any
 
     from playwright.async_api import BrowserContext
@@ -552,3 +553,93 @@ async def test_launch_hooks_not_called_for_existing_browser() -> None:
         await page_2.page.close()
 
     assert launch_hook_calls == 1
+
+
+async def test_browser_pool_retires_and_reuses_persistent_profile(tmp_path: Path, server_url: URL) -> None:
+    """Pages keep loading when their persistent browser is retired and replaced."""
+    async with BrowserPool.with_default_plugin(
+        user_data_dir=tmp_path / 'profile',
+        headless=True,
+        browser_launch_options={'channel': 'chromium'},
+        retire_browser_after_page_count=2,
+        close_inactive_browsers_interval=timedelta(minutes=1),
+    ) as browser_pool:
+        contexts: list[BrowserContext] = []
+        for _ in range(6):
+            page = (await browser_pool.new_page()).page
+            contexts.append(page.context)
+            await page.goto(str(server_url))
+            await page.close()
+
+        assert contexts[0] is contexts[1]
+        assert contexts[2] is contexts[3]
+        assert contexts[4] is contexts[5]
+        assert len(set(contexts)) == 3
+
+
+async def test_fixed_profile_relaunch_waits_for_open_page(tmp_path: Path) -> None:
+    """A replacement cannot start until the retiring profile owner has finished."""
+    plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path / 'profile')
+    before_launch = AsyncMock()
+    async with BrowserPool([plugin], retire_browser_after_page_count=1) as pool:
+        pool.pre_launch_hook(before_launch)
+        old = await pool.new_page()
+        old_owner = pool.inactive_browsers[0]
+        try:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(pool.new_page(), 0.15)
+            assert before_launch.await_count == 1
+            assert not old.page.is_closed()
+        finally:
+            await old.page.close()
+
+        replacement = await pool.new_page()
+        assert not replacement.page.is_closed()
+        assert before_launch.await_count == 2
+        assert not old_owner.is_browser_connected
+        await replacement.page.close()
+
+
+async def test_fixed_profile_idle_check_does_not_retire_open_pages(tmp_path: Path) -> None:
+    """An idle scan does not make the next page wait for a still-capable owner."""
+    plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path / 'profile')
+    async with BrowserPool([plugin], browser_inactive_threshold=timedelta(0)) as pool:
+        first = await pool.new_page()
+        owner = pool.active_browsers[0]
+        pool._identify_inactive_browsers()
+        second = await pool.new_page()
+        assert pool.active_browsers == [owner]
+        assert owner.pages_count == 2
+        await first.page.close()
+        await second.page.close()
+
+
+async def test_fixed_profile_page_hooks_are_not_serialized(tmp_path: Path) -> None:
+    """Two pre-create hooks can run concurrently while the pool shares one controller."""
+    plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path / 'profile')
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async with BrowserPool([plugin]) as pool:
+
+        @pool.pre_page_create_hook
+        async def wait_for_second(
+            page_id: str, _browser: BrowserController, _options: dict[str, Any], _proxy: ProxyInfo | None
+        ) -> None:
+            if page_id == 'first':
+                entered.set()
+                await release.wait()
+            else:
+                release.set()
+
+        first = asyncio.create_task(pool.new_page(page_id='first'))
+        try:
+            await asyncio.wait_for(entered.wait(), 10)
+            second = await asyncio.wait_for(pool.new_page(page_id='second'), 10)
+            first_result = await asyncio.wait_for(first, 10)
+            assert len(pool.active_browsers) == 1
+            await second.page.close()
+            await first_result.page.close()
+        finally:
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)

@@ -65,6 +65,7 @@ class StagehandBrowserController(BrowserController):
         self._max_open_pages_per_browser = max_open_pages_per_browser
         self._header_generator = header_generator
 
+        self._uses_fixed_profile = False
         self._session: AsyncSession | None = None
         self._browser: Browser | None = None
         self._browser_context: BrowserContext | None = None
@@ -180,19 +181,20 @@ class StagehandBrowserController(BrowserController):
         if self._session is None and self._browser is None:
             return
 
-        try:
-            if self._session is not None:
-                try:
-                    await self._session.end()
-                except Exception:
-                    logger.warning('Failed to end Stagehand session gracefully.', exc_info=True)
+        if self._session is not None:
+            try:
+                await self._session.end()
+            except Exception:
+                if self._uses_fixed_profile and not force:
+                    raise
+                logger.warning('Failed to end Stagehand session gracefully.', exc_info=True)
+            self._session = None
 
+        try:
             if self._browser is not None and self._browser.is_connected():
                 await self._browser.close()
         finally:
-            # `self._browser` is intentionally not reset, `None` means "not yet started" and
-            # `self._browser.is_connected() == False` means "closed" in `is_browser_connected` property.
-            self._session = None
+            # A disconnected browser distinguishes closed from not yet started.
             self._browser_context = None
 
     @override
@@ -280,7 +282,16 @@ class StagehandBrowserController(BrowserController):
             proxy_info=proxy_info,
         )
 
+        self._uses_fixed_profile = self._stagehand_options.env == 'LOCAL' and bool(
+            browser_new_context_options.get('user_data_dir')
+        )
+        if self._uses_fixed_profile and self._session is not None:
+            await self.close()
+
         session: AsyncSession = await self._stagehand_client.sessions.start(**session_start_params)
+        if self._uses_fixed_profile:
+            # Keep the handle even if CDP attachment fails, so a retry can end this session first.
+            self._session = session
 
         cdp_url = session.data.cdp_url
         if not cdp_url:
