@@ -49,7 +49,7 @@ jobs:
       name: automation
       deployment: false
     permissions:
-      contents: write
+      contents: read
       # For the Open Source Release Bot token.
       id-token: write
     outputs:
