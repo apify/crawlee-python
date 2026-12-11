@@ -412,8 +412,9 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the client.')
 
         now = datetime.now(UTC)
-        handled_at = request.handled_at or now
-        request_data = request.model_copy(update={'handled_at': handled_at}).model_dump_json(by_alias=True)
+        if request.handled_at is None:
+            request.handled_at = now
+        request_data = request.model_dump_json(by_alias=True)
 
         if self._dedup_strategy == 'bloom':
             dedup_keys = [self._handled_filter_key]
@@ -430,9 +431,6 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         if not marked:
             logger.warning('Marking request %s as handled that is not in progress.', request.unique_key)
             return None
-
-        # Set only once the script has marked the request, so a request that isn't in progress doesn't look handled.
-        request.handled_at = handled_at
 
         return ProcessedRequest(
             unique_key=request.unique_key,

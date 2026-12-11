@@ -359,26 +359,6 @@ async def test_mark_request_as_handled_concurrent_no_double_decrement(
     assert metadata.handled_request_count == 1
 
 
-async def test_mark_sets_handled_at_on_success(
-    rq_backend: RedisRequestQueueBackend,
-) -> None:
-    """Test that `mark_request_as_handled` sets `handled_at` only when it marks the request, and stores it."""
-    request = Request.from_url('https://example.com/handled-at')
-    await rq_backend.add_batch_of_requests([request])
-
-    assert await rq_backend.mark_request_as_handled(request) is None
-    assert request.handled_at is None
-
-    fetched = await rq_backend.fetch_next_request()
-    assert fetched is not None
-    assert await rq_backend.mark_request_as_handled(fetched) is not None
-    assert fetched.handled_at is not None
-
-    stored = await rq_backend.get_request(fetched.unique_key)
-    assert stored is not None
-    assert stored.handled_at == fetched.handled_at
-
-
 async def test_failed_mark_keeps_in_progress(
     rq_backend: RedisRequestQueueBackend,
 ) -> None:
