@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from logging import getLogger
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from crawlee._utils.docs import docs_group
 
@@ -33,18 +33,37 @@ class StorageBackend(ABC):
     (where applicable), and consistent access patterns across all storage types it supports.
     """
 
+    closes_storages: ClassVar[bool] = False
+    """Whether the storages opened through the storage backend stop working when it closes.
+
+    Only such a storage backend keeps the callbacks registered with `on_close`. Its `get_storage_backend_cache_key` has
+    to differ between its instances, so that one instance never gets the storages of another from the cache.
+    """
+
     _close_callbacks: list[Callable[[], Awaitable[None]]] | None = None
     """Callbacks registered with `on_close`. Created on the first one, so subclasses don't need `super().__init__()`."""
+
+    _close_started = False
+    """Whether `close` was called."""
 
     def on_close(self, callback: Callable[[], Awaitable[None]]) -> None:
         """Register a callback that `close` awaits before the storage backend releases its resources.
 
         Each storage created through the storage backend registers one, which removes the storage from the cache of
-        storage instances and lets a key-value store save its autosaved values.
+        storage instances and lets a key-value store save its autosaved values. Unless `closes_storages` is set, the
+        callback is dropped, since the storages stay usable after `close`.
 
         Args:
             callback: The callback to await.
+
+        Raises:
+            RuntimeError: If `closes_storages` is set and `close` was called.
         """
+        if not self.closes_storages:
+            return
+
+        self._raise_if_closing()
+
         if self._close_callbacks is None:
             self._close_callbacks = []
 
@@ -57,6 +76,7 @@ class StorageBackend(ABC):
         runs doesn't wait for its callbacks, and a cancelled call skips those that haven't run yet. A storage backend
         that holds connections releases them after calling this method, so that the callbacks can still use them.
         """
+        self._close_started = True
         callbacks = self._close_callbacks or []
         self._close_callbacks = None
 
@@ -110,6 +130,11 @@ class StorageBackend(ABC):
     def get_rate_limit_errors(self) -> dict[int, int]:
         """Return statistics about rate limit errors encountered by the HTTP client in storage backend."""
         return {}
+
+    def _raise_if_closing(self) -> None:
+        """Raise if `close` was called."""
+        if self._close_started:
+            raise RuntimeError(f'The {self.__class__.__name__} is closed.')
 
     async def _purge_if_needed(
         self,

@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import RedisStorageBackend
 from crawlee.storages import Dataset
+from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
     from fakeredis import FakeAsyncRedis
@@ -45,6 +46,31 @@ async def test_cancelled_close_closes_own_client(suppress_user_warning: None) ->
 
         with pytest.raises(asyncio.CancelledError):
             await storage_backend.close()
+
+    aclose.assert_awaited_once()
+
+
+async def test_concurrent_close_waits_for_first(suppress_user_warning: None) -> None:  # noqa: ARG001
+    """A `close()` made while the first one runs waits for it, and cancelling the first one doesn't stop the closing."""
+    release_callback = asyncio.Event()
+    callback = AsyncMock(side_effect=release_callback.wait)
+
+    with patch.object(Redis, 'aclose', AsyncMock()) as aclose:
+        storage_backend = RedisStorageBackend(connection_string='redis://localhost:6379')
+        storage_backend.on_close(callback)
+        first_close = asyncio.create_task(storage_backend.close())
+        assert await poll_until_condition(lambda: callback.called)
+        second_close = asyncio.create_task(storage_backend.close())
+        first_close.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await first_close
+
+        assert not second_close.done()
+        aclose.assert_not_awaited()
+
+        release_callback.set()
+        await second_close
 
     aclose.assert_awaited_once()
 

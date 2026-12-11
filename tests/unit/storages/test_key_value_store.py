@@ -1966,16 +1966,15 @@ async def test_cancelled_purge_or_drop_keeps_autosaved_values(
     assert await kvs.get_value('state') == {'count': 1}
 
 
-async def test_new_backend_skips_autosaved_values_of_closed_one() -> None:
-    """After a backend closes, a store opened through a new one starts from fresh autosaved values and saves them."""
-    async with SqlStorageBackend() as closed_backend:
-        closed_kvs = await KeyValueStore.open(storage_backend=closed_backend)
-        autosaved_value = await closed_kvs.get_auto_saved_value('state', {'count': 0})
+async def test_new_backend_skips_autosaved_values_of_open_one() -> None:
+    """A new backend's store starts from fresh autosaved values instead of those of an open one, and saves them."""
+    async with SqlStorageBackend() as open_backend, SqlStorageBackend() as storage_backend:
+        open_kvs = await KeyValueStore.open(storage_backend=open_backend)
+        autosaved_value = await open_kvs.get_auto_saved_value('state', {'count': 0})
         autosaved_value['count'] = 1
 
-    async with SqlStorageBackend() as storage_backend:
         kvs = await KeyValueStore.open(storage_backend=storage_backend)
-        assert kvs.id == closed_kvs.id
+        assert kvs.id == open_kvs.id
         assert await kvs.get_auto_saved_value('state', {'count': 0}) == {'count': 0}
         await kvs.persist_autosaved_values()
         assert await kvs.get_value('state') == {'count': 0}
@@ -1993,13 +1992,17 @@ async def test_backend_close_saves_autosaved_values(
     redis_client: FakeAsyncRedis,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Closing a storage backend saves the autosaved values of its stores, and no later event saves them again."""
+    """Closing a storage backend saves the autosaved values of its stores, and the closed store then forgets them."""
     async with create_backend(redis_client) as closed_backend:
         closed_kvs = await KeyValueStore.open(name='close-test', storage_backend=closed_backend)
         autosaved_value = await closed_kvs.get_auto_saved_value('state', {'count': 0})
         autosaved_value['count'] = 1
 
     autosaved_value['count'] = 2
+
+    with pytest.raises(RuntimeError, match=r'StorageBackend is closed'):
+        await closed_kvs.get_auto_saved_value('state')
+
     with caplog.at_level(logging.WARNING):
         await _emit_persist_state()
 

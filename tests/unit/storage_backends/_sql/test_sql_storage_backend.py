@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
 from crawlee.storages import Dataset
+from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -119,6 +120,34 @@ async def test_cancelled_close_disposes_own_engine(tmp_path: Path) -> None:
 
     with patch.object(AsyncEngine, 'dispose', AsyncMock()) as dispose, pytest.raises(asyncio.CancelledError):
         await storage_backend.close()
+
+    dispose.assert_awaited_once()
+    await engine.dispose()
+
+
+async def test_concurrent_close_waits_for_first(tmp_path: Path) -> None:
+    """A `close()` made while the first one runs waits for it, and cancelling the first one doesn't stop the closing."""
+    storage_backend = SqlStorageBackend(connection_string=f'sqlite+aiosqlite:///{tmp_path / "test.db"}')
+    await storage_backend.initialize(Configuration(storage_dir=str(tmp_path)))
+    engine = storage_backend.engine
+    release_callback = asyncio.Event()
+    callback = AsyncMock(side_effect=release_callback.wait)
+    storage_backend.on_close(callback)
+
+    with patch.object(AsyncEngine, 'dispose', AsyncMock()) as dispose:
+        first_close = asyncio.create_task(storage_backend.close())
+        assert await poll_until_condition(lambda: callback.called)
+        second_close = asyncio.create_task(storage_backend.close())
+        first_close.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await first_close
+
+        assert not second_close.done()
+        dispose.assert_not_awaited()
+
+        release_callback.set()
+        await second_close
 
     dispose.assert_awaited_once()
     await engine.dispose()

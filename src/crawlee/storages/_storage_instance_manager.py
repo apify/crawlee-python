@@ -188,6 +188,10 @@ class StorageInstanceManager:
                 instance = cls(backend, metadata.id, metadata.name)  # ty: ignore[too-many-positional-arguments]
                 instance_name = getattr(instance, 'name', None)
 
+                # A weak reference, so that a dropped storage isn't kept alive until the storage backend closes. The
+                # registration raises when the storage backend is closing, so it comes before caching.
+                register_close_callback(partial(self._close_storage_instance, ref(instance), release_resources))
+
                 # Cache the instance.
                 # Note: No awaits in this section. All cache entries must be written
                 # atomically to ensure pre-checks outside the lock see consistent state.
@@ -202,9 +206,6 @@ class StorageInstanceManager:
                 # Cache unnamed storage.
                 if alias is not None:
                     self._cache.by_alias[cls][alias][storage_backend_cache_key] = instance
-
-                # A weak reference, so that a dropped storage isn't kept alive until the storage backend closes.
-                register_close_callback(partial(self._close_storage_instance, ref(instance), release_resources))
 
                 return instance
 
