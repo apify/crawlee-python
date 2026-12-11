@@ -908,6 +908,103 @@ async def test_cancel_scope_resets_run(make_concurrency_system: type[Concurrency
         await asyncio.wait_for(pool.run(), timeout=5)
 
 
+@pytest.mark.parametrize(
+    ('end_run', 'expected_error'),
+    [
+        pytest.param('cancel', asyncio.CancelledError, id='cancelled-run'),
+        pytest.param('fail', RuntimeError, id='failed-run'),
+    ],
+)
+async def test_cancel_in_cleanup_cancels_all(
+    make_concurrency_system: type[ConcurrencySystem],
+    caplog: pytest.LogCaptureFixture,
+    end_run: str,
+    expected_error: type[BaseException],
+) -> None:
+    """A cancellation during the cleanup cancels every task in progress, and an error of the run wins over it."""
+    task_count = 4 if end_run == 'fail' else 3
+    on_cancel = Mock()
+
+    async def run(task_id: str) -> None:
+        if task_id == '3':
+            raise RuntimeError('Scheduled crash')
+
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            on_cancel()
+            raise
+
+    run_task_function = AsyncMock(side_effect=run)
+    settings = ConcurrencySettings(
+        min_concurrency=task_count, max_concurrency=task_count, desired_concurrency=task_count
+    )
+
+    async with make_concurrency_system(settings) as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=run_task_function,
+            is_task_ready_function=lambda: future(run_task_function.call_count < task_count),
+            is_finished_function=lambda: future(False),
+        )
+
+        with caplog.at_level(logging.DEBUG, logger='crawlee'):
+            pool_run_task = asyncio.create_task(pool.run(), name='pool run task')
+
+            if end_run == 'cancel':
+                assert await poll_until_condition(lambda: pool.own_concurrency == task_count)
+                pool_run_task.cancel()
+
+            assert await poll_until_condition(lambda: 'Waiting for remaining tasks to finish' in caplog.text)
+            pool_run_task.cancel()
+            done, _ = await asyncio.wait([pool_run_task], timeout=5)
+
+        assert pool_run_task in done
+        with pytest.raises(expected_error):
+            await pool_run_task
+
+        assert on_cancel.call_count == 3
+
+
+async def test_cancel_after_abort_raises(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """A cancellation during the cleanup after an abort reaches the caller of `run`."""
+    worker_started = asyncio.Event()
+    worker_unwinding = asyncio.Event()
+    never_set = asyncio.Event()
+
+    async def run(_task_id: str) -> None:
+        worker_started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            # Hold the worker until cancelled again, so that the cancellation of `run` lands during the cleanup.
+            worker_unwinding.set()
+            await never_set.wait()
+            raise
+
+    settings = ConcurrencySettings(min_concurrency=1, max_concurrency=1, desired_concurrency=1)
+
+    async with make_concurrency_system(settings) as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=run,
+            is_task_ready_function=lambda: future(not worker_started.is_set()),
+            is_finished_function=lambda: future(False),
+        )
+
+        pool_run_task = asyncio.create_task(pool.run(), name='pool run task')
+        await worker_started.wait()
+        abort_task = asyncio.create_task(pool.abort(), name='pool abort task')
+        await worker_unwinding.wait()
+        pool_run_task.cancel()
+
+        await asyncio.wait([pool_run_task, abort_task], timeout=5)
+
+        assert pool_run_task.cancelled()
+
+
 async def test_fails_when_system_closes(
     make_concurrency_system: type[ConcurrencySystem],
 ) -> None:
