@@ -382,6 +382,55 @@ async def test_custom_headers_survive_redirect(server_url: URL) -> None:
     assert received_headers.get('authorization') == 'Bearer secret-token'
 
 
+@pytest.mark.parametrize(
+    'browser_type',
+    [
+        pytest.param('chromium', id='chromium'),
+        pytest.param('firefox', id='firefox'),
+    ],
+)
+async def test_custom_headers_not_sent_with_later_navigation(
+    browser_type: BrowserType, server_url: URL, redirect_server_url: URL
+) -> None:
+    """Custom headers that missed the navigation request aren't sent with a later navigation of the page."""
+    # The service worker answers the same-origin requests of its pages, so Playwright doesn't route them.
+    service_worker = (
+        "self.addEventListener('fetch', (event) => {"
+        ' if (new URL(event.request.url).origin === self.location.origin) event.respondWith(fetch(event.request));'
+        ' });'
+    )
+    worker_url = str((server_url / 'echo_content').with_query(content=service_worker, c_type='text/javascript'))
+    register_script = (
+        f'navigator.serviceWorker.register({json.dumps(worker_url)})'
+        '.then(() => navigator.serviceWorker.ready)'
+        '.then(() => { window.ready = true })'
+    )
+    start_url = str((server_url / 'echo_content').with_query(content=f'<script>{register_script}</script>'))
+
+    crawler = PlaywrightCrawler(browser_type=browser_type)
+    later_navigation_headers = dict[str, str]()
+
+    @crawler.router.default_handler
+    async def register_handler(context: PlaywrightCrawlingContext) -> None:
+        await context.page.wait_for_function('() => window.ready')
+        # The next page shares the browser context, so the service worker answers its navigation request.
+        request_headers = {'Authorization': 'Bearer secret-token'}
+        request = Request.from_url(str(server_url / 'headers'), label='controlled', headers=request_headers)
+        await context.add_requests([request])
+
+    @crawler.router.handler('controlled')
+    async def controlled_handler(context: PlaywrightCrawlingContext) -> None:
+        # The `/headers` endpoint on the other origin echoes what it received with the later navigation.
+        response = await context.page.goto(str(redirect_server_url / 'headers'))
+        assert response is not None
+        later_navigation_headers.update(json.loads(await response.text()))
+
+    await crawler.run([start_url])
+
+    assert later_navigation_headers
+    assert 'authorization' not in later_navigation_headers
+
+
 async def test_pre_navigation_hook() -> None:
     crawler = PlaywrightCrawler(request_handler=mock.AsyncMock())
     visit = mock.Mock()

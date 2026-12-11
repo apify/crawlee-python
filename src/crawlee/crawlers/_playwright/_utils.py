@@ -4,6 +4,8 @@ import asyncio
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
+from playwright.async_api import Error as PlaywrightError
+
 if TYPE_CHECKING:
     from playwright.async_api import Page, Route
     from playwright.async_api import Request as PlaywrightRequest
@@ -35,6 +37,10 @@ class NavigationRequestInterceptor:
 
     Custom headers are merged into the headers the browser would send on its own (e.g. `User-Agent` or
     fingerprint headers), with the custom ones winning.
+
+    The navigation request doesn't always reach the route. A service worker, for example, answers it without
+    routing. Call `unregister` once the navigation ends, so that the route can't apply the overrides to a later
+    navigation of the page.
     """
 
     def __init__(
@@ -57,7 +63,16 @@ class NavigationRequestInterceptor:
         Once the overrides are applied, the route's predicate stops matching, so any later request
         (subresources, XHRs, client-side navigations) skips the handler entirely.
         """
-        await self._page.route(lambda _: not self._applied, self._handle_route)
+        await self._page.route(self._matches, self._handle_route)
+
+    async def unregister(self) -> None:
+        """Stop routing the page's requests through this interceptor."""
+        # The page can already be closed when the navigation failed.
+        with suppress(PlaywrightError):
+            await self._page.unroute(self._matches, self._handle_route)
+
+    def _matches(self, _url: str) -> bool:
+        return not self._applied
 
     async def _handle_route(self, route: Route, request: PlaywrightRequest) -> None:
         if self._applied or not request.is_navigation_request() or request.frame != self._page.main_frame:
