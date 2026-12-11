@@ -260,9 +260,7 @@ class RedisBackendMixin:
         async with self._get_pipeline() as pipe:
             for key in extra_keys:
                 await pipe.delete(key)
-            # A purge writes its timestamps at once.
-            self._timestamp_throttle.reset()
-            await self._update_metadata(pipe, **metadata_kwargs)
+            await self._update_metadata(pipe, force=True, **metadata_kwargs)
             await self._create_storage(pipe)
 
     @overload
@@ -300,6 +298,7 @@ class RedisBackendMixin:
         *,
         update_accessed_at: bool = False,
         update_modified_at: bool = False,
+        force: bool = False,
         **kwargs: Any,
     ) -> None:
         """Update storage metadata combining common and specific fields.
@@ -308,13 +307,14 @@ class RedisBackendMixin:
             pipeline: The Redis pipeline to use for the update.
             update_accessed_at: Whether to update accessed_at timestamp when it's due.
             update_modified_at: Whether to update modified_at timestamp when it's due.
+            force: Whether to update the requested timestamps also when they aren't due.
             **kwargs: Additional arguments for _specific_update_metadata.
         """
         now = datetime.now(UTC)
 
         if update_accessed_at or update_modified_at:
             update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
-                now, modified=update_modified_at, with_other_changes=bool(kwargs)
+                now, modified=update_modified_at, with_other_changes=bool(kwargs) or force
             )
 
         if update_accessed_at:

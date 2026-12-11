@@ -237,11 +237,10 @@ class FileSystemKeyValueStoreBackend(KeyValueStoreBackend):
                     continue
                 await asyncio.to_thread(file_path.unlink, missing_ok=True)
 
-            # A purge writes its timestamps at once.
-            self._timestamp_throttle.reset()
             await self._update_metadata(
                 update_accessed_at=True,
                 update_modified_at=True,
+                force=True,
             )
 
     @override
@@ -413,17 +412,21 @@ class FileSystemKeyValueStoreBackend(KeyValueStoreBackend):
         *,
         update_accessed_at: bool = False,
         update_modified_at: bool = False,
+        force: bool = False,
     ) -> None:
         """Update the KVS metadata file with current information.
 
         Args:
             update_accessed_at: If True, update the `accessed_at` timestamp to the current time when it's due.
             update_modified_at: If True, update the `modified_at` timestamp to the current time when it's due.
+            force: If True, update the requested timestamps also when they aren't due.
         """
         now = datetime.now(UTC)
 
         if update_accessed_at or update_modified_at:
-            update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(now, modified=update_modified_at)
+            update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
+                now, modified=update_modified_at, with_other_changes=force
+            )
             if not update_accessed_at:
                 return
 

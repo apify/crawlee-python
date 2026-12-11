@@ -229,11 +229,10 @@ class FileSystemDatasetBackend(DatasetBackend):
             for file_path in await self._get_sorted_data_files():
                 await asyncio.to_thread(file_path.unlink, missing_ok=True)
 
-            # A purge writes its timestamps at once, also when the dataset was empty already.
-            self._timestamp_throttle.reset()
             await self._update_metadata(
                 update_accessed_at=True,
                 update_modified_at=True,
+                force=True,
                 new_item_count=0,
             )
 
@@ -338,6 +337,7 @@ class FileSystemDatasetBackend(DatasetBackend):
         new_item_count: int | None = None,
         update_accessed_at: bool = False,
         update_modified_at: bool = False,
+        force: bool = False,
     ) -> None:
         """Update the dataset metadata file with current information.
 
@@ -345,6 +345,7 @@ class FileSystemDatasetBackend(DatasetBackend):
             new_item_count: If provided, update the item count to this value.
             update_accessed_at: If True, update the `accessed_at` timestamp to the current time when it's due.
             update_modified_at: If True, update the `modified_at` timestamp to the current time when it's due.
+            force: If True, update the requested timestamps also when they aren't due.
         """
         now = datetime.now(UTC)
 
@@ -352,7 +353,7 @@ class FileSystemDatasetBackend(DatasetBackend):
 
         if update_accessed_at or update_modified_at:
             update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
-                now, modified=update_modified_at, with_other_changes=count_changed
+                now, modified=update_modified_at, with_other_changes=count_changed or force
             )
             if not update_accessed_at:
                 return

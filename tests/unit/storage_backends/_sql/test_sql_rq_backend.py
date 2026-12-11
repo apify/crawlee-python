@@ -271,6 +271,28 @@ async def test_metadata_record_updates(rq_backend: SqlRequestQueueBackend, monke
     assert metadata.modified_at == add_time
 
 
+async def test_access_after_failed_add_recorded(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read right after an add whose commit and recount fail records `accessed_at`."""
+    metadata = await rq_backend.get_metadata()
+
+    clock = Mock()
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+    clock.now.return_value = metadata.accessed_at + timedelta(seconds=1)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=SQLAlchemyError('db error')))
+        await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+
+    read_time = metadata.accessed_at + timedelta(seconds=2)
+    clock.now.return_value = read_time
+    await rq_backend.is_empty()
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.accessed_at == read_time
+
+
 async def test_data_persistence_across_reopens(configuration: Configuration) -> None:
     """Test that data persists correctly when reopening the same request queue."""
     async with SqlStorageBackend() as storage_backend:

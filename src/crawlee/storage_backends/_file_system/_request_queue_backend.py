@@ -310,11 +310,10 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             self._request_cache.clear()
             self._request_cache_needs_refresh = True
 
-            # A purge writes its timestamps at once, also when the queue was empty already.
-            self._timestamp_throttle.reset()
             await self._update_metadata(
                 update_modified_at=True,
                 update_accessed_at=True,
+                force=True,
                 new_pending_request_count=0,
                 new_handled_request_count=0,
                 new_total_request_count=0,
@@ -677,6 +676,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         new_total_request_count: int | None = None,
         update_accessed_at: bool = False,
         update_modified_at: bool = False,
+        force: bool = False,
     ) -> None:
         """Update the dataset metadata file with current information.
 
@@ -686,6 +686,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             new_total_request_count: If provided, update the total_request_count to this value.
             update_accessed_at: If True, update the `accessed_at` timestamp to the current time when it's due.
             update_modified_at: If True, update the `modified_at` timestamp to the current time when it's due.
+            force: If True, update the requested timestamps also when they aren't due.
         """
         now = datetime.now(UTC)
 
@@ -700,7 +701,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
 
         if update_accessed_at or update_modified_at:
             update_accessed_at, update_modified_at = self._timestamp_throttle.to_write(
-                now, modified=update_modified_at, with_other_changes=counts_changed
+                now, modified=update_modified_at, with_other_changes=counts_changed or force
             )
             if not update_accessed_at:
                 return
