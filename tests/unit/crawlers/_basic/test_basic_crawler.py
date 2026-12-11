@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import logging
 import os
@@ -1011,8 +1012,7 @@ async def test_crawler_push_and_export_data(tmp_path: Path) -> None:
         {'id': 2, 'test': 'test'},
     ]
 
-    # On Windows, text mode file writes convert \n to \r\n, resulting in \r\n line endings.
-    # On Unix/Linux, \n remains as \n.
+    # The rows end with the platform line separator, which is \r\n on Windows and \n elsewhere.
     if sys.platform == 'win32':
         assert (tmp_path / 'dataset.csv').read_bytes() == b'id,test\r\n0,test\r\n1,test\r\n2,test\r\n'
     else:
@@ -1051,6 +1051,45 @@ async def test_crawler_export_data_csv_collect_all_keys(tmp_path: Path) -> None:
     assert all_keys_path.read_text() == 'a,b\n1,\n2,3\n'
 
 
+async def test_crawler_export_data_csv_keeps_line_breaks(tmp_path: Path) -> None:
+    """The CSV export keeps line breaks inside values and ends each row with the line terminator unchanged."""
+    crawler = BasicCrawler()
+    dataset = await Dataset.open()
+
+    await dataset.push_data({'text': 'a\nb\r\nc'})
+
+    default_path = tmp_path / 'default.csv'
+    crlf_path = tmp_path / 'crlf.csv'
+    lf_path = tmp_path / 'lf.csv'
+
+    await crawler.export_data(path=default_path)
+    await crawler.export_data(path=crlf_path, lineterminator='\r\n')
+    await crawler.export_data(path=lf_path, lineterminator='\n')
+
+    with default_path.open(newline='', encoding='utf-8') as file:
+        assert list(csv.reader(file)) == [['text'], ['a\nb\r\nc']]
+
+    assert crlf_path.read_bytes() == b'text\r\n"a\nb\r\nc"\r\n'
+    assert lf_path.read_bytes() == b'text\n"a\nb\r\nc"\n'
+
+
+async def test_crawler_export_data_csv_uses_dialect_line_terminator(tmp_path: Path) -> None:
+    """The CSV export ends rows with the line terminator of the given dialect."""
+    crawler = BasicCrawler()
+    dataset = await Dataset.open()
+
+    await dataset.push_data({'id': 1})
+
+    excel_path = tmp_path / 'excel.csv'
+    unix_path = tmp_path / 'unix.csv'
+
+    await crawler.export_data(path=excel_path, dialect='excel')
+    await crawler.export_data(path=unix_path, dialect='unix')
+
+    assert excel_path.read_bytes() == b'id\r\n1\r\n'
+    assert unix_path.read_bytes() == b'"id"\n"1"\n'
+
+
 async def test_context_push_and_export_data(tmp_path: Path) -> None:
     crawler = BasicCrawler()
 
@@ -1070,8 +1109,7 @@ async def test_context_push_and_export_data(tmp_path: Path) -> None:
         {'id': 2, 'test': 'test'},
     ]
 
-    # On Windows, text mode file writes convert \n to \r\n, resulting in \r\n line endings.
-    # On Unix/Linux, \n remains as \n.
+    # The rows end with the platform line separator, which is \r\n on Windows and \n elsewhere.
     if sys.platform == 'win32':
         assert (tmp_path / 'dataset.csv').read_bytes() == b'id,test\r\n0,test\r\n1,test\r\n2,test\r\n'
     else:
