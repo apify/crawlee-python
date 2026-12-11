@@ -58,11 +58,16 @@ class SharedTimeout:
         self._active_timeout: asyncio.Timeout | None = None
         self._activation_timestamp: float | None = None
         self._extenders_token: Token[tuple[_TimeoutExtender, ...]] | None = None
+        self._expired = False
 
     @property
     def total_timeout(self) -> timedelta:
         """The whole time budget, including extensions."""
         return self._total_timeout
+
+    def expired(self) -> bool:
+        """Return whether the time budget ran out during the last use."""
+        return self._expired
 
     async def __aenter__(self) -> timedelta:
         if self._active_timeout is not None or self._activation_timestamp is not None:
@@ -91,6 +96,7 @@ class SharedTimeout:
         finally:
             elapsed = time.monotonic() - self._activation_timestamp
             self._remaining_timeout = self._remaining_timeout - timedelta(seconds=elapsed)
+            self._expired = self._active_timeout.expired()
 
             extenders_token = self._extenders_token
             self._active_timeout = None
