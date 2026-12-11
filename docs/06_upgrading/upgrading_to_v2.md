@@ -636,7 +636,7 @@ async def main() -> None:
 
 ### A timeout or cancellation around `run()` raises
 
-In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. Each further cancellation cancels one of the requests in progress, so an anyio cancel scope, which keeps sending it, cancels them all. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics.
+In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. A further cancellation cancels the requests in progress. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics, but it gives the requests in progress at most 20 seconds to finish and then cancels them. A second Ctrl+C cancels them right away, where v1 cancelled one request with each further press. The crawler doesn't handle a third Ctrl+C, where v1 handled every press.
 
 To limit how long a crawl runs and still get the statistics, stop the crawler when the time is up. The requests in progress still finish, so the crawl can end after the limit.
 
@@ -1605,6 +1605,7 @@ If you create an `AutoscaledPool` yourself, note that:
 - `SystemStatus.get_current_system_info()` is now `ConcurrencySystem.get_current_status()`. `get_historical_system_info()` has no replacement.
 - Instead of `Snapshotter.from_config(config)`, pass `configuration=config` to the `ConcurrencySystem`. The signals read their limits from the `Configuration` only, so the `max_used_cpu_ratio`, `max_used_memory_ratio`, `max_event_loop_delay` and `max_client_errors` arguments of `Snapshotter` are replaced by the `Configuration` fields of the same names, and `max_memory_size` by `memory_mbytes` or `available_memory_ratio`.
 - The private scaling constants of `AutoscaledPool`, such as `_AUTOSCALE_INTERVAL` and `_DESIRED_CONCURRENCY_RATIO`, are now the `autoscale_interval`, `logging_interval`, `desired_concurrency_ratio`, `scale_up_step_ratio` and `scale_down_step_ratio` options of the `ConcurrencySystem`.
+- A cancellation while `run()` waits for the tasks in progress cancels all of them, and `run()` raises it once they finish. An error of the run itself still takes precedence. In v1, each such cancellation cancelled one task, and after `abort()`, `run()` swallowed it and returned.
 - `pause()` is a coroutine that returns once the pool's tasks in progress finish. With the new `timeout` option, it raises `TimeoutError` if they take longer, and the pool stays paused. Await it, since a call without `await` doesn't pause the pool.
 
 **Before (v1):**
@@ -1767,6 +1768,8 @@ The periodic and final statistics logs name the renamed fields, for example `req
 The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now starts with `Implicit creation of the event manager will implicitly set the global configuration as side effect.` It comes when something first uses the event manager, such as a crawler run, where v1 logged it when a crawler was created.
 
 When a run finishes, the crawler logs a new INFO message `Finished! Total <n> requests: <succeeded> succeeded, <failed> failed.` For details, see [`STATUS_MESSAGE` replaces `CRAWLER_STATUS`](#status_message-replaces-crawler_status).
+
+When the requests in progress outlast the 20 seconds that Ctrl+C gives them, the crawler logs a new WARNING `Cancelling the requests that did not finish within <n> seconds after CTRL+C.` For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
 
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 

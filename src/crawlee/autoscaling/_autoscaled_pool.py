@@ -93,6 +93,8 @@ class AutoscaledPool:
 
         If a task or the pool's scheduling loop raises an exception, it will be re-raised.
 
+        A cancelled `run` waits for the tasks in progress, and a further cancellation while it waits cancels them all.
+
         Raises:
             RuntimeError: If the pool is already running, or if the concurrency system it borrows is not active.
         """
@@ -115,6 +117,8 @@ class AutoscaledPool:
             self._worker_task_orchestrator(run), name='autoscaled pool worker task orchestrator'
         )
 
+        cleanup_cancellation: asyncio.CancelledError | None = None
+
         try:
             await run.result
         except AbortError:
@@ -130,21 +134,17 @@ class AutoscaledPool:
 
             self._logger.debug('Waiting for remaining tasks to finish')
 
-            # A copy, as the done callback of every task that finishes meanwhile removes it from the list.
-            for task in list(run.worker_tasks):
-                if not task.done():
-                    with suppress(BaseException):
-                        await task
-
-            # The done callbacks of tasks that just finished may not have run yet, so give the loop one tick. A
-            # cancellation can land on it too, so the pool is marked as not running in `finally`.
             try:
-                await asyncio.sleep(0)
+                cleanup_cancellation = await self._wait_for_worker_tasks(run)
             finally:
                 run.cleanup_done.set()
                 self._current_run = None
 
             self._logger.debug('Pool cleanup finished')
+
+        # An error of the run itself takes precedence over a cancellation during the cleanup, as in `asyncio.TaskGroup`.
+        if cleanup_cancellation is not None:
+            raise cleanup_cancellation
 
     async def abort(self) -> None:
         """Interrupt the autoscaled pool and all the tasks in progress."""
@@ -214,6 +214,31 @@ class AutoscaledPool:
             return 0
 
         return len(self._current_run.worker_tasks)
+
+    async def _wait_for_worker_tasks(self, run: _AutoscaledPoolRun) -> asyncio.CancelledError | None:
+        """Wait until the tasks in progress finish, and pass every cancellation of the wait on to all of them.
+
+        Returns the first cancellation, for the caller to raise once the cleanup is done.
+        """
+        # A copy, as the done callback of every task that finishes meanwhile removes it from the list.
+        tasks = list(run.worker_tasks)
+        cancellation: asyncio.CancelledError | None = None
+
+        while not all(task.done() for task in tasks):
+            try:
+                await asyncio.wait(tasks)
+            except asyncio.CancelledError as exc:
+                cancellation = cancellation or exc
+                for task in tasks:
+                    task.cancel()
+
+        # The done callbacks of tasks that just finished may not have run yet, so give the loop one tick.
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError as exc:
+            cancellation = cancellation or exc
+
+        return cancellation
 
     async def _worker_task_orchestrator(self, run: _AutoscaledPoolRun) -> None:
         """Launch worker tasks whenever there is free capacity and a task is ready.
