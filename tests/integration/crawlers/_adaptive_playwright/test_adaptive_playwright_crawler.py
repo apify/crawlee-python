@@ -9,6 +9,7 @@ from itertools import cycle
 from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, Mock, call, patch
 
+import impit
 import pytest
 from bs4 import Tag
 from parsel import Selector
@@ -30,7 +31,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
     AdaptivePlaywrightCrawlerStatisticState,
 )
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
-from crawlee.errors import RequestThrottledError
+from crawlee.errors import ProxyError, RequestThrottledError
 from crawlee.http_clients import HttpClient, HttpCrawlingResult
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
@@ -456,6 +457,92 @@ async def test_adaptive_crawling_predictor_calls(
 
     # If `static` and `client only` results are same, `store_result` should be called with `static`.
     mocked_store_result.assert_called_once_with(mocked_predict.call_args[0][0], expected_result_rendering_type)
+
+
+def _http_result(status_code: int) -> HttpCrawlingResult:
+    return HttpCrawlingResult(http_response=Mock(status_code=status_code, headers={}, read=AsyncMock(return_value=b'')))
+
+
+@pytest.mark.parametrize(
+    ('static_fetch_outcome', 'expected_stored'),
+    [
+        pytest.param(impit.ConnectError('Connection reset by peer'), [], id='connection-error'),
+        pytest.param(asyncio.TimeoutError(), [], id='timeout'),
+        pytest.param(ProxyError(), [], id='proxy-error'),
+        pytest.param(_http_result(403), ['client only'], id='blocked-status-code'),
+        pytest.param(_http_result(404), ['client only'], id='client-error-status-code'),
+    ],
+)
+async def test_detection_run_static_fetch_failure(
+    static_fetch_outcome: Exception | HttpCrawlingResult, expected_stored: list[str], test_urls: list[str]
+) -> None:
+    """Test that only a static detection run that is blocked or gets an error status code trains the predictor."""
+    predictor = _SimpleRenderingTypePredictor()
+    http_client = AsyncMock(spec=HttpClient)
+    http_client.crawl.side_effect = [static_fetch_outcome]
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=predictor,
+        http_client=http_client,
+    )
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        await context.push_data({'url': context.request.url})
+
+    with patch.object(predictor, 'store_result', Mock()) as mocked_store_result:
+        await crawler.run(test_urls[:1])
+
+    http_client.crawl.assert_awaited_once()
+    assert [c.args[1] for c in mocked_store_result.call_args_list] == expected_stored
+
+
+async def test_detection_run_error_in_static_handler_is_stored_as_client_only(test_urls: list[str]) -> None:
+    """Test that a static handler failing on its own, e.g. on a missing element, is still a `client only` signal."""
+    predictor = _SimpleRenderingTypePredictor()
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(rendering_type_predictor=predictor)
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            context.page  # noqa: B018 Intentionally "useless expression". Raises outside the browser sub crawler.
+        except AdaptiveContextError:
+            raise ValueError('Element not found in the static content') from None
+
+    with patch.object(predictor, 'store_result', Mock()) as mocked_store_result:
+        await crawler.run(test_urls[:1])
+
+    mocked_store_result.assert_called_once()
+    assert mocked_store_result.call_args.args[1] == 'client only'
+
+
+async def test_detection_run_static_handler_timeout_is_not_stored(test_urls: list[str]) -> None:
+    """Test that a static detection run that exceeds the request handler timeout does not train the predictor."""
+    predictor = _SimpleRenderingTypePredictor()
+    http_client = AsyncMock(spec=HttpClient)
+    http_client.crawl.side_effect = [_http_result(200)]
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=predictor,
+        http_client=http_client,
+        request_handler_timeout=timedelta(seconds=120),
+    )
+    mocked_static_handler = Mock(name='static_handler')
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            context.page  # noqa: B018 Intentionally "useless expression". Raises outside the browser sub crawler.
+        except AdaptiveContextError:
+            mocked_static_handler()
+            await asyncio.Event().wait()
+        else:
+            # The static detection run starts after the browser run and reads the timeout when it starts.
+            crawler._request_handler_timeout = timedelta(seconds=1)
+
+    with patch.object(predictor, 'store_result', Mock()) as mocked_store_result:
+        await crawler.run(test_urls[:1])
+
+    mocked_static_handler.assert_called_once_with()
+    mocked_store_result.assert_not_called()
 
 
 async def test_adaptive_crawling_result_use_state_isolation(
