@@ -409,7 +409,7 @@ class PlaywrightCrawler(
             raise asyncio.TimeoutError from exc
         finally:
             if interceptor is not None:
-                await interceptor.unregister()
+                interceptor.stop()
 
         if response is None:
             raise SessionError(f'Failed to load the URL: {context.request.url}')
