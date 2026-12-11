@@ -389,6 +389,7 @@ class PlaywrightCrawler(
 
         # Apply the custom method, headers, and payload to the navigation request only; the details of doing
         # that correctly live in `NavigationRequestInterceptor`.
+        interceptor = None
         if context.request.headers or context.request.method != 'GET':
             interceptor = NavigationRequestInterceptor(
                 context.page,
@@ -406,6 +407,9 @@ class PlaywrightCrawler(
             context.request.state = RequestState.AFTER_NAV
         except playwright.async_api.TimeoutError as exc:
             raise asyncio.TimeoutError from exc
+        finally:
+            if interceptor is not None:
+                interceptor.stop()
 
         if response is None:
             raise SessionError(f'Failed to load the URL: {context.request.url}')
