@@ -1054,14 +1054,17 @@ async def test_crawler_export_data_csv_keeps_line_breaks(tmp_path: Path) -> None
 
     default_path = tmp_path / 'default.csv'
     crlf_path = tmp_path / 'crlf.csv'
+    lf_path = tmp_path / 'lf.csv'
 
     await crawler.export_data(path=default_path)
     await crawler.export_data(path=crlf_path, lineterminator='\r\n')
+    await crawler.export_data(path=lf_path, lineterminator='\n')
 
     with default_path.open(newline='', encoding='utf-8') as file:
         assert list(csv.reader(file)) == [['text'], ['a\nb\r\nc']]
 
     assert crlf_path.read_bytes() == b'text\r\n"a\nb\r\nc"\r\n'
+    assert lf_path.read_bytes() == b'text\n"a\nb\r\nc"\n'
 
 
 async def test_context_push_and_export_data(tmp_path: Path) -> None:
