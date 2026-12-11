@@ -1598,7 +1598,7 @@ If you create an `AutoscaledPool` yourself, note that:
 
 - `system_status` and `concurrency_settings` are replaced by `concurrency_system`, which has to be active when the pool runs, and `consumer`, which identifies the pool to the system.
 - `run_task_function` receives the id the task is booked under.
-- A `CancelledError` that `run_task_function` raises while nothing cancels its task, such as by awaiting a future that something else cancelled, ends the run, and `run()` raises a `RuntimeError`. In v1, the pool skipped such a task and went on.
+- A `CancelledError` that `run_task_function`, `is_task_ready_function` or `is_finished_function` raises while nothing cancels the pool, such as by awaiting a future that something else cancelled, ends the run, and `run()` raises a `RuntimeError`. In v1, such an error from `run_task_function` skipped the task and the pool went on. One from `is_task_ready_function` or `is_finished_function` ended the run as finished.
 - `current_concurrency` comes from the concurrency system, so a shared system may count the tasks of other pools too. The pool's own tasks are counted by the new `own_concurrency`.
 - `is_finished_function` is called only when no new task can start and none of the pool's own tasks are in flight, and never while the pool is paused. In v1, it was called on every loop iteration, so a paused pool could finish. A pool whose `is_task_ready_function` keeps resolving to `True` doesn't finish, so make it resolve to `False` once the work runs out.
 - The `cpu_overload_threshold`, `memory_overload_threshold`, `event_loop_overload_threshold` and `client_overload_threshold` options of `SystemStatus` are now the `overloaded_ratio` of the matching signal options in the `load_signals` option of the `ConcurrencySystem`, such as `CpuLoadSignalOptions`, or `StorageBackendLoadSignalOptions` for `client_overload_threshold`. The `max_snapshot_age` of `SystemStatus` is now the `current_history` of the `ConcurrencySystem`. For details, see [Load signals](../concepts/scaling-crawlers#load-signals).
@@ -1607,6 +1607,7 @@ If you create an `AutoscaledPool` yourself, note that:
 - The private scaling constants of `AutoscaledPool`, such as `_AUTOSCALE_INTERVAL` and `_DESIRED_CONCURRENCY_RATIO`, are now the `autoscale_interval`, `logging_interval`, `desired_concurrency_ratio`, `scale_up_step_ratio` and `scale_down_step_ratio` options of the `ConcurrencySystem`.
 - A cancellation while `run()` waits for the tasks in progress cancels all of them, and `run()` raises it once they finish. An error of the run itself still takes precedence. In v1, each such cancellation cancelled one task, and after `abort()`, `run()` swallowed it and returned.
 - `pause()` is a coroutine that returns once the pool's tasks in progress finish. With the new `timeout` option, it raises `TimeoutError` if they take longer, and the pool stays paused. Await it, since a call without `await` doesn't pause the pool.
+- `abort()` on a pool that isn't running does nothing. In v1, it raised a `RuntimeError`.
 
 **Before (v1):**
 
