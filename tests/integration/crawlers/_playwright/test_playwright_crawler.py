@@ -571,6 +571,27 @@ async def test_read_write_cookies(server_url: URL) -> None:
         assert len(playwright_cookies) == len(session_cookies)
 
 
+async def test_session_cookie_without_domain_is_sent_on_navigation(server_url: URL) -> None:
+    """A session cookie stored without a domain is sent with the navigation request."""
+    session_pool = SessionPool(max_pool_size=1, create_session_settings={'cookies': {'consent': 'accepted'}})
+    crawler = PlaywrightCrawler(session_pool=session_pool, max_request_retries=0)
+    sent_cookies: list[dict[str, str]] = []
+    sessions: list[Session] = []
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        assert context.session is not None
+        sessions.append(context.session)
+        sent_cookies.append((await context.response.json())['cookies'])
+
+    await crawler.run([str(server_url / 'cookies')])
+
+    assert sent_cookies == [{'consent': 'accepted'}]
+    # The browser stores the cookie under the request host, which must not add a second cookie to the session.
+    assert len(sessions) == 1
+    assert len(sessions[0].cookies) == 1
+
+
 async def test_custom_fingerprint_uses_generator_options(server_url: URL) -> None:
     min_width = 300
     max_width = 600

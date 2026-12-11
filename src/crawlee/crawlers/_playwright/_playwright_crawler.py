@@ -11,6 +11,7 @@ import playwright.async_api
 from more_itertools import partition
 from pydantic import ValidationError
 from typing_extensions import NotRequired, TypedDict, TypeVar
+from yarl import URL
 
 from crawlee._request import Request, RequestOptions, RequestState
 from crawlee._types import BasicCrawlingContext, ConcurrencySettings
@@ -376,6 +377,12 @@ class PlaywrightCrawler(
 
         if context.session:
             session_cookies = context.session.cookies.get_cookies_as_playwright_format()
+            # A cookie without a domain applies to any domain, but a browser stores every cookie under one, so such
+            # a cookie is set for the host of the request.
+            if request_host := URL(context.request.url).host_subcomponent:
+                for cookie in session_cookies:
+                    if not cookie.get('domain'):
+                        cookie['domain'] = request_host
             await self._update_cookies(context.page, session_cookies)
 
         if context.request.method != 'GET':
@@ -599,6 +606,18 @@ class PlaywrightCrawler(
         pw_cookies = await self._get_cookies(context.page)
         skipped_cookies = {frozenset(cookie.items()) for cookie in skip}
         changed_cookies = [cookie for cookie in pw_cookies if frozenset(cookie.items()) not in skipped_cookies]
+        # A session cookie without a domain is set in the browser for the host of the request. That browser cookie
+        # is not copied back while it stays the same, so the session does not end up holding the cookie twice.
+        any_domain_cookies = {
+            (cookie['name'], cookie['value'], cookie.get('path'))
+            for cookie in context.session.cookies.get_cookies_as_dicts()
+            if not cookie.get('domain')
+        }
+        changed_cookies = [
+            cookie
+            for cookie in changed_cookies
+            if (cookie.get('name'), cookie.get('value'), cookie.get('path')) not in any_domain_cookies
+        ]
         context.session.cookies.set_cookies_from_playwright_format(changed_cookies)
         return pw_cookies
 
