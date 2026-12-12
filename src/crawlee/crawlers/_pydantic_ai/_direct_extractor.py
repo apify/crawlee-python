@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
     from pydantic_ai.usage import UsageLimits
 
-    from ._types import PydanticAiHtmlDistiller, TSchema
+    from ._types import PydanticAiHtmlDistillerInterface, TSchema
 
 
 logger = getLogger(__name__)
@@ -33,8 +33,8 @@ class PydanticAiDirectExtractor(BasePydanticAiHtmlExtractor):
     output type, so pydantic-ai validates the result and feeds invalid output back to the model. This is the
     simplest extractor and works on any page, at the cost of one LLM call per page.
 
-    See the `PydanticAiHtmlExtractor` protocol for the common extractor interface, and `PydanticAiSelectorExtractor`
-    for a variant that learns reusable CSS selectors.
+    See the `PydanticAiHtmlExtractorInterface` protocol for the common extractor interface, and
+    `PydanticAiSelectorExtractor` for a variant that learns reusable CSS selectors.
 
     ### Usage
 
@@ -63,7 +63,7 @@ class PydanticAiDirectExtractor(BasePydanticAiHtmlExtractor):
         self,
         model: str | Model,
         *,
-        distiller: PydanticAiHtmlDistiller | None = None,
+        distiller: PydanticAiHtmlDistillerInterface | None = None,
         instructions: str = _DIRECT_INSTRUCTIONS,
         retries: int = 1,
         usage_limits: UsageLimits | None = None,

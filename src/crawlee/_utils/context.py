@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 T = TypeVar('T', bound=Callable[..., Any])
 
 
-class Collaborator(Protocol):
+class CollaboratorInterface(Protocol):
     """An async context manager that reports through `active` whether it's entered."""
 
     @property

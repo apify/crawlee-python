@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from crawlee import Request
     from crawlee.crawlers._abstract_http import ParsedHttpCrawlingContext
 
-    from ._types import ExtractFunction, PydanticAiHtmlExtractor, PydanticAiUsageStats, TSchema
+    from ._types import ExtractFunction, PydanticAiHtmlExtractorInterface, PydanticAiUsageStats, TSchema
 
 
 # Default model
@@ -81,7 +81,7 @@ class PydanticAiCrawler(AbstractHttpCrawler[PydanticAiCrawlingContext, Selector,
         self,
         *,
         model: str | Model | None = None,
-        extractor: PydanticAiHtmlExtractor | None = None,
+        extractor: PydanticAiHtmlExtractorInterface | None = None,
         **kwargs: Unpack[HttpCrawlerOptions[PydanticAiCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
@@ -92,10 +92,10 @@ class PydanticAiCrawler(AbstractHttpCrawler[PydanticAiCrawlingContext, Selector,
                 as a string, the provider reads credentials from its environment variable (e.g. `OPENAI_API_KEY`).
                 Pass a `Model` instance to supply them explicitly. Defaults to `'openai:gpt-5.4-nano'` when neither
                 `model` nor `extractor` is given. Provide at most one of `model` or `extractor`.
-            extractor: A pre-configured `PydanticAiHtmlExtractor`, for full control over the distiller, instructions,
-                caching, usage limits, and model fallback. Pass a `PydanticAiSelectorExtractor` here for
-                cached-selector extraction. Keep it open with `async with` until every crawler using it has finished.
-                Provide at most one of `model` or `extractor`.
+            extractor: A pre-configured extractor implementing `PydanticAiHtmlExtractorInterface`, for full control over
+                the distiller, instructions, caching, usage limits, and model fallback. Pass a
+                `PydanticAiSelectorExtractor` here for cached-selector extraction. Keep it open with `async with` until
+                every crawler using it has finished. Provide at most one of `model` or `extractor`.
             kwargs: Additional keyword arguments to pass to the underlying `AbstractHttpCrawler`.
         """
         # Call the notification only once.
@@ -131,7 +131,7 @@ class PydanticAiCrawler(AbstractHttpCrawler[PydanticAiCrawlingContext, Selector,
         )
 
     @property
-    def extractor(self) -> PydanticAiHtmlExtractor:
+    def extractor(self) -> PydanticAiHtmlExtractorInterface:
         """The extractor used to turn pages into structured data."""
         return self._extractor
 
@@ -154,8 +154,8 @@ class PydanticAiCrawler(AbstractHttpCrawler[PydanticAiCrawlingContext, Selector,
             cache_tag: str | None = None,
             additional_instructions: str | None = None,
         ) -> TSchema:
-            # `PydanticAiHtmlExtractor.extract` accepts a Selector directly, so the already-parsed tree is handed over
-            # without a serialize round trip.
+            # `PydanticAiHtmlExtractorInterface.extract` accepts a Selector directly, so the already-parsed tree is
+            # handed over without a serialize round trip.
             return await self._extractor.extract(
                 selector,
                 schema,

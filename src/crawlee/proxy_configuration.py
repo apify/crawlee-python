@@ -13,7 +13,7 @@ from crawlee._utils.urls import REDACTED_PROXY_PASSWORD, redact_proxy_url
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
-__all__ = ['ProxyConfiguration', 'ProxyInfo']
+__all__ = ['NewUrlFunction', 'ProxyConfiguration', 'ProxyInfo']
 
 
 @dataclass
@@ -78,7 +78,7 @@ class ProxyConfiguration:
         self,
         *,
         proxy_urls: list[str | None] | None = None,
-        new_url_function: _NewUrlFunction | None = None,
+        new_url_function: NewUrlFunction | None = None,
     ) -> None:
         """Initialize a new instance.
 
@@ -190,5 +190,9 @@ class ProxyConfiguration:
         return url
 
 
-class _NewUrlFunction(Protocol):
-    def __call__(self) -> str | Awaitable[str | None] | None: ...
+@docs_group('Functions')
+class NewUrlFunction(Protocol):
+    """A function that `ProxyConfiguration` calls for a new proxy URL."""
+
+    def __call__(self) -> str | Awaitable[str | None] | None:
+        """Return a new proxy URL, or `None` to use no proxy. The function can be sync or async."""

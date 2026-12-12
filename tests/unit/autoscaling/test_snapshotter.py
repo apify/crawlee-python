@@ -9,13 +9,13 @@ from crawlee import service_locator
 from crawlee.autoscaling import (
     CpuLoadSignal,
     EventLoopLoadSignal,
+    LoadSignalInterface,
     LoadSignalsOptions,
     LoadSignalStartContext,
     MemoryLoadSignal,
     MemoryLoadSignalOptions,
     StorageBackendLoadSignal,
 )
-from crawlee.autoscaling._load_signal import LoadSignal
 from crawlee.autoscaling._snapshotter import Snapshotter
 from crawlee.configuration import Configuration
 
@@ -40,7 +40,7 @@ def test_false_switches_signal_off() -> None:
 
 def test_custom_signals_follow_builtin() -> None:
     """Custom signals are driven together with the built-in ones, after them."""
-    custom_signal = Mock(spec=LoadSignal)
+    custom_signal = Mock(spec=LoadSignalInterface)
     load_signals = LoadSignalsOptions(event_loop=False, cpu=False, storage_backend=False, custom=[custom_signal])
     snapshotter = Snapshotter(load_signals, max_sample_window=WINDOW)
 
@@ -59,7 +59,7 @@ def test_options_reach_signal() -> None:
 
 async def test_signals_start_with_context() -> None:
     """Every signal starts with the window and configuration the snapshotter was given, and stops on exit."""
-    custom_signal = Mock(spec=LoadSignal)
+    custom_signal = Mock(spec=LoadSignalInterface)
     load_signals = LoadSignalsOptions(
         memory=False,
         event_loop=False,
@@ -79,7 +79,7 @@ async def test_signals_start_with_context() -> None:
 
 async def test_signals_start_with_global_configuration() -> None:
     """Without a configuration of its own, the snapshotter hands the signals the global one."""
-    custom_signal = Mock(spec=LoadSignal)
+    custom_signal = Mock(spec=LoadSignalInterface)
     load_signals = LoadSignalsOptions(
         memory=False,
         event_loop=False,
@@ -95,8 +95,8 @@ async def test_signals_start_with_global_configuration() -> None:
 
 async def test_failed_start_stops_started_signals() -> None:
     """A signal that fails to start is stopped along with the ones started before it."""
-    started_signal = Mock(spec=LoadSignal)
-    failing_signal = Mock(spec=LoadSignal)
+    started_signal = Mock(spec=LoadSignalInterface)
+    failing_signal = Mock(spec=LoadSignalInterface)
     failing_signal.start.side_effect = RuntimeError('Signal failure')
 
     with (
@@ -115,10 +115,10 @@ async def test_failed_start_stops_started_signals() -> None:
 
 async def test_failed_stop_stops_other_signals() -> None:
     """A signal that fails to stop leaves none of the others running."""
-    memory_signal = Mock(spec=LoadSignal)
-    failing_signal = Mock(spec=LoadSignal)
+    memory_signal = Mock(spec=LoadSignalInterface)
+    failing_signal = Mock(spec=LoadSignalInterface)
     failing_signal.stop.side_effect = RuntimeError('Signal failure')
-    storage_backend_signal = Mock(spec=LoadSignal)
+    storage_backend_signal = Mock(spec=LoadSignalInterface)
 
     with (
         patch('crawlee.autoscaling._snapshotter.MemoryLoadSignal', return_value=memory_signal),

@@ -101,7 +101,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         *,
         domains: Sequence[str],
         throttle_by: Literal['hostname', 'registrable_domain'] = 'hostname',
-        request_manager_opener: _RequestManagerOpener[TRequestManager],
+        request_manager_opener: OpenRequestManagerFunction[TRequestManager],
         id: str | None = None,
         service_locator: ServiceLocator | None = None,
         base_delay: timedelta = timedelta(seconds=2),
@@ -795,7 +795,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._in_flight_from_inner.discard((request.unique_key, request.url))
 
 
-class _RequestManagerOpener(Protocol[TRequestManager_co]):
+@docs_group('Functions')
+class OpenRequestManagerFunction(Protocol[TRequestManager_co]):
     """Callable that opens a `RequestManager` instance.
 
     Matches the keyword-only signature shared by storage `open` classmethods such as `RequestQueue.open`.
@@ -809,7 +810,14 @@ class _RequestManagerOpener(Protocol[TRequestManager_co]):
         alias: str | None = ...,
         storage_backend: StorageBackend | None = ...,
         configuration: Configuration | None = ...,
-    ) -> TRequestManager_co: ...
+    ) -> TRequestManager_co:
+        """Open a request manager.
+
+        Args:
+            alias: The alias of the request manager to open. Without it, the default one is opened.
+            storage_backend: The storage backend to open the request manager in.
+            configuration: The configuration to open the request manager with.
+        """
 
 
 @dataclass

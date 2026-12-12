@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
     from pydantic_ai.usage import UsageLimits
 
-    from ._types import PydanticAiHtmlDistiller, TSchema
+    from ._types import PydanticAiHtmlDistillerInterface, TSchema
 
 
 logger = getLogger(__name__)
@@ -32,7 +32,7 @@ class BasePydanticAiHtmlExtractor(ABC):
     implements the parts the built-in extractors share: resolving the model, composing the task instructions with
     the distiller's prompt notes, and accumulating token usage. It also provides a default `async with` lifecycle.
 
-    The public interface is the `PydanticAiHtmlExtractor` protocol. The concrete extractors are
+    The public interface is the `PydanticAiHtmlExtractorInterface` protocol. The concrete extractors are
     `PydanticAiDirectExtractor` and `PydanticAiSelectorExtractor`.
     """
 
@@ -40,7 +40,7 @@ class BasePydanticAiHtmlExtractor(ABC):
         self,
         model: str | Model,
         *,
-        distiller: PydanticAiHtmlDistiller,
+        distiller: PydanticAiHtmlDistillerInterface,
         instructions: str,
         usage_limits: UsageLimits | None,
     ) -> None:
@@ -122,7 +122,7 @@ class BasePydanticAiHtmlExtractor(ABC):
         """Extract a structured instance of `schema` from `content`."""
 
     @staticmethod
-    def _compose_instructions(instructions: str, distiller: PydanticAiHtmlDistiller) -> str:
+    def _compose_instructions(instructions: str, distiller: PydanticAiHtmlDistillerInterface) -> str:
         """Append the distiller's input-format notes to the task instructions.
 
         Args:

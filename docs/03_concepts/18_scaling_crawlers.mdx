@@ -68,7 +68,7 @@ You configure the signals through the `load_signals` option of the `ConcurrencyS
     {LoadSignalsOffExample}
 </RunnableCodeBlock>
 
-To watch a resource of your own, write a class that matches the <ApiLink to="class/LoadSignal">`LoadSignal`</ApiLink> protocol and pass it in the `custom` field of `LoadSignalsOptions`. It doesn't have to subclass anything. The <ApiLink to="class/SnapshotStore">`SnapshotStore`</ApiLink> keeps the snapshots for the window the signal is sampled over. The following signal reports overload while the disk is nearly full:
+To watch a resource of your own, write a class that matches the <ApiLink to="class/LoadSignalInterface">`LoadSignalInterface`</ApiLink> protocol and pass it in the `custom` field of `LoadSignalsOptions`. It doesn't have to subclass anything. The <ApiLink to="class/SnapshotStore">`SnapshotStore`</ApiLink> keeps the snapshots for the window the signal is sampled over. The following signal reports overload while the disk is nearly full:
 
 <RunnableCodeBlock className="language-python" language="python">
     {CustomLoadSignalExample}

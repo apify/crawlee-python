@@ -22,21 +22,32 @@ with _try_import(__name__, 'PydanticAiCleanHtmlDistiller', extra_name='pydantic-
 with _try_import(__name__, 'PydanticAiSkeletonDistiller', extra_name='pydantic-ai'):
     from ._skeleton_distiller import PydanticAiSkeletonDistiller
 with _try_import(
-    __name__, 'PydanticAiHtmlDistiller', 'PydanticAiHtmlExtractor', 'PydanticAiUsageStats', extra_name='pydantic-ai'
+    __name__,
+    'ExtractFunction',
+    'PydanticAiHtmlDistillerInterface',
+    'PydanticAiHtmlExtractorInterface',
+    'PydanticAiUsageStats',
+    extra_name='pydantic-ai',
 ):
-    from ._types import PydanticAiHtmlDistiller, PydanticAiHtmlExtractor, PydanticAiUsageStats
+    from ._types import (
+        ExtractFunction,
+        PydanticAiHtmlDistillerInterface,
+        PydanticAiHtmlExtractorInterface,
+        PydanticAiUsageStats,
+    )
 with _try_import(__name__, 'get_basic_http_cleaner', extra_name='pydantic-ai'):
     from ._utils import get_basic_http_cleaner
 
 __all__ = [
     'BasePydanticAiHtmlDistiller',
     'BasePydanticAiHtmlExtractor',
+    'ExtractFunction',
     'PydanticAiCleanHtmlDistiller',
     'PydanticAiCrawler',
     'PydanticAiCrawlingContext',
     'PydanticAiDirectExtractor',
-    'PydanticAiHtmlDistiller',
-    'PydanticAiHtmlExtractor',
+    'PydanticAiHtmlDistillerInterface',
+    'PydanticAiHtmlExtractorInterface',
     'PydanticAiSelectorExtractor',
     'PydanticAiSkeletonDistiller',
     'PydanticAiUsageStats',

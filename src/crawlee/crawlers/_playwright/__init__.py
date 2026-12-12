@@ -13,8 +13,11 @@ with _try_import(__name__, 'PlaywrightPreNavCrawlingContext', extra_name='playwr
     from ._playwright_pre_nav_crawling_context import PlaywrightPreNavCrawlingContext
 with _try_import(__name__, 'PlaywrightPostNavCrawlingContext', extra_name='playwright'):
     from ._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
+with _try_import(__name__, 'BlockRequestsFunction', extra_name='playwright'):
+    from ._types import BlockRequestsFunction
 
 __all__ = [
+    'BlockRequestsFunction',
     'PlaywrightCrawler',
     'PlaywrightCrawlingContext',
     'PlaywrightPostNavCrawlingContext',

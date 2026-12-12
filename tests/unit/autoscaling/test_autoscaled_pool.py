@@ -14,8 +14,7 @@ import pytest
 
 from crawlee import ConcurrencySettings
 from crawlee._utils.time import measure_time
-from crawlee.autoscaling import AutoscaledPool, ConcurrencyConsumer
-from crawlee.autoscaling._types import ConcurrencySystemInterface
+from crawlee.autoscaling import AutoscaledPool, ConcurrencyConsumer, ConcurrencySystemInterface
 from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:

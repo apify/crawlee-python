@@ -216,6 +216,7 @@ class PushDataFunctionCall(PushDataKwargs):
     dataset_alias: str | None
 
 
+@docs_group('Storages')
 class KeyValueStoreInterface(Protocol):
     """The (limited) part of the `KeyValueStore` interface that should be accessible from a request handler."""
 
@@ -228,7 +229,13 @@ class KeyValueStoreInterface(Protocol):
     @overload
     async def get_value(self, key: str, default_value: T | None = None) -> T | None: ...
 
-    async def get_value(self, key: str, default_value: T | None = None) -> T | None: ...
+    async def get_value(self, key: str, default_value: T | None = None) -> T | None:
+        """Get a value from the key-value store.
+
+        Args:
+            key: Key of the record to retrieve.
+            default_value: Default value returned in case the record does not exist.
+        """
 
     async def set_value(
         self,
@@ -236,7 +243,14 @@ class KeyValueStoreInterface(Protocol):
         value: Any,
         *,
         content_type: str | None = None,
-    ) -> None: ...
+    ) -> None:
+        """Set a value in the key-value store.
+
+        Args:
+            key: Key of the record to set.
+            value: Value to set. `None` deletes the record.
+            content_type: The MIME content type of the value. If not provided, it's derived from the value.
+        """
 
 
 @dataclass()
@@ -553,7 +567,6 @@ class ExtractLinksFunction(Protocol):
         """
 
 
-@docs_group('Functions')
 class GetKeyValueStoreFunction(Protocol):
     """A function for accessing a `KeyValueStore`.
 
@@ -576,10 +589,11 @@ class GetKeyValueStoreFunction(Protocol):
         """
 
 
+@docs_group('Functions')
 class GetKeyValueStoreFromRequestHandlerFunction(Protocol):
-    """A function for accessing a `KeyValueStore`.
+    """A function for accessing a `KeyValueStore` from a request handler.
 
-    It retrieves an instance of a `KeyValueStore` based on its ID or name.
+    It retrieves the `KeyValueStore` with the given ID, name or alias, as a `KeyValueStoreInterface`.
     """
 
     def __call__(

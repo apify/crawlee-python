@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from crawlee.configuration import Configuration
 
-    from ._load_signal import LoadSignal
+    from ._load_signal import LoadSignalInterface
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -47,7 +47,7 @@ class LoadSignalsOptions:
     )
     """Options of the built-in `StorageBackendLoadSignal`, or `False` to switch it off."""
 
-    custom: Sequence[LoadSignal] = ()
+    custom: Sequence[LoadSignalInterface] = ()
     """Additional load signals, evaluated alongside the built-in ones. Their names must be unique and must not collide
     with the name of an enabled built-in signal."""
 
@@ -76,7 +76,7 @@ class Snapshotter:
         """
         self._max_sample_window = max_sample_window
         self._configuration = configuration
-        self._load_signals: list[LoadSignal] = []
+        self._load_signals: list[LoadSignalInterface] = []
 
         if load_signals.memory is not False:
             self._load_signals.append(MemoryLoadSignal(load_signals.memory))
@@ -93,7 +93,7 @@ class Snapshotter:
         self._load_signals.extend(load_signals.custom)
 
     @property
-    def load_signals(self) -> list[LoadSignal]:
+    def load_signals(self) -> list[LoadSignalInterface]:
         """The built-in signals that were not switched off, followed by the custom ones."""
         return list(self._load_signals)
 
