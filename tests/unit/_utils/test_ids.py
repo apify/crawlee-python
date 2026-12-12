@@ -17,8 +17,8 @@ if TYPE_CHECKING:
     'value',
     [
         pytest.param('my-id', id='hyphen'),
-        pytest.param("a.b_c!(1)'", id='all allowed special characters'),
-        pytest.param('x' * MAX_ID_LENGTH, id='max length'),
+        pytest.param("a.b_c!(1)'", id='all-allowed-special-characters'),
+        pytest.param('x' * MAX_ID_LENGTH, id='max-length'),
     ],
 )
 def test_validate_id_accepts_valid_id(value: str) -> None:
@@ -31,7 +31,7 @@ def test_validate_id_accepts_valid_id(value: str) -> None:
     [
         pytest.param('a/b', id='slash'),
         pytest.param('', id='empty'),
-        pytest.param('x' * (MAX_ID_LENGTH + 1), id='too long'),
+        pytest.param('x' * (MAX_ID_LENGTH + 1), id='too-long'),
     ],
 )
 def test_validate_id_rejects_invalid_id(value: str) -> None:
@@ -49,9 +49,9 @@ def test_validate_id_rejects_non_string() -> None:
 @pytest.mark.parametrize(
     'create_component',
     [
-        pytest.param(lambda id: SessionPool(id=id), id='session pool'),
+        pytest.param(lambda id: SessionPool(id=id), id='session-pool'),
         pytest.param(lambda id: Statistics.with_default_state(id=id), id='statistics'),
-        pytest.param(lambda id: DefaultRenderingTypePredictor(id=id), id='rendering type predictor'),
+        pytest.param(lambda id: DefaultRenderingTypePredictor(id=id), id='rendering-type-predictor'),
     ],
 )
 def test_components_reject_invalid_id(create_component: Callable[[str], object]) -> None:

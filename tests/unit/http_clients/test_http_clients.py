@@ -70,14 +70,14 @@ async def test_cookies_of_non_ascii_host_sent_back(monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize(
     ('client_class', 'kwarg'),
     [
-        pytest.param(ImpitHttpClient, 'cookies', id='impit_cookies'),
-        pytest.param(ImpitHttpClient, 'cookie_jar', id='impit_cookie_jar'),
-        pytest.param(HttpxHttpClient, 'cookies', id='httpx_cookies'),
-        pytest.param(HttpxHttpClient, 'auth', id='httpx_auth'),
-        pytest.param(HttpxHttpClient, 'params', id='httpx_params'),
-        pytest.param(CurlImpersonateHttpClient, 'cookies', id='curl_cookies'),
-        pytest.param(CurlImpersonateHttpClient, 'auth', id='curl_auth'),
-        pytest.param(CurlImpersonateHttpClient, 'params', id='curl_params'),
+        pytest.param(ImpitHttpClient, 'cookies', id='impit-cookies'),
+        pytest.param(ImpitHttpClient, 'cookie_jar', id='impit-cookie-jar'),
+        pytest.param(HttpxHttpClient, 'cookies', id='httpx-cookies'),
+        pytest.param(HttpxHttpClient, 'auth', id='httpx-auth'),
+        pytest.param(HttpxHttpClient, 'params', id='httpx-params'),
+        pytest.param(CurlImpersonateHttpClient, 'cookies', id='curl-cookies'),
+        pytest.param(CurlImpersonateHttpClient, 'auth', id='curl-auth'),
+        pytest.param(CurlImpersonateHttpClient, 'params', id='curl-params'),
     ],
 )
 def test_ignored_argument_warns(client_class: type[BaseHttpClient], kwarg: str) -> None:
@@ -91,7 +91,7 @@ def test_ignored_argument_warns(client_class: type[BaseHttpClient], kwarg: str) 
     [
         pytest.param(ImpitHttpClient, id='impit'),
         pytest.param(HttpxHttpClient, id='httpx'),
-        pytest.param(CurlImpersonateHttpClient, id='curl_impersonate'),
+        pytest.param(CurlImpersonateHttpClient, id='curl-impersonate'),
     ],
 )
 def test_verify_argument_warns_with_ignore_tls_errors(
@@ -278,7 +278,7 @@ async def test_clients_cached_per_tls_setting(client_class: type[ImpitHttpClient
     [
         pytest.param(ImpitHttpClient, {'ignore_tls_errors': False}, id='impit'),
         pytest.param(HttpxHttpClient, {'ignore_tls_errors': False}, id='httpx'),
-        pytest.param(CurlImpersonateHttpClient, {}, id='curl_impersonate'),
+        pytest.param(CurlImpersonateHttpClient, {}, id='curl-impersonate'),
     ],
 )
 def test_create_client_gets_prepared_arguments(

@@ -293,12 +293,12 @@ def _from_cookie_jar(domain: str) -> SessionCookies:
 @pytest.mark.parametrize(
     'make_cookies',
     [
-        pytest.param(lambda: _from_header('a=1'), id='header_without_domain'),
-        pytest.param(lambda: _from_set('example.com'), id='set_without_leading_dot'),
-        pytest.param(lambda: _from_playwright('example.com'), id='playwright_without_leading_dot'),
-        pytest.param(lambda: _from_cookie('example.com', domain_specified=True), id='stored_without_leading_dot'),
-        pytest.param(lambda: SessionCookies(_from_header('a=1').get_cookies_as_dicts()), id='reloaded_from_dicts'),
-        pytest.param(lambda: _from_cookie_jar('example.com'), id='passed_cookie_jar'),
+        pytest.param(lambda: _from_header('a=1'), id='header-without-domain'),
+        pytest.param(lambda: _from_set('example.com'), id='set-without-leading-dot'),
+        pytest.param(lambda: _from_playwright('example.com'), id='playwright-without-leading-dot'),
+        pytest.param(lambda: _from_cookie('example.com', domain_specified=True), id='stored-without-leading-dot'),
+        pytest.param(lambda: SessionCookies(_from_header('a=1').get_cookies_as_dicts()), id='reloaded-from-dicts'),
+        pytest.param(lambda: _from_cookie_jar('example.com'), id='passed-cookie-jar'),
     ],
 )
 def test_host_only_cookie_not_sent_to_subdomains(make_cookies: Callable[[], SessionCookies]) -> None:
@@ -312,10 +312,10 @@ def test_host_only_cookie_not_sent_to_subdomains(make_cookies: Callable[[], Sess
 @pytest.mark.parametrize(
     'make_cookies',
     [
-        pytest.param(lambda: _from_header('a=1; Domain=example.com'), id='header_with_domain'),
-        pytest.param(lambda: _from_set('.example.com'), id='set_with_leading_dot'),
-        pytest.param(lambda: _from_playwright('.example.com'), id='playwright_with_leading_dot'),
-        pytest.param(lambda: _from_cookie('.example.com', domain_specified=False), id='stored_with_leading_dot'),
+        pytest.param(lambda: _from_header('a=1; Domain=example.com'), id='header-with-domain'),
+        pytest.param(lambda: _from_set('.example.com'), id='set-with-leading-dot'),
+        pytest.param(lambda: _from_playwright('.example.com'), id='playwright-with-leading-dot'),
+        pytest.param(lambda: _from_cookie('.example.com', domain_specified=False), id='stored-with-leading-dot'),
     ],
 )
 def test_domain_cookie_sent_to_subdomains(make_cookies: Callable[[], SessionCookies]) -> None:

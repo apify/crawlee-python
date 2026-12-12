@@ -71,13 +71,13 @@ def only_custom_signals(*signals: LoadSignal) -> LoadSignalsOptions:
     [
         pytest.param({'autoscale_interval': timedelta(0)}, 'autoscale_interval must be positive', id='autoscale'),
         pytest.param({'logging_interval': timedelta(0)}, 'logging_interval must be positive', id='logging'),
-        pytest.param({'snapshot_history': timedelta(0)}, 'snapshot_history must be positive', id='snapshot_history'),
-        pytest.param({'current_history': timedelta(0)}, 'current_history must be positive', id='current_history'),
+        pytest.param({'snapshot_history': timedelta(0)}, 'snapshot_history must be positive', id='snapshot-history'),
+        pytest.param({'current_history': timedelta(0)}, 'current_history must be positive', id='current-history'),
         pytest.param({'desired_concurrency_ratio': 0}, 'desired_concurrency_ratio must be between', id='desired'),
-        pytest.param({'desired_concurrency_ratio': 1}, 'desired_concurrency_ratio must be between', id='desired_one'),
-        pytest.param({'scale_up_step_ratio': 0}, 'scale_up_step_ratio must be between', id='scale_up'),
-        pytest.param({'scale_up_step_ratio': 1.5}, 'scale_up_step_ratio must be between', id='scale_up_over_one'),
-        pytest.param({'scale_down_step_ratio': -0.1}, 'scale_down_step_ratio must be between', id='scale_down'),
+        pytest.param({'desired_concurrency_ratio': 1}, 'desired_concurrency_ratio must be between', id='desired-one'),
+        pytest.param({'scale_up_step_ratio': 0}, 'scale_up_step_ratio must be between', id='scale-up'),
+        pytest.param({'scale_up_step_ratio': 1.5}, 'scale_up_step_ratio must be between', id='scale-up-over-one'),
+        pytest.param({'scale_down_step_ratio': -0.1}, 'scale_down_step_ratio must be between', id='scale-down'),
     ],
 )
 def test_rejects_invalid_options(kwargs: dict, error: str) -> None:

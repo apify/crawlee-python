@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize(
     'build_statistics',
     [
-        pytest.param(Statistics.with_default_state, id='with_default_state'),
+        pytest.param(Statistics.with_default_state, id='with-default-state'),
         pytest.param(lambda: Statistics(state_model=StatisticsState), id='constructor'),
     ],
 )
@@ -252,8 +252,8 @@ async def test_runtime_restored_from_v1_iso_duration() -> None:
 @pytest.mark.parametrize(
     ('second_id', 'expected_requests_failed'),
     [
-        pytest.param('a', 42, id='same id'),
-        pytest.param('b', 0, id='different id'),
+        pytest.param('a', 42, id='same-id'),
+        pytest.param('b', 0, id='different-id'),
     ],
 )
 async def test_persistence_by_id(second_id: str, expected_requests_failed: int) -> None:

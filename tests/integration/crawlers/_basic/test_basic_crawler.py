@@ -100,8 +100,8 @@ async def test_session_rotation(server_url: URL) -> None:
 @pytest.mark.parametrize(
     'skipped_at',
     [
-        pytest.param('add_requests', id='skipped when added'),
-        pytest.param('fetch', id='skipped when fetched from RQ'),
+        pytest.param('add_requests', id='skipped-when-added'),
+        pytest.param('fetch', id='skipped-when-fetched-from-rq'),
     ],
 )
 async def test_on_skipped_request_receives_request(

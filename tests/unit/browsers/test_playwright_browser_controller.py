@@ -52,9 +52,9 @@ async def test_memory_leak_on_concurrent_context_creation() -> None:
 @pytest.mark.parametrize(
     ('ignore_tls_errors', 'context_options', 'expected'),
     [
-        pytest.param(True, None, True, id='intercepting_proxy'),
-        pytest.param(False, None, None, id='regular_proxy'),
-        pytest.param(True, {'ignore_https_errors': False}, True, id='overrides_context_option'),
+        pytest.param(True, None, True, id='intercepting-proxy'),
+        pytest.param(False, None, None, id='regular-proxy'),
+        pytest.param(True, {'ignore_https_errors': False}, True, id='overrides-context-option'),
     ],
 )
 async def test_proxy_ignore_tls_errors_reaches_context(

@@ -114,11 +114,11 @@ READY_AT = datetime(2026, 1, 1, tzinfo=UTC)
 @pytest.mark.parametrize(
     ('loader_status', 'manager_status', 'expected'),
     [
-        pytest.param(ReadyStatus(), FinishedStatus(), ReadyStatus(), id='ready loader'),
+        pytest.param(ReadyStatus(), FinishedStatus(), ReadyStatus(), id='ready-loader'),
         pytest.param(
             FinishedStatus(), WaitingStatus(ready_at=READY_AT), WaitingStatus(ready_at=READY_AT), id='waiting'
         ),
-        pytest.param(WaitingStatus(), StalledStatus('stuck'), WaitingStatus(), id='waiting masks stalled'),
+        pytest.param(WaitingStatus(), StalledStatus('stuck'), WaitingStatus(), id='waiting-masks-stalled'),
         pytest.param(FinishedStatus(), StalledStatus('stuck'), StalledStatus('stuck'), id='stalled'),
         pytest.param(FinishedStatus(), FinishedStatus(), FinishedStatus(), id='finished'),
     ],

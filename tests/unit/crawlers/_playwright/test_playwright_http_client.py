@@ -118,7 +118,7 @@ async def test_send_request_sends_cookies_argument_instead_of_context_cookies() 
 @pytest.mark.parametrize(
     ('ignore_tls_errors', 'expected_ignore_https_errors'),
     [
-        pytest.param(False, None, id='browser_context_setting'),
+        pytest.param(False, None, id='browser-context-setting'),
         pytest.param(True, True, id='ignored'),
     ],
 )

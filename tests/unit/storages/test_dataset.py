@@ -238,8 +238,8 @@ async def test_get_data_with_pagination(dataset: Dataset) -> None:
     [
         pytest.param(2, False, [3, 4, 5], id='ascending'),
         pytest.param(2, True, [3, 2, 1], id='descending'),
-        pytest.param(0, True, [5, 4, 3, 2, 1], id='descending from the last item'),
-        pytest.param(7, False, [], id='offset past the end'),
+        pytest.param(0, True, [5, 4, 3, 2, 1], id='descending-from-the-last-item'),
+        pytest.param(7, False, [], id='offset-past-the-end'),
     ],
 )
 async def test_get_data_without_limit(dataset: Dataset, *, offset: int, desc: bool, expected_ids: list[int]) -> None:
@@ -269,11 +269,11 @@ async def test_get_data_descending_order(dataset: Dataset) -> None:
 @pytest.mark.parametrize(
     ('offset', 'limit', 'expected_ids'),
     [
-        pytest.param(1, 2, [4, 3], id='offset and limit'),
-        pytest.param(0, 0, [], id='zero limit'),
-        pytest.param(4, 3, [1], id='page past the first item'),
-        pytest.param(5, 2, [], id='offset at the end'),
-        pytest.param(7, 2, [], id='offset past the end'),
+        pytest.param(1, 2, [4, 3], id='offset-and-limit'),
+        pytest.param(0, 0, [], id='zero-limit'),
+        pytest.param(4, 3, [1], id='page-past-the-first-item'),
+        pytest.param(5, 2, [], id='offset-at-the-end'),
+        pytest.param(7, 2, [], id='offset-past-the-end'),
     ],
 )
 async def test_get_data_descending_page(dataset: Dataset, offset: int, limit: int, expected_ids: list[int]) -> None:
@@ -289,7 +289,7 @@ async def test_get_data_descending_page(dataset: Dataset, offset: int, limit: in
 @pytest.mark.parametrize(
     'options',
     [
-        pytest.param({'skip_empty': True}, id='skip_empty'),
+        pytest.param({'skip_empty': True}, id='skip-empty'),
         pytest.param({'clean': True}, id='clean'),
     ],
 )
@@ -339,11 +339,11 @@ async def test_async_iteration_empty_dataset(dataset: Dataset) -> None:
 @pytest.mark.parametrize(
     ('kwargs', 'expected_ids'),
     [
-        pytest.param({}, [1, 2, 3, 4, 5], id='all items'),
-        pytest.param({'limit': None}, [1, 2, 3, 4, 5], id='no limit'),
-        pytest.param({'offset': 1, 'limit': 3}, [2, 3, 4], id='offset and limit'),
+        pytest.param({}, [1, 2, 3, 4, 5], id='all-items'),
+        pytest.param({'limit': None}, [1, 2, 3, 4, 5], id='no-limit'),
+        pytest.param({'offset': 1, 'limit': 3}, [2, 3, 4], id='offset-and-limit'),
         pytest.param({'desc': True}, [5, 4, 3, 2, 1], id='descending'),
-        pytest.param({'desc': True, 'offset': 1, 'limit': 3}, [4, 3, 2], id='descending with offset and limit'),
+        pytest.param({'desc': True, 'offset': 1, 'limit': 3}, [4, 3, 2], id='descending-with-offset-and-limit'),
     ],
 )
 async def test_iterate_items_in_pages(
@@ -1285,10 +1285,10 @@ async def test_mutating_read_item_does_not_change_stored_item(dataset: Dataset) 
 @pytest.mark.parametrize(
     ('item', 'error_type'),
     [
-        pytest.param(circular_dict(), ValueError, id='circular reference'),
-        pytest.param({'nested': {(1, 2): 'tuple key'}}, TypeError, id='tuple key'),
-        pytest.param(['not', 'a', 'dict'], TypeError, id='not a dict'),
-        pytest.param({'text': 'cut emoji \ud83d'}, UnicodeEncodeError, id='unpaired surrogate'),
+        pytest.param(circular_dict(), ValueError, id='circular-reference'),
+        pytest.param({'nested': {(1, 2): 'tuple key'}}, TypeError, id='tuple-key'),
+        pytest.param(['not', 'a', 'dict'], TypeError, id='not-a-dict'),
+        pytest.param({'text': 'cut emoji \ud83d'}, UnicodeEncodeError, id='unpaired-surrogate'),
         pytest.param({'created_at': datetime(2026, 1, 1, tzinfo=UTC)}, TypeError, id='datetime'),
         pytest.param({'tags': {'single'}}, TypeError, id='set'),
         pytest.param({'nested': {'raw': b'bytes'}}, TypeError, id='bytes'),
@@ -1307,12 +1307,12 @@ async def test_push_data_rejects_invalid_item(dataset: Dataset, item: Any, error
 @pytest.mark.parametrize(
     ('item', 'expected'),
     [
-        pytest.param({1: 'int key', None: 'none key'}, {'1': 'int key', 'null': 'none key'}, id='non-string keys'),
+        pytest.param({1: 'int key', None: 'none key'}, {'1': 'int key', 'null': 'none key'}, id='non-string-keys'),
         # The same as `JSON.stringify` in JavaScript.
         pytest.param(
             {'nan': float('nan'), 'inf': float('inf'), 'negative_inf': float('-inf')},
             {'nan': None, 'inf': None, 'negative_inf': None},
-            id='NaN and infinity',
+            id='nan-and-infinity',
         ),
         pytest.param(
             MappingProxyType({'key': 'value', 'nested': MappingProxyType({'inner': 1})}),
@@ -1324,7 +1324,7 @@ async def test_push_data_rejects_invalid_item(dataset: Dataset, item: Any, error
             {'range': [0, 1, 2], 'deque': [1, [2]]},
             id='sequence',
         ),
-        pytest.param({'name': UserString('abc')}, {'name': 'abc'}, id='UserString'),
+        pytest.param({'name': UserString('abc')}, {'name': 'abc'}, id='userstring'),
     ],
 )
 async def test_push_data_converts_to_json(
@@ -1347,7 +1347,7 @@ async def test_push_data_converts_to_json(
 @pytest.mark.parametrize(
     'data',
     [
-        pytest.param('', id='empty string'),
+        pytest.param('', id='empty-string'),
         pytest.param('text', id='string'),
         pytest.param(b'bytes', id='bytes'),
         pytest.param(5, id='number'),
@@ -1441,8 +1441,8 @@ async def test_chunk_size_below_one_raises(dataset: Dataset, chunk_size: int) ->
 @pytest.mark.parametrize(
     ('offset', 'limit', 'message'),
     [
-        pytest.param(-1, None, '`offset` must be at least 0', id='negative offset'),
-        pytest.param(0, -1, '`limit` must be at least 0', id='negative limit'),
+        pytest.param(-1, None, '`offset` must be at least 0', id='negative-offset'),
+        pytest.param(0, -1, '`limit` must be at least 0', id='negative-limit'),
     ],
 )
 async def test_negative_offset_or_limit_raises(dataset: Dataset, offset: int, limit: int | None, message: str) -> None:
@@ -1467,7 +1467,7 @@ async def test_negative_offset_or_limit_raises(dataset: Dataset, offset: int, li
                 DatasetItemsListPage(count=1, offset=4, limit=2, total=5, items=[{'id': 5}]),
             ],
             [1, 3, 4, 5],
-            id='page shortened by a skipped item',
+            id='page-shortened-by-a-skipped-item',
         ),
         pytest.param(
             [
@@ -1475,7 +1475,7 @@ async def test_negative_offset_or_limit_raises(dataset: Dataset, offset: int, li
                 DatasetItemsListPage(count=1, offset=2, limit=2, total=0, items=[{'id': 3}]),
             ],
             [1, 2, 3],
-            id='total lower than the items read',
+            id='total-lower-than-the-items-read',
         ),
     ],
 )

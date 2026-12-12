@@ -511,9 +511,9 @@ async def test_close_keeps_requests_locked_by_another_client(
     ('processing_times', 'expected_block_time'),
     [
         pytest.param([], timedelta(minutes=3), id='default'),
-        pytest.param([timedelta(minutes=1)], timedelta(minutes=3), id='shorter keeps default'),
-        pytest.param([timedelta(minutes=10)], timedelta(minutes=10), id='longer raises'),
-        pytest.param([timedelta(minutes=10), timedelta(minutes=5)], timedelta(minutes=10), id='never lowered'),
+        pytest.param([timedelta(minutes=1)], timedelta(minutes=3), id='shorter-keeps-default'),
+        pytest.param([timedelta(minutes=10)], timedelta(minutes=10), id='longer-raises'),
+        pytest.param([timedelta(minutes=10), timedelta(minutes=5)], timedelta(minutes=10), id='never-lowered'),
     ],
 )
 async def test_block_follows_processing_time(

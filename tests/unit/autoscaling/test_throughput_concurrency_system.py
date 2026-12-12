@@ -330,8 +330,8 @@ def test_climb_not_paying_drops_below(clock: FakeClock) -> None:
 @pytest.mark.parametrize(
     ('durations', 'expected'),
     [
-        pytest.param([1.0] * 9 + [11.0], 40, id='equal rate, same median'),
-        pytest.param([2.0] * 10, 13, id='equal rate, slower median'),
+        pytest.param([1.0] * 9 + [11.0], 40, id='equal-rate-same-median'),
+        pytest.param([2.0] * 10, 13, id='equal-rate-slower-median'),
     ],
 )
 def test_equal_climb_step_measured_again(clock: FakeClock, durations: list[float], expected: int) -> None:
@@ -477,11 +477,11 @@ def test_zero_hold_cycles_never_hold(clock: FakeClock) -> None:
 @pytest.mark.parametrize(
     ('rates', 'expected'),
     [
-        pytest.param([3.75], 28, id='one window down by a quarter'),
-        pytest.param([3.75, 3.75], 25, id='two windows down by a quarter'),
-        pytest.param([4.3, 4.3], 28, id='two windows inside the margin'),
-        pytest.param([4.1, 4.1], 25, id='two windows just past the margin'),
-        pytest.param([2.0], 25, id='one halved window'),
+        pytest.param([3.75], 28, id='one-window-down-by-a-quarter'),
+        pytest.param([3.75, 3.75], 25, id='two-windows-down-by-a-quarter'),
+        pytest.param([4.3, 4.3], 28, id='two-windows-inside-the-margin'),
+        pytest.param([4.1, 4.1], 25, id='two-windows-just-past-the-margin'),
+        pytest.param([2.0], 25, id='one-halved-window'),
     ],
 )
 def test_drift_ends_hold(clock: FakeClock, rates: list[float], expected: int) -> None:
@@ -528,7 +528,7 @@ def test_win_at_ceiling_holds_there(clock: FakeClock) -> None:
 @pytest.mark.parametrize(
     ('cohort', 'finished'),
     [
-        pytest.param(make_cohort([1.0] * 8, running=[0.5, 0.5]), True, id='four fifths'),
+        pytest.param(make_cohort([1.0] * 8, running=[0.5, 0.5]), True, id='four-fifths'),
         pytest.param(make_cohort([1.0] * 7, running=[0.5] * 3), False, id='less'),
         pytest.param(make_cohort(), False, id='empty'),
     ],
@@ -653,8 +653,8 @@ def test_out_of_patience_reads_zero() -> None:
     ('window_concurrency', 'live', 'filled'),
     [
         pytest.param(40, 40, True, id='filled'),
-        pytest.param(20, 40, False, id='unfilled while enrolling'),
-        pytest.param(40, 20, False, id='unfilled when read'),
+        pytest.param(20, 40, False, id='unfilled-while-enrolling'),
+        pytest.param(40, 20, False, id='unfilled-when-read'),
     ],
 )
 def test_filled_needs_both_readings(window_concurrency: int, live: int, filled: bool) -> None:  # noqa: FBT001
@@ -690,8 +690,8 @@ def test_reading_error_does_not_stall(clock: FakeClock) -> None:
 @pytest.mark.parametrize(
     ('durations', 'expected'),
     [
-        pytest.param([], float('inf'), id='nothing finished'),
-        pytest.param([30.0], 30.0, id='recent duration'),
+        pytest.param([], float('inf'), id='nothing-finished'),
+        pytest.param([30.0], 30.0, id='recent-duration'),
     ],
 )
 def test_first_window_patience(durations: list[float], expected: float) -> None:
@@ -1062,10 +1062,10 @@ def test_no_consumer_checks_total() -> None:
 @pytest.mark.parametrize(
     ('wants', 'min_concurrency', 'maximum', 'expected'),
     [
-        pytest.param((100, 100), 1, 60, 30, id='both over the budget'),
-        pytest.param((10, 100), 1, 60, 50, id='one under an equal share'),
-        pytest.param((10, 20), 1, 60, 60, id='both fit'),
-        pytest.param((100, 100, 100), 3, 6, 3, id='minimum per consumer'),
+        pytest.param((100, 100), 1, 60, 30, id='both-over-the-budget'),
+        pytest.param((10, 100), 1, 60, 50, id='one-under-an-equal-share'),
+        pytest.param((10, 20), 1, 60, 60, id='both-fit'),
+        pytest.param((100, 100, 100), 3, 6, 3, id='minimum-per-consumer'),
     ],
 )
 def test_budget_split(wants: tuple[int, ...], min_concurrency: int, maximum: int, expected: int) -> None:
@@ -1096,7 +1096,7 @@ def test_newcomer_cuts_shares_at_once() -> None:
     'per_consumer',
     [
         pytest.param(False, id='shared'),
-        pytest.param(True, id='per consumer'),
+        pytest.param(True, id='per-consumer'),
     ],
 )
 def test_lower_max_cuts_concurrency_at_once(per_consumer: bool) -> None:  # noqa: FBT001
@@ -1115,7 +1115,7 @@ def test_lower_max_cuts_concurrency_at_once(per_consumer: bool) -> None:  # noqa
     'per_consumer',
     [
         pytest.param(False, id='shared'),
-        pytest.param(True, id='per consumer'),
+        pytest.param(True, id='per-consumer'),
     ],
 )
 def test_higher_min_lifts_concurrency_at_once(per_consumer: bool) -> None:  # noqa: FBT001
@@ -1143,7 +1143,7 @@ def test_no_consumer_desired_in_bounds() -> None:
     ('in_flight', 'kept'),
     [
         pytest.param(False, False, id='idle'),
-        pytest.param(True, True, id='task in flight'),
+        pytest.param(True, True, id='task-in-flight'),
     ],
 )
 def test_gone_consumer_dropped(clock: FakeClock, in_flight: bool, kept: bool) -> None:  # noqa: FBT001

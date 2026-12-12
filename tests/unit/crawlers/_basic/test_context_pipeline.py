@@ -215,7 +215,7 @@ async def test_handles_exceptions_in_middleware_finalization() -> None:
     ('in_middleware', 'expected_error'),
     [
         pytest.param(False, RequestHandlerError, id='consumer'),
-        pytest.param(True, ContextPipelineInitializationError, id='middleware initialization'),
+        pytest.param(True, ContextPipelineInitializationError, id='middleware-initialization'),
     ],
 )
 async def test_wraps_stray_cancelled_error(
@@ -256,7 +256,7 @@ async def test_wraps_stray_cancelled_error(
     'in_middleware',
     [
         pytest.param(False, id='consumer'),
-        pytest.param(True, id='middleware initialization'),
+        pytest.param(True, id='middleware-initialization'),
     ],
 )
 async def test_task_cancellation_propagates(*, in_middleware: bool) -> None:

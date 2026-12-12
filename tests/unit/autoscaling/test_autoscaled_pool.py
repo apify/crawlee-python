@@ -213,8 +213,8 @@ async def test_does_not_finish_while_paused(make_concurrency_system: type[Concur
 @pytest.mark.parametrize(
     'timeout',
     [
-        pytest.param(None, id='no timeout'),
-        pytest.param(timedelta(seconds=5), id='timeout not reached'),
+        pytest.param(None, id='no-timeout'),
+        pytest.param(timedelta(seconds=5), id='timeout-not-reached'),
     ],
 )
 async def test_pause_waits_for_running_tasks(
@@ -370,8 +370,8 @@ async def test_resume_during_pause(make_concurrency_system: type[ConcurrencySyst
 @pytest.mark.parametrize(
     'is_ready',
     [
-        pytest.param(True, id='task ready'),
-        pytest.param(False, id='no task ready'),
+        pytest.param(True, id='task-ready'),
+        pytest.param(False, id='no-task-ready'),
     ],
 )
 async def test_pause_during_readiness_check(

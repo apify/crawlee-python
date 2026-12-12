@@ -232,7 +232,7 @@ async def test_set_value_rejects_object_with_non_json_content_type(kvs: KeyValue
     [
         pytest.param('text/html', '<p>žluťoučký</p>', 'utf-8', id='text'),
         pytest.param('application/xml', '<a>žluťoučký</a>', 'utf-8', id='xml'),
-        pytest.param('application/rss+xml', '<rss>žluťoučký</rss>', 'utf-8', id='xml suffix'),
+        pytest.param('application/rss+xml', '<rss>žluťoučký</rss>', 'utf-8', id='xml-suffix'),
         pytest.param('text/plain; charset=windows-1250', 'žluťoučký', 'windows-1250', id='charset'),
     ],
 )
@@ -287,15 +287,15 @@ async def test_set_value_rejects_unserializable_value(kvs: KeyValueStore) -> Non
         pytest.param(
             {'created_at': datetime(2026, 1, 1, tzinfo=UTC)}, {'created_at': '2026-01-01T00:00:00Z'}, id='datetime'
         ),
-        pytest.param(_Product(name='Phone', price=799.99), {'name': 'Phone', 'price': 799.99}, id='pydantic model'),
+        pytest.param(_Product(name='Phone', price=799.99), {'name': 'Phone', 'price': 799.99}, id='pydantic-model'),
         pytest.param(
             _AliasedProduct.model_validate({'productName': 'Phone'}),
             {'productName': 'Phone'},
-            id='pydantic model with an alias',
+            id='pydantic-model-with-an-alias',
         ),
         pytest.param({'tags': {'a'}}, {'tags': ['a']}, id='set'),
-        pytest.param({'body': b'text'}, {'body': 'text'}, id='bytes inside the value'),
-        pytest.param({1: 'int key'}, {'1': 'int key'}, id='dict key that is not a string'),
+        pytest.param({'body': b'text'}, {'body': 'text'}, id='bytes-inside-the-value'),
+        pytest.param({1: 'int key'}, {'1': 'int key'}, id='dict-key-that-is-not-a-string'),
     ],
 )
 async def test_set_value_converts_types_json_does_not_support(
@@ -310,8 +310,8 @@ async def test_set_value_converts_types_json_does_not_support(
 @pytest.mark.parametrize(
     ('value', 'reason'),
     [
-        pytest.param({'value': object()}, 'Unable to serialize unknown type', id='object of an unknown type'),
-        pytest.param({'body': b'\xff'}, "can't decode byte", id='bytes that are not valid UTF-8'),
+        pytest.param({'value': object()}, 'Unable to serialize unknown type', id='object-of-an-unknown-type'),
+        pytest.param({'body': b'\xff'}, "can't decode byte", id='bytes-that-are-not-valid-utf-8'),
     ],
 )
 async def test_set_value_rejects_object_that_cannot_be_converted(kvs: KeyValueStore, value: Any, reason: str) -> None:
@@ -606,9 +606,9 @@ async def test_iterate_entries_skips_record_deleted_after_listing(
 @pytest.mark.parametrize(
     ('limit', 'expected_count'),
     [
-        pytest.param(None, 10, id='no limit'),
-        pytest.param(7, 7, id='limit inside a later page'),
-        pytest.param(3, 3, id='limit at a page boundary'),
+        pytest.param(None, 10, id='no-limit'),
+        pytest.param(7, 7, id='limit-inside-a-later-page'),
+        pytest.param(3, 3, id='limit-at-a-page-boundary'),
     ],
 )
 async def test_iteration_spans_multiple_pages(kvs: KeyValueStore, limit: int | None, expected_count: int) -> None:
@@ -681,8 +681,8 @@ async def test_iteration_with_prefix_spans_multiple_pages(kvs: KeyValueStore, mo
 @pytest.mark.parametrize(
     ('chunk_size', 'expected_limits'),
     [
-        pytest.param(4, [4, 4, 4], id='three pages'),
-        pytest.param(100, [100], id='one page for the whole store'),
+        pytest.param(4, [4, 4, 4], id='three-pages'),
+        pytest.param(100, [100], id='one-page-for-the-whole-store'),
     ],
 )
 async def test_chunk_size_sets_keys_per_backend_call(
@@ -704,8 +704,8 @@ async def test_chunk_size_sets_keys_per_backend_call(
 @pytest.mark.parametrize(
     ('chunk_size', 'expected_keys'),
     [
-        pytest.param(1, ['a', 'a-done', 'b'], id='pages smaller than the store'),
-        pytest.param(10, ['a', 'b'], id='one page for the whole store'),
+        pytest.param(1, ['a', 'a-done', 'b'], id='pages-smaller-than-the-store'),
+        pytest.param(10, ['a', 'b'], id='one-page-for-the-whole-store'),
     ],
 )
 async def test_keys_set_during_iteration(kvs: KeyValueStore, chunk_size: int, expected_keys: list[str]) -> None:
@@ -736,9 +736,9 @@ async def test_chunk_size_below_one_raises(kvs: KeyValueStore, monkeypatch: pyte
 @pytest.mark.parametrize(
     ('exclusive_start_key', 'expected_keys'),
     [
-        pytest.param('Z', ['item-1', 'item-2'], id='start key before the prefix'),
-        pytest.param('item-1', ['item-2'], id='start key with the prefix'),
-        pytest.param('z', [], id='start key after the prefix'),
+        pytest.param('Z', ['item-1', 'item-2'], id='start-key-before-the-prefix'),
+        pytest.param('item-1', ['item-2'], id='start-key-with-the-prefix'),
+        pytest.param('z', [], id='start-key-after-the-prefix'),
     ],
 )
 async def test_list_keys_with_prefix_and_exclusive_start_key(
