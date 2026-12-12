@@ -66,6 +66,8 @@ The example simulates a failure on the first attempt. The dataset ends up with a
     {BufferedResultsExample}
 </RunnableCodeBlock>
 
+When committing the results fails, the crawler retries the request too. It writes the key-value store records first, then adds the requests, and pushes the dataset items last, so a retry pushes items again only when pushing them failed after some of them were stored. The items stored before the failure are then pushed again on each retry.
+
 A few parts of the context write directly, outside of the buffer:
 
 - Changes to the dictionary from `use_state` are visible to other handlers immediately and stay in place when the handler fails.

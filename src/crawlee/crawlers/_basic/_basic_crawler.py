@@ -182,7 +182,9 @@ class _BasicCrawlerOptions(TypedDict):
     """Maximum duration allowed for a single request handler to run. A router handler can override it."""
 
     abort_on_error: NotRequired[bool]
-    """If True, the crawler stops immediately when any request handler error occurs."""
+    """If True, the crawler stops immediately when processing any request fails, such as with an error in the request
+    handler or in storing its results.
+    """
 
     configure_logging: NotRequired[bool]
     """If True, the crawler will set up logging infrastructure automatically, unless the root logger already has
@@ -405,7 +407,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             statistics: A custom `Statistics` instance, allowing the use of non-default configuration. The crawler
                 enters it on every run, so don't enter it yourself. Crawlers can share it only when they run one after
                 another.
-            abort_on_error: If True, the crawler stops immediately when any request handler error occurs.
+            abort_on_error: If True, the crawler stops immediately when processing any request fails, such as with an
+                error in the request handler or in storing its results.
             keep_alive: If True, it will keep crawler alive even if there are no requests in queue.
                 Use `crawler.stop()` to exit the crawler.
             configure_logging: If True, the crawler will set up logging infrastructure automatically, unless the root
@@ -911,10 +914,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     def error_handler(
         self, handler: ErrorHandler[TCrawlingContext | BasicCrawlingContext]
     ) -> ErrorHandler[TCrawlingContext]:
-        """Register a function to handle errors occurring in request handlers.
+        """Register a function to handle errors occurring in processing a request.
 
-        The error handler is invoked after a request handler error occurs and before a retry attempt. To fail the
-        request without a retry, set `context.request.no_retry` in the error handler.
+        The error handler is invoked after processing a request fails, such as with an error in the request handler or
+        in storing its results, and before a retry attempt. To fail the request without a retry, set
+        `context.request.no_retry` in the error handler.
         """
         self._error_handler = self._wrap_handler_with_error_context(handler)
         return handler
@@ -1578,7 +1582,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self._statistics.record_request_processing_failure(request.unique_key)
         await self._handle_failed_request(context, error)
 
-    async def _handle_request_error(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:
+    async def _handle_request_error(
+        self,
+        context: TCrawlingContext | BasicCrawlingContext,
+        error: Exception,
+        *,
+        mark_session_bad: bool = True,
+    ) -> None:
         request = context.request
         retry_count_before = request.retry_count
         can_retry = self._should_retry_request(context, error)
@@ -1631,7 +1641,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             raise
 
         # A session error has already retired the session.
-        if not isinstance(error, SessionError):
+        if mark_session_bad and not isinstance(error, SessionError):
             context.session.mark_bad()
 
     async def _handle_failed_request(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:
@@ -1732,6 +1742,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         return send_request
 
+    @staticmethod
+    async def _unavailable_send_request(*_args: Any, **_kwargs: Any) -> HttpResponse:
+        # A request sent without the session's proxy could expose the host's IP address.
+        raise RuntimeError('Taking a session for the request failed, so `send_request` is unavailable.')
+
     def _prepare_extend_timeout_function(self, request: Request) -> ExtendTimeoutFunction:
         loop = asyncio.get_running_loop()
 
@@ -1813,13 +1828,15 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         """Commit request handler result for the input `context`. Result is taken from `_context_result_map`."""
         result = self._context_result_map[context]
 
+        # A retry after a failed commit overwrites the records and the request queue skips the requests it already has,
+        # but the items would be pushed again. So the items go last.
+        await self._commit_key_value_store_changes(result, get_kvs=self.get_key_value_store)
+
         for add_requests_call in result.add_requests_calls:
             await self._add_requests(context, **add_requests_call)
 
         for push_data_call in result.push_data_calls:
             await self._push_data(**push_data_call)
-
-        await self._commit_key_value_store_changes(result, get_kvs=self.get_key_value_store)
 
         self._logger.debug(
             'Committed the request handler result',
@@ -1965,24 +1982,38 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         # https://github.com/apify/crawlee-python/issues/1739
         # https://github.com/apify/crawlee-python/issues/2135
         bound_session_unusable = False
-        if request.session_id:
-            session = await self._get_session_by_id(request.session_id)
-            if session is None:
-                bound_session_unusable = True
-                # The failed request handler gets the pool's unusable session, or a retired stand-in once it's dropped.
-                session = self._session_pool._state.current_value.sessions.get(request.session_id)  # noqa: SLF001
+        session_error: Exception | None = None
+        try:
+            if request.session_id:
+                session = await self._get_session_by_id(request.session_id)
                 if session is None:
-                    session = Session(id=request.session_id, retired=True)
-        else:
-            session = await self._get_session()
+                    bound_session_unusable = True
+                    # The failed request handler gets the pool's unusable session, or a retired stand-in once it's gone.
+                    session = self._session_pool._state.current_value.sessions.get(request.session_id)  # noqa: SLF001
+                    if session is None:
+                        session = Session(id=request.session_id, retired=True)
+            else:
+                session = await self._get_session()
+        except Exception as error:
+            # A session pool that is no longer active can't serve any other request either.
+            if not self._session_pool.active:
+                raise
+            # The request fails with the error, and its handlers get a retired stand-in without a proxy.
+            session_error = error
+            session = Session(id=request.session_id, retired=True)
         proxy_info = session.proxy_info
         result = RequestHandlerRunResult(key_value_store_getter=self.get_key_value_store)
+        send_request = (
+            self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append)
+            if session_error is None
+            else self._unavailable_send_request
+        )
 
         context = BasicCrawlingContext(
             request=request,
             session=session,
             proxy_info=proxy_info,
-            send_request=self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append),
+            send_request=send_request,
             add_requests=result.add_requests,
             push_data=result.push_data,
             get_key_value_store=result.get_key_value_store,
@@ -1995,6 +2026,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         self._statistics.record_request_processing_start(request.unique_key)
 
+        if session_error is not None:
+            await self._handle_request_error(context, session_error, mark_session_bad=False)
+            return
+
         try:
             request.state = RequestState.REQUEST_HANDLER
 
@@ -2006,18 +2041,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 await self._run_request_handler(context=context)
             except TimeoutError as e:
                 raise RequestHandlerError(e, context) from e
-
-            await self._commit_request_handler_result(context)
-
-            request.state = RequestState.DONE
-
-            await self._mark_request_as_handled(request)
-
-            if session.is_usable:
-                session.mark_good()
-
-            self._statistics.record_request_processing_success(request.unique_key)
-            self._logger.debug('Request handled', extra=request_log_extra(request))
 
         except RequestCollisionError as request_error:
             request.no_retry = True
@@ -2064,6 +2087,33 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 exc_info=internal_error,
             )
             raise
+
+        else:
+            try:
+                await wait_for(
+                    partial(self._commit_request_handler_result, context),
+                    timeout=self._internal_timeout,
+                    timeout_message='Committing the request handler result timed out after '
+                    f'{self._internal_timeout.total_seconds()} seconds',
+                )
+            except Exception as storage_error:
+                self._logger.debug(
+                    'Failed to store the request result', exc_info=storage_error, extra=request_log_extra(request)
+                )
+                # A storage error isn't the session's fault.
+                await self._handle_request_error(context, storage_error, mark_session_bad=False)
+                return
+
+            request.state = RequestState.DONE
+            # A mark that fails twice ends the crawl. The request manager then can't record finished requests, and a
+            # retry would run the handler and push its items again.
+            await self._mark_request_as_handled(request)
+
+            if session.is_usable:
+                session.mark_good()
+
+            self._statistics.record_request_processing_success(request.unique_key)
+            self._logger.debug('Request handled', extra=request_log_extra(request))
 
     async def _report_rate_limit(self, request: Request, error: RequestThrottledError) -> bool:
         """Report a rate limit for the request's URL and check whether the request manager took responsibility for it.
@@ -2418,12 +2468,22 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     async def _mark_request_as_handled(self, request: Request) -> None:
         request_manager = await self.get_request_manager()
-        await wait_for(
-            lambda: request_manager.mark_request_as_handled(request),
-            timeout=self._internal_timeout,
-            timeout_message='Marking request as handled timed out after '
-            f'{self._internal_timeout.total_seconds()} seconds',
-        )
+
+        async def mark() -> None:
+            await wait_for(
+                lambda: request_manager.mark_request_as_handled(request),
+                timeout=self._internal_timeout,
+                timeout_message='Marking request as handled timed out after '
+                f'{self._internal_timeout.total_seconds()} seconds',
+            )
+
+        try:
+            await mark()
+        except Exception as error:
+            # A mark can take effect and still fail, such as a database call that commits and then times out. A request
+            # manager doesn't fail on a request that is already handled, so a second attempt is safe either way.
+            self._logger.warning('Failed to mark request to %s as handled, trying again: %s', request.url, error)
+            await mark()
         self._run.handled_request = True
 
     async def _reclaim_request(self, request: Request, *, forefront: bool = False) -> None:
