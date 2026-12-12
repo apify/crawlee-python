@@ -308,17 +308,16 @@ class SqlKeyValueStoreBackend(
         return {}
 
     @override
-    async def _apply_buffer_updates(self, session: AsyncSession, max_buffer_id: int) -> None:
+    async def _apply_buffer_updates(self, session: AsyncSession) -> tuple[int, int | None]:
         aggregation_stmt = select(
+            sql_func.count().label('record_count'),
+            sql_func.max(self._BUFFER_TABLE.id).label('max_id'),
             sql_func.max(self._BUFFER_TABLE.accessed_at).label('max_accessed_at'),
             sql_func.max(self._BUFFER_TABLE.modified_at).label('max_modified_at'),
-        ).where(self._BUFFER_TABLE.storage_id == self._id, self._BUFFER_TABLE.id <= max_buffer_id)
+        ).where(self._BUFFER_TABLE.storage_id == self._id)
 
         result = await session.execute(aggregation_stmt)
-        row = result.first()
-
-        if not row:
-            return
+        row = result.one()
 
         await self._update_metadata(
             session,
@@ -327,3 +326,4 @@ class SqlKeyValueStoreBackend(
                 modified_at=row.max_modified_at,
             ),
         )
+        return row.record_count, row.max_id
