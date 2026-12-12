@@ -198,8 +198,8 @@ def test_lock_time_counts_both_runs() -> None:
 @pytest.mark.parametrize(
     ('crawler_id', 'expected_id'),
     [
-        pytest.param(None, '1', id='generated id'),
-        pytest.param('my-crawler', 'my-crawler', id='explicit id'),
+        pytest.param(None, '1', id='generated-id'),
+        pytest.param('my-crawler', 'my-crawler', id='explicit-id'),
     ],
 )
 def test_default_predictor_uses_crawler_id(crawler_id: str | None, expected_id: str) -> None:
@@ -218,8 +218,8 @@ def test_default_predictor_uses_crawler_id(crawler_id: str | None, expected_id: 
 @pytest.mark.parametrize(
     ('crawler_id', 'expected_id'),
     [
-        pytest.param(None, '1', id='generated id'),
-        pytest.param('my-crawler', 'my-crawler', id='explicit id'),
+        pytest.param(None, '1', id='generated-id'),
+        pytest.param('my-crawler', 'my-crawler', id='explicit-id'),
     ],
 )
 def test_default_statistics_use_crawler_id(crawler_id: str | None, expected_id: str) -> None:

@@ -354,8 +354,8 @@ async def test_list_keys_pages_follow_key_order(kvs_backend: FileSystemKeyValueS
 @pytest.mark.parametrize(
     'metadata_content',
     [
-        pytest.param('{not json', id='invalid JSON'),
-        pytest.param('{}', id='invalid schema'),
+        pytest.param('{not json', id='invalid-json'),
+        pytest.param('{}', id='invalid-schema'),
     ],
 )
 async def test_list_keys_skips_record_with_invalid_metadata(
@@ -394,8 +394,8 @@ async def test_list_keys_continues_without_reading_directory_again(kvs_backend: 
 @pytest.mark.parametrize(
     'exclusive_start_key',
     [
-        pytest.param(None, id='from the first key'),
-        pytest.param('0', id='from a key other than the last cursor'),
+        pytest.param(None, id='from-the-first-key'),
+        pytest.param('0', id='from-a-key-other-than-the-last-cursor'),
     ],
 )
 async def test_list_keys_sees_files_written_outside_the_backend(

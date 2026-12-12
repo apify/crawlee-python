@@ -138,8 +138,8 @@ async def test_add_session_keeps_passed_session() -> None:
     [
         pytest.param(lambda options: Session(**options), lambda _: Session(id='named'), 0, id='session'),
         pytest.param(lambda options: Session(**options), lambda _: SessionOptions(id='named'), 0, id='options'),
-        pytest.param(lambda _: Session(id='named'), lambda _: None, 1, id='factory_id'),
-        pytest.param(lambda options: Session(**options), lambda session: session, 0, id='same_session'),
+        pytest.param(lambda _: Session(id='named'), lambda _: None, 1, id='factory-id'),
+        pytest.param(lambda options: Session(**options), lambda session: session, 0, id='same-session'),
     ],
 )
 async def test_add_session_with_usable_id_raises(
@@ -164,8 +164,8 @@ async def test_add_session_with_usable_id_raises(
 @pytest.mark.parametrize(
     ('settings', 'options'),
     [
-        pytest.param(None, SessionOptions(id='named'), id='options_id'),
-        pytest.param(SessionOptions(id='named'), None, id='settings_id'),
+        pytest.param(None, SessionOptions(id='named'), id='options-id'),
+        pytest.param(SessionOptions(id='named'), None, id='settings-id'),
     ],
 )
 async def test_add_session_ignored_id_raises(settings: SessionOptions | None, options: SessionOptions | None) -> None:
@@ -233,7 +233,7 @@ async def test_add_session_survives_reset() -> None:
 
 
 @pytest.mark.parametrize(
-    'method', [pytest.param('get_session', id='get_session'), pytest.param('add_session', id='add_session')]
+    'method', [pytest.param('get_session', id='get-session'), pytest.param('add_session', id='add-session')]
 )
 async def test_exit_during_build_raises(method: str) -> None:
     """Test that `get_session` and `add_session` raise when the pool is exited during a build, and add no session."""
@@ -294,7 +294,7 @@ async def test_get_session_reuses_after_sweep(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.parametrize(
     'shared',
-    [pytest.param(False, id='new_session'), pytest.param(True, id='shared_session')],
+    [pytest.param(False, id='new-session'), pytest.param(True, id='shared-session')],
 )
 async def test_get_session_factory_id_raises(*, shared: bool) -> None:
     """Test that `get_session` raises when the factory returns a session with the ID of a usable one, and keeps it."""
@@ -315,8 +315,8 @@ async def test_get_session_factory_id_raises(*, shared: bool) -> None:
 @pytest.mark.parametrize(
     ('method', 'args', 'match'),
     [
-        pytest.param('get_session', (), 'which is no longer usable', id='get_session'),
-        pytest.param('add_session', (), 'which is no longer usable', id='add_session'),
+        pytest.param('get_session', (), 'which is no longer usable', id='get-session'),
+        pytest.param('add_session', (), 'which is no longer usable', id='add-session'),
         pytest.param('add_session', (Session(retired=True),), 'passed to `add_session` is no longer', id='passed'),
     ],
 )
@@ -531,7 +531,7 @@ async def test_restored_state_overrides_settings() -> None:
             ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000),
             {},
             ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000),
-            id='proxy without a password is kept',
+            id='proxy-without-a-password-is-kept',
         ),
         pytest.param(
             ProxyInfo(
@@ -544,13 +544,13 @@ async def test_restored_state_overrides_settings() -> None:
             ),
             {},
             None,
-            id='proxy with a password is dropped',
+            id='proxy-with-a-password-is-dropped',
         ),
         pytest.param(
             None,
             {'proxy_configuration': ProxyConfiguration(proxy_urls=['http://proxy.com:8000'])},
             ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000),
-            id='session without a proxy gets one from proxy_configuration',
+            id='session-without-a-proxy-gets-one-from-proxy-configuration',
         ),
         pytest.param(
             None,
@@ -560,7 +560,7 @@ async def test_restored_state_overrides_settings() -> None:
                 }
             },
             ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000),
-            id='session without a proxy gets one from create_session_settings',
+            id='session-without-a-proxy-gets-one-from-create-session-settings',
         ),
     ],
 )
@@ -742,7 +742,7 @@ async def test_entry_cancelled_while_waiting_for_lock_deactivates_pool() -> None
 
 @pytest.mark.parametrize(
     'by_id',
-    [pytest.param(False, id='get_session'), pytest.param(True, id='by_id')],
+    [pytest.param(False, id='get-session'), pytest.param(True, id='by-id')],
 )
 async def test_get_session_waits_for_restore(*, by_id: bool) -> None:
     """Test that a session lookup during the entry of the pool gets the session recreated by the factory."""
@@ -831,9 +831,9 @@ async def test_add_session_waits_for_restore() -> None:
 @pytest.mark.parametrize(
     'lookup',
     [
-        pytest.param('get_session', id='get_session'),
-        pytest.param('by_id', id='by_id'),
-        pytest.param('add_session', id='add_session'),
+        pytest.param('get_session', id='get-session'),
+        pytest.param('by_id', id='by-id'),
+        pytest.param('add_session', id='add-session'),
     ],
 )
 async def test_lookup_during_failed_entry_raises(lookup: str) -> None:
@@ -1149,7 +1149,7 @@ async def test_enter_during_exit_raises(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.mark.parametrize(
     'entry_fails',
-    [pytest.param(False, id='entry_succeeds'), pytest.param(True, id='entry_fails')],
+    [pytest.param(False, id='entry-succeeds'), pytest.param(True, id='entry-fails')],
 )
 async def test_exit_waits_for_entry(monkeypatch: pytest.MonkeyPatch, *, entry_fails: bool) -> None:
     """Test that an exit during the entry of the pool tears it down only after the entry, and raises if it failed."""

@@ -41,40 +41,40 @@ from crawlee._utils.requests import compute_unique_key, normalize_url
         pytest.param(
             'https://example.com/#Fragment', 'https://example.com/#Fragment', True, id='preserve-fragment-casing'
         ),
-        pytest.param('https://example.com/a/', 'https://example.com/a', False, id='remove_trailing_slash'),
-        pytest.param('https://example.com/a/b', 'https://example.com/a/b', False, id='keep_literal_slash'),
-        pytest.param('https://example.com/a%2Fb', 'https://example.com/a%2Fb', False, id='keep_encoded_slash'),
+        pytest.param('https://example.com/a/', 'https://example.com/a', False, id='remove-trailing-slash'),
+        pytest.param('https://example.com/a/b', 'https://example.com/a/b', False, id='keep-literal-slash'),
+        pytest.param('https://example.com/a%2Fb', 'https://example.com/a%2Fb', False, id='keep-encoded-slash'),
         pytest.param(
-            'https://example.com/a%2fb', 'https://example.com/a%2Fb', False, id='uppercase_lowercase_encoded_slash'
+            'https://example.com/a%2fb', 'https://example.com/a%2Fb', False, id='uppercase-lowercase-encoded-slash'
         ),
-        pytest.param('https://example.com/a%2F', 'https://example.com/a%2F', False, id='keep_encoded_trailing_slash'),
+        pytest.param('https://example.com/a%2F', 'https://example.com/a%2F', False, id='keep-encoded-trailing-slash'),
         pytest.param(
             'https://example.com/a%2F/',
             'https://example.com/a%2F',
             False,
-            id='remove_literal_slash_after_encoded_slash',
+            id='remove-literal-slash-after-encoded-slash',
         ),
         pytest.param(
-            'https://example.com/a%252Fb', 'https://example.com/a%252Fb', False, id='keep_double_encoded_slash'
+            'https://example.com/a%252Fb', 'https://example.com/a%252Fb', False, id='keep-double-encoded-slash'
         ),
-        pytest.param('https://example.com/a+b', 'https://example.com/a+b', False, id='keep_literal_plus'),
-        pytest.param('https://example.com/a%2Bb', 'https://example.com/a%2Bb', False, id='keep_encoded_plus'),
+        pytest.param('https://example.com/a+b', 'https://example.com/a+b', False, id='keep-literal-plus'),
+        pytest.param('https://example.com/a%2Bb', 'https://example.com/a%2Bb', False, id='keep-encoded-plus'),
         pytest.param(
-            'https://example.com/a%2bb', 'https://example.com/a%2Bb', False, id='uppercase_lowercase_encoded_plus'
+            'https://example.com/a%2bb', 'https://example.com/a%2Bb', False, id='uppercase-lowercase-encoded-plus'
         ),
-        pytest.param('https://example.com/a%3Fb', 'https://example.com/a%3Fb', False, id='keep_encoded_question_mark'),
-        pytest.param('https://example.com/%61%7E', 'https://example.com/a~', False, id='decode_unreserved_escapes'),
+        pytest.param('https://example.com/a%3Fb', 'https://example.com/a%3Fb', False, id='keep-encoded-question-mark'),
+        pytest.param('https://example.com/%61%7E', 'https://example.com/a~', False, id='decode-unreserved-escapes'),
         pytest.param(
             'https://example.com/a%2F/?z=2&utm_source=test&a=1#fragment',
             'https://example.com/a%2F?a=1&z=2',
             False,
-            id='encoded_slash_with_query_remove_fragment',
+            id='encoded-slash-with-query-remove-fragment',
         ),
         pytest.param(
             'https://example.com/a%2F/?z=2&utm_source=test&a=1#fragment',
             'https://example.com/a%2F?a=1&z=2#fragment',
             True,
-            id='encoded_slash_with_query_retain_fragment',
+            id='encoded-slash-with-query-retain-fragment',
         ),
     ],
 )

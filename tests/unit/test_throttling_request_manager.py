@@ -1689,9 +1689,9 @@ def test_id_defaults_to_counter(inner_queue: RequestQueue, service_locator: Serv
 @pytest.mark.parametrize(
     ('manager_id', 'domain', 'expected_alias'),
     [
-        pytest.param('shop', 'eu-shop.com', 'throttled-shop-eu-shop.com', id='hyphen in domain'),
-        pytest.param('shop-eu', 'shop.com', 'throttled-shop%2Deu-shop.com', id='hyphen in id'),
-        pytest.param('a b/c', 'example.com', 'throttled-a%20b%2Fc-example.com', id='reserved characters in id'),
+        pytest.param('shop', 'eu-shop.com', 'throttled-shop-eu-shop.com', id='hyphen-in-domain'),
+        pytest.param('shop-eu', 'shop.com', 'throttled-shop%2Deu-shop.com', id='hyphen-in-id'),
+        pytest.param('a b/c', 'example.com', 'throttled-a%20b%2Fc-example.com', id='reserved-characters-in-id'),
     ],
 )
 async def test_sub_manager_alias_encodes_id_and_domain(
@@ -2278,9 +2278,9 @@ def test_parse_retry_after_invalid_value() -> None:
 @pytest.mark.parametrize(
     'value',
     [
-        pytest.param('86401', id='just over a day'),
-        pytest.param('1' + '0' * 15, id='past the timedelta range'),
-        pytest.param('Fri, 31 Dec 9999 23:59:59 GMT', id='far-future date'),
+        pytest.param('86401', id='just-over-a-day'),
+        pytest.param('1' + '0' * 15, id='past-the-timedelta-range'),
+        pytest.param('Fri, 31 Dec 9999 23:59:59 GMT', id='far-future-date'),
     ],
 )
 def test_parse_retry_after_capped_at_one_day(value: str) -> None:

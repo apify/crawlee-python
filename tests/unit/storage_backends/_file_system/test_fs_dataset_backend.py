@@ -115,10 +115,10 @@ async def test_file_persistence_and_content_verification(dataset_backend: FileSy
 @pytest.mark.parametrize(
     ('content', 'warning'),
     [
-        pytest.param(b'{corrupt', 'Corrupt JSON in', id='invalid JSON'),
-        pytest.param(b'{"text": "\xff"}', 'Corrupt JSON in', id='invalid UTF-8'),
-        pytest.param(b'"not a dict"', 'is not a dict, skipping', id='not a dict'),
-        pytest.param(None, 'File disappeared during get_data()', id='missing file'),
+        pytest.param(b'{corrupt', 'Corrupt JSON in', id='invalid-json'),
+        pytest.param(b'{"text": "\xff"}', 'Corrupt JSON in', id='invalid-utf-8'),
+        pytest.param(b'"not a dict"', 'is not a dict, skipping', id='not-a-dict'),
+        pytest.param(None, 'File disappeared during get_data()', id='missing-file'),
     ],
 )
 async def test_get_data_skips_unreadable_file(

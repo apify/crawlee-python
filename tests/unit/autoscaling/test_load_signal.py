@@ -50,10 +50,10 @@ def test_store_keeps_all_without_window() -> None:
 @pytest.mark.parametrize(
     ('duration', 'expected_count'),
     [
-        pytest.param(None, 5, id='no duration'),
-        pytest.param(timedelta(hours=0.5), 1, id='latest only'),
-        pytest.param(timedelta(hours=2.5), 3, id='part of history'),
-        pytest.param(timedelta(hours=10), 5, id='longer than history'),
+        pytest.param(None, 5, id='no-duration'),
+        pytest.param(timedelta(hours=0.5), 1, id='latest-only'),
+        pytest.param(timedelta(hours=2.5), 3, id='part-of-history'),
+        pytest.param(timedelta(hours=10), 5, id='longer-than-history'),
     ],
 )
 def test_store_sample_duration(duration: timedelta | None, expected_count: int) -> None:

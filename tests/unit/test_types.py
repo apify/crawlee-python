@@ -49,12 +49,12 @@ def test_concurrency_settings_explicit_desired_concurrency_out_of_bounds(kwargs:
         pytest.param(
             HttpHeaders({'User-Agent': 'agent', 'Accept': '*/*', 'Cookie': 'a=1'}),
             [('user-agent', 'agent'), ('accept', '*/*'), ('cookie', 'a=1')],
-            id='passed to constructor',
+            id='passed-to-constructor',
         ),
         pytest.param(
             HttpHeaders({'x-b': '1', 'x-a': '2'}) | HttpHeaders({'x-c': '3', 'x-b': '4'}),
             [('x-b', '4'), ('x-a', '2'), ('x-c', '3')],
-            id='overridden with or',
+            id='overridden-with-or',
         ),
     ],
 )

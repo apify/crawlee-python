@@ -1468,7 +1468,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(include=[re.compile(r'/cats$')], exclude=[re.compile(r'/archive/')]),
                 expected_urls=[INCLUDE_TEST_URLS[1]],
             ),
-            id='include_exclude_regex_matches_anywhere',
+            id='include-exclude-regex-matches-anywhere',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -1478,7 +1478,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(include=[Glob('https://SomePlace.com/**/CATS')]),
                 expected_urls=[INCLUDE_TEST_URLS[1], INCLUDE_TEST_URLS[4]],
             ),
-            id='include_glob_case_insensitive',
+            id='include-glob-case-insensitive',
         ),
         pytest.param(
             AddRequestsTestInput(
@@ -1488,7 +1488,7 @@ INCLUDE_TEST_URLS = (
                 kwargs=EnqueueLinksKwargs(exclude=[Glob('https://**/category/**')], limit=1),
                 expected_urls=[INCLUDE_TEST_URLS[3]],
             ),
-            id='limit_counts_requests_passing_filters',
+            id='limit-counts-requests-passing-filters',
         ),
     ],
 )
@@ -2212,8 +2212,8 @@ async def test_context_use_state_crawlers_own_state() -> None:
 @pytest.mark.parametrize(
     ('crawler_id', 'expected_id'),
     [
-        pytest.param(None, '1', id='generated id'),
-        pytest.param('my-crawler', 'my-crawler', id='explicit id'),
+        pytest.param(None, '1', id='generated-id'),
+        pytest.param('my-crawler', 'my-crawler', id='explicit-id'),
     ],
 )
 async def test_default_statistics_use_crawler_id(crawler_id: str | None, expected_id: str) -> None:
@@ -2233,8 +2233,8 @@ async def test_default_statistics_use_crawler_id(crawler_id: str | None, expecte
 @pytest.mark.parametrize(
     ('crawler_id', 'expected_id'),
     [
-        pytest.param(None, '1', id='generated id'),
-        pytest.param('my-crawler', 'my-crawler', id='explicit id'),
+        pytest.param(None, '1', id='generated-id'),
+        pytest.param('my-crawler', 'my-crawler', id='explicit-id'),
     ],
 )
 def test_default_session_pool_uses_crawler_id(crawler_id: str | None, expected_id: str) -> None:
@@ -2318,7 +2318,7 @@ async def test_crawlers_do_not_share_requests() -> None:
         pytest.param('my crawler', id='space'),
         pytest.param('crawler-\u00fc', id='non-ascii'),
         pytest.param('', id='empty'),
-        pytest.param('x' * 218, id='too long'),
+        pytest.param('x' * 218, id='too-long'),
     ],
 )
 def test_invalid_id_is_rejected(crawler_id: str) -> None:
@@ -2337,8 +2337,8 @@ def test_non_string_id_is_rejected() -> None:
     'crawler_id',
     [
         pytest.param('my-crawler', id='hyphen'),
-        pytest.param("a.b_c!(1)'", id='all allowed special characters'),
-        pytest.param('x' * 217, id='max length'),
+        pytest.param("a.b_c!(1)'", id='all-allowed-special-characters'),
+        pytest.param('x' * 217, id='max-length'),
     ],
 )
 def test_valid_id_is_accepted(crawler_id: str) -> None:

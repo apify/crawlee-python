@@ -672,10 +672,10 @@ async def test_send_request_keeps_cookies_and_encoding(http_client: BaseHttpClie
 @pytest.mark.parametrize(
     ('client_class', 'kwargs'),
     [
-        pytest.param(ImpitHttpClient, {'max_redirects': 0}, id='impit_max_redirects'),
-        pytest.param(HttpxHttpClient, {'max_redirects': 0}, id='httpx_max_redirects'),
-        pytest.param(CurlImpersonateHttpClient, {'max_redirects': 0}, id='curl_max_redirects'),
-        pytest.param(CurlImpersonateHttpClient, {'allow_redirects': False}, id='curl_allow_redirects'),
+        pytest.param(ImpitHttpClient, {'max_redirects': 0}, id='impit-max-redirects'),
+        pytest.param(HttpxHttpClient, {'max_redirects': 0}, id='httpx-max-redirects'),
+        pytest.param(CurlImpersonateHttpClient, {'max_redirects': 0}, id='curl-max-redirects'),
+        pytest.param(CurlImpersonateHttpClient, {'allow_redirects': False}, id='curl-allow-redirects'),
     ],
 )
 async def test_library_redirect_options_ignored(
@@ -697,7 +697,7 @@ async def test_library_redirect_options_ignored(
     ('follow_redirects', 'expected_status_code'),
     [
         pytest.param(True, 200, id='followed'),
-        pytest.param(False, 302, id='not_followed'),
+        pytest.param(False, 302, id='not-followed'),
     ],
 )
 async def test_follow_redirects(

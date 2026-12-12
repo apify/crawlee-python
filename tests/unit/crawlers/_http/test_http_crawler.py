@@ -44,7 +44,7 @@ def mock_response(status_code: int, url: str) -> Mock:
     ('status_code', 'expected_handler_calls'),
     [
         pytest.param(200, [call(closed=False)], id='handled'),
-        pytest.param(500, [], id='error_status'),
+        pytest.param(500, [], id='error-status'),
     ],
 )
 async def test_navigation_response_closed_after_request(*, status_code: int, expected_handler_calls: list) -> None:
@@ -93,8 +93,8 @@ async def test_body_read_bound_by_navigation_timeout() -> None:
 @pytest.mark.parametrize(
     ('crawler_kwargs', 'status_code'),
     [
-        pytest.param({}, 403, id='default_codes'),
-        pytest.param({'blocked_status_codes': [402]}, 402, id='custom_code'),
+        pytest.param({}, 403, id='default-codes'),
+        pytest.param({'blocked_status_codes': [402]}, 402, id='custom-code'),
     ],
 )
 async def test_blocked_code_rotates_session(
@@ -124,8 +124,8 @@ async def test_blocked_code_rotates_session(
 @pytest.mark.parametrize(
     'blocked_status_codes',
     [
-        pytest.param([402], id='custom_codes'),
-        pytest.param([], id='no_codes'),
+        pytest.param([402], id='custom-codes'),
+        pytest.param([], id='no-codes'),
     ],
 )
 async def test_non_blocked_code_fails(blocked_status_codes: list[int]) -> None:

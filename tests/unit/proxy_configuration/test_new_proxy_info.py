@@ -148,12 +148,12 @@ async def test_restored_proxy_infos_take_matching_urls_in_turn() -> None:
         pytest.param(
             ProxyConfiguration(proxy_urls=['http://first:pw@proxy:1111', 'http://other:pw@proxy:2222']),
             'http://first:pw@proxy:1111',
-            id='no proxy URL with the same username',
+            id='no-proxy-url-with-the-same-username',
         ),
         pytest.param(
             ProxyConfiguration(new_url_function=lambda: 'http://other:pw@proxy:2222'),
             'http://other:pw@proxy:2222',
-            id='new_url_function',
+            id='new-url-function',
         ),
     ],
 )

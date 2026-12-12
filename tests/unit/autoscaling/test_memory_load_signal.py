@@ -205,8 +205,8 @@ async def test_memory_silent_on_acceptable_usage(
 @pytest.mark.parametrize(
     'dynamic_memory',
     [
-        pytest.param(True, id='ratio of available memory'),
-        pytest.param(False, id='fixed memory_mbytes'),
+        pytest.param(True, id='ratio-of-available-memory'),
+        pytest.param(False, id='fixed-memory-mbytes'),
     ],
 )
 async def test_dynamic_memory(*, event_manager: LocalEventManager, dynamic_memory: bool) -> None:
@@ -248,10 +248,10 @@ async def test_dynamic_memory(*, event_manager: LocalEventManager, dynamic_memor
 @pytest.mark.parametrize(
     ('config_options', 'limit_bytes', 'expected_warning'),
     [
-        pytest.param({}, 512 * 1024**2, True, id='default ratio under a limit'),
-        pytest.param({'available_memory_ratio': 0.25}, 512 * 1024**2, False, id='ratio set explicitly'),
-        pytest.param({'memory_mbytes': 1024}, 512 * 1024**2, False, id='memory_mbytes set'),
-        pytest.param({}, None, False, id='no limit'),
+        pytest.param({}, 512 * 1024**2, True, id='default-ratio-under-a-limit'),
+        pytest.param({'available_memory_ratio': 0.25}, 512 * 1024**2, False, id='ratio-set-explicitly'),
+        pytest.param({'memory_mbytes': 1024}, 512 * 1024**2, False, id='memory-mbytes-set'),
+        pytest.param({}, None, False, id='no-limit'),
     ],
 )
 async def test_warns_on_default_ratio_under_limit(

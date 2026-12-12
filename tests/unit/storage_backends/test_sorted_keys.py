@@ -8,12 +8,12 @@ from crawlee.storage_backends._utils import SortedKeys
 @pytest.mark.parametrize(
     ('changes', 'expected_keys'),
     [
-        pytest.param([('add', 'b')], ['a', 'b', 'c'], id='add a key'),
-        pytest.param([('add', 'a')], ['a', 'c'], id='add a key that is there'),
-        pytest.param([('discard', 'a')], ['c'], id='discard a key'),
-        pytest.param([('discard', 'x')], ['a', 'c'], id='discard a key that is not there'),
-        pytest.param([('discard', 'a'), ('add', 'a')], ['a', 'c'], id='add a discarded key'),
-        pytest.param([('add', 'b'), ('discard', 'b')], ['a', 'c'], id='discard an added key'),
+        pytest.param([('add', 'b')], ['a', 'b', 'c'], id='add-a-key'),
+        pytest.param([('add', 'a')], ['a', 'c'], id='add-a-key-that-is-there'),
+        pytest.param([('discard', 'a')], ['c'], id='discard-a-key'),
+        pytest.param([('discard', 'x')], ['a', 'c'], id='discard-a-key-that-is-not-there'),
+        pytest.param([('discard', 'a'), ('add', 'a')], ['a', 'c'], id='add-a-discarded-key'),
+        pytest.param([('add', 'b'), ('discard', 'b')], ['a', 'c'], id='discard-an-added-key'),
     ],
 )
 def test_page_reflects_changes_since_previous_page(changes: list[tuple[str, str]], expected_keys: list[str]) -> None:

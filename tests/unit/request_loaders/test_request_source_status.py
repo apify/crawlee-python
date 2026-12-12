@@ -19,16 +19,16 @@ LATE = EARLY + timedelta(seconds=10)
 @pytest.mark.parametrize(
     ('first_status', 'second_status', 'expected'),
     [
-        pytest.param(READY, READY, READY, id='ready+ready'),
-        pytest.param(READY, STALLED, READY, id='ready+stalled'),
-        pytest.param(READY, WAITING, READY, id='ready+waiting'),
-        pytest.param(READY, FINISHED, READY, id='ready+finished'),
-        pytest.param(STALLED, STALLED, STALLED, id='stalled+stalled'),
-        pytest.param(WAITING, STALLED, WAITING, id='waiting+stalled'),
-        pytest.param(STALLED, FINISHED, STALLED, id='stalled+finished'),
-        pytest.param(WAITING, WAITING, WAITING, id='waiting+waiting'),
-        pytest.param(WAITING, FINISHED, WAITING, id='waiting+finished'),
-        pytest.param(FINISHED, FINISHED, FINISHED, id='finished+finished'),
+        pytest.param(READY, READY, READY, id='ready-ready'),
+        pytest.param(READY, STALLED, READY, id='ready-stalled'),
+        pytest.param(READY, WAITING, READY, id='ready-waiting'),
+        pytest.param(READY, FINISHED, READY, id='ready-finished'),
+        pytest.param(STALLED, STALLED, STALLED, id='stalled-stalled'),
+        pytest.param(WAITING, STALLED, WAITING, id='waiting-stalled'),
+        pytest.param(STALLED, FINISHED, STALLED, id='stalled-finished'),
+        pytest.param(WAITING, WAITING, WAITING, id='waiting-waiting'),
+        pytest.param(WAITING, FINISHED, WAITING, id='waiting-finished'),
+        pytest.param(FINISHED, FINISHED, FINISHED, id='finished-finished'),
     ],
 )
 def test_join_precedence(

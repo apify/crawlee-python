@@ -122,8 +122,8 @@ def test_retirement_survives_serialization() -> None:
 @pytest.mark.parametrize(
     ('password', 'redacted_password'),
     [
-        pytest.param('s3cret', '**********', id='password in both fields'),
-        pytest.param('', '', id='password only in the URL'),
+        pytest.param('s3cret', '**********', id='password-in-both-fields'),
+        pytest.param('', '', id='password-only-in-the-url'),
     ],
 )
 def test_proxy_info_survives_serialization(password: str, redacted_password: str) -> None:
@@ -168,7 +168,7 @@ def test_proxy_password_affects_equality() -> None:
     ('field', 'default'),
     [
         pytest.param('retired', False, id='retired'),
-        pytest.param('proxy_info', None, id='proxy_info'),
+        pytest.param('proxy_info', None, id='proxy-info'),
     ],
 )
 def test_state_without_new_field_restores(field: str, default: object) -> None:

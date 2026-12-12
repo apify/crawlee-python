@@ -24,9 +24,9 @@ def test_double_asteritsk() -> None:
 @pytest.mark.parametrize(
     'url',
     [
-        pytest.param('https://example.com/products/abc', id='same casing'),
-        pytest.param('https://example.com/Products/ABC', id='uppercase path'),
-        pytest.param('HTTPS://EXAMPLE.COM/PRODUCTS/ABC', id='uppercase url'),
+        pytest.param('https://example.com/products/abc', id='same-casing'),
+        pytest.param('https://example.com/Products/ABC', id='uppercase-path'),
+        pytest.param('HTTPS://EXAMPLE.COM/PRODUCTS/ABC', id='uppercase-url'),
     ],
 )
 def test_glob_is_case_insensitive(url: str) -> None:
@@ -37,13 +37,13 @@ def test_glob_is_case_insensitive(url: str) -> None:
 @pytest.mark.parametrize(
     ('pattern', 'expected'),
     [
-        pytest.param(re.compile(r'/products/'), True, id='regex in the middle'),
-        pytest.param(re.compile(r'\d+$'), True, id='regex at the end'),
-        pytest.param(re.compile(r'^/products/'), False, id='regex anchored at the start'),
-        pytest.param(re.compile(r'/Products/'), False, id='regex is case-sensitive'),
-        pytest.param(Glob('/products/*'), False, id='glob must match the whole url'),
-        pytest.param(Glob('https://example.com/products'), False, id='glob prefix of the url'),
-        pytest.param(Glob('https://example.com/products/*'), True, id='glob matching the whole url'),
+        pytest.param(re.compile(r'/products/'), True, id='regex-in-the-middle'),
+        pytest.param(re.compile(r'\d+$'), True, id='regex-at-the-end'),
+        pytest.param(re.compile(r'^/products/'), False, id='regex-anchored-at-the-start'),
+        pytest.param(re.compile(r'/Products/'), False, id='regex-is-case-sensitive'),
+        pytest.param(Glob('/products/*'), False, id='glob-must-match-the-whole-url'),
+        pytest.param(Glob('https://example.com/products'), False, id='glob-prefix-of-the-url'),
+        pytest.param(Glob('https://example.com/products/*'), True, id='glob-matching-the-whole-url'),
     ],
 )
 def test_matches_url_pattern(pattern: re.Pattern[str] | Glob, *, expected: bool) -> None:

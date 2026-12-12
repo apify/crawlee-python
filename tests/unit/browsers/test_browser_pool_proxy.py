@@ -16,7 +16,10 @@ def _controller() -> MagicMock:
 
 @pytest.mark.parametrize(
     ('browser_per_proxy', 'expect_reuse'),
-    [(False, True), (True, False)],
+    [
+        pytest.param(False, True, id='shared-browser'),
+        pytest.param(True, False, id='browser-per-proxy'),
+    ],
 )
 async def test_pick_browser_respects_browser_per_proxy(*, browser_per_proxy: bool, expect_reuse: bool) -> None:
     plugin = PlaywrightBrowserPlugin()

@@ -1288,10 +1288,10 @@ async def test_static_throttled_error_without_backoff_falls_back_to_browser(test
 @pytest.mark.parametrize(
     ('rendering_type', 'save_response_cookies', 'expected_cookies'),
     [
-        pytest.param('static', True, {'a'}, id='static, saved'),
-        pytest.param('static', False, set(), id='static, not saved'),
-        pytest.param('client only', True, {'a'}, id='browser, saved'),
-        pytest.param('client only', False, set(), id='browser, not saved'),
+        pytest.param('static', True, {'a'}, id='static-saved'),
+        pytest.param('static', False, set(), id='static-not-saved'),
+        pytest.param('client only', True, {'a'}, id='browser-saved'),
+        pytest.param('client only', False, set(), id='browser-not-saved'),
     ],
 )
 async def test_save_response_cookies(
