@@ -1742,6 +1742,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         return send_request
 
+    @staticmethod
+    async def _unavailable_send_request(*_args: Any, **_kwargs: Any) -> HttpResponse:
+        # A request sent without the session's proxy could expose the host's IP address.
+        raise RuntimeError('Taking a session for the request failed, so `send_request` is unavailable.')
+
     def _prepare_extend_timeout_function(self, request: Request) -> ExtendTimeoutFunction:
         loop = asyncio.get_running_loop()
 
@@ -1998,12 +2003,17 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             session = Session(id=request.session_id, retired=True)
         proxy_info = session.proxy_info
         result = RequestHandlerRunResult(key_value_store_getter=self.get_key_value_store)
+        send_request = (
+            self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append)
+            if session_error is None
+            else self._unavailable_send_request
+        )
 
         context = BasicCrawlingContext(
             request=request,
             session=session,
             proxy_info=proxy_info,
-            send_request=self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append),
+            send_request=send_request,
             add_requests=result.add_requests,
             push_data=result.push_data,
             get_key_value_store=result.get_key_value_store,
@@ -2016,12 +2026,14 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         self._statistics.record_request_processing_start(request.unique_key)
 
+        if session_error is not None:
+            await self._handle_request_error(context, session_error, mark_session_bad=False)
+            return
+
         try:
             request.state = RequestState.REQUEST_HANDLER
 
             try:
-                if session_error is not None:
-                    raise ContextPipelineInitializationError(session_error, context) from session_error
                 if bound_session_unusable:
                     raise RequestCollisionError(
                         f'The Session (id: {request.session_id}) bound to the Request is no longer usable'
@@ -2084,8 +2096,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     timeout_message='Committing the request handler result timed out after '
                     f'{self._internal_timeout.total_seconds()} seconds',
                 )
-                request.state = RequestState.DONE
-                await self._mark_request_as_handled(request)
             except Exception as storage_error:
                 self._logger.debug(
                     'Failed to store the request result', exc_info=storage_error, extra=request_log_extra(request)
@@ -2093,6 +2103,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 # A storage error isn't the session's fault.
                 await self._handle_request_error(context, storage_error, mark_session_bad=False)
                 return
+
+            request.state = RequestState.DONE
+            # A mark that fails twice ends the crawl. The request manager then can't record finished requests, and a
+            # retry would run the handler and push its items again.
+            await self._mark_request_as_handled(request)
 
             if session.is_usable:
                 session.mark_good()
@@ -2453,12 +2468,22 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     async def _mark_request_as_handled(self, request: Request) -> None:
         request_manager = await self.get_request_manager()
-        await wait_for(
-            lambda: request_manager.mark_request_as_handled(request),
-            timeout=self._internal_timeout,
-            timeout_message='Marking request as handled timed out after '
-            f'{self._internal_timeout.total_seconds()} seconds',
-        )
+
+        async def mark() -> None:
+            await wait_for(
+                lambda: request_manager.mark_request_as_handled(request),
+                timeout=self._internal_timeout,
+                timeout_message='Marking request as handled timed out after '
+                f'{self._internal_timeout.total_seconds()} seconds',
+            )
+
+        try:
+            await mark()
+        except Exception as error:
+            # A mark can take effect and still fail, such as a database call that commits and then times out. A request
+            # manager doesn't fail on a request that is already handled, so a second attempt is safe either way.
+            self._logger.warning('Failed to mark request to %s as handled, trying again: %s', request.url, error)
+            await mark()
         self._run.handled_request = True
 
     async def _reclaim_request(self, request: Request, *, forefront: bool = False) -> None:
