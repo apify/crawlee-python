@@ -119,6 +119,7 @@ class Dataset(Storage):
             name=name,
             alias=alias,
             backend_opener_coro=backend_opener_coro,
+            register_close_callback=storage_backend.on_close,
             storage_backend_cache_key=storage_backend_cache_key,
         )
 

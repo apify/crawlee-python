@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import warnings
 from typing import TYPE_CHECKING, Literal
 
@@ -43,6 +44,8 @@ class RedisStorageBackend(StorageBackend):
         This is an experimental feature. The behavior and interface may change in future versions.
     """
 
+    closes_storages = True
+
     def __init__(
         self,
         *,
@@ -79,6 +82,7 @@ class RedisStorageBackend(StorageBackend):
         self._redis: Redis  # to help type checker
         self._owns_redis = redis is None
         self._closed = False
+        self._close_task: asyncio.Task[None] | None = None
         self._queue_dedup_strategy = queue_dedup_strategy
         self._queue_bloom_error_rate = queue_bloom_error_rate
 
@@ -118,18 +122,29 @@ class RedisStorageBackend(StorageBackend):
 
         return self._redis
 
+    @override
     async def close(self) -> None:
         """Close the Redis client, unless it was passed in.
 
-        The storage backend and the storages opened with it can't be used afterwards.
+        Key-value stores opened with the storage backend save their autosaved values first. Further calls wait for the
+        first one, and cancelling a call doesn't stop the closing. The storage backend and the storages can't be used
+        afterwards.
         """
-        if self._closed:
-            return
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._close())
+            await asyncio.shield(self._close_task)
+        elif not self._close_task.done():
+            # Only the first call raises the errors of the closing.
+            await asyncio.wait([self._close_task])
 
-        self._closed = True
+    async def _close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            self._closed = True
 
-        if self._owns_redis:
-            await self._redis.aclose()
+            if self._owns_redis:
+                await self._redis.aclose()
 
     @override
     def get_storage_backend_cache_key(self, configuration: Configuration) -> Hashable:
@@ -145,6 +160,7 @@ class RedisStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> RedisDatasetBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
 
         backend = await RedisDatasetBackend.open(
@@ -166,6 +182,7 @@ class RedisStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> RedisKeyValueStoreBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
 
         backend = await RedisKeyValueStoreBackend.open(
@@ -187,6 +204,7 @@ class RedisStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> RedisRequestQueueBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
 
         backend = await RedisRequestQueueBackend.open(

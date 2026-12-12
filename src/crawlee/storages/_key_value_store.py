@@ -142,6 +142,8 @@ class KeyValueStore(Storage):
             name=name,
             alias=alias,
             backend_opener_coro=backend_opener_coro,
+            register_close_callback=storage_backend.on_close,
+            release_resources=cls._teardown_autosaved_values,
             storage_backend_cache_key=additional_cache_key,
         )
 
@@ -524,5 +526,14 @@ class KeyValueStore(Storage):
                 for value in initialized_values:
                     await value.initialize()
                 raise
+
+            self._autosaved_values.clear()
+
+    async def _teardown_autosaved_values(self) -> None:
+        """Save the autosaved values one last time, stop saving them on `PERSIST_STATE` events and forget them."""
+        async with self._autosave_lock:
+            for value in self._autosaved_values.values():
+                if value.is_initialized:
+                    await value.teardown()
 
             self._autosaved_values.clear()
