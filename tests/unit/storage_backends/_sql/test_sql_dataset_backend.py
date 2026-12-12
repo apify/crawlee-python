@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from sqlalchemy import func, inspect, select
+from sqlalchemy import event, func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -326,3 +326,51 @@ async def test_get_data_skips_non_dict_item(
     assert page.count == 3
     assert page.total == 3
     assert f'Dataset item 2 in {dataset_id} is not a dict, skipping' in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('first_read_desc', 'change', 'read_kwargs', 'expected_ids', 'statement_part'),
+    [
+        pytest.param(False, None, {'offset': 2, 'limit': 2}, [2, 3], 'dataset_records.item_id >', id='next-page'),
+        pytest.param(False, None, {'offset': 3, 'limit': 2}, [3, 4], 'JOIN', id='other-offset'),
+        pytest.param(False, None, {'offset': 2, 'limit': 2, 'desc': True}, [3, 2], 'JOIN', id='other-order'),
+        pytest.param(True, 'push', {'offset': 2, 'limit': 2, 'desc': True}, [4, 3], 'JOIN', id='after-push'),
+        pytest.param(False, 'purge', {'offset': 2, 'limit': 2}, [2, 3], 'JOIN', id='after-purge'),
+    ],
+)
+async def test_get_data_continues_only_next_page(
+    configuration: Configuration,
+    read_kwargs: dict[str, Any],
+    *,
+    first_read_desc: bool,
+    change: Literal['push', 'purge'] | None,
+    expected_ids: list[int],
+    statement_part: str,
+) -> None:
+    """A read of the next page of unchanged items continues after the previous one, any other read skips `offset`."""
+    async with SqlStorageBackend() as storage_backend:
+        backend = await storage_backend.create_dataset_backend(name='pages', configuration=configuration)
+        other_backend = await storage_backend.create_dataset_backend(name='other', configuration=configuration)
+        # The items of the other dataset come between the items of this one.
+        for i in range(6):
+            await backend.push_data([{'id': i}])
+            await other_backend.push_data([{'id': -1}])
+        await backend.get_data(offset=0, limit=2, desc=first_read_desc)
+        if change == 'push':
+            await backend.push_data([{'id': 6}])
+        elif change == 'purge':
+            await backend.purge()
+            # As many items as before the purge, so that the number of items stays the same.
+            await backend.push_data([{'id': i} for i in range(6)])
+
+        listener = Mock()
+        event.listen(storage_backend.engine.sync_engine, 'before_cursor_execute', listener)
+        page = await backend.get_data(**read_kwargs)
+        event.remove(storage_backend.engine.sync_engine, 'before_cursor_execute', listener)
+
+    statements = [call.args[2] for call in listener.call_args_list]
+    [items_statement] = [statement for statement in statements if 'dataset_records.data' in statement]
+    assert [item['id'] for item in page.items] == expected_ids
+    # A read of the next page filters by the last item ID, and any other read skips `offset` in a subquery joined with
+    # the items.
+    assert statement_part in items_statement
