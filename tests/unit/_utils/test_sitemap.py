@@ -693,6 +693,49 @@ async def test_sitemap_with_entity_declaration_is_rejected(caplog: pytest.LogCap
     assert 'Entity declarations are not allowed in sitemaps' in caplog.text
 
 
+@pytest.mark.parametrize(
+    ('content', 'expected_urls'),
+    [
+        pytest.param(
+            '<ns0:urlset xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            '<ns0:url><ns0:loc>https://example.com/a</ns0:loc></ns0:url>'
+            '</ns0:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-urlset',
+        ),
+        pytest.param(
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">'
+            '<url><loc>https://example.com/a</loc>'
+            '<image:image><image:loc>https://example.com/a.png</image:loc></image:image></url>'
+            '</urlset>',
+            ['https://example.com/a'],
+            id='extension-namespace-ignored',
+        ),
+    ],
+)
+async def test_sitemap_with_namespace_prefix(content: str, expected_urls: list[str]) -> None:
+    """Tags with the prefix of the root element are parsed, and tags from other namespaces are ignored."""
+    sitemap = await Sitemap.from_xml_string(content)
+
+    assert sitemap.urls == expected_urls
+
+
+async def test_xml_parser_reads_prefixed_sitemap_index() -> None:
+    """A sitemap index whose tags have a namespace prefix yields its nested sitemaps."""
+    parser = _XmlSitemapParser()
+    content = (
+        '<ns0:sitemapindex xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        '<ns0:sitemap><ns0:loc>https://example.com/sitemap-1.xml</ns0:loc></ns0:sitemap>'
+        '</ns0:sitemapindex>'
+    )
+
+    items = [item async for item in parser.process_chunk(content)]
+    items += [item async for item in parser.flush()]
+
+    assert items == [{'type': 'sitemap_url', 'url': 'https://example.com/sitemap-1.xml'}]
+
+
 def test_xml_handler_discards_metadata_from_url_without_loc() -> None:
     """A <url> block with metadata but no <loc> must not leak its metadata into the next <url>."""
     handler = _XMLSaxSitemapHandler()

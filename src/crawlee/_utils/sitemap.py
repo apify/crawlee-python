@@ -116,6 +116,7 @@ class _XMLSaxSitemapHandler(ContentHandler):
     def __init__(self) -> None:
         super().__init__()
         self._root_tag_name: str | None = None
+        self._tag_prefix = ''
         self._current_tag: str | None = None
         self._current_url: _SitemapItem = {}
         self._buffer: list[str] = []
@@ -125,13 +126,22 @@ class _XMLSaxSitemapHandler(ContentHandler):
     def items(self) -> list[_SitemapItem]:
         return self._items
 
+    def _sitemap_tag(self, name: str) -> str | None:
+        """Return the local name of a tag with the root element's prefix, or `None` for a tag of another namespace."""
+        prefix, _, local_name = name.rpartition(':')
+        return local_name if prefix == self._tag_prefix else None
+
     @override
     def startElement(self, name: str, attrs: AttributesImpl) -> None:
-        if self._root_tag_name is None and name in ('urlset', 'sitemapindex'):
-            self._root_tag_name = name
+        if self._root_tag_name is None:
+            prefix, _, local_name = name.rpartition(':')
+            if local_name in ('urlset', 'sitemapindex'):
+                self._root_tag_name = local_name
+                self._tag_prefix = prefix
 
-        if name in ('loc', 'lastmod', 'changefreq', 'priority'):
-            self._current_tag = name
+        tag = self._sitemap_tag(name)
+        if tag in ('loc', 'lastmod', 'changefreq', 'priority'):
+            self._current_tag = tag
             self._buffer = []
 
     def characters(self, content: str) -> None:
@@ -141,29 +151,30 @@ class _XMLSaxSitemapHandler(ContentHandler):
 
     @override
     def endElement(self, name: str) -> None:
-        if name == self._current_tag:
+        tag = self._sitemap_tag(name)
+        if tag is not None and tag == self._current_tag:
             text = ''.join(self._buffer).strip()
 
-            if name == 'loc':
+            if tag == 'loc':
                 if self._root_tag_name == 'sitemapindex':
                     self._items.append({'type': 'sitemap_url', 'url': text})
                 elif text:
                     self._current_url['loc'] = text
 
-            elif name == 'lastmod' and text:
+            elif tag == 'lastmod' and text:
                 with suppress(ValueError):
                     self._current_url['lastmod'] = datetime.fromisoformat(text.replace('Z', '+00:00'))
 
-            elif name == 'priority' and text:
+            elif tag == 'priority' and text:
                 with suppress(ValueError):
                     self._current_url['priority'] = float(text)
 
-            elif name == 'changefreq' and text in VALID_CHANGE_FREQS:
+            elif tag == 'changefreq' and text in VALID_CHANGE_FREQS:
                 self._current_url['changefreq'] = text
 
             self._current_tag = None
 
-        if name == 'url':
+        if tag == 'url':
             if 'loc' in self._current_url:
                 self.items.append({'type': 'url', **self._current_url})
             self._current_url = {}
