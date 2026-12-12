@@ -1,13 +1,16 @@
 import asyncio
+import gc
+import logging
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
+from weakref import ref
 
 import pytest
 
 from crawlee import service_locator
 from crawlee.configuration import Configuration
-from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
+from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend, SqlStorageBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
 from crawlee.storages._base import Storage
 
@@ -213,3 +216,66 @@ async def test_drop_only_evicts_own_cache_entry(
         await storage_fs.drop()
         assert await storage_type.open(name=name, storage_backend=mem_backend, configuration=config) is storage_mem
         assert await storage_type.open(name=name, storage_backend=fs_backend, configuration=config) is not storage_fs
+
+
+async def test_close_evicts_backend_storages(storage_type: type[Storage]) -> None:
+    """Closing a storage backend removes its storages from the cache, so opening one through it again fails."""
+    storage_backend = SqlStorageBackend()
+    await storage_type.open(storage_backend=storage_backend)
+    await storage_backend.close()
+
+    with pytest.raises(RuntimeError, match=r'SqlStorageBackend is closed'):
+        await storage_type.open(storage_backend=storage_backend)
+
+
+@pytest.mark.parametrize(
+    'backend_type',
+    [
+        pytest.param(MemoryStorageBackend, id='memory'),
+        pytest.param(FileSystemStorageBackend, id='file-system'),
+    ],
+)
+async def test_close_keeps_shared_storages(
+    tmp_path: Path,
+    storage_type: type[Storage],
+    backend_type: type[MemoryStorageBackend | FileSystemStorageBackend],
+) -> None:
+    """Closing a storage backend keeps its storages cached, since other instances of the backend share them."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    closed_backend = backend_type()
+    storage = await storage_type.open(name='shared', storage_backend=closed_backend, configuration=config)
+    await closed_backend.close()
+
+    assert await storage_type.open(name='shared', storage_backend=backend_type(), configuration=config) is storage
+
+
+async def test_failed_close_registration_skips_cache(storage_type: type[Storage]) -> None:
+    """A storage whose close callback can't be registered, as on a closing storage backend, isn't cached."""
+    storage_backend = MemoryStorageBackend()
+    on_close = Mock(side_effect=[RuntimeError('closed'), None])
+
+    with patch.object(storage_backend, 'on_close', on_close):
+        with pytest.raises(RuntimeError, match=r'closed'):
+            await storage_type.open(storage_backend=storage_backend)
+
+        await storage_type.open(storage_backend=storage_backend)
+
+    assert on_close.call_count == 2
+
+
+async def test_dropped_storage_not_kept_alive(storage_type: type[Storage], caplog: pytest.LogCaptureFixture) -> None:
+    """A dropped storage isn't kept alive by its storage backend, and closing the storage backend later logs nothing."""
+    storage_backend = SqlStorageBackend()
+    storage = await storage_type.open(storage_backend=storage_backend)
+    storage_ref = ref(storage)
+    await storage.drop()
+
+    del storage
+    gc.collect()
+
+    assert storage_ref() is None
+
+    with caplog.at_level(logging.ERROR):
+        await storage_backend.close()
+
+    assert caplog.messages == []

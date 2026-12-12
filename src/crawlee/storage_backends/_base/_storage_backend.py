@@ -1,18 +1,21 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from logging import getLogger
+from typing import TYPE_CHECKING, ClassVar
 
 from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable
+    from collections.abc import Awaitable, Callable, Hashable
 
     from crawlee.configuration import Configuration
 
     from ._dataset_backend import DatasetBackend
     from ._key_value_store_backend import KeyValueStoreBackend
     from ._request_queue_backend import RequestQueueBackend
+
+logger = getLogger(__name__)
 
 
 @docs_group('Storage backends')
@@ -29,6 +32,59 @@ class StorageBackend(ABC):
     Each storage backend implementation is responsible for ensuring proper initialization, data persistence
     (where applicable), and consistent access patterns across all storage types it supports.
     """
+
+    closes_storages: ClassVar[bool] = False
+    """Whether the storages opened through the storage backend stop working when it closes.
+
+    Only such a storage backend keeps the callbacks registered with `on_close`. Its `get_storage_backend_cache_key` has
+    to differ between its instances, so that one instance never gets the storages of another from the cache.
+    """
+
+    _close_callbacks: list[Callable[[], Awaitable[None]]] | None = None
+    """Callbacks registered with `on_close`. Created on the first one, so subclasses don't need `super().__init__()`."""
+
+    _close_started = False
+    """Whether `close` was called."""
+
+    def on_close(self, callback: Callable[[], Awaitable[None]]) -> None:
+        """Register a callback that `close` awaits before the storage backend releases its resources.
+
+        Each storage created through the storage backend registers one, which removes the storage from the cache of
+        storage instances and lets a key-value store save its autosaved values. Unless `closes_storages` is set, the
+        callback is dropped, since the storages stay usable after `close`.
+
+        Args:
+            callback: The callback to await.
+
+        Raises:
+            RuntimeError: If `closes_storages` is set and `close` was called.
+        """
+        if not self.closes_storages:
+            return
+
+        self._raise_if_closing()
+
+        if self._close_callbacks is None:
+            self._close_callbacks = []
+
+        self._close_callbacks.append(callback)
+
+    async def close(self) -> None:
+        """Close the storage backend.
+
+        Awaits each callback registered with `on_close` once, logging those that fail. A call made while another one
+        runs doesn't wait for its callbacks, and a cancelled call skips those that haven't run yet. A storage backend
+        that holds connections releases them after calling this method, so that the callbacks can still use them.
+        """
+        self._close_started = True
+        callbacks = self._close_callbacks or []
+        self._close_callbacks = None
+
+        for callback in callbacks:
+            try:
+                await callback()
+            except Exception:
+                logger.exception('A close callback of the storage backend failed.')
 
     def get_storage_backend_cache_key(self, configuration: Configuration) -> Hashable:  # noqa: ARG002
         """Return a cache key that can differentiate between different storages of this and other backends.
@@ -74,6 +130,11 @@ class StorageBackend(ABC):
     def get_rate_limit_errors(self) -> dict[int, int]:
         """Return statistics about rate limit errors encountered by the HTTP client in storage backend."""
         return {}
+
+    def _raise_if_closing(self) -> None:
+        """Raise if `close` was called."""
+        if self._close_started:
+            raise RuntimeError(f'The {self.__class__.__name__} is closed.')
 
     async def _purge_if_needed(
         self,

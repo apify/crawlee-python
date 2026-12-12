@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import warnings
 from logging import getLogger
 from pathlib import Path
@@ -50,6 +51,8 @@ class SqlStorageBackend(StorageBackend):
         This is an experimental feature. The behavior and interface may change in future versions.
     """
 
+    closes_storages = True
+
     _DEFAULT_DB_NAME = 'crawlee.db'
     """Default database name if not specified in connection string."""
 
@@ -76,6 +79,7 @@ class SqlStorageBackend(StorageBackend):
         self._owns_engine = engine is None
         self._initialized = False
         self._closed = False
+        self._close_task: asyncio.Task[None] | None = None
         self.session_maker: async_sessionmaker[AsyncSession] | None = None
 
         self._listeners_registered = False
@@ -168,24 +172,35 @@ class SqlStorageBackend(StorageBackend):
 
             self._initialized = True
 
+    @override
     async def close(self) -> None:
         """Close the database connection pool, unless the engine was passed in.
 
-        The storage backend and the storages opened with it can't be used afterwards.
+        Key-value stores opened with the storage backend save their autosaved values first. Further calls wait for the
+        first one, and cancelling a call doesn't stop the closing. The storage backend and the storages can't be used
+        afterwards.
         """
-        if self._closed:
-            return
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._close())
+            await asyncio.shield(self._close_task)
+        elif not self._close_task.done():
+            # Only the first call raises the errors of the closing.
+            await asyncio.wait([self._close_task])
 
-        self._closed = True
-        self.session_maker = None
+    async def _close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            self._closed = True
+            self.session_maker = None
 
-        if self._engine is not None and self._owns_engine:
-            if self._listeners_registered:
-                event.remove(self._engine.sync_engine, 'connect', self._on_connect)
-                self._listeners_registered = False
+            if self._engine is not None and self._owns_engine:
+                if self._listeners_registered:
+                    event.remove(self._engine.sync_engine, 'connect', self._on_connect)
+                    self._listeners_registered = False
 
-            await self._engine.dispose()
-        self._engine = None
+                await self._engine.dispose()
+            self._engine = None
 
     def create_session(self) -> AsyncSession:
         """Create a new database session.
@@ -216,6 +231,7 @@ class SqlStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> SqlDatasetBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
         await self.initialize(configuration)
 
@@ -238,6 +254,7 @@ class SqlStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> SqlKeyValueStoreBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
         await self.initialize(configuration)
 
@@ -260,6 +277,7 @@ class SqlStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> SqlRequestQueueBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
         await self.initialize(configuration)
 

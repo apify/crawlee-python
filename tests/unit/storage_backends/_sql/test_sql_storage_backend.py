@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import sys
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
 from crawlee.storages import Dataset
+from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -109,18 +111,57 @@ async def test_close_disposes_own_engine(tmp_path: Path) -> None:
     await engine.dispose()
 
 
-async def test_new_backend_skips_storages_of_closed_one(tmp_path: Path) -> None:
-    """A new backend opens its own storage instead of the cached one bound to a closed backend."""
+async def test_cancelled_close_disposes_own_engine(tmp_path: Path) -> None:
+    """A `close()` cancelled in a close callback still disposes the engine created from the connection string."""
+    storage_backend = SqlStorageBackend(connection_string=f'sqlite+aiosqlite:///{tmp_path / "test.db"}')
+    await storage_backend.initialize(Configuration(storage_dir=str(tmp_path)))
+    engine = storage_backend.engine
+    storage_backend.on_close(AsyncMock(side_effect=asyncio.CancelledError))
+
+    with patch.object(AsyncEngine, 'dispose', AsyncMock()) as dispose, pytest.raises(asyncio.CancelledError):
+        await storage_backend.close()
+
+    dispose.assert_awaited_once()
+    await engine.dispose()
+
+
+async def test_concurrent_close_waits_for_first(tmp_path: Path) -> None:
+    """A `close()` made while the first one runs waits for it, and cancelling the first one doesn't stop the closing."""
+    storage_backend = SqlStorageBackend(connection_string=f'sqlite+aiosqlite:///{tmp_path / "test.db"}')
+    await storage_backend.initialize(Configuration(storage_dir=str(tmp_path)))
+    engine = storage_backend.engine
+    release_callback = asyncio.Event()
+    callback = AsyncMock(side_effect=release_callback.wait)
+    storage_backend.on_close(callback)
+
+    with patch.object(AsyncEngine, 'dispose', AsyncMock()) as dispose:
+        first_close = asyncio.create_task(storage_backend.close())
+        assert await poll_until_condition(lambda: callback.called)
+        second_close = asyncio.create_task(storage_backend.close())
+        first_close.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await first_close
+
+        assert not second_close.done()
+        dispose.assert_not_awaited()
+
+        release_callback.set()
+        await second_close
+
+    dispose.assert_awaited_once()
+    await engine.dispose()
+
+
+async def test_new_backend_skips_storages_of_open_one(tmp_path: Path) -> None:
+    """A new backend opens its own storage instead of the cached one of a backend that's still open."""
     configuration = Configuration(storage_dir=str(tmp_path), purge_on_start=False)
 
-    async with SqlStorageBackend() as storage_backend:
-        old_dataset = await Dataset.open(name='results', storage_backend=storage_backend, configuration=configuration)
-
-    async with SqlStorageBackend() as storage_backend:
+    async with SqlStorageBackend() as open_backend, SqlStorageBackend() as storage_backend:
+        open_dataset = await Dataset.open(name='results', storage_backend=open_backend, configuration=configuration)
         dataset = await Dataset.open(name='results', storage_backend=storage_backend, configuration=configuration)
-        await dataset.push_data({'key': 'value'})
 
-    assert dataset is not old_dataset
+    assert dataset is not open_dataset
 
 
 async def test_new_backend_purges_default_dataset(tmp_path: Path) -> None:
