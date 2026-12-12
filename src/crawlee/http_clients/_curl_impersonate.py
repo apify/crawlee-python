@@ -144,12 +144,15 @@ class _CurlImpersonateResponse(HttpResponse):
         # Reading a body after its transfer is cancelled would raise the `CancelledError` of the transfer.
         if self._content is None:
             self._consumed = True
-        # `aclose` of `curl_cffi` waits for the rest of the body, while cancelling the transfer closes its connection.
-        transfer = self._response.astream_task
+        # Before 0.17.1, `curl_cffi` runs the transfer in a task and its `aclose` waits for the rest of the body, so the
+        # task is cancelled to close the connection. From 0.17.1, `aclose` aborts the transfer itself.
+        transfer = getattr(self._response, 'astream_task', None)
         try:
             if isinstance(transfer, asyncio.Task):
                 transfer.cancel()
                 await asyncio.wait([transfer])
+            else:
+                await self._response.aclose()
         finally:
             self._lease = None
 
