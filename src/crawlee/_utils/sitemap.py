@@ -225,9 +225,15 @@ class _XmlSitemapParser:
         self._parser = _SitemapExpatParser()
         self._handler = _XMLSaxSitemapHandler()
         self._parser.setContentHandler(self._handler)
+        self._content_started = False
 
     async def process_chunk(self, chunk: str) -> AsyncGenerator[_SitemapItem, None]:
         """Process a chunk of XML data and yield items one by one."""
+        # Expat rejects a document with whitespace before the XML declaration, which search engines tolerate.
+        if not self._content_started:
+            chunk = chunk.lstrip()
+            self._content_started = bool(chunk)
+
         try:
             self._parser.feed(chunk)
 
