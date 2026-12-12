@@ -1131,7 +1131,7 @@ requires-dist = [
     { name = "crawlee", extras = ["adaptive-crawler", "pydantic-ai", "beautifulsoup", "cli", "curl-impersonate", "httpx", "parsel", "playwright", "otel", "sql-sqlite", "sql-postgres", "sql-mysql", "stagehand", "redis"], marker = "extra == 'all'" },
     { name = "crawlee", extras = ["beautifulsoup", "parsel"], marker = "extra == 'adaptive-crawler'" },
     { name = "cryptography", marker = "extra == 'sql-mysql'", specifier = ">=46.0.5" },
-    { name = "curl-cffi", marker = "extra == 'curl-impersonate'", specifier = ">=0.9.0" },
+    { name = "curl-cffi", marker = "extra == 'curl-impersonate'", specifier = ">=0.17.1" },
     { name = "html5lib", marker = "extra == 'beautifulsoup'", specifier = ">=1.0" },
     { name = "httpx2", extras = ["brotli", "http2", "zstd"], marker = "extra == 'httpx'", specifier = ">=2.12.0" },
     { name = "impit", specifier = ">=0.13.2" },
