@@ -483,6 +483,29 @@ async def test_text_sitemap_ignores_utf8_byte_order_mark(*, compressed: bool, ch
     assert [item.loc for item in items] == urls
 
 
+@pytest.mark.parametrize(
+    ('leading', 'chunk_size'),
+    [
+        pytest.param('\n', None, id='newline'),
+        pytest.param('\r\n\t  \r\n', None, id='mixed-whitespace'),
+        pytest.param('\ufeff\n', None, id='byte-order-mark-and-newline'),
+        pytest.param('\n\n', 1, id='split-across-chunks'),
+    ],
+)
+async def test_xml_sitemap_ignores_leading_whitespace(
+    leading: str, chunk_size: int | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Whitespace before the XML declaration must not make the whole sitemap unreadable."""
+    body = f'{leading}{get_basic_sitemap()}'.encode()
+    client, _ = _make_stream_client(lambda _url: body, chunk_size=chunk_size)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee._utils.sitemap'):
+        items = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.xml'}], client)]
+
+    assert {item.loc for item in items} == get_basic_results()
+    assert caplog.records == []
+
+
 async def test_nested_sitemaps_followed_only_to_default_max_depth() -> None:
     """A chain of unique nested sitemap URLs is followed only up to the default max depth."""
     chain_length = 3 * DEFAULT_MAX_DEPTH
