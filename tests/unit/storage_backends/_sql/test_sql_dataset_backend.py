@@ -332,10 +332,18 @@ async def test_get_data_skips_non_dict_item(
     ('first_read_desc', 'change', 'read_kwargs', 'expected_ids', 'statement_part'),
     [
         pytest.param(False, None, {'offset': 2, 'limit': 2}, [2, 3], 'dataset_records.item_id >', id='next-page'),
+        pytest.param(
+            True,
+            None,
+            {'offset': 2, 'limit': 2, 'desc': True},
+            [3, 2],
+            'dataset_records.item_id <',
+            id='next-page-desc',
+        ),
         pytest.param(False, None, {'offset': 3, 'limit': 2}, [3, 4], 'JOIN', id='other-offset'),
         pytest.param(False, None, {'offset': 2, 'limit': 2, 'desc': True}, [3, 2], 'JOIN', id='other-order'),
         pytest.param(True, 'push', {'offset': 2, 'limit': 2, 'desc': True}, [4, 3], 'JOIN', id='after-push'),
-        pytest.param(False, 'purge', {'offset': 2, 'limit': 2}, [2, 3], 'JOIN', id='after-purge'),
+        pytest.param(False, 'purge', {'offset': 2, 'limit': 2}, [2, 3], 'JOIN', id='after-other-client-purge'),
     ],
 )
 async def test_get_data_continues_only_next_page(
@@ -359,9 +367,13 @@ async def test_get_data_continues_only_next_page(
         if change == 'push':
             await backend.push_data([{'id': 6}])
         elif change == 'purge':
-            await backend.purge()
+            other_client = await storage_backend.create_dataset_backend(name='pages', configuration=configuration)
+            await other_client.purge()
+            # With both datasets purged, the table is empty, so the new items would get the old IDs if an ID could be
+            # given again.
+            await other_backend.purge()
             # As many items as before the purge, so that the number of items stays the same.
-            await backend.push_data([{'id': i} for i in range(6)])
+            await other_client.push_data([{'id': i} for i in range(6)])
 
         listener = Mock()
         event.listen(storage_backend.engine.sync_engine, 'before_cursor_execute', listener)
@@ -369,8 +381,19 @@ async def test_get_data_continues_only_next_page(
         event.remove(storage_backend.engine.sync_engine, 'before_cursor_execute', listener)
 
     statements = [call.args[2] for call in listener.call_args_list]
-    [items_statement] = [statement for statement in statements if 'dataset_records.data' in statement]
+    items_select = 'SELECT dataset_records.item_id, dataset_records.data'
+    [items_statement] = [statement for statement in statements if statement.startswith(items_select)]
     assert [item['id'] for item in page.items] == expected_ids
     # A read of the next page filters by the last item ID, and any other read skips `offset` in a subquery joined with
     # the items.
     assert statement_part in items_statement
+
+
+async def test_items_indexed_by_dataset_and_id(configuration: Configuration) -> None:
+    """The items table has an index on `(dataset_id, item_id)`, whose entries a page read skips."""
+    async with SqlStorageBackend() as storage_backend:
+        await storage_backend.create_dataset_backend(name='pages', configuration=configuration)
+        async with storage_backend.engine.connect() as conn:
+            indexes = await conn.run_sync(lambda sync_conn: inspect(sync_conn).get_indexes('dataset_records'))
+
+    assert ['dataset_id', 'item_id'] in [index['column_names'] for index in indexes]

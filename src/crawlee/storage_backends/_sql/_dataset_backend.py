@@ -56,6 +56,9 @@ class _PageEnd:
     total: int
     """Number of items in the dataset when the page was read."""
 
+    first_item_id: int | None
+    """ID of the first item of the dataset when the page was read."""
+
 
 class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, DatasetMetadataBufferDb, DatasetItemDb]):
     """SQL implementation of the dataset backend.
@@ -71,7 +74,7 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
     Items are stored as a JSON object in SQLite and as JSONB in PostgreSQL. These objects must be JSON-serializable.
     The `item_id` auto-increment primary key ensures insertion order is preserved. A page skips `offset` entries of the
     `(dataset_id, item_id)` index, and a read of the page after the previous one continues after its last item while
-    the dataset holds the same number of items.
+    the number of items and the first item stay the same.
     All operations are wrapped in database transactions with CASCADE deletion support.
     """
 
@@ -162,9 +165,6 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
 
         Resets item_count to 0 and deletes all records from dataset_records table.
         """
-        # The positions start from 0 again, so the next read can't continue after an item read before the purge. Reset
-        # before the purge, so that a purge cancelled after its commit doesn't keep the old page end.
-        self._last_page_end = None
         now = datetime.now(UTC)
         await self._purge(
             metadata_kwargs=_DatasetMetadataUpdateParams(
@@ -223,28 +223,42 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
             .where(self._BUFFER_TABLE.storage_id == self._id)
             .scalar_subquery()
         )
-        total_stmt = select(self._METADATA_TABLE.item_count + pending_delta_stmt).where(
+        first_item_id_stmt = (
+            select(sql_func.min(self._ITEM_TABLE.item_id))
+            .where(self._ITEM_TABLE.dataset_id == self._id)
+            .scalar_subquery()
+        )
+        total_stmt = select(self._METADATA_TABLE.item_count + pending_delta_stmt, first_item_id_stmt).where(
             self._METADATA_TABLE.id == self._id
         )
 
         async with self.get_session(with_simple_commit=True) as session:
             total_result = await session.execute(total_stmt)
-            total = total_result.scalar_one_or_none()
+            total_row = total_result.one_or_none()
 
             # The dataset was dropped.
-            if total is None:
+            if total_row is None:
                 return DatasetItemsListPage(count=0, offset=offset, limit=limit or 0, total=0, desc=desc, items=[])
 
-            item_id = self._ITEM_TABLE.item_id
-            order_by = item_id.desc() if desc else item_id.asc()
+            total, first_item_id = total_row
+            item_id_column = self._ITEM_TABLE.item_id
+            order_by = item_id_column.desc() if desc else item_id_column.asc()
             page_end = self._last_page_end
 
             # A push shifts the positions in descending order, and so does an earlier item committed late in ascending
-            # order, so the page continues only while the number of items stays the same.
-            if page_end is not None and page_end.desc == desc and page_end.offset == offset and page_end.total == total:
-                after_page_end = item_id < page_end.item_id if desc else item_id > page_end.item_id
+            # order. A purge and a push of as many items, by this or another client, change the first item ID, since an
+            # ID isn't given again. So the page continues only while the number of items and the first item ID stay the
+            # same.
+            if (
+                page_end is not None
+                and page_end.desc == desc
+                and page_end.offset == offset
+                and page_end.total == total
+                and page_end.first_item_id == first_item_id
+            ):
+                after_page_end = item_id_column < page_end.item_id if desc else item_id_column > page_end.item_id
                 items_stmt = (
-                    select(item_id, self._ITEM_TABLE.data)
+                    select(item_id_column, self._ITEM_TABLE.data)
                     .where(self._ITEM_TABLE.dataset_id == self._id, after_page_end)
                     .order_by(order_by)
                     .limit(limit)
@@ -252,7 +266,7 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
             else:
                 # The offset skips entries of the index, and only the items of the page are read from the table.
                 page_item_ids = (
-                    select(item_id)
+                    select(item_id_column)
                     .where(self._ITEM_TABLE.dataset_id == self._id)
                     .order_by(order_by)
                     .offset(offset)
@@ -260,8 +274,8 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
                     .subquery()
                 )
                 items_stmt = (
-                    select(item_id, self._ITEM_TABLE.data)
-                    .join(page_item_ids, item_id == page_item_ids.c.item_id)
+                    select(item_id_column, self._ITEM_TABLE.data)
+                    .join(page_item_ids, item_id_column == page_item_ids.c.item_id)
                     .order_by(order_by)
                 )
 
@@ -271,7 +285,13 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
             await self._add_buffer_record(session)
 
         if rows:
-            self._last_page_end = _PageEnd(desc=desc, offset=offset + len(rows), item_id=rows[-1].item_id, total=total)
+            self._last_page_end = _PageEnd(
+                desc=desc,
+                offset=offset + len(rows),
+                item_id=rows[-1].item_id,
+                total=total,
+                first_item_id=first_item_id,
+            )
 
         items = list[Mapping[str, JsonSerializable]]()
         for row in rows:
