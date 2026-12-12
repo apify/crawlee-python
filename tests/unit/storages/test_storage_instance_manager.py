@@ -141,6 +141,29 @@ async def test_preexisting_unnamed_storage_open_by_id(storage_type: type[Storage
     assert storage_1.id == storage_1_again.id
 
 
+async def test_open_by_id_then_alias_same_instance(
+    storage_type: type[Storage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A storage opened by ID and then by its alias is one instance, which later alias opens take from the cache."""
+    storage_backend = FileSystemStorageBackend()
+    storage = await storage_type.open(storage_backend=storage_backend)
+
+    # Make service_locator unaware of this storage
+    service_locator.storage_instance_manager.clear_cache()
+
+    storage_by_id = await storage_type.open(id=storage.id, storage_backend=storage_backend)
+    storage_by_alias = await storage_type.open(storage_backend=storage_backend)
+
+    assert storage_by_alias is storage_by_id
+
+    opener = AsyncMock()
+    for opener_name in ('create_dataset_backend', 'create_kvs_backend', 'create_rq_backend'):
+        monkeypatch.setattr(storage_backend, opener_name, opener)
+
+    assert await storage_type.open(storage_backend=storage_backend) is storage_by_id
+    opener.assert_not_awaited()
+
+
 async def test_concurrent_open_datasets() -> None:
     """Test that concurrent open datasets with the same name return the same instance."""
     barrier = asyncio.Barrier(2)

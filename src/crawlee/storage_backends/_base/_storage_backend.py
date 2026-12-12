@@ -46,6 +46,11 @@ class StorageBackend(ABC):
     _close_started = False
     """Whether `close` was called."""
 
+    _purged_storages: set[tuple[Hashable, type, str]] | None = None
+    """Cache key, backend type and ID of each storage that `_purge_if_needed` purged or is purging. Created on the
+    first purge.
+    """
+
     def on_close(self, callback: Callable[[], Awaitable[None]]) -> None:
         """Register a callback that `close` awaits before the storage backend releases its resources.
 
@@ -145,12 +150,29 @@ class StorageBackend(ABC):
 
         The purge is only performed if the configuration indicates that it should be done and the storage
         is not a named storage. Named storages are considered global and will typically outlive the run,
-        so they are not purged.
+        so they are not purged. The storage backend purges each storage once, so that opening a storage again,
+        such as by alias after by ID, keeps what was written to it since the first open returned.
 
         Args:
             backend: The dataset, key-value store, or request queue backend to potentially purge.
             configuration: Configuration that determines whether purging should occur.
         """
         metadata = await backend.get_metadata()
-        if configuration.purge_on_start and metadata.name is None:
+        if not configuration.purge_on_start or metadata.name is not None:
+            return
+
+        if self._purged_storages is None:
+            self._purged_storages = set()
+
+        # Marked before the purge, so that a concurrent open of the same storage doesn't purge it again.
+        storage_key = (self.get_storage_backend_cache_key(configuration), type(backend), metadata.id)
+        if storage_key in self._purged_storages:
+            return
+
+        self._purged_storages.add(storage_key)
+
+        try:
             await backend.purge()
+        except BaseException:
+            self._purged_storages.discard(storage_key)
+            raise

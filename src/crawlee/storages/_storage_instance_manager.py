@@ -109,7 +109,8 @@ class StorageInstanceManager:
                 the digits "0" through "9", and the hyphen ("-") but only in the middle of the string
                 (e.g. "my-value-1").
             alias: Storage alias (run scope, creates unnamed storage).
-            backend_opener_coro: Coroutine to open the dataset, KVS or RQ backend when the instance is not cached.
+            backend_opener_coro: Coroutine to open the dataset, KVS or RQ backend when the instance is not cached under
+                `id`, `name` or `alias`.
             register_close_callback: Function that registers a callback awaited when the storage backend closes. The
                 callback removes the storage from the cache and releases its resources.
             release_resources: Function that the close callback awaits with the storage after removing it from the
@@ -184,6 +185,16 @@ class StorageInstanceManager:
                 backend = await backend_opener_coro
 
                 metadata = await backend.get_metadata()
+
+                # The storage may already be open under another identifier, such as by ID before by alias.
+                if cached_instance := self._get_from_cache(
+                    cls,
+                    id=metadata.id,
+                    storage_backend_cache_key=storage_backend_cache_key,
+                ):
+                    if alias is not None:
+                        self._cache.by_alias[cls][alias][storage_backend_cache_key] = cached_instance
+                    return cached_instance
 
                 instance = cls(backend, metadata.id, metadata.name)  # ty: ignore[too-many-positional-arguments]
                 instance_name = getattr(instance, 'name', None)
