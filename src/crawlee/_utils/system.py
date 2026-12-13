@@ -97,15 +97,28 @@ elif sys.platform == 'win32':
     from crawlee._utils._windows_memory import get_proportional_memory
 
     def _get_used_memory(process: psutil.Process) -> int:
-        """Count each resident page in proportion to the number of processes sharing it."""
+        """Count each resident page in proportion to its reported share count.
+
+        Raises:
+            psutil.Error: If the process refuses inspection or is gone.
+        """
         rss = int(process.memory_info().rss)
         try:
             proportional_memory = get_proportional_memory(process.pid, rss)
         except OSError:
             # Reading the working set needs more permissions than reading RSS.
-            return rss
-        return proportional_memory or rss
+            proportional_memory = 0
+        if proportional_memory:
+            return proportional_memory
+        logger_once.log(
+            'Unable to read the Windows working set of a process, falling back to RSS for it - shared memory may be '
+            'counted repeatedly.',
+            key='working_set_unavailable',
+            level=WARNING,
+        )
+        return rss
 elif sys.platform == 'darwin':
+    from crawlee._utils._macos_memory import get_shared_memory_overcount
     from crawlee._utils._macos_memory import get_used_memory as _get_used_memory
 else:
 
@@ -175,9 +188,9 @@ class MemoryUsageInfo(BaseModel):
     ]
     """Memory usage of the current Python process and its children.
 
-    This is an estimate. It uses proportional resident memory on Linux and Windows and the process footprint on
-    macOS. When those readings are unavailable, it uses RSS, which counts shared memory in every process that maps
-    it. Processes that cannot be inspected are left out of the sum.
+    The estimate uses proportional resident memory on Linux and Windows and the process footprint on macOS. If a reading
+    is unavailable, Crawlee uses RSS, which counts shared memory in every process that maps it. Processes that cannot be
+    inspected are left out of the sum.
     """
 
     # Workaround for Pydantic and type checkers when using Annotated with default_factory
@@ -276,8 +289,8 @@ def get_cpu_info(cpu_load: proclimits.CpuLoad | None = None) -> CpuInfo:
 def get_memory_info() -> MemoryInfo:
     """Retrieve the current memory usage of the process and its children.
 
-    The reported `current_size` uses the platform's memory estimate for each process. The system-wide figures
-    come from the memory limit when one applies to this process.
+    The reported `current_size` uses the platform's memory estimate for each process. The system-wide figures come from
+    the memory limit when one applies to this process.
     """
     logger.debug('Calling get_memory_info()...')
     _log_resource_limits()
@@ -300,8 +313,13 @@ def get_memory_info() -> MemoryInfo:
             level=WARNING,
         )
 
-    for child in children:
-        current_size_bytes += _get_child_used_memory(child)
+    if sys.platform == 'darwin' and children:
+        sizes = {current_process.pid: current_size_bytes}
+        sizes.update((child.pid, _get_child_used_memory(child)) for child in children)
+        current_size_bytes = sum(sizes.values()) - get_shared_memory_overcount(sizes)
+    else:
+        for child in children:
+            current_size_bytes += _get_child_used_memory(child)
 
     budget = proclimits.get_memory_budget()
 
