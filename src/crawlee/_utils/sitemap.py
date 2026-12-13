@@ -127,9 +127,9 @@ class _XMLSaxSitemapHandler(ContentHandler):
         return self._items
 
     def _sitemap_tag(self, name: str) -> str | None:
-        """Return the local name of a tag with the root element's prefix, or `None` for a tag of another namespace."""
+        """Return the local name of a sitemap tag, or `None` for a tag with another namespace prefix."""
         prefix, _, local_name = name.rpartition(':')
-        return local_name if prefix == self._tag_prefix else None
+        return local_name if prefix in ('', self._tag_prefix) else None
 
     @override
     def startElement(self, name: str, attrs: AttributesImpl) -> None:

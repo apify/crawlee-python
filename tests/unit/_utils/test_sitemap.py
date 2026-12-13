@@ -704,6 +704,23 @@ async def test_sitemap_with_entity_declaration_is_rejected(caplog: pytest.LogCap
             id='prefixed-urlset',
         ),
         pytest.param(
+            '<s:urlset xmlns:s="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            '<url><loc>https://example.com/a</loc></url>'
+            '</s:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-root-unprefixed-children',
+        ),
+        pytest.param(
+            '<ns0:urlset xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">'
+            '<ns0:url><ns0:loc>https://example.com/a</ns0:loc>'
+            '<image:image><image:loc>https://example.com/a.png</image:loc></image:image></ns0:url>'
+            '</ns0:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-urlset-extension-namespace-ignored',
+        ),
+        pytest.param(
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
             'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">'
             '<url><loc>https://example.com/a</loc>'
@@ -715,7 +732,7 @@ async def test_sitemap_with_entity_declaration_is_rejected(caplog: pytest.LogCap
     ],
 )
 async def test_sitemap_with_namespace_prefix(content: str, expected_urls: list[str]) -> None:
-    """Tags with the prefix of the root element are parsed, and tags from other namespaces are ignored."""
+    """Tags with no prefix or the root element's prefix are parsed, and tags from other namespaces are ignored."""
     sitemap = await Sitemap.from_xml_string(content)
 
     assert sitemap.urls == expected_urls
