@@ -479,8 +479,8 @@ async def test_late_buffer_record_kept(rq_backend: SqlRequestQueueBackend, monke
 @pytest.mark.parametrize(
     ('queue_id', 'name'),
     [
-        pytest.param('queue-id', None, id='by id'),
-        pytest.param(None, 'new-queue', id='new queue by name'),
+        pytest.param('queue-id', None, id='by-id'),
+        pytest.param(None, 'new-queue', id='new-queue-by-name'),
     ],
 )
 async def test_open_error_raises(

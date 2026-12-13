@@ -438,15 +438,13 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
         dialect = self._storage_backend.get_dialect_name()
 
         if dialect in {'postgresql', 'mysql', 'mariadb'}:
-            # On PostgreSQL `key_share` locks the row `FOR NO KEY UPDATE`, which doesn't conflict with the key share
-            # lock that inserting a storage's items takes on its metadata row.
             select_stmt = (
                 select(self._METADATA_TABLE)
                 .where(
                     self._METADATA_TABLE.id == self._id,
                     select(self._BUFFER_TABLE.id).where(self._BUFFER_TABLE.storage_id == self._id).exists(),
                 )
-                .with_for_update(skip_locked=True, key_share=True)
+                .with_for_update(skip_locked=True)
             )
 
             try:
@@ -481,23 +479,6 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
 
         return False
 
-    async def _has_pending_buffer_updates(self, session: AsyncSession) -> bool:
-        """Check if there are pending buffer updates not yet applied to metadata.
-
-        Returns False only when buffer_locked_until is NULL (metadata is consistent).
-
-        Returns:
-            True if metadata might be inconsistent due to pending buffer updates.
-        """
-        result = await session.execute(
-            select(self._METADATA_TABLE.buffer_locked_until).where(self._METADATA_TABLE.id == self._id)
-        )
-
-        locked_until = result.scalar()
-
-        # Any non-NULL value means there are pending updates
-        return locked_until is not None
-
     async def _process_buffers(self) -> None:
         """Process pending buffer updates and apply them to metadata."""
         async with self.get_session(with_simple_commit=True) as session:
@@ -506,11 +487,9 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
                 # Another process is currently processing buffers or lock acquisition failed
                 return
 
-            # Apply aggregated buffer updates to metadata
             applied_count, max_buffer_id = await self._apply_buffer_updates(session)
 
             if max_buffer_id is None:
-                # No buffer records to process.
                 return
 
             delete_stmt = delete(self._BUFFER_TABLE).where(
@@ -523,4 +502,9 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
             # The delete also removes a record with a lower ID than the highest applied one that was committed after the
             # aggregation, which hasn't been applied. The processing is then undone and left to the next metadata read.
             if result.rowcount != applied_count:
+                logger.debug(
+                    'Rolled back applying the metadata buffer of %s %s, since a record was committed meanwhile.',
+                    self._STORAGE_TYPE.lower(),
+                    self._id,
+                )
                 await session.rollback()
