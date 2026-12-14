@@ -419,6 +419,7 @@ async def test_custom_headers_not_sent_with_later_navigation(
         controlled_url = str(server_url / 'headers')
 
     crawler = PlaywrightCrawler(browser_type=browser_type)
+    controlled_navigation_headers = dict[str, str]()
     later_navigation_headers = dict[str, str]()
 
     @crawler.router.default_handler
@@ -430,6 +431,8 @@ async def test_custom_headers_not_sent_with_later_navigation(
 
     @crawler.router.handler('controlled')
     async def controlled_handler(context: PlaywrightCrawlingContext) -> None:
+        controlled_navigation_headers.update(await context.response.request.all_headers())
+
         if page_navigates:
             await context.page.wait_for_url(other_origin_url)
         else:
@@ -438,6 +441,10 @@ async def test_custom_headers_not_sent_with_later_navigation(
         later_navigation_headers.update(json.loads(await context.page.inner_text('body')))
 
     await crawler.run([start_url])
+
+    # The service worker answered the navigation request, so it skipped the route and went without the headers.
+    assert controlled_navigation_headers
+    assert 'authorization' not in controlled_navigation_headers
 
     assert later_navigation_headers
     assert 'authorization' not in later_navigation_headers

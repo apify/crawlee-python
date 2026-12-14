@@ -39,7 +39,8 @@ class NavigationRequestInterceptor:
     The navigation request doesn't always reach the route. A service worker, for example, answers it without
     routing. The page still reports such a request, so the route applies the overrides only to the first
     main-frame navigation request that the page reports, and to no other request. Call `stop` once the
-    navigation ends, so that a navigation started later can't get them either.
+    navigation ends. It covers a page that reported no navigation request at all, where the first navigation
+    that starts later would otherwise count as that request.
     """
 
     def __init__(
@@ -58,10 +59,11 @@ class NavigationRequestInterceptor:
         self._navigation_request: PlaywrightRequest | None = None
 
     async def register(self) -> None:
-        """Start routing the page's requests through this interceptor.
+        """Start recording the page's navigation request and routing its requests through this interceptor.
 
-        Once the overrides are applied, the route's predicate stops matching, so any later request
-        (subresources, XHRs, client-side navigations) skips the handler entirely.
+        The route's predicate stops matching once the overrides are applied, once another main-frame navigation
+        request reaches the route, or once `stop` is called. Any later request (subresources, XHRs, client-side
+        navigations) then skips the handler entirely.
         """
         self._page.on('request', self._record_navigation_request)
         await self._page.route(lambda _: self._active, self._handle_route)
