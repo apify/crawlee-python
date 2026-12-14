@@ -34,7 +34,7 @@ env:
 jobs:
   build_docs:
     name: Build docs
-    # Holds only the docs build tokens, so the docs toolchain never runs where the service account token is available.
+    # Holds only the docs build tokens, so the docs toolchain never runs where an app token can be requested.
     environment:
       name: docs
       deployment: false
@@ -130,22 +130,33 @@ jobs:
       - name: Deploy artifact to GitHub Pages
         uses: actions/deploy-pages@v5.0.1
 
-  # The service account token is only used in a job that does not run the docs toolchain.
+  # The Docs Deployer token is only requested in a job that does not run the docs toolchain.
   invalidate_cloudfront_cache:
     name: Invalidate CloudFront cache
     needs: [deploy_docs]
     environment:
       name: automation
       deployment: false
-    permissions: {}
+    permissions:
+      # For the Docs Deployer token.
+      id-token: write
     runs-on: ubuntu-latest
 
     steps:
+      - name: Get Docs Deployer token
+        id: app-token
+        uses: apify/actions/get-github-app-token@v1.15.0
+        with:
+          app: apify-docs-deployer
+          repositories: apify-docs-private
+          permissions: |
+            actions: write
+
       - name: Invalidate CloudFront cache
         run: |
           gh workflow run invalidate-cloudfront.yml \
-            --repo apify/apify-docs-private \
+            --repo apify/apify-docs-private --ref main \
             --field deployment=crawlee-web
           echo "✅ CloudFront cache invalidation workflow triggered successfully"
         env:
-          GITHUB_TOKEN: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
