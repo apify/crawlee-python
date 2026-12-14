@@ -162,3 +162,6 @@ class RequestQueueBackend(ABC):
             on this one, so the request may be processed twice.
         """
         return False
+
+    async def close(self) -> None:  # noqa: B027
+        """Release resources held by this backend instance without modifying persisted storage data."""

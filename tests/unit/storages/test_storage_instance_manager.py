@@ -10,7 +10,10 @@ import pytest
 
 from crawlee import service_locator
 from crawlee.configuration import Configuration
+from crawlee.events import EventManager
+from crawlee.events._types import Event, EventPersistStateData
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend, SqlStorageBackend
+from crawlee.storage_backends._file_system import FileSystemRequestQueueBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
 from crawlee.storages._base import Storage
 
@@ -302,3 +305,65 @@ async def test_dropped_storage_not_kept_alive(storage_type: type[Storage], caplo
         await storage_backend.close()
 
     assert caplog.messages == []
+
+
+async def test_open_fs_rq_by_id_then_alias_keeps_single_persist_state_listener(tmp_path: Path) -> None:
+    """Opening a file-system RQ by ID then by alias closes the duplicate backend and keeps one listener."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        rq_id = initial_rq.id
+        await initial_rq.add_request('https://example.com/initial')
+        await initial_rq._backend.close()
+        service_locator.storage_instance_manager.clear_cache()
+
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+        rq_by_id = await RequestQueue.open(id=rq_id, storage_backend=storage_backend, configuration=config)
+        listeners = event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})
+        assert len(listeners) == 1
+
+        # Persist a newer request so we can verify the discarded duplicate backend neither stays registered nor
+        # overwrites the KVS record with its older snapshot.
+        await rq_by_id.add_request('https://example.com/live')
+        event_manager.emit(event=Event.PERSIST_STATE, event_data=EventPersistStateData(is_migrating=False))
+        await event_manager.wait_for_all_listeners_to_complete()
+
+        with patch.object(
+            FileSystemRequestQueueBackend, 'close', autospec=True, wraps=FileSystemRequestQueueBackend.close
+        ) as discarded_close:
+            rq_by_alias = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+
+        assert rq_by_alias is rq_by_id
+        discarded_close.assert_awaited_once()
+        assert len(event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})) == 1
+
+        # A subsequent PERSIST_STATE event must keep the live state intact and still only have one listener.
+        event_manager.emit(event=Event.PERSIST_STATE, event_data=EventPersistStateData(is_migrating=False))
+        await event_manager.wait_for_all_listeners_to_complete()
+
+        kvs = await KeyValueStore.open(storage_backend=storage_backend, configuration=config)
+        persisted = await kvs.get_value(f'CRAWLEE_REQUEST_QUEUE_STATE_{rq_id}')
+        assert persisted is not None
+        assert 'https://example.com/live' in persisted['regular_requests']
+
+        await rq_by_id._backend.close()
+
+
+async def test_failed_close_registration_closes_fs_rq_backend(tmp_path: Path) -> None:
+    """A file-system RQ whose close callback fails registration does not leave a PERSIST_STATE listener behind."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        on_close = Mock(side_effect=RuntimeError('closed'))
+        with patch.object(storage_backend, 'on_close', on_close), pytest.raises(RuntimeError, match=r'closed'):
+            await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}

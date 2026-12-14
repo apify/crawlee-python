@@ -98,3 +98,6 @@ class DatasetBackend(ABC):
             The page, with `total` set to the number of items in the dataset, `count` to the number of stored items
             it covers, and `limit` to the passed `limit`, or to the number of the remaining items when it's `None`.
         """
+
+    async def close(self) -> None:  # noqa: B027
+        """Release resources held by this backend instance without modifying persisted storage data."""

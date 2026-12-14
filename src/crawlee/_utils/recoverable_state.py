@@ -142,12 +142,15 @@ class RecoverableState(Generic[TStateModel]):
             self._initialized = True
             return self.current_value
 
-    async def teardown(self) -> None:
+    async def teardown(self, *, persist: bool = True) -> None:
         """Clean up resources used by the recoverable state.
 
-        If persistence is enabled, this method deregisters the object from PERSIST_STATE events and persists the
-        current state one last time, logging a warning if that fails. The in-memory state is kept, and `initialize`
-        can be called again.
+        If persistence is enabled, this method deregisters the object from PERSIST_STATE events and, when `persist` is
+        true, persists the current state one last time, logging a warning if that fails. The in-memory state is kept,
+        and `initialize` can be called again.
+
+        Args:
+            persist: Whether to write the current state one last time during teardown.
         """
         async with self._lock:
             self._initialized = False
@@ -156,7 +159,8 @@ class RecoverableState(Generic[TStateModel]):
                 return
 
             self._event_manager.off(event=Event.PERSIST_STATE, listener=self._persist_state_on_event)
-            await self._persist_state_quietly(skip_unchanged=False)
+            if persist:
+                await self._persist_state_quietly(skip_unchanged=False)
 
     @property
     def current_value(self) -> TStateModel:

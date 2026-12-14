@@ -281,6 +281,11 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         return backend
 
     @override
+    async def close(self) -> None:
+        async with self._lock:
+            await self._state.teardown(persist=False)
+
+    @override
     async def drop(self) -> None:
         async with self._lock:
             # Remove the RQ dir recursively if it exists.

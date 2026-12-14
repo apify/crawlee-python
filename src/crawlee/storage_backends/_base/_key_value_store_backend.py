@@ -127,3 +127,6 @@ class KeyValueStoreBackend(ABC):
         Returns:
             True if a record with the given key exists, False otherwise.
         """
+
+    async def close(self) -> None:  # noqa: B027
+        """Release resources held by this backend instance without modifying persisted storage data."""

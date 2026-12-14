@@ -876,3 +876,22 @@ async def test_infinite_float_is_restored() -> None:
 
     assert (await restored_state.initialize()).value == float('inf')
     await restored_state.teardown()
+
+
+async def test_teardown_without_persist_skips_save(event_manager: EventManager) -> None:
+    """`teardown(persist=False)` stops listening for PERSIST_STATE events without overwriting the persisted record."""
+    kvs = await KeyValueStore.open()
+    await kvs.set_value(KEY, {'counter': 7, 'message': 'hello'})
+
+    recoverable_state = _build_state()
+    await recoverable_state.initialize()
+    recoverable_state.current_value.counter = 99
+
+    await recoverable_state.teardown(persist=False)
+
+    assert recoverable_state.is_initialized is False
+    assert await kvs.get_value(KEY) == {'counter': 7, 'message': 'hello'}
+
+    recoverable_state.current_value.counter = 100
+    await _emit_persist_state(event_manager)
+    assert await kvs.get_value(KEY) == {'counter': 7, 'message': 'hello'}
