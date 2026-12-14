@@ -175,14 +175,14 @@ class DatasetItemDb(Base):
     """Items table for datasets."""
 
     __tablename__ = 'dataset_records'
+    __table_args__ = (Index('idx_dataset_item_order', 'dataset_id', 'item_id'), {'sqlite_autoincrement': True})
 
     item_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    """Auto-increment primary key preserving insertion order."""
+    """Auto-increment primary key preserving insertion order. An ID isn't given to a new item again."""
 
     dataset_id: Mapped[str] = mapped_column(
         String(20),
         ForeignKey('datasets.dataset_id', ondelete='CASCADE'),
-        index=True,
     )
     """Foreign key to metadata dataset record."""
 
