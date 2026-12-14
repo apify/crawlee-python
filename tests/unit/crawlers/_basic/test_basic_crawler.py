@@ -32,7 +32,7 @@ from crawlee._utils.robots import RobotsTxtFile
 from crawlee._utils.time import SharedTimeout
 from crawlee.autoscaling import AutoscaledPool, ConcurrencyConsumer, ConcurrencySystem
 from crawlee.configuration import Configuration
-from crawlee.crawlers import BasicCrawler
+from crawlee.crawlers import BasicCrawler, ContextPipeline, HttpCrawlingContext
 from crawlee.crawlers._basic._crawler_run import CrawlerRun
 from crawlee.errors import (
     ContextPipelineInterruptedError,
@@ -76,7 +76,7 @@ from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import AsyncGenerator, Callable, Sequence
     from pathlib import Path
 
     from crawlee._types import JsonSerializable
@@ -880,6 +880,37 @@ async def test_failed_mark_gets_second_attempt(caplog: pytest.LogCaptureFixture,
     assert any('trying again' in record.message for record in caplog.records if record.levelno == logging.WARNING)
     request_handler.assert_awaited_once()
     assert stats.requests_succeeded == 1
+
+
+async def test_cleanup_error_retries_request() -> None:
+    """A cleanup error drops the results, gives the error handler the basic context and retries without `mark_bad`."""
+    cleanup_error = RuntimeError('Crash during middleware finalization')
+    cleanup = AsyncMock(side_effect=[cleanup_error, None])
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield HttpCrawlingContext.from_basic_crawling_context(context, Mock(spec=HttpResponse))
+        await cleanup()
+
+    async def push_url(context: BasicCrawlingContext) -> None:
+        await context.push_data({'url': context.request.url})
+
+    crawler = BasicCrawler(configure_logging=False, _context_pipeline=ContextPipeline().compose(step))
+    handler_mock = AsyncMock(side_effect=push_url)
+    crawler.router.default_handler(handler_mock)
+    error_handler_mock = AsyncMock()
+    crawler.error_handler(error_handler_mock)
+
+    with patch.object(Session, 'mark_bad') as mark_bad_mock:
+        await crawler.run(['https://a.placeholder.com'])
+
+    data = await crawler.get_data()
+    assert data.items == [{'url': 'https://a.placeholder.com'}]
+    assert handler_mock.await_count == 2
+    error_handler_mock.assert_awaited_once()
+    context, error = error_handler_mock.await_args_list[0].args
+    assert type(context) is BasicCrawlingContext
+    assert error is cleanup_error
+    mark_bad_mock.assert_not_called()
 
 
 async def test_commit_timeout_retries_request(
