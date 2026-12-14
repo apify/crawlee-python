@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import NotSupportedError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from crawlee import __version__
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import SqlStorageBackend
 from crawlee.storages import Dataset
@@ -177,6 +180,91 @@ async def test_new_backend_purges_default_dataset(tmp_path: Path) -> None:
         data = await dataset.get_data()
 
     assert data.items == []
+
+
+@pytest.mark.parametrize(
+    ('lock_result', 'creation_error', 'expected_steps', 'expected_error'),
+    [
+        pytest.param(
+            Mock(),
+            None,
+            ['execute', 'create_all', 'execute', 'end_transaction', 'close_connection'],
+            None,
+            id='created',
+        ),
+        pytest.param(
+            Mock(),
+            SQLAlchemyError('connection lost'),
+            ['execute', 'create_all', 'end_transaction', 'close_connection'],
+            SQLAlchemyError,
+            id='creation-fails',
+        ),
+        pytest.param(
+            NotSupportedError('SELECT GET_LOCK', {}, Exception('GET_LOCK in cluster')),
+            None,
+            ['execute', 'create_all', 'execute', 'end_transaction', 'close_connection'],
+            None,
+            id='lock-refused',
+        ),
+        pytest.param(
+            asyncio.CancelledError(),
+            None,
+            ['execute', 'end_transaction', 'close_connection'],
+            asyncio.CancelledError,
+            id='cancelled-while-waiting-for-lock',
+        ),
+    ],
+)
+async def test_mysql_tables_created_under_lock(
+    tmp_path: Path,
+    lock_result: object,
+    creation_error: Exception | None,
+    expected_steps: list[str],
+    expected_error: type[BaseException] | None,
+) -> None:
+    """On MySQL the tables are created on the connection that takes the lock, which is closed even on an error."""
+    conn = AsyncMock()
+    conn.begin = MagicMock()
+    # The first statement takes the lock, the second reads the database version.
+    conn.execute.side_effect = [lock_result, Mock(scalar_one_or_none=Mock(return_value=__version__))]
+    conn.run_sync.side_effect = creation_error
+    engine = MagicMock()
+    engine.dialect.name = 'mysql'
+    engine.connect.return_value.__aenter__.return_value = conn
+    steps = Mock()
+    steps.attach_mock(conn.execute, 'execute')
+    steps.attach_mock(conn.run_sync, 'create_all')
+    steps.attach_mock(conn.begin.return_value.__aexit__, 'end_transaction')
+    steps.attach_mock(conn.invalidate, 'close_connection')
+
+    storage_backend = SqlStorageBackend(engine=engine)
+    with pytest.raises(expected_error) if expected_error else nullcontext():
+        await storage_backend.initialize(Configuration(storage_dir=str(tmp_path)))
+
+    step_names = [name for name, _, _ in steps.method_calls]
+    assert step_names == expected_steps
+    assert 'get_lock' in str(conn.execute.await_args_list[0].args[0])
+
+
+async def test_postgresql_tables_created_under_lock(tmp_path: Path) -> None:
+    """On PostgreSQL the tables are created in the transaction that takes the lock."""
+    conn = AsyncMock()
+    # The first statement takes the lock, the second reads the database version.
+    conn.execute.side_effect = [Mock(), Mock(scalar_one_or_none=Mock(return_value=__version__))]
+    engine = MagicMock()
+    engine.dialect.name = 'postgresql'
+    engine.begin.return_value.__aenter__.return_value = conn
+    steps = Mock()
+    steps.attach_mock(conn.execute, 'execute')
+    steps.attach_mock(conn.run_sync, 'create_all')
+    steps.attach_mock(engine.begin.return_value.__aexit__, 'end_transaction')
+
+    storage_backend = SqlStorageBackend(engine=engine)
+    await storage_backend.initialize(Configuration(storage_dir=str(tmp_path)))
+
+    step_names = [name for name, _, _ in steps.method_calls]
+    assert step_names == ['execute', 'create_all', 'execute', 'end_transaction']
+    assert 'pg_advisory_xact_lock' in str(conn.execute.await_args_list[0].args[0])
 
 
 def test_import_error_handled() -> None:
