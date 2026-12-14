@@ -5572,6 +5572,27 @@ async def test_paced_crawl_wakes_at_ready_at(monkeypatch: pytest.MonkeyPatch) ->
     assert visited == urls
 
 
+async def test_throttler_over_limit_stops_crawl() -> None:
+    """A link to a domain beyond `max_throttled_domains` ends `run()` with the error and leaves its page unhandled."""
+    throttler = ThrottlingRequestManager(
+        await RequestQueue.open(),
+        domains='all',
+        request_manager_opener=RequestQueue.open,
+        max_throttled_domains=1,
+    )
+    crawler = BasicCrawler(request_manager=throttler)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(['https://second.placeholder.com/'])
+
+    with pytest.raises(RuntimeError, match=r'second\.placeholder\.com'):
+        await crawler.run(['https://first.placeholder.com/'])
+
+    assert await throttler.get_total_count() == 1
+    assert await throttler.get_handled_count() == 0
+
+
 async def test_run_cancels_pending_wake() -> None:
     """A wake-up still pending when the run ends is dropped, so it never fires."""
     queue = await RequestQueue.open()
