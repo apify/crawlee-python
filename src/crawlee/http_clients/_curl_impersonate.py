@@ -136,7 +136,7 @@ class _CurlImpersonateResponse(HttpResponse):
             yield chunk
 
     async def aclose(self) -> None:
-        # `curl_cffi` returns an empty body to a read after the response is closed.
+        # `curl_cffi` returns an empty body to a read after the response is closed, so the body counts as consumed.
         if self._content is None:
             self._consumed = True
         # Aborts the transfer if the body hasn't fully arrived yet.
