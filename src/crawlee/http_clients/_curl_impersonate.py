@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from curl_cffi.const import CurlHttpVersion
 from curl_cffi.requests import AsyncSession
-from curl_cffi.requests.cookies import Cookies as CurlCookies
-from curl_cffi.requests.cookies import CurlMorsel
 from curl_cffi.requests.exceptions import ProxyError as CurlProxyError
 from curl_cffi.requests.exceptions import RequestException as CurlRequestError
 from curl_cffi.requests.exceptions import Timeout
@@ -27,7 +25,6 @@ from ._utils import ClientCache, ClientLease
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
-    from curl_cffi.requests import Request as CurlRequest
     from curl_cffi.requests import Response
     from curl_cffi.requests.session import HttpMethod as CurlHttpMethod
 
@@ -40,23 +37,6 @@ _CURL_PROXY_ERRORS = [
     'CONNECT tunnel failed',
 ]
 """Content of `libcurl` proxy errors that `curl_cffi` does not report as `CurlProxyError`."""
-
-
-class _EmptyCookies(CurlCookies):
-    @override
-    def get_cookies_for_curl(self, request: CurlRequest) -> list[CurlMorsel]:
-        return []
-
-    @override
-    def update_cookies_from_curl_changes(self, changes: list[bytes]) -> None:
-        return None
-
-
-class _AsyncSession(AsyncSession):
-    @override
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._cookies = _EmptyCookies()
 
 
 class _CurlImpersonateResponse(HttpResponse):
@@ -284,6 +264,9 @@ class CurlImpersonateHttpClient(BaseHttpClient):
             # Update the default kwargs with any additional user-provided kwargs.
             kwargs.update(self._async_session_kwargs)
 
+            # `send_request` handles the cookies, so the jar of the `curl_cffi` session never stores one.
+            kwargs['discard_cookies'] = True
+
             # Create and store the new session with the specified kwargs.
             lease = self._clients.add(proxy_url, self._create_client(**kwargs))
 
@@ -295,7 +278,7 @@ class CurlImpersonateHttpClient(BaseHttpClient):
         A subclass can override it to change the arguments. A request that ignores TLS errors turns the verification off
         on its own, whatever the session sets.
         """
-        return _AsyncSession(**kwargs)
+        return AsyncSession(**kwargs)
 
     def _convert_method(self, method: HttpMethod) -> CurlHttpMethod:
         """Convert from Crawlee HTTP method to curl-cffi HTTP method.
