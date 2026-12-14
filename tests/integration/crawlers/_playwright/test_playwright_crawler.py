@@ -297,8 +297,15 @@ async def test_firefox_headless_headers(header_network: dict, server_url: URL) -
     )
 
 
-async def test_custom_headers(server_url: URL) -> None:
-    crawler = PlaywrightCrawler()
+@pytest.mark.parametrize(
+    'browser_type',
+    [
+        pytest.param('chromium', id='chromium'),
+        pytest.param('firefox', id='firefox'),
+    ],
+)
+async def test_custom_headers(browser_type: BrowserType, server_url: URL) -> None:
+    crawler = PlaywrightCrawler(browser_type=browser_type)
     response_headers = dict[str, str]()
     request_headers = {'Power-Header': 'ring', 'Library': 'storm', 'My-Test-Header': 'fuzz'}
 

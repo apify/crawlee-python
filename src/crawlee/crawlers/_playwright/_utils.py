@@ -36,11 +36,11 @@ class NavigationRequestInterceptor:
     Custom headers are merged into the headers the browser would send on its own (e.g. `User-Agent` or
     fingerprint headers), with the custom ones winning.
 
-    The navigation request doesn't always reach the route. A service worker, for example, answers it without
-    routing. The page still reports such a request, so the route applies the overrides only to the first
-    main-frame navigation request that the page reports, and to no other request. Call `stop` once the
-    navigation ends. It covers a page that reported no navigation request at all, where the first navigation
-    that starts later would otherwise count as that request.
+    The navigation request doesn't always reach the route. A service worker, for example, answers it without routing.
+    The page still reports such a request, so the route applies the overrides only to the first main-frame navigation
+    request that the page reports, and to no other request. Call `stop` once the navigation ends. It covers a page that
+    reported no navigation request at all, where the first navigation that starts later would otherwise count as that
+    request.
     """
 
     def __init__(
@@ -61,9 +61,9 @@ class NavigationRequestInterceptor:
     async def register(self) -> None:
         """Start recording the page's navigation request and routing its requests through this interceptor.
 
-        The route's predicate stops matching once the overrides are applied, once another main-frame navigation
-        request reaches the route, or once `stop` is called. Any later request (subresources, XHRs, client-side
-        navigations) then skips the handler entirely.
+        The route's predicate stops matching once the overrides are applied, once another main-frame navigation request
+        reaches the route, or once `stop` is called. Any later request (subresources, XHRs, client-side navigations)
+        then skips the handler entirely.
         """
         self._page.on('request', self._record_navigation_request)
         await self._page.route(lambda _: self._active, self._handle_route)
@@ -87,9 +87,8 @@ class NavigationRequestInterceptor:
 
         self._active = False
 
-        # The page reports every request before it routes it, so the navigation request is the first one it
-        # reported. Any other request belongs to a later navigation, after a navigation request that skipped
-        # routing.
+        # The page reports every request before it routes it, so the navigation request is the first one it reported.
+        # Any other request belongs to a later navigation, after a navigation request that skipped routing.
         if request is not self._navigation_request:
             await route.fallback()
             return
