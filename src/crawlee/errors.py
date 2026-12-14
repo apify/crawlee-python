@@ -51,7 +51,7 @@ class RetryRequestError(Exception):
 
     The retry increments `retry_count`, but neither `max_request_retries` nor the request's `max_retries` limits it, so
     a request handler that raises it on every attempt retries the request forever. A request with `no_retry` set isn't
-    retried.
+    retried. With `abort_on_error` set, it stops the crawler like any other error.
     """
 
     def __init__(self, message: str = "Request is being retried at the user's request") -> None:

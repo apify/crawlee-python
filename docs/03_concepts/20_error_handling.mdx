@@ -47,7 +47,7 @@ Here's how to turn off retries for non-network errors using <ApiLink to="class/B
     {DisableRetry}
 </RunnableCodeBlock>
 
-When the request handler itself knows that another attempt won't help, it can raise a <ApiLink to="class/NonRetryableError">`NonRetryableError`</ApiLink> instead.
+When the request handler itself knows that another attempt won't help, it can raise a <ApiLink to="class/NonRetryableError">`NonRetryableError`</ApiLink> instead. A <ApiLink to="class/RetryRequestError">`RetryRequestError`</ApiLink> does the opposite and retries the request even when it has no retries left. For details, see [Requests](./requests#retries).
 
 ## Capturing page snapshots on errors
 
