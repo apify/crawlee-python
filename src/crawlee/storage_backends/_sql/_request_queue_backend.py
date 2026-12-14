@@ -653,18 +653,6 @@ class SqlRequestQueueBackend(
         async with self.get_session(with_simple_commit=True) as session:
             # If there are no pending requests, check if there are any buffered updates
             if metadata.pending_request_count == 0:
-                # Check for active buffer lock (indicates pending buffer processing)
-                buffer_lock_stmt = select(self._METADATA_TABLE.buffer_locked_until).where(
-                    self._METADATA_TABLE.id == self._id
-                )
-                buffer_lock_result = await session.execute(buffer_lock_stmt)
-                buffer_locked_until = buffer_lock_result.scalar()
-
-                # If buffer is locked, there are pending updates being processed
-                if buffer_locked_until is not None:
-                    await self._add_buffer_record(session)
-                    return False
-
                 # Check if there are any buffered updates that might change the pending count
                 buffer_check_stmt = select(
                     exists().where(
@@ -915,8 +903,10 @@ class SqlRequestQueueBackend(
         return buffer_data
 
     @override
-    async def _apply_buffer_updates(self, session: AsyncSession, max_buffer_id: int) -> None:
+    async def _apply_buffer_updates(self, session: AsyncSession) -> tuple[int, int | None]:
         aggregations: list[ColumnElement[Any]] = [
+            func.count().label('record_count'),
+            func.max(self._BUFFER_TABLE.id).label('max_id'),
             func.max(self._BUFFER_TABLE.accessed_at).label('max_accessed_at'),
             func.max(self._BUFFER_TABLE.modified_at).label('max_modified_at'),
             func.sum(self._BUFFER_TABLE.delta_handled_count).label('delta_handled_count'),
@@ -929,15 +919,10 @@ class SqlRequestQueueBackend(
         else:
             aggregations.append(func.max(self._BUFFER_TABLE.need_recalc).label('need_recalc'))
 
-        aggregation_stmt = select(*aggregations).where(
-            self._BUFFER_TABLE.storage_id == self._id, self._BUFFER_TABLE.id <= max_buffer_id
-        )
+        aggregation_stmt = select(*aggregations).where(self._BUFFER_TABLE.storage_id == self._id)
 
         result = await session.execute(aggregation_stmt)
-        row = result.first()
-
-        if not row:
-            return
+        row = result.one()
 
         await self._update_metadata(
             session,
@@ -950,3 +935,4 @@ class SqlRequestQueueBackend(
                 recalculate=bool(row.need_recalc),
             ),
         )
+        return row.record_count, row.max_id
