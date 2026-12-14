@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from logging import getLogger
 from typing import TYPE_CHECKING, ClassVar
+from weakref import WeakValueDictionary
 
 from crawlee._utils.docs import docs_group
 
@@ -47,8 +49,11 @@ class StorageBackend(ABC):
     """Whether `close` was called."""
 
     _purged_storages: set[tuple[Hashable, type, str]] | None = None
-    """Cache key, backend type and ID of each storage that `_purge_if_needed` purged or is purging. Created on the
-    first purge.
+    """Cache key, backend type and ID of each storage that `_purge_if_needed` purged. Created on the first purge."""
+
+    _purge_locks: WeakValueDictionary[tuple[Hashable, type, str], asyncio.Lock] | None = None
+    """A lock per key of `_purged_storages`, held while `_purge_if_needed` purges the storage. A lock lives only while
+    an open uses it. Created on the first purge.
     """
 
     def on_close(self, callback: Callable[[], Awaitable[None]]) -> None:
@@ -151,7 +156,8 @@ class StorageBackend(ABC):
         The purge is only performed if the configuration indicates that it should be done and the storage
         is not a named storage. Named storages are considered global and will typically outlive the run,
         so they are not purged. The storage backend purges each storage once, so that opening a storage again,
-        such as by alias after by ID, keeps what was written to it since the first open returned.
+        such as by alias after by ID, keeps what was written to it since the first open returned. An open that
+        runs during the purge waits for it to finish.
 
         Args:
             backend: The dataset, key-value store, or request queue backend to potentially purge.
@@ -161,18 +167,16 @@ class StorageBackend(ABC):
         if not configuration.purge_on_start or metadata.name is not None:
             return
 
-        if self._purged_storages is None:
+        if self._purged_storages is None or self._purge_locks is None:
             self._purged_storages = set()
+            self._purge_locks = WeakValueDictionary()
 
-        # Marked before the purge, so that a concurrent open of the same storage doesn't purge it again.
         storage_key = (self.get_storage_backend_cache_key(configuration), type(backend), metadata.id)
-        if storage_key in self._purged_storages:
-            return
+        lock = self._purge_locks.setdefault(storage_key, asyncio.Lock())
 
-        self._purged_storages.add(storage_key)
-
-        try:
+        # A concurrent open of the same storage waits here, so that the purge can't delete what its caller writes.
+        async with lock:
+            if storage_key in self._purged_storages:
+                return
             await backend.purge()
-        except BaseException:
-            self._purged_storages.discard(storage_key)
-            raise
+            self._purged_storages.add(storage_key)

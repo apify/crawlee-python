@@ -1263,7 +1263,10 @@ async def test_multiple_alias_isolation(
         await rq.drop()
 
 
-async def test_purge_on_start_enabled(storage_backend: StorageBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_purge_on_start_enabled(
+    storage_backend: StorageBackend,
+    next_run_storage_backend: StorageBackend,
+) -> None:
     """Test purge behavior when purge_on_start=True: named storages retain data, unnamed storages are purged."""
 
     # Skip this test for memory storage since it doesn't persist data between backend instances.
@@ -1346,23 +1349,22 @@ async def test_purge_on_start_enabled(storage_backend: StorageBackend, monkeypat
     assert alias_metadata.name is None
     assert named_metadata.name == 'purge-test-named'
 
-    # Clear the storage cache and the storages the backend purged to simulate the next run.
+    # Clear the storage cache and reopen the storages through a new storage backend to simulate the next run.
     service_locator.storage_instance_manager.clear_cache()
-    monkeypatch.setattr(storage_backend, '_purged_storages', None)
 
     # Now "reopen" all storages
     default_rq_2 = await RequestQueue.open(
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
     alias_rq_2 = await RequestQueue.open(
         alias='purge-test-alias',
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
     named_rq_2 = await RequestQueue.open(
         name='purge-test-named',
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
 

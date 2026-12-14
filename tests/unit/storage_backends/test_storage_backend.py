@@ -118,20 +118,20 @@ async def test_failed_purge_retried_on_next_open(error: BaseException, monkeypat
 
 
 async def test_concurrent_opens_purge_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two concurrent opens of one storage purge it once."""
-
-    async def yield_to_loop() -> None:
-        await asyncio.sleep(0)
-
-    purge = AsyncMock(side_effect=yield_to_loop)
+    """Two concurrent opens of one storage purge it once, and the second one returns only after the purge."""
+    release_purge = asyncio.Event()
+    purge = AsyncMock(side_effect=release_purge.wait)
     monkeypatch.setattr(MemoryKeyValueStoreBackend, 'purge', purge)
     storage_backend = MemoryStorageBackend()
     configuration = Configuration(purge_on_start=True)
 
-    await asyncio.gather(
-        storage_backend.create_kvs_backend(id='kvs-id', configuration=configuration),
-        storage_backend.create_kvs_backend(id='kvs-id', configuration=configuration),
-    )
+    first_open = asyncio.create_task(storage_backend.create_kvs_backend(id='kvs-id', configuration=configuration))
+    second_open = asyncio.create_task(storage_backend.create_kvs_backend(id='kvs-id', configuration=configuration))
+    assert await poll_until_condition(lambda: purge.await_count == 1)
+    assert not second_open.done()
+
+    release_purge.set()
+    await asyncio.gather(first_open, second_open)
 
     purge.assert_awaited_once()
 
