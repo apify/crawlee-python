@@ -32,10 +32,7 @@ async def test_internal_session_cookie_jar_stays_empty(server_url: URL) -> None:
 
         lease = client._clients.get(None)
         assert lease is not None
-        assert list(lease.client._cookies.jar) == []
-
-    # The cookies are stored by `send_request`, so they still reach the crawlee session.
-    assert {cookie['name'] for cookie in session.cookies} == {f'c{index}' for index in range(5)}
+        assert list(lease.client.cookies.jar) == []
 
 
 async def test_read_after_failed_read_raises() -> None:

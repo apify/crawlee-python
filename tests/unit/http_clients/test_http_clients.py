@@ -380,7 +380,7 @@ def _httpx_client() -> Mock:
 
 def _curl_session() -> Mock:
     """Return a `curl_cffi` session whose requests succeed."""
-    response = Mock(spec=CurlResponse, astream_task=asyncio.create_task(asyncio.sleep(0)))
+    response = Mock(spec=CurlResponse)
     return Mock(spec=AsyncSession, request=AsyncMock(return_value=response))
 
 
