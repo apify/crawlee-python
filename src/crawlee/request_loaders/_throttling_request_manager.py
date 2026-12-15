@@ -13,6 +13,7 @@ from yarl import URL
 
 from crawlee._service_locator import ServiceLocator
 from crawlee._service_locator import service_locator as global_service_locator
+from crawlee._utils.crypto import compute_short_hash
 from crawlee._utils.docs import docs_group
 from crawlee._utils.ids import validate_id
 from crawlee._utils.log import LoggerOnce
@@ -57,6 +58,10 @@ _PERSIST_STATE_KEY_PREFIX = 'CRAWLEE_THROTTLED_DOMAINS_'
 
 _MAX_NAMED_DOMAINS = 10
 """How many domains the error about `max_throttled_domains` names before it only counts the rest."""
+
+_MAX_ALIAS_LENGTH = 255
+"""Longest alias of a sub-manager. The file-system backend names a directory after it, and the SQL backend keeps it in
+a column of this length."""
 
 
 @docs_group('Request loaders')
@@ -159,9 +164,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 for a stall about twice a second, so a window under a second may not be detected.
             min_crawl_delay: Minimum interval between two requests to each throttled domain. A longer robots.txt
                 crawl-delay takes precedence.
-            max_throttled_domains: How many domains `domains='all'` throttles at most, since each of them holds a
-                sub-manager of its own. Adding a request for a domain beyond this limit raises `RuntimeError`, and from
-                then on so do `fetch_next_request` and `check_readiness`, so a crawler stops.
+            max_throttled_domains: How many domains `domains='all'` throttles before it refuses new ones, since each of
+                them holds a sub-manager of its own. Adding a request for a domain beyond this limit raises
+                `RuntimeError`, and from then on so do `fetch_next_request` and `check_readiness`, so a crawler stops.
             persist_state_key: Key under which `domains='all'` keeps the domains it throttles in the default key-value
                 store, so a restart with `purge_on_start=False` reopens their sub-managers. Defaults to
                 `CRAWLEE_THROTTLED_DOMAINS_{id}`.
@@ -353,7 +358,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         Raises:
             RuntimeError: If some requests' domains are new to `domains='all'` and `max_throttled_domains` domains are
-                already throttled. The other requests are added first.
+                already throttled. The other requests are added first, as they are when the sub-manager of a domain
+                fails to open.
         """
         await self._ensure_sub_managers()
 
@@ -369,7 +375,17 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             else:
                 inner_requests.append(request)
 
-        over_limit = [domain for domain in domain_requests if not await self._claim_domain(domain)]
+        claimed: list[str] = []
+        over_limit: list[str] = []
+        errors: list[Exception] = []
+        for domain in domain_requests:
+            try:
+                if await self._claim_domain(domain):
+                    claimed.append(domain)
+                else:
+                    over_limit.append(domain)
+            except Exception as error:
+                errors.append(error)
 
         if inner_requests:
             inner = await self._get_inner()
@@ -382,11 +398,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
             )
 
-        for domain, reqs in domain_requests.items():
-            if domain in over_limit:
-                continue
+        for domain in claimed:
             await self._sub_managers[domain].add_requests(
-                reqs,
+                domain_requests[domain],
                 forefront=forefront,
                 batch_size=batch_size,
                 wait_time_between_batches=wait_time_between_batches,
@@ -395,7 +409,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             )
 
         if over_limit:
-            raise self._refuse_domains(over_limit)
+            errors.append(self._refuse_domains(over_limit))
+        if errors:
+            raise errors[0]
 
     @override
     async def fetch_next_request(self) -> Request | None:
@@ -780,18 +796,28 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         domain = self._extract_domain(url)
         return self._domain_states.get(domain) if domain else None
 
-    async def _open_sub_manager(self, domain: str) -> None:
+    async def _open_sub_manager(self, domain: str) -> TRequestManager:
         """Open the sub-manager for a single domain using the configured `request_manager_opener`."""
         # Encoded as Crawlee JS does with `encodeURIComponent`, which keeps every character `validate_id` allows in an
         # ID. The `-` in the ID is encoded too, so an ID and a domain that contain `-` can't produce the alias of
-        # another pair.
+        # another pair. The domain goes in its punycode form, and with `*` encoded as well, so the alias stays a valid
+        # file name.
         encoded_id = self._id.replace('-', '%2D')
-        encoded_domain = quote(domain, safe="!*'()")
-        sub_manager = await self._request_manager_opener(
-            alias=f'throttled-{encoded_id}-{encoded_domain}',
+        ascii_domain = URL.build(host=domain).raw_host or domain
+        encoded_domain = quote(ascii_domain, safe="!'()")
+        alias = f'throttled-{encoded_id}-{encoded_domain}'
+        if len(alias) > _MAX_ALIAS_LENGTH:
+            # The hash of the whole alias keeps apart two shortened aliases with a common start.
+            digest = compute_short_hash(alias.encode(), length=16)
+            alias = f'{alias[: _MAX_ALIAS_LENGTH - len(digest) - 1]}-{digest}'
+        return await self._request_manager_opener(
+            alias=alias,
             storage_backend=self._service_locator.get_storage_backend(),
             configuration=self._service_locator.get_configuration(),
         )
+
+    async def _register_sub_manager(self, domain: str, sub_manager: TRequestManager) -> None:
+        """Make an opened sub-manager fetchable and pass it the kept processing-time hint."""
         # Set before the hint is applied, so a hint that arrives meanwhile reaches it directly.
         self._sub_managers[domain] = sub_manager
         if self._expected_request_processing_time is not None:
@@ -823,13 +849,14 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             for domain in self._discovered_domains:
                 self._domain_states.setdefault(domain, _DomainState(domain=domain))
 
+            async def reopen(domain: str) -> None:
+                await self._register_sub_manager(domain, await self._open_sub_manager(domain))
+
             # All attempts must settle before the lock is released: openers left running would write into
             # `_sub_managers` after a retry has already replaced that domain's manager.
             throttled = [*self._listed_domains, *self._discovered_domains]
             missing = [domain for domain in throttled if domain not in self._sub_managers]
-            results = await asyncio.gather(
-                *(self._open_sub_manager(domain) for domain in missing), return_exceptions=True
-            )
+            results = await asyncio.gather(*(reopen(domain) for domain in missing), return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException):
                     raise result
@@ -853,20 +880,23 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             if domain in self._sub_managers:
                 return True
 
-            if domain not in self._discovered_domains:
-                if len(self._discovered_domains) >= self._max_throttled_domains:
-                    return False
-                # Persisted before the sub-manager gets a request. Without the record, a restart wouldn't reopen the
-                # sub-manager, and its requests would never be crawled.
-                if self._domain_list_store is None:
-                    raise RuntimeError('The domain list store must be opened by `_ensure_sub_managers` first.')
-                await self._domain_list_store.set_value(self._persist_state_key, [*self._discovered_domains, domain])
-                self._discovered_domains[domain] = None
+            if len(self._discovered_domains) >= self._max_throttled_domains:
+                return False
 
-            # Created before the open, so the sub-manager is fetched from as soon as it's registered, even if the open
-            # then fails on the processing-time hint. A state alone is skipped.
+            if self._domain_list_store is None:
+                raise RuntimeError('The domain list store must be opened by `_ensure_sub_managers` first.')
+
+            sub_manager = await self._open_sub_manager(domain)
+
+            # Persisted after the open, so a domain whose store can't be opened never reaches the list a restart
+            # reopens, and before the registration, so no request lands in a store the list doesn't name.
+            await self._domain_list_store.set_value(self._persist_state_key, [*self._discovered_domains, domain])
+            self._discovered_domains[domain] = None
+
+            # Created before the registration, so the sub-manager is fetched from at once, even if the processing-time
+            # hint then fails. A state alone is skipped.
             self._domain_states.setdefault(domain, _DomainState(domain=domain))
-            await self._open_sub_manager(domain)
+            await self._register_sub_manager(domain, sub_manager)
             return True
 
     async def _get_sub_manager(self, domain: str) -> TRequestManager:

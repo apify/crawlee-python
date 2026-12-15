@@ -1747,6 +1747,9 @@ def test_id_defaults_to_counter(inner_queue: RequestQueue, service_locator: Serv
         pytest.param('shop', 'eu-shop.com', 'throttled-shop-eu-shop.com', id='hyphen-in-domain'),
         pytest.param('shop-eu', 'shop.com', 'throttled-shop%2Deu-shop.com', id='hyphen-in-id'),
         pytest.param('shop', '::1', 'throttled-shop-%3A%3A1', id='reserved-characters-in-domain'),
+        pytest.param(
+            'shop', 'xn--e1afmkfd.xn--p1ai', 'throttled-shop-xn--e1afmkfd.xn--p1ai', id='internationalized-domain'
+        ),
     ],
 )
 async def test_sub_manager_alias_encodes_id_and_domain(
@@ -1756,7 +1759,7 @@ async def test_sub_manager_alias_encodes_id_and_domain(
     domain: str,
     expected_alias: str,
 ) -> None:
-    """The per-domain alias percent-encodes the ID and the domain, so different pairs never share an alias."""
+    """The per-domain alias percent-encodes the ID and the punycode domain, so different pairs never share an alias."""
     opener = AsyncMock(side_effect=RequestQueue.open)
     manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
         inner_queue,
@@ -1769,6 +1772,41 @@ async def test_sub_manager_alias_encodes_id_and_domain(
     await manager.check_readiness()
 
     assert [c.kwargs['alias'] for c in opener.await_args_list] == [expected_alias]
+
+
+async def test_sub_manager_long_alias_shortened(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """An alias over 255 characters is shortened with a hash, so domains that differ only at the end stay apart."""
+    long_host = '.'.join(['a' * 63] * 3 + ['b' * 50])
+    opener = AsyncMock(side_effect=RequestQueue.open)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains=[f'{long_host}.com', f'{long_host}.net'],
+        request_manager_opener=opener,
+        service_locator=service_locator,
+        id='shop',
+    )
+
+    await manager.check_readiness()
+
+    aliases = {c.kwargs['alias'] for c in opener.await_args_list}
+    assert len(aliases) == 2
+    assert all(len(alias) <= 255 for alias in aliases)
+
+
+async def test_all_domains_alias_encodes_asterisk(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """Under `domains='all'`, a `*` in a crawled hostname is percent-encoded in the alias, so it's a valid file name."""
+    opener = AsyncMock(side_effect=RequestQueue.open)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=opener,
+        service_locator=service_locator,
+        id='shop',
+    )
+
+    await manager.add_request('https://*.example.com/page1')
+
+    assert [c.kwargs['alias'] for c in opener.await_args_list] == ['throttled-shop-%2A.example.com']
 
 
 async def test_read_path_after_drop_reopens_sub_managers(
@@ -2268,6 +2306,17 @@ async def test_all_domains_sub_manager_per_domain(
     assert persisted == [THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN]
 
 
+async def test_all_domains_hostless_goes_to_inner(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+) -> None:
+    """Under `domains='all'`, a request without a hostname goes to `inner` and gets no sub-manager."""
+    await all_domains_manager.add_request('http:///page1')
+
+    assert await inner_queue.get_total_count() == 1
+    assert all_domains_manager._sub_managers == {}
+
+
 async def test_all_domains_paces_new_domain(
     all_domains_manager: ThrottlingRequestManager[RequestQueue],
 ) -> None:
@@ -2416,7 +2465,7 @@ async def test_all_domains_429_refused_untracked(
 
 
 async def test_all_domains_retries_failed_open(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
-    """A new domain whose sub-manager failed to open opens on the next request and still counts once."""
+    """A new domain whose sub-manager failed to open isn't persisted or counted, and opens on the next request."""
     sub_queue = await RequestQueue.open(alias='retry-sub-queue', storage_backend=service_locator.get_storage_backend())
     opener = AsyncMock(side_effect=[RuntimeError('storage unavailable'), sub_queue])
     manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
@@ -2430,10 +2479,28 @@ async def test_all_domains_retries_failed_open(inner_queue: RequestQueue, servic
 
     with pytest.raises(RuntimeError, match='storage unavailable'):
         await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+    assert await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_retry') is None
     await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
 
     assert await sub_queue.get_total_count() == 1
     assert await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_retry') == [THROTTLED_DOMAIN]
+
+
+async def test_all_domains_failed_open_adds_rest(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """A batch with a domain whose sub-manager fails to open adds the other domains' requests, then raises."""
+    sub_queue = await RequestQueue.open(alias='rest-sub-queue', storage_backend=service_locator.get_storage_backend())
+    opener = AsyncMock(side_effect=[OSError('File name too long'), sub_queue])
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=opener,
+        service_locator=service_locator,
+    )
+
+    with pytest.raises(OSError, match='File name too long'):
+        await manager.add_requests([f'https://{SECOND_THROTTLED_DOMAIN}/page1', f'https://{THROTTLED_DOMAIN}/page1'])
+
+    assert await sub_queue.get_total_count() == 1
 
 
 async def test_all_domains_failed_hint_still_fetched(
