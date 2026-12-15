@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from unittest import mock
@@ -365,9 +366,32 @@ async def test_custom_headers_sent_when_browser_normalizes_url(server_url: URL) 
     assert navigation_headers.get('authorization') == 'Bearer secret-token'
 
 
-async def test_custom_headers_survive_redirect(server_url: URL) -> None:
-    """Custom headers applied to the navigation request are inherited by redirect hops."""
-    crawler = PlaywrightCrawler()
+_SKIP_WEBKIT_ON_LINUX = pytest.mark.skipif(
+    sys.platform == 'linux', reason='The Linux CI runners lack the system libraries that WebKit needs'
+)
+
+
+@pytest.mark.parametrize(
+    ('browser_type', 'cross_origin', 'expected_authorization'),
+    [
+        pytest.param('chromium', False, 'Bearer secret-token', id='chromium-same-origin'),
+        pytest.param('chromium', True, 'Bearer secret-token', id='chromium-cross-origin'),
+        pytest.param('firefox', False, 'Bearer secret-token', id='firefox-same-origin'),
+        pytest.param('firefox', True, 'Bearer secret-token', id='firefox-cross-origin'),
+        pytest.param('webkit', False, 'Bearer secret-token', id='webkit-same-origin', marks=_SKIP_WEBKIT_ON_LINUX),
+        pytest.param('webkit', True, None, id='webkit-cross-origin', marks=_SKIP_WEBKIT_ON_LINUX),
+    ],
+)
+async def test_custom_headers_sent_on_redirect(
+    *,
+    browser_type: BrowserType,
+    cross_origin: bool,
+    expected_authorization: str | None,
+    server_url: URL,
+    redirect_server_url: URL,
+) -> None:
+    """Redirect targets get the custom headers, except that WebKit drops `Authorization` on another origin."""
+    crawler = PlaywrightCrawler(browser_type=browser_type)
     received_headers = dict[str, str]()
 
     @crawler.router.default_handler
@@ -376,10 +400,74 @@ async def test_custom_headers_survive_redirect(server_url: URL) -> None:
         received_headers.update(json.loads(await context.response.text()))
 
     target_url = str(server_url / 'headers')
-    start_url = str((server_url / 'redirect').with_query(url=target_url))
-    await crawler.run([Request.from_url(start_url, headers={'authorization': 'Bearer secret-token'})])
+    redirecting_server_url = redirect_server_url if cross_origin else server_url
+    start_url = str((redirecting_server_url / 'redirect').with_query(url=target_url))
+    request_headers = {'Authorization': 'Bearer secret-token', 'X-Custom-Header': 'custom-value'}
+    await crawler.run([Request.from_url(start_url, headers=request_headers)])
 
-    assert received_headers.get('authorization') == 'Bearer secret-token'
+    assert received_headers.get('x-custom-header') == 'custom-value'
+    assert received_headers.get('authorization') == expected_authorization
+
+
+@pytest.mark.parametrize(
+    'browser_type',
+    [
+        pytest.param('chromium', id='chromium'),
+        pytest.param('firefox', id='firefox'),
+    ],
+)
+@pytest.mark.parametrize(
+    ('service_workers', 'expected_authorization'),
+    [
+        pytest.param('allow', None, id='service-workers-allowed'),
+        pytest.param('block', 'Bearer secret-token', id='service-workers-blocked'),
+    ],
+)
+async def test_custom_headers_on_page_controlled_by_service_worker(
+    browser_type: BrowserType,
+    service_workers: Literal['allow', 'block'],
+    expected_authorization: str | None,
+    server_url: URL,
+) -> None:
+    """Custom headers miss the navigation of a page under a service worker, unless service workers are blocked."""
+    # The service worker answers the same-origin requests of its pages, as an offline cache does.
+    service_worker = (
+        "self.addEventListener('fetch', (event) => {"
+        ' if (new URL(event.request.url).origin === self.location.origin) event.respondWith(fetch(event.request));'
+        ' });'
+    )
+    worker_url = str((server_url / 'echo_content').with_query(content=service_worker, c_type='text/javascript'))
+    # A blocked registration resolves without a registration object, and then no service worker ever gets ready.
+    register_script = (
+        f'navigator.serviceWorker.register({json.dumps(worker_url)})'
+        '.then((registration) => registration && navigator.serviceWorker.ready)'
+        '.then(() => { window.ready = true })'
+    )
+    start_url = str((server_url / 'echo_content').with_query(content=f'<script>{register_script}</script>'))
+
+    crawler = PlaywrightCrawler(
+        browser_type=browser_type,
+        browser_new_context_options={'service_workers': service_workers},
+    )
+    received_headers = dict[str, str]()
+
+    @crawler.router.default_handler
+    async def register_handler(context: PlaywrightCrawlingContext) -> None:
+        await context.page.wait_for_function('() => window.ready')
+        # The next page shares the browser context, so the service worker controls it.
+        request_headers = {'Authorization': 'Bearer secret-token'}
+        request = Request.from_url(str(server_url / 'headers'), label='controlled', headers=request_headers)
+        await context.add_requests([request])
+
+    @crawler.router.handler('controlled')
+    async def controlled_handler(context: PlaywrightCrawlingContext) -> None:
+        # The `/headers` endpoint echoes what the server received with the navigation request.
+        received_headers.update(json.loads(await context.response.text()))
+
+    await crawler.run([start_url])
+
+    assert received_headers
+    assert received_headers.get('authorization') == expected_authorization
 
 
 async def test_pre_navigation_hook() -> None:
