@@ -265,7 +265,7 @@ class SqlStorageClient(StorageClient):
             )
 
         kwargs: dict[str, Any] = {}
-        if 'mysql' in connection_string or 'mariadb' in connection_string:
+        if connection_string.startswith(('mysql', 'mariadb')):
             connect_args: dict[str, Any] = {'connect_timeout': 30}
             # MySQL/MariaDB require READ COMMITTED isolation level for correct behavior in concurrent environments
             # without deadlocks.
