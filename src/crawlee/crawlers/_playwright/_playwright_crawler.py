@@ -240,7 +240,9 @@ class PlaywrightCrawler(
 
         # `PlaywrightHttpClient` sends requests from a browser page, which is not available for robots.txt fetching.
         if isinstance(self._http_client, PlaywrightHttpClient):
-            self._robots_txt_http_client = self._own_or_borrow(None, ImpitHttpClient)
+            self._robots_txt_http_client = self._own_or_borrow(
+                None, lambda: ImpitHttpClient(client_cache_size=self._session_pool.max_pool_size)
+            )
 
     async def _manage_shared_navigation_timeout(
         self, context: BasicCrawlingContext

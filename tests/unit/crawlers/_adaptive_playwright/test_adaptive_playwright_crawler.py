@@ -18,6 +18,7 @@ from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.events import Event, EventManager, EventPersistStateData
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.proxy_configuration import ProxyConfiguration
+from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import MemoryStorageBackend
 from crawlee.storages import KeyValueStore
@@ -171,6 +172,7 @@ def test_proxy_configuration_reaches_session_pool() -> None:
     proxy_configuration = ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])
     crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(proxy_configuration=proxy_configuration)
 
+    assert isinstance(crawler._session_pool, SessionPool)
     assert crawler._session_pool._proxy_configuration is proxy_configuration
 
 

@@ -11,7 +11,8 @@ if TYPE_CHECKING:
     from crawlee._types import HttpHeaders, HttpMethod, HttpPayload
     from crawlee.http_clients._base import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
-    from crawlee.sessions import Session, SessionCookies
+    from crawlee.sessions import SessionCookies
+    from crawlee.sessions._types import SessionInterface
 
 
 @docs_group('HTTP clients')
@@ -30,7 +31,7 @@ class HttpClientInterface(Collaborator, Protocol):
         method: HttpMethod = 'GET',
         headers: HttpHeaders | dict[str, str] | None = None,
         payload: HttpPayload | None = None,
-        session: Session | None = None,
+        session: SessionInterface | None = None,
         cookies: SessionCookies | None = None,
         proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',

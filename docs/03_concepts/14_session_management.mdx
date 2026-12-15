@@ -93,3 +93,27 @@ To do this, use the `session_id` parameter for the <ApiLink to="class/Request">`
 <RunnableCodeBlock className="language-python" language="python">
     {MultiSessions}
 </RunnableCodeBlock>
+
+## Custom session pools
+
+A crawler takes any session pool that implements the <ApiLink to="class/SessionPoolInterface">`SessionPoolInterface`</ApiLink> protocol, not only a <ApiLink to="class/SessionPool">`SessionPool`</ApiLink>, such as a pool shared between processes. Such a pool is an async context manager with an `active` property that's `True` while the pool is entered, a `max_pool_size` property and an async `get_session()` method. A crawler that opens its own HTTP client passes `max_pool_size` to it as `client_cache_size`. Without an ID, `get_session()` returns a session. With an ID, it returns the usable session with this ID or `None`. To pass a type checker, declare `get_session()` with these two overloads:
+
+```python
+from typing import overload
+
+from crawlee.sessions import Session
+
+
+class MySessionPool:
+    @overload
+    async def get_session(self, session_id: None = None) -> Session: ...
+
+    @overload
+    async def get_session(self, session_id: str) -> Session | None: ...
+
+    async def get_session(self, session_id: str | None = None) -> Session | None: ...
+```
+
+The sessions implement the <ApiLink to="class/SessionInterface">`SessionInterface`</ApiLink> protocol: `id`, `cookies`, `proxy_info`, `is_usable`, `mark_good()`, `mark_bad()` and `retire()`. The crawler sends the requests of a session through its `proxy_info`. A crawler with a passed pool doesn't take a `proxy_configuration`, so such a pool picks the proxies of its sessions itself, for example with <ApiLink to="class/ProxyConfiguration#new_proxy_info">`ProxyConfiguration.new_proxy_info()`</ApiLink>. As with a `SessionPool`, enter the pool yourself and keep it open until the crawler finishes. A request bound by `session_id` to a session that such a pool doesn't return gets a retired session in its failed request handler, even while the pool still holds the session.
+
+`context.session` is typed by `SessionInterface`. With a `SessionPool`, cast it to <ApiLink to="class/Session">`Session`</ApiLink> to read its other attributes, such as `user_data`.
