@@ -6119,7 +6119,7 @@ async def test_robots_txt_fetch_timeout_allows_all_urls(monkeypatch: pytest.Monk
     assert http_client.send_request.call_count == 1
 
 
-async def test_robots_txt_fetch_retried_with_new_proxy() -> None:
+async def test_robots_txt_retry_takes_new_session() -> None:
     """A failed robots.txt fetch is repeated with a new session, which the pool creates while it has room."""
     proxy_urls: list[str | None] = ['http://proxy-1.placeholder.com:8000', 'http://proxy-2.placeholder.com:8000']
     http_client = _create_robots_txt_http_client()

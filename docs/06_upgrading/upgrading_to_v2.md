@@ -1009,27 +1009,9 @@ When another task exits `SessionPool` while the pool is still being entered, the
 
 ### A crawler takes any session pool
 
-The `session_pool` option of a crawler takes any session pool, not only a `SessionPool`. The `SessionPoolInterface` protocol from `crawlee.sessions` describes such a pool: an async context manager with the `active` and `max_pool_size` properties and a `get_session()` method. A crawler that opens its own HTTP client passes `max_pool_size` to it as `client_cache_size`. Without an ID, `get_session()` returns a session. With an ID, it returns the usable session with this ID or `None`. To pass a type checker, declare `get_session()` with these two overloads:
+The `session_pool` option of a crawler takes any session pool that implements the `SessionPoolInterface` protocol from `crawlee.sessions`, not only a `SessionPool`. Its sessions implement the `SessionInterface` protocol. For what the crawler expects from them, see [Custom session pools](../concepts/session-management#custom-session-pools).
 
-```python
-from typing import overload
-
-from crawlee.sessions import Session
-
-
-class MySessionPool:
-    @overload
-    async def get_session(self, session_id: None = None) -> Session: ...
-
-    @overload
-    async def get_session(self, session_id: str) -> Session | None: ...
-
-    async def get_session(self, session_id: str | None = None) -> Session | None: ...
-```
-
-The sessions need `id`, `cookies`, `proxy_info`, `is_usable`, `mark_good()`, `mark_bad()` and `retire()`, the members of `SessionInterface`. The crawler sends the requests of a session through its `proxy_info`. A crawler with a passed pool doesn't take a `proxy_configuration`, so such a pool picks the proxies of its sessions itself, for example with `ProxyConfiguration.new_proxy_info()`. As with a `SessionPool`, enter the pool before you run the crawler. A request bound by `session_id` to a session that such a pool doesn't return gets a retired session in its failed request handler, even while the pool still holds the session.
-
-`context.session` is typed by these members, so a type checker flags any other `Session` attribute read through it, such as `user_data` or `error_score`. With a `SessionPool`, `context.session` is a `Session`, so cast it:
+`context.session` is typed by `SessionInterface`, so a type checker flags any other `Session` attribute read through it, such as `user_data` or `error_score`. With a `SessionPool`, `context.session` is a `Session`, so cast it:
 
 ```python
 from typing import cast

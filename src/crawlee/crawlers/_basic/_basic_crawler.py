@@ -139,8 +139,8 @@ class _BasicCrawlerOptions(TypedDict):
     """Manager of requests that should be processed by the crawler."""
 
     session_pool: NotRequired[SessionPoolInterface]
-    """A custom `SessionPool` instance, allowing the use of non-default configuration, or another session pool
-    implementation. Keep it open with `async with` until every crawler using it has finished."""
+    """A custom `SessionPool` instance, allowing the use of non-default configuration, or another implementation of
+    `SessionPoolInterface`. Keep it open with `async with` until every crawler using it has finished."""
 
     proxy_configuration: NotRequired[ProxyConfiguration | None]
     """Assigns proxies to the sessions of the crawler's default session pool. With a custom `session_pool`, pass it to
@@ -371,7 +371,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             storage_backend: The storage backend for managing storages for the crawler and all its components.
             request_manager: Manager of requests that should be processed by the crawler.
             session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration, or another
-                session pool implementation. Keep it open with `async with` until every crawler using it has finished.
+                implementation of `SessionPoolInterface`. Keep it open with `async with` until every crawler using it
+                has finished.
             proxy_configuration: Assigns proxies to the sessions of the crawler's default session pool. With a custom
                 `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
             http_client: A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in
@@ -1246,6 +1247,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         wait_for_all_requests_to_be_added_timeout: timedelta | None = None,
     ) -> None:
         """Add requests to the underlying request manager in batches.
+
+        With `respect_robots_txt_file`, a call outside `run()` that has to fetch a robots.txt file enters the crawler's
+        default session pool, which stays entered until the next `run()` finishes.
 
         Args:
             requests: A list of requests to add to the queue.
