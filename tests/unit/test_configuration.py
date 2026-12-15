@@ -39,6 +39,26 @@ def test_configuration_accepts_in_range_max_used_memory_ratio(valid_value: float
     assert Configuration(max_used_memory_ratio=valid_value).max_used_memory_ratio == valid_value
 
 
+def test_empty_environment_variables_use_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv('APIFY_HEADLESS', raising=False)
+    monkeypatch.delenv('ACTOR_MEMORY_MBYTES', raising=False)
+    monkeypatch.delenv('APIFY_MEMORY_MBYTES', raising=False)
+    monkeypatch.setenv('CRAWLEE_HEADLESS', '')
+    monkeypatch.setenv('CRAWLEE_MEMORY_MBYTES', '')
+
+    config = Configuration()
+
+    assert config.headless is True
+    assert config.memory_mbytes is None
+
+
+def test_empty_environment_alias_falls_through_to_next_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('APIFY_HEADLESS', '')
+    monkeypatch.setenv('CRAWLEE_HEADLESS', 'false')
+
+    assert Configuration().headless is False
+
+
 def test_global_configuration_works() -> None:
     assert (
         Configuration.get_global_configuration()
