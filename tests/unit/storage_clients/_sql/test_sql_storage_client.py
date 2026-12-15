@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from sqlalchemy import text
@@ -61,12 +61,40 @@ async def test_sqlite_wal_mode_not_applied_with_custom_engine(tmp_path: Path) ->
         pytest.param('mariadb', id='mariadb-in-path'),
     ],
 )
-async def test_sqlite_dir_named_mysql_connects(tmp_path: Path, dir_name: str) -> None:
+async def test_sqlite_path_with_mysql_dialect_name_connects(tmp_path: Path, dir_name: str) -> None:
     """Test that a SQLite database whose path contains a MySQL or MariaDB dialect name connects."""
     configuration = Configuration(storage_dir=str(tmp_path / dir_name))
 
     async with SqlStorageClient() as storage_client:
         await storage_client.initialize(configuration)
+
+
+@pytest.mark.parametrize(
+    ('connection_string', 'expected_connect_args', 'expected_isolation_level'),
+    [
+        pytest.param('mysql+aiomysql://user@host/db', {'connect_timeout': 30}, 'READ COMMITTED', id='mysql'),
+        pytest.param('mariadb+aiomysql://user@host/db', {'connect_timeout': 30}, 'READ COMMITTED', id='mariadb'),
+        pytest.param('postgresql+asyncpg://user@mysql-host/db', {'timeout': 30}, None, id='postgresql-mysql-in-host'),
+    ],
+)
+async def test_mysql_connection_settings_follow_dialect(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    connection_string: str,
+    expected_connect_args: dict[str, int],
+    expected_isolation_level: str | None,
+) -> None:
+    """Test that only MySQL and MariaDB connection strings get the MySQL connection settings."""
+    engine_factory = Mock(wraps=create_async_engine)
+    monkeypatch.setattr('crawlee.storage_clients._sql._storage_client.create_async_engine', engine_factory)
+    storage_client = SqlStorageClient(connection_string=connection_string)
+
+    engine = storage_client._get_or_create_engine(Configuration(storage_dir=str(tmp_path)))
+    await engine.dispose()
+
+    engine_kwargs = engine_factory.call_args.kwargs
+    assert engine_kwargs['connect_args'] == expected_connect_args
+    assert engine_kwargs.get('isolation_level') == expected_isolation_level
 
 
 def test_import_error_handled() -> None:
