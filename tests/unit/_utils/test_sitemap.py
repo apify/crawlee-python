@@ -2,6 +2,7 @@ import gzip
 import logging
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from xml.sax.expatreader import ExpatParser
@@ -177,6 +178,16 @@ async def test_raw_source_without_url_uses_content_hash_as_origin() -> None:
     assert origin is not None
     assert origin.startswith('raw://')
     assert all(item.origin_sitemap_url == origin for item in items)
+
+
+async def test_raw_source_content_hashed_once() -> None:
+    """The `raw://` origin of a raw source is computed once per source, not once per URL entry."""
+    with patch('crawlee._utils.sitemap.sha256', wraps=sha256) as sha256_mock:
+        items = [item async for item in parse_sitemap([{'type': 'raw', 'content': get_basic_sitemap()}])]
+
+    assert len(items) == 5
+    assert len({item.origin_sitemap_url for item in items}) == 1
+    assert sha256_mock.call_count == 1
 
 
 async def test_malformed_sitemap_keeps_urls() -> None:
