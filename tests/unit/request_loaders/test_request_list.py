@@ -527,6 +527,19 @@ async def test_name_derives_persistence_keys() -> None:
     assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is not None
 
 
+@pytest.mark.parametrize(
+    ('name', 'persist_requests_key'),
+    [
+        pytest.param('my list', None, id='name'),
+        pytest.param(None, 'a/b', id='persist-requests-key'),
+    ],
+)
+def test_invalid_persist_key_raises(name: str | None, persist_requests_key: str | None) -> None:
+    """A persistence key that isn't a valid key-value store key, also one built from `name`, raises `ValueError`."""
+    with pytest.raises(ValueError, match='A key-value store key must'):
+        RequestList(URLS, name=name, persist_requests_key=persist_requests_key)
+
+
 async def test_named_list_restores_persisted_requests_on_restart(caplog: pytest.LogCaptureFixture) -> None:
     """A named list opened again ignores its new `requests` and serves the persisted ones from the saved position."""
     async with RequestList(URLS, name='my-list') as request_list:

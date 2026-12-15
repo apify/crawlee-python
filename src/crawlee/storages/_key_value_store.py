@@ -11,6 +11,7 @@ from typing_extensions import override
 from crawlee import service_locator
 from crawlee._types import JsonSerializable  # noqa: TC001
 from crawlee._utils.docs import docs_group
+from crawlee._utils.ids import validate_key, validate_key_not_empty
 from crawlee._utils.recoverable_state import RecoverableState
 from crawlee.storage_backends._utils import batch_records_by_size
 from crawlee.storage_backends.models import KeyValueStoreMetadata
@@ -183,6 +184,8 @@ class KeyValueStore(Storage):
         Raises:
             ValueError: If the stored value has a JSON content type but isn't valid JSON.
         """
+        validate_key_not_empty(key)
+
         record = await self._backend.get_value(key=key)
         if record is None:
             return default_value
@@ -198,6 +201,8 @@ class KeyValueStore(Storage):
         Returns:
             The record with its value as the stored bytes and its content type, or `None` if the record does not exist.
         """
+        validate_key_not_empty(key)
+
         return await self._backend.get_value(key=key)
 
     async def set_value(
@@ -210,7 +215,7 @@ class KeyValueStore(Storage):
         """Set a value in the KVS.
 
         Args:
-            key: Key of the record to set.
+            key: Key of the record to set, at most 256 characters long and made of the characters `a-zA-Z0-9!-_.'()`.
             value: Value to set. `bytes`, `bytearray`, `memoryview` and `str` values are stored as they are, and any
                 other value is stored as JSON. Objects JSON doesn't support, such as a `datetime` or a Pydantic
                 model, are converted with `pydantic_core.to_jsonable_python`. `None` deletes the record.
@@ -220,14 +225,17 @@ class KeyValueStore(Storage):
         Raises:
             TypeError: If `value` is neither `str` nor bytes, and `content_type` isn't JSON, or if JSON can't represent
                 it, for example a `dict` with `tuple` keys or an object of a type Pydantic can't serialize.
-            ValueError: If `value` is stored as JSON and JSON can't serialize it, for example because of a circular
-                reference.
+            ValueError: If `value` isn't `None` and `key` isn't a valid key, or if `value` is stored as JSON and JSON
+                can't serialize it, for example because of a circular reference.
             LookupError: If `value` isn't bytes, and the charset of `content_type` is unknown.
             UnicodeEncodeError: If `value` isn't bytes, and the charset of `content_type` can't encode it.
         """
         if value is None:
+            validate_key_not_empty(key)
             await self._backend.delete_value(key=key)
             return
+
+        validate_key(key)
 
         value_bytes, content_type = await serialize_value(value, content_type)
         await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
@@ -238,6 +246,8 @@ class KeyValueStore(Storage):
         Args:
             key: Key of the record to delete.
         """
+        validate_key_not_empty(key)
+
         await self._backend.delete_value(key=key)
 
     async def iterate_keys(
@@ -409,6 +419,8 @@ class KeyValueStore(Storage):
         Returns:
             True if a record with the given key exists, False otherwise.
         """
+        validate_key_not_empty(key)
+
         return await self._backend.record_exists(key=key)
 
     async def get_public_url(self, key: str) -> str:
@@ -435,6 +447,9 @@ class KeyValueStore(Storage):
 
         Returns:
             Return the value of the key.
+
+        Raises:
+            ValueError: If `key` isn't a valid key.
         """
         default_value = {} if default_value is None else default_value
 

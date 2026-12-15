@@ -163,10 +163,7 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
 
         if id is not None:
             validate_id(id, type(self).__name__)
-        else:
-            id = str(DefaultRenderingTypePredictor.__next_id)
-            DefaultRenderingTypePredictor.__next_id += 1
-        self._id = id
+        self._id = str(DefaultRenderingTypePredictor.__next_id) if id is None else id
 
         self._detection_ratio = max(0, min(1, detection_ratio))
 
@@ -177,6 +174,10 @@ class DefaultRenderingTypePredictor(RenderingTypePredictor):
             persist_state_kvs_factory=persist_state_kvs_factory,
             logger=logger,
         )
+
+        # A generated ID is counted only after the calls that can raise, so a failed construction doesn't skip one.
+        if id is None:
+            DefaultRenderingTypePredictor.__next_id += 1
 
     @override
     async def initialize(self) -> None:

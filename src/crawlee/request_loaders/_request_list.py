@@ -14,6 +14,7 @@ from typing_extensions import override
 
 from crawlee._request import Request
 from crawlee._utils.docs import docs_group
+from crawlee._utils.ids import validate_key
 from crawlee.request_loaders._request_loader import RequestLoader
 
 from ._types import FinishedStatus, ReadyStatus, WaitingStatus
@@ -75,6 +76,9 @@ class RequestList(RequestLoader):
                 persisting the requests.
             state: The crawling position to start from when there is no persisted state to restore, such as one
                 returned by `get_state`.
+
+        Raises:
+            ValueError: If a persistence key, including one built from `name`, isn't a valid key-value store key.
         """
         from crawlee._utils.recoverable_state import RecoverableState  # noqa: PLC0415
 
@@ -96,6 +100,9 @@ class RequestList(RequestLoader):
             persist_state_key=persist_state_key or '',
             logger=logger,
         )
+
+        if persist_requests_key:
+            validate_key(persist_requests_key)
 
         self._persist_requests_key = persist_requests_key
 

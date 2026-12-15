@@ -3,6 +3,7 @@ import asyncio
 from yarl import URL
 
 from crawlee.crawlers import FileDownloadCrawler, FileDownloadCrawlingContext
+from crawlee.storages import sanitize_key
 
 
 async def main() -> None:
@@ -23,7 +24,8 @@ async def main() -> None:
 
         # Save the file to the default key-value store with the server's content type.
         kvs = await context.get_key_value_store()
-        file_name = URL(context.request.url).name
+        # A URL that ends with a slash has no file name.
+        file_name = sanitize_key(URL(context.request.url).name) or 'index'
         await kvs.set_value(
             key=file_name,
             value=content,

@@ -89,10 +89,7 @@ class Statistics(Generic[TStatisticsState]):
     ) -> None:
         if id is not None:
             validate_id(id, type(self).__name__)
-        else:
-            id = str(Statistics.__next_id)
-            Statistics.__next_id += 1
-        self._id = id
+        self._id = str(Statistics.__next_id) if id is None else id
 
         self.error_tracker = ErrorTracker(
             save_error_snapshots=save_error_snapshots,
@@ -110,6 +107,10 @@ class Statistics(Generic[TStatisticsState]):
             persist_state_kvs_factory=persist_state_kvs_factory,
             logger=logger,
         )
+
+        # A generated ID is counted only after the calls that can raise, so a failed construction doesn't skip one.
+        if id is None:
+            Statistics.__next_id += 1
 
         self._log_message = log_message
         self._statistics_log_format = statistics_log_format
