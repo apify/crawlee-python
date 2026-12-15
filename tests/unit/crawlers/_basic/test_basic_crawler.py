@@ -13,7 +13,7 @@ import time
 from asyncio import Future
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import chain, product, repeat
@@ -53,7 +53,7 @@ from crawlee.events import (
 )
 from crawlee.http_clients import HttpResponse, ImpitHttpClient
 from crawlee.http_clients._types import HttpClientInterface
-from crawlee.proxy_configuration import ProxyConfiguration
+from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
 from crawlee.request_loaders import (
     FinishedStatus,
     MinIntervalSignal,
@@ -68,6 +68,7 @@ from crawlee.request_loaders import (
 )
 from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
+from crawlee.sessions._types import SessionInterface, SessionPoolInterface
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue, use_state
@@ -75,7 +76,7 @@ from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from crawlee._types import JsonSerializable
@@ -494,7 +495,7 @@ async def test_session_retired_every_attempt() -> None:
     sessions = list[Session]()
 
     async def request_handler(context: BasicCrawlingContext) -> None:
-        sessions.append(context.session)
+        sessions.append(cast('Session', context.session))
         raise SessionError('blocked')
 
     session_pool = SessionPool(max_pool_size=1)
@@ -517,14 +518,14 @@ async def test_session_retire_order() -> None:
     observe = Mock()
 
     async def request_handler(context: BasicCrawlingContext) -> None:
-        sessions.append(context.session)
+        sessions.append(cast('Session', context.session))
         raise SessionError('blocked')
 
     async def error_handler(context: BasicCrawlingContext, error: Exception) -> None:
-        observe('error_handler', retired=context.session.retired)
+        observe('error_handler', retired=cast('Session', context.session).retired)
 
     async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
-        observe('failed_request_handler', retired=context.session.retired)
+        observe('failed_request_handler', retired=cast('Session', context.session).retired)
 
     reclaim_request = queue.reclaim_request
 
@@ -933,7 +934,7 @@ async def test_failure_timeout_retries_request(
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
-        sessions.append(context.session)
+        sessions.append(cast('Session', context.session))
         raise error
 
     @crawler.error_handler
@@ -2381,12 +2382,14 @@ def test_default_session_pool_uses_crawler_id(crawler_id: str | None, expected_i
     SessionPool()
     crawler = BasicCrawler(id=crawler_id)
 
+    assert isinstance(crawler._session_pool, SessionPool)
     assert crawler._session_pool._id == expected_id
 
 
 async def test_default_session_pool_persists_to_crawler_store() -> None:
     """The session pool a crawler creates persists to the crawler's key-value store."""
     crawler = BasicCrawler(request_handler=AsyncMock(), storage_backend=MemoryStorageBackend())
+    assert isinstance(crawler._session_pool, SessionPool)
     key = f'CRAWLEE_SESSION_POOL_STATE_{crawler._session_pool._id}'
 
     await crawler.run(['https://a.placeholder.com'])
@@ -2815,7 +2818,8 @@ async def test_repeated_run_keeps_own_pool() -> None:
 
     @crawler.router.default_handler
     async def handler(_context: BasicCrawlingContext) -> None:
-        pool_session_ids.append(set(crawler._session_pool.get_state(as_dict=False).sessions))
+        session_pool = cast('SessionPool', crawler._session_pool)
+        pool_session_ids.append(set(session_pool.get_state(as_dict=False).sessions))
 
     await crawler.run(['https://a.placeholder.com'])
     await crawler.run(['https://b.placeholder.com'])
@@ -4469,13 +4473,32 @@ async def test_handle_error_bound_session_to_request() -> None:
     assert error_handler_mock.call_count == 1
 
 
-async def test_missing_bound_session_gives_retired_stand_in() -> None:
+@pytest.mark.parametrize(
+    'create_crawler_kwargs',
+    [
+        pytest.param(
+            lambda: {'proxy_configuration': ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])},
+            id='default-pool',
+        ),
+        pytest.param(
+            lambda: {
+                'session_pool': Mock(
+                    spec=SessionPoolInterface,
+                    active=True,
+                    max_pool_size=1,
+                    get_session=AsyncMock(return_value=None),
+                )
+            },
+            id='custom-pool',
+        ),
+    ],
+)
+async def test_missing_bound_session_gives_retired_stand_in(
+    create_crawler_kwargs: Callable[[], dict[str, Any]],
+) -> None:
     """Test that the failed request handler gets a retired session without a proxy for a missing bound session."""
     failed_request_handler = AsyncMock()
-    crawler = BasicCrawler(
-        request_handler=AsyncMock(),
-        proxy_configuration=ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']),
-    )
+    crawler = BasicCrawler(request_handler=AsyncMock(), **create_crawler_kwargs())
     crawler.failed_request_handler(failed_request_handler)
 
     await crawler.run([Request.from_url('https://a.placeholder.com', session_id='missing')])
@@ -4530,6 +4553,22 @@ async def test_unusable_bound_session_reaches_failed_request_handler() -> None:
     context, error = failed_request_handler.call_args.args
     assert isinstance(error, RequestCollisionError)
     assert context.session is session
+
+
+async def test_custom_session_pool_serves_sessions() -> None:
+    """Test that the crawler handles a request with a session from a passed session pool implementation."""
+    session = Mock(spec=SessionInterface, id='custom', cookies=SessionCookies(), proxy_info=None, is_usable=True)
+    session_pool = Mock(
+        spec=SessionPoolInterface, active=True, max_pool_size=1, get_session=AsyncMock(return_value=session)
+    )
+    request_handler = AsyncMock()
+    crawler = BasicCrawler(session_pool=session_pool, request_handler=request_handler)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    request_handler.assert_awaited_once()
+    assert request_handler.call_args.args[0].session is session
+    session.mark_good.assert_called_once()
 
 
 async def test_reduced_logs_from_timed_out_request_handler(caplog: pytest.LogCaptureFixture) -> None:
@@ -5141,16 +5180,18 @@ async def test_request_and_session_mutations_persist() -> None:
             if isinstance(context.request.user_data['request_state'], list):
                 context.request.user_data['request_state'].append('error')
 
-            if isinstance(context.session.user_data['session_state'], list):
-                context.session.user_data['session_state'].append('error')
+            session = cast('Session', context.session)
+            if isinstance(session.user_data['session_state'], list):
+                session.user_data['session_state'].append('error')
                 context.session.cookies['error'] = 'yes'
 
         @crawler.router.default_handler
         async def handler(context: BasicCrawlingContext) -> None:
             if isinstance(context.request.user_data['request_state'], list):
                 context.request.user_data['request_state'].append(f'modified_{context.request.retry_count}')
-            if isinstance(context.session.user_data['session_state'], list):
-                context.session.user_data['session_state'].append(f'modified_{context.request.retry_count}')
+            session = cast('Session', context.session)
+            if isinstance(session.user_data['session_state'], list):
+                session.user_data['session_state'].append(f'modified_{context.request.retry_count}')
                 context.session.cookies[f'modified_{context.request.retry_count}'] = 'yes'
 
             if context.request.retry_count == 0:
@@ -6005,21 +6046,45 @@ def _create_robots_txt_http_client() -> Mock:
 
 
 @pytest.mark.parametrize(
-    'via_session_pool',
-    [pytest.param(False, id='crawler-option'), pytest.param(True, id='passed-session-pool')],
+    'create_proxy_kwargs',
+    [
+        pytest.param(
+            lambda: {'proxy_configuration': ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])},
+            id='crawler-option',
+        ),
+        pytest.param(
+            lambda: {
+                'session_pool': SessionPool(
+                    proxy_configuration=ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])
+                )
+            },
+            id='passed-session-pool',
+        ),
+        pytest.param(
+            lambda: {
+                'session_pool': SessionPool(
+                    create_session_settings={
+                        'proxy_info': ProxyInfo(
+                            url='http://proxy.placeholder.com:8000',
+                            scheme='http',
+                            hostname='proxy.placeholder.com',
+                            port=8000,
+                        )
+                    }
+                )
+            },
+            id='session-settings',
+        ),
+    ],
 )
-async def test_robots_txt_fetched_through_proxy(*, via_session_pool: bool) -> None:
-    """The robots.txt file is fetched through the proxy configured on the crawler or on its passed session pool."""
+async def test_robots_txt_fetched_through_proxy(create_proxy_kwargs: Callable[[], dict[str, Any]]) -> None:
+    """The robots.txt file is fetched through the proxy of a session from the crawler's own or a passed session pool."""
     http_client = _create_robots_txt_http_client()
-    proxy_configuration = ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])
-    proxy_kwargs: dict[str, Any] = (
-        {'session_pool': SessionPool(proxy_configuration=proxy_configuration)}
-        if via_session_pool
-        else {'proxy_configuration': proxy_configuration}
-    )
+    proxy_kwargs = create_proxy_kwargs()
     crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True, **proxy_kwargs)
 
-    assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is False
+    async with proxy_kwargs.get('session_pool') or nullcontext():
+        assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/private') is False
 
     http_client.send_request.assert_awaited_once()
     assert http_client.send_request.call_args.args == ('https://site.placeholder.com/robots.txt',)
@@ -6054,8 +6119,8 @@ async def test_robots_txt_fetch_timeout_allows_all_urls(monkeypatch: pytest.Monk
     assert http_client.send_request.call_count == 1
 
 
-async def test_robots_txt_fetch_retried_with_new_proxy() -> None:
-    """A failed robots.txt fetch is repeated with the next proxy."""
+async def test_robots_txt_retry_takes_new_session() -> None:
+    """A failed robots.txt fetch is repeated with a new session, which the pool creates while it has room."""
     proxy_urls: list[str | None] = ['http://proxy-1.placeholder.com:8000', 'http://proxy-2.placeholder.com:8000']
     http_client = _create_robots_txt_http_client()
     http_client.send_request.side_effect = [RuntimeError('The proxy failed.'), http_client.send_request.return_value]
@@ -6080,6 +6145,28 @@ async def test_robots_txt_failed_fetch_allows_all_urls() -> None:
     assert await crawler._is_allowed_based_on_robots_txt_file('https://site.placeholder.com/other') is True
 
     assert http_client.send_request.await_count == BasicCrawler._ROBOTS_TXT_MAX_ATTEMPTS
+
+
+async def test_robots_txt_check_enters_own_pool() -> None:
+    """`run()` checks its requests against robots.txt with its own session pool, and exits the pool."""
+    http_client = _create_robots_txt_http_client()
+    request_handler = AsyncMock()
+    crawler = BasicCrawler(http_client=http_client, request_handler=request_handler, respect_robots_txt_file=True)
+
+    await crawler.run(['https://site.placeholder.com/private', 'https://site.placeholder.com/public'])
+
+    handled_urls = [handler_call.args[0].request.url for handler_call in request_handler.call_args_list]
+    assert handled_urls == ['https://site.placeholder.com/public']
+    assert not crawler._session_pool.active
+
+
+async def test_robots_txt_needs_entered_session_pool() -> None:
+    """`add_requests()` raises when it fetches robots.txt with a passed session pool that isn't entered."""
+    http_client = _create_robots_txt_http_client()
+    crawler = BasicCrawler(http_client=http_client, session_pool=SessionPool(), respect_robots_txt_file=True)
+
+    with pytest.raises(RuntimeError, match='SessionPool passed to the crawler is not active'):
+        await crawler.add_requests(['https://site.placeholder.com/private'])
 
 
 async def test_robots_txt_proxy_lookup_error_allows_all_urls() -> None:
