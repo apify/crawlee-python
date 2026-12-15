@@ -54,6 +54,21 @@ async def test_sqlite_wal_mode_not_applied_with_custom_engine(tmp_path: Path) ->
             assert result.scalar() != 'wal'
 
 
+@pytest.mark.parametrize(
+    'dir_name',
+    [
+        pytest.param('mysql', id='mysql-in-path'),
+        pytest.param('mariadb', id='mariadb-in-path'),
+    ],
+)
+async def test_sqlite_dir_named_mysql_connects(tmp_path: Path, dir_name: str) -> None:
+    """Test that a SQLite database whose path contains a MySQL or MariaDB dialect name connects."""
+    configuration = Configuration(storage_dir=str(tmp_path / dir_name))
+
+    async with SqlStorageClient() as storage_client:
+        await storage_client.initialize(configuration)
+
+
 def test_import_error_handled() -> None:
     blocked = {
         mod_name: None for mod_name in sys.modules if mod_name == 'sqlalchemy' or mod_name.startswith('sqlalchemy.')
