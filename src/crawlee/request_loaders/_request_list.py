@@ -165,7 +165,8 @@ class RequestList(RequestLoader):
         state = await self._state.initialize()
         requests_to_persist: RequestListData | None = None
 
-        # A request read by a failed earlier attempt isn't at the restored position, so the check below reads its own.
+        # A retry skips `next_index` items again from where a failed attempt left the source, so the check below reads
+        # from the source instead of taking the request that attempt read.
         self._next = (None, None)
 
         # If the RequestList is configured to persist request data, ensure that a copy of request data is used
@@ -322,10 +323,12 @@ class RequestList(RequestLoader):
         stay registered on the event manager.
         """
         self._closed = True
-        if self._pending_read is not None:
-            # A read left behind by a cancelled fetch would keep the source open.
-            self._pending_read.cancel()
         await self._state.teardown()
+        if self._pending_read is not None:
+            # A read left behind by a cancelled fetch would keep the source open. Waiting for the cancel closes the
+            # source before this returns.
+            self._pending_read.cancel()
+            await asyncio.wait([self._pending_read])
 
     async def _ensure_next_request(self) -> None:
         if self._requests_lock is None:
@@ -371,6 +374,9 @@ class RequestList(RequestLoader):
 
         read = self._pending_read
         self._pending_read = None
+        # A read cancelled by `close()` or by the end of its event loop has no item, so a new read takes its place.
+        if read.cancelled():
+            return await self._read_source()
         return read.result()
 
     async def _iterate_in_threadpool(self, iterable: Iterable[str | Request]) -> AsyncIterator[str | Request]:

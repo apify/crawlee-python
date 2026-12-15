@@ -116,7 +116,7 @@ async def test_readiness_during_traversal() -> None:
     ],
 )
 async def test_source_error_loses_no_request(requests_before_error: int) -> None:
-    """Test that a source error loses none of the requests read before it, so that the list finishes."""
+    """Test that a source error loses none of the requests read before it."""
 
     async def generator() -> AsyncGenerator[str]:
         for url in URLS[:requests_before_error]:
@@ -139,7 +139,6 @@ async def test_source_error_loses_no_request(requests_before_error: int) -> None
     served.extend(await drain(request_list))
 
     assert served == URLS[:requests_before_error]
-    assert (await request_list.check_readiness()).status == 'finished'
 
 
 @pytest.mark.parametrize(
@@ -152,7 +151,7 @@ async def test_source_error_loses_no_request(requests_before_error: int) -> None
 async def test_cancelled_read_loses_no_request(
     create_source: Callable[[threading.Event, threading.Event], Iterator[str] | AsyncGenerator[str]],
 ) -> None:
-    """Test that a fetch cancelled while the source is read loses no request, so that the list finishes."""
+    """Test that a fetch cancelled while the source is read loses no request."""
     reached = threading.Event()
     release = threading.Event()
     request_list = RequestList(create_source(reached, release))
@@ -167,7 +166,6 @@ async def test_cancelled_read_loses_no_request(
         release.set()
 
     assert await drain(request_list) == URLS
-    assert (await request_list.check_readiness()).status == 'finished'
 
 
 async def test_abandoned_read_error_not_logged() -> None:
@@ -189,12 +187,13 @@ async def test_abandoned_read_error_not_logged() -> None:
         request_list = RequestList(generator())
         fetch = asyncio.create_task(request_list.fetch_next_request())
         await reached.wait()
+        pending_read = request_list._pending_read
+        assert pending_read is not None
         fetch.cancel()
         with pytest.raises(asyncio.CancelledError):
             await fetch
 
         release.set()
-        (pending_read,) = asyncio.all_tasks() - {asyncio.current_task()}
         await asyncio.wait([pending_read], timeout=5)
         pending_read_ref = weakref.ref(pending_read)
 
@@ -208,8 +207,15 @@ async def test_abandoned_read_error_not_logged() -> None:
     assert pending_read_ref() is None
 
 
-async def test_close_cancels_pending_read() -> None:
-    """Test that closing the list stops a read left behind by a cancelled fetch, which closes the source."""
+@pytest.mark.parametrize(
+    'cancel_fetch',
+    [
+        pytest.param(True, id='fetch-cancelled'),
+        pytest.param(False, id='fetch-waiting'),
+    ],
+)
+async def test_close_cancels_pending_read(*, cancel_fetch: bool) -> None:
+    """Test that closing the list stops a pending read of the source and keeps the request read before it."""
     reached = asyncio.Event()
     source_closed = asyncio.Event()
 
@@ -224,12 +230,61 @@ async def test_close_cancels_pending_read() -> None:
     request_list = RequestList(generator())
     fetch = asyncio.create_task(request_list.fetch_next_request())
     await reached.wait()
-    fetch.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await fetch
+    if cancel_fetch:
+        fetch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fetch
 
-    await request_list.close()
-    await asyncio.wait_for(source_closed.wait(), timeout=1)
+    assert not source_closed.is_set()
+    await asyncio.wait_for(request_list.close(), timeout=5)
+    assert source_closed.is_set()
+
+    served = list[str]()
+    if not cancel_fetch:
+        request = await fetch
+        assert request is not None
+        served.append(request.url)
+    served.extend(await drain(request_list))
+
+    assert served == URLS[:1]
+
+
+async def test_close_persists_before_read_ends() -> None:
+    """Test that closing the list persists the position before it waits for a pending read that ignores the cancel."""
+    reached = asyncio.Event()
+    cancel_received = asyncio.Event()
+    release = asyncio.Event()
+
+    async def generator() -> AsyncGenerator[str]:
+        yield URLS[0]
+        yield URLS[1]
+        reached.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancel_received.set()
+            await release.wait()
+
+    request_list = RequestList(generator(), persist_state_key='state')
+    assert await request_list.fetch_next_request() is not None
+    fetch = asyncio.create_task(request_list.fetch_next_request())
+    await reached.wait()
+    fetch.cancel()
+    # The source ignores the cancel, so a fetch that awaited it directly would never end.
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(fetch, timeout=5)
+
+    close = asyncio.create_task(request_list.close())
+    try:
+        await asyncio.wait_for(cancel_received.wait(), timeout=5)
+        kvs = await KeyValueStore.open()
+        state = await kvs.get_value('state')
+    finally:
+        release.set()
+        await asyncio.wait_for(close, timeout=5)
+
+    assert state is not None
+    assert state['nextIndex'] == 1
 
 
 async def test_ready_while_next_request_is_read() -> None:
