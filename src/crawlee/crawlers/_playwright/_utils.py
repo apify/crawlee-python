@@ -38,9 +38,8 @@ class NavigationRequestInterceptor:
 
     The navigation request doesn't always reach the route. A service worker, for example, answers it without routing.
     The page still reports such a request, so the route applies the overrides only to the first main-frame navigation
-    request that the page reports, and to no other request. Call `stop` once the navigation ends. It covers a page that
-    reported no navigation request at all, where the first navigation that starts later would otherwise count as that
-    request.
+    request that the page reports, and to no other request. Call `stop` once the navigation ends, so that on a page that
+    reported no navigation request, a later navigation isn't taken for it.
     """
 
     def __init__(
