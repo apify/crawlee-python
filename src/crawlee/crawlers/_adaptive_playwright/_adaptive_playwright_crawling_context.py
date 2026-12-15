@@ -212,7 +212,7 @@ class AdaptivePlaywrightCrawlingContext(
         context_kwargs.pop('block_requests')
         context_kwargs.pop('goto_options')
         return cls(
-            parsed_content=await parser.parse(http_response),
+            parsed_content=await parser.parse_text(await context.page.content()),
             http_response=http_response,
             _static_parser=parser,
             **context_kwargs,

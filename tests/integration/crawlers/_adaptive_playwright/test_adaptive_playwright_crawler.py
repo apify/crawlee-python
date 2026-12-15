@@ -932,7 +932,7 @@ async def test_adaptive_context_query_selector_parsel(test_urls: list[str]) -> N
     mocked_h2_handler.assert_has_calls([call(Selector, expected_h2_tag)])
 
 
-async def test_adaptive_context_parse_with_static_parser_parsel(test_urls: list[str]) -> None:
+async def test_adaptive_context_parse_with_static_parser_parsel(server_url: URL) -> None:
     """Test `context.parse_with_static_parser` works regardless of the crawl type for Parsel variant.
 
     (Test covers also  `context.wait_for_selector`, which is called by `context.parse_with_static_parser`)
@@ -949,8 +949,14 @@ async def test_adaptive_context_parse_with_static_parser_parsel(test_urls: list[
 
     @crawler.router.default_handler
     async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
-        h2_static = context.parsed_content.css('h2')  # Should not find anything
-        mocked_h2_handler(h2_static)
+        mocked_h2_handler(context.parsed_content.css('h2'))
+
+        # Start the timer after the browser snapshot, so a slow navigation can't race the DOM update.
+        with suppress(AdaptiveContextError):
+            await context.page.evaluate(
+                '([html, delay]) => setTimeout(() => document.body.insertAdjacentHTML("beforeend", html), delay)',
+                [expected_h2_tag, _INJECTED_JS_DELAY_MS],
+            )
 
         # Reparse whole page after h2 appears
         parsed_content_after_h2_appeared = await context.parse_with_static_parser(
@@ -958,7 +964,8 @@ async def test_adaptive_context_parse_with_static_parser_parsel(test_urls: list[
         )
         mocked_h2_handler(parsed_content_after_h2_appeared.css('h2')[0].get())
 
-    await crawler.run(test_urls[:1])
+    url = server_url.with_path('echo_content').with_query(content=f'<h1>{_H1_TEXT}</h1>')
+    await crawler.run([str(url)])
 
     mocked_h2_handler.assert_has_calls(
         [
