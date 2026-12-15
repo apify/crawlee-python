@@ -123,7 +123,9 @@ async def test_stream_extension_reaches_body(server_url: URL, http_client: BaseH
     crawler = FileDownloadCrawler(
         stream=True,
         http_client=http_client,
-        navigation_timeout=timedelta(seconds=1),
+        # The handler can extend the budget only after the response headers arrive, so the budget leaves room for a
+        # slow connection on a loaded runner. The body takes 4 seconds, which is still longer than both timeouts.
+        navigation_timeout=timedelta(seconds=3),
         request_handler_timeout=timedelta(seconds=0.5),
         max_request_retries=0,
     )
@@ -135,10 +137,10 @@ async def test_stream_extension_reaches_body(server_url: URL, http_client: BaseH
         handler_call(body=b''.join([chunk async for chunk in context.http_response.read_stream()]))
 
     # `curl_cffi` returns the response only with the first chunk of the body, so it arrives within the timeout.
-    stats = await crawler.run([str((server_url / 'slow_body').with_query(chunks=3, delay=0.5))])
+    stats = await crawler.run([str((server_url / 'slow_body').with_query(chunks=8, delay=0.5))])
 
     assert stats.requests_succeeded == 1
-    handler_call.assert_called_once_with(body=b'xxx')
+    handler_call.assert_called_once_with(body=b'x' * 8)
 
 
 async def test_stream_body_bounded_by_handler(server_url: URL, http_client: BaseHttpClient) -> None:
