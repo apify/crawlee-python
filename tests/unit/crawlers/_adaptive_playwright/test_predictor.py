@@ -150,9 +150,11 @@ async def test_persists_untrained_model() -> None:
 
 
 def test_id_defaults_to_counter() -> None:
-    """Predictors without an ID take the next counter value, and predictors with an explicit ID don't advance it."""
+    """Predictors without an ID take the next counter value, which an explicit ID or failed construction doesn't use."""
     assert DefaultRenderingTypePredictor()._id == '0'
     assert DefaultRenderingTypePredictor(id='custom')._id == 'custom'
+    with pytest.raises(ValueError, match='A key-value store key must'):
+        DefaultRenderingTypePredictor(persist_state_key='a/b')
     assert DefaultRenderingTypePredictor()._id == '1'
 
 

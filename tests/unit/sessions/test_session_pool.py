@@ -1002,9 +1002,11 @@ async def test_default_persist_state_key_uses_id(kvs: KeyValueStore) -> None:
 
 
 def test_id_defaults_to_counter() -> None:
-    """Pools without an ID take the next counter value, and pools with an explicit ID don't advance it."""
+    """Pools without an ID take the next counter value, which an explicit ID or failed construction doesn't use."""
     assert SessionPool()._id == '0'
     assert SessionPool(id='custom')._id == 'custom'
+    with pytest.raises(ValueError, match='A key-value store key must'):
+        SessionPool(persist_state_key='a/b')
     assert SessionPool()._id == '1'
 
 

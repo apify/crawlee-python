@@ -1,6 +1,7 @@
 import asyncio
 
 from crawlee.crawlers import PlaywrightCrawler, PlaywrightCrawlingContext
+from crawlee.storages import sanitize_key
 
 
 async def main() -> None:
@@ -14,7 +15,7 @@ async def main() -> None:
 
         # Capture the screenshot of the page using Playwright's API.
         screenshot = await context.page.screenshot()
-        name = context.request.url.split('/')[-1]
+        name = sanitize_key(context.request.url.split('/')[-1])
 
         # Get the key-value store from the context. # If it does not exist,
         # it will be created. Leave name empty to use the default KVS.

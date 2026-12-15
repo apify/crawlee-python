@@ -357,9 +357,11 @@ def test_per_minute_rates_follow_runtime() -> None:
 
 
 def test_id_defaults_to_counter() -> None:
-    """Statistics without an ID take the next counter value, and statistics with an explicit ID don't advance it."""
+    """Statistics without an ID take the next counter value, which an explicit ID or failed construction doesn't use."""
     assert Statistics.with_default_state()._id == '0'
     assert Statistics.with_default_state(id='custom')._id == 'custom'
+    with pytest.raises(ValueError, match='A key-value store key must'):
+        Statistics.with_default_state(persist_state_key='a/b')
     assert Statistics.with_default_state()._id == '1'
 
 

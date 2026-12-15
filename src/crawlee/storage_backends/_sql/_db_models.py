@@ -9,6 +9,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 from sqlalchemy.types import DateTime, TypeDecorator
 from typing_extensions import override
 
+from crawlee._utils.ids import MAX_KEY_LENGTH
+
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
     from sqlalchemy.types import TypeEngine
@@ -152,7 +154,7 @@ class KeyValueStoreRecordDb(Base):
     )
     """Foreign key to metadata key-value store record."""
 
-    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    key: Mapped[str] = mapped_column(String(MAX_KEY_LENGTH), primary_key=True)
     """The key part of the key-value pair."""
 
     value: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

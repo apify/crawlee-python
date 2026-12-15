@@ -129,6 +129,35 @@ async def test_binary_data_persistence(kvs_backend: FileSystemKeyValueStoreBacke
     assert record.content_type == 'application/octet-stream'
 
 
+@pytest.mark.parametrize(
+    'key',
+    [
+        pytest.param(METADATA_FILENAME, id='store-metadata'),
+        pytest.param(METADATA_FILENAME.upper(), id='store-metadata-upper-case'),
+        pytest.param(f'a.{METADATA_FILENAME}', id='record-metadata'),
+        pytest.param(f'a.{METADATA_FILENAME.upper()}', id='record-metadata-upper-case'),
+    ],
+)
+async def test_key_named_like_metadata_file(kvs_backend: FileSystemKeyValueStoreBackend, key: str) -> None:
+    """A key named like a metadata file, in any letter case, leaves the store and record metadata intact."""
+    await kvs_backend.set_value(key='a', value=b'value of a', content_type='text/plain')
+    await kvs_backend.set_value(key=key, value=b'record value', content_type='text/plain')
+
+    record_a = await kvs_backend.get_value(key='a')
+    assert record_a is not None
+    assert record_a.value == b'value of a'
+    record = await kvs_backend.get_value(key=key)
+    assert record is not None
+    assert record.value == b'record value'
+    KeyValueStoreMetadata.model_validate_json(kvs_backend.path_to_metadata.read_text())
+    page = await kvs_backend.list_keys()
+    assert sorted(item.key for item in page.items) == sorted(['a', key])
+
+    # A case-insensitive file system maps names that differ only in letter case to one file.
+    file_names = [path.name.lower() for path in kvs_backend.path_to_kvs.iterdir()]
+    assert len(set(file_names)) == len(file_names)
+
+
 async def test_file_deletion_on_value_delete(kvs_backend: FileSystemKeyValueStoreBackend) -> None:
     """Test that deleting a value removes its files from disk."""
     test_key = 'test-delete'

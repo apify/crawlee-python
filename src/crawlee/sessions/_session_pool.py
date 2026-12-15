@@ -104,11 +104,7 @@ class SessionPool:
         if id is not None:
             validate_id(id, type(self).__name__)
 
-        # A generated ID is taken only after the calls that can raise, so a failed construction doesn't skip one.
-        if id is None:
-            id = str(SessionPool.__next_id)
-            SessionPool.__next_id += 1
-        self._id = id
+        self._id = str(SessionPool.__next_id) if id is None else id
 
         self._state = RecoverableState(
             default_state=SessionPoolModel(
@@ -121,6 +117,10 @@ class SessionPool:
             persist_state_key=persist_state_key or f'CRAWLEE_SESSION_POOL_STATE_{self._id}',
             persist_state_kvs_factory=persist_state_kvs_factory,
         )
+
+        # A generated ID is counted only after the calls that can raise, so a failed construction doesn't skip one.
+        if id is None:
+            SessionPool.__next_id += 1
 
         self._max_pool_size = max_pool_size
         self._session_settings = create_session_settings or SessionOptions()
