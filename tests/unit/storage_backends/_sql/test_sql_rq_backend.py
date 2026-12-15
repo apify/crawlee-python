@@ -384,11 +384,14 @@ async def test_add_read_failure_unprocessed(
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
 ) -> None:
-    """Test that a failed read of existing requests returns the whole batch as unprocessed."""
+    """Test that a failed read of existing requests returns the whole batch as unprocessed, also when rollbacks fail."""
     requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    dialect = rq_backend._storage_backend.engine.dialect
 
     with monkeypatch.context() as mp:
-        mp.setattr(AsyncSession, 'execute', AsyncMock(side_effect=error))
+        # The read fails in the database, so the session has a transaction to roll back.
+        mp.setattr(dialect, 'do_execute', Mock(side_effect=error))
+        mp.setattr(dialect, 'do_rollback', Mock(side_effect=error))
         response = await rq_backend.add_batch_of_requests(requests)
 
     assert response.processed_requests == []
@@ -410,13 +413,15 @@ async def test_add_write_failure_unprocessed(
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
 ) -> None:
-    """Test that new requests come back unprocessed once when every commit fails."""
+    """Test that new requests come back unprocessed once when every commit and rollback fails."""
     existing = Request.from_url('https://example.com/existing')
     new = Request.from_url('https://example.com/new')
     await rq_backend.add_batch_of_requests([existing])
 
     with monkeypatch.context() as mp:
         mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=error))
+        # Fails every rollback, also the one that closing the session runs.
+        mp.setattr(rq_backend._storage_backend.engine.dialect, 'do_rollback', Mock(side_effect=error))
         response = await rq_backend.add_batch_of_requests([existing, new, new])
 
     assert [request.unique_key for request in response.processed_requests] == [existing.unique_key]
@@ -513,6 +518,30 @@ async def test_forefront_readd_moves_to_front(rq_backend: SqlRequestQueueBackend
     while (request := await rq_backend.fetch_next_request()) is not None:
         fetched_urls.append(request.url)
     assert fetched_urls == ['https://example.com/new', 'https://example.com/1', 'https://example.com/0']
+
+
+async def test_forefront_moves_concurrent_add(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forefront add moves a request that another client adds at the end at the same time."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/old')])
+    request = Request.from_url('https://example.com/new')
+    commit = AsyncSession.commit
+
+    async def commit_and_add_at_end(session: AsyncSession) -> None:
+        # The first commit comes after the read of existing requests and before the insert.
+        await commit(session)
+        mp.undo()
+        await rq_backend.add_batch_of_requests([request])
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, 'commit', commit_and_add_at_end)
+        await rq_backend.add_batch_of_requests([request], forefront=True)
+
+    fetched_urls = []
+    while (fetched := await rq_backend.fetch_next_request()) is not None:
+        fetched_urls.append(fetched.url)
+    assert fetched_urls == ['https://example.com/new', 'https://example.com/old']
 
 
 async def test_repeated_mark_stores_data(rq_backend: SqlRequestQueueBackend) -> None:

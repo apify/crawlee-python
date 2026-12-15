@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
@@ -182,8 +183,8 @@ class SqlRequestQueueBackend(
     async def purge(self) -> None:
         """Remove all requests from this queue while keeping the queue.
 
-        Deletes all records from the `request_queue_records` table. A later metadata read recounts the requests, which
-        drops the buffered counts of the deleted ones.
+        Deletes this queue's records from the `request_queue_records` table. A later metadata read recounts the
+        requests, which drops the buffered counts of the deleted ones.
         """
         async with self.get_session(with_simple_commit=True) as session:
             await session.execute(delete(self._ITEM_TABLE).where(self._ITEM_TABLE.request_queue_id == self._id))
@@ -208,8 +209,6 @@ class SqlRequestQueueBackend(
         transaction_processed_requests_unique_keys = set()
 
         new_request_count = 0
-        # Requests already in the queue that a forefront add moves to the front.
-        queued_request_ids: set[int] = set()
 
         # Deduplicate requests by unique_key upfront
         unique_requests = {}
@@ -243,7 +242,10 @@ class SqlRequestQueueBackend(
             except (TimeoutError, SQLAlchemyError, OSError) as e:
                 logger.debug('Failed to add requests to DB with error: %s', e)
                 # asyncpg raises connection errors as a plain `OSError` and a connect timeout as `TimeoutError`. Nothing
-                # has been written yet, so the caller can retry the whole batch.
+                # has been written yet, so the caller can retry the whole batch. The rollback is best effort, so the
+                # batch comes back unprocessed even when the database is unreachable.
+                with suppress(TimeoutError, SQLAlchemyError, OSError):
+                    await session.rollback()
                 return AddRequestsResponse(
                     processed_requests=[],
                     unprocessed_requests=[
@@ -296,7 +298,6 @@ class SqlRequestQueueBackend(
                     )
                 # Queued request added at the front, move it there
                 elif forefront:
-                    queued_request_ids.add(request_id)
                     insert_values.append(
                         {
                             'request_queue_id': self._id,
@@ -337,13 +338,12 @@ class SqlRequestQueueBackend(
                     # Insert in `request_id` order, so concurrent batches lock the rows they insert in the same order.
                     insert_values.sort(key=lambda value: value['request_id'])
 
-                    if queued_request_ids:
-                        # Requests already in the queue only move to the front. They're updated before the insert to
-                        # avoid a deadlock of two concurrent adds on MySQL and MariaDB.
+                    if forefront:
+                        # Requests already in the queue only move to the front, also ones that another client added
+                        # after the read above. They're updated before the insert to avoid a deadlock of two concurrent
+                        # adds on MySQL and MariaDB.
                         sequence_number_by_id = {
-                            value['request_id']: value['sequence_number']
-                            for value in insert_values
-                            if value['request_id'] in queued_request_ids
+                            value['request_id']: value['sequence_number'] for value in insert_values
                         }
                         move_stmt = (
                             update(self._ITEM_TABLE)
@@ -378,6 +378,10 @@ class SqlRequestQueueBackend(
                 raise
             except (TimeoutError, SQLAlchemyError, OSError) as e:
                 logger.debug('Failed add requests to DB with error: %s', e)
+                # The rollback is best effort, so the requests come back unprocessed even when the database is
+                # unreachable.
+                with suppress(TimeoutError, SQLAlchemyError, OSError):
+                    await session.rollback()
                 # The requests and the buffer record that counts them commit together, so a failed add leaves the counts
                 # right. Its timestamps never reach the database, so the next write writes them at once.
                 self._timestamp_throttle.reset()

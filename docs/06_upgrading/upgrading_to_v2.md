@@ -369,7 +369,11 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 
 ### `RequestQueueMetadata.had_multiple_clients` is removed
 
-`RequestQueueMetadata` no longer has the `had_multiple_clients` field, the same as in Crawlee JS. In v1, only `SqlStorageClient` set it to `True`, and the other built-in storage clients always reported `False`. A custom request queue backend can stop setting it. `SqlStorageBackend` no longer creates the `had_multiple_clients` column of the `request_queues` table and the `client_id` column of the `request_queue_metadata_buffer` table, so request queues don't work in a database created by v1. Datasets and key-value stores in such a database keep working. `SqlStorageBackend` also no longer creates the `buffer_locked_until` column of the `datasets`, `key_value_stores` and `request_queues` tables. A database created by v1 keeps the column, which v2 doesn't use. On MySQL and MariaDB, the `data` column of the `request_queue_records` table is now `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
+`RequestQueueMetadata` no longer has the `had_multiple_clients` field, the same as in Crawlee JS. In v1, only `SqlStorageClient` set it to `True`, and the other built-in storage clients always reported `False`. A custom request queue backend can stop setting it. `SqlStorageBackend` no longer creates the `had_multiple_clients` column of the `request_queues` table and the `client_id` column of the `request_queue_metadata_buffer` table, so request queues don't work in a database created by v1. Datasets and key-value stores in such a database keep working.
+
+### SQL table changes
+
+`SqlStorageBackend` no longer creates the `buffer_locked_until` column of the `datasets`, `key_value_stores` and `request_queues` tables. A database created by v1 keeps the column, which v2 doesn't use. On MySQL and MariaDB, the `data` column of the `request_queue_records` table is now `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
 
 ### Metadata timestamps are approximate
 
