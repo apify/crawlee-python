@@ -24,7 +24,7 @@ from crawlee.crawlers import (
     PlaywrightCrawler,
     PlaywrightCrawlingContext,
 )
-from crawlee.errors import SessionError
+from crawlee.errors import ProxyError, SessionError
 from crawlee.fingerprint_suite import (
     DefaultFingerprintGenerator,
     FingerprintGenerator,
@@ -420,6 +420,39 @@ async def test_proxy_set() -> None:
     await crawler.run(['https://test.com'])
 
     assert handler_data.get('proxy') == proxy_value
+
+
+async def test_proxy_error_rotates_session(unreachable_url: str) -> None:
+    """A navigation that fails to connect to the proxy raises `ProxyError` and retries with a new session."""
+    crawler = PlaywrightCrawler(
+        proxy_configuration=ProxyConfiguration(proxy_urls=[unreachable_url]),
+        max_request_retries=1,
+    )
+    request_handler = AsyncMock()
+    crawler.router.default_handler(request_handler)
+    session_ids: list[str] = []
+    failed = Mock()
+
+    @crawler.error_handler
+    async def error_handler(context: BasicCrawlingContext, _error: Exception) -> None:
+        session_ids.append(context.session.id)
+
+    @crawler.failed_request_handler
+    async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
+        session_ids.append(context.session.id)
+        failed(context.request.retry_count, error)
+
+    # Not a loopback address: the browser bypasses the proxy for those.
+    await crawler.run(['http://crawlee.test/'])
+
+    request_handler.assert_not_called()
+    failed.assert_called_once()
+    retry_count, error = failed.call_args.args
+    assert isinstance(error, ProxyError)
+    assert 'ERR_PROXY_CONNECTION_FAILED' in str(error)
+    assert retry_count == 1
+    assert len(session_ids) == 2
+    assert session_ids[0] != session_ids[1]
 
 
 @pytest.mark.run_alone
