@@ -202,7 +202,7 @@ No value is dropped in that mode. Collecting all keys means reading the whole da
 
 ## Key-value store
 
-The <ApiLink to="class/KeyValueStore">`KeyValueStore`</ApiLink> is designed to save and retrieve data records or files efficiently. Each record is uniquely identified by a key and is associated with a specific MIME type, making the <ApiLink to="class/KeyValueStore">`KeyValueStore`</ApiLink> ideal for tasks like saving web page screenshots, PDFs, or tracking the state of crawlers. A key can be at most 256 characters long and contain only the characters `a-zA-Z0-9!-_.'()`. For any other key, <ApiLink to="class/KeyValueStore#set_value">`set_value`</ApiLink> raises `ValueError`.
+The <ApiLink to="class/KeyValueStore">`KeyValueStore`</ApiLink> is designed to save and retrieve data records or files efficiently. Each record is uniquely identified by a key and is associated with a specific MIME type, making the <ApiLink to="class/KeyValueStore">`KeyValueStore`</ApiLink> ideal for tasks like saving web page screenshots, PDFs, or tracking the state of crawlers. A key can be at most 256 characters long and contain only the characters `a-zA-Z0-9!-_.'()`. Storing a value under any other key with <ApiLink to="class/KeyValueStore#set_value">`set_value`</ApiLink> raises `ValueError`. To build a key from a URL or a file name, use `sanitize_key` from `crawlee.storages`, which replaces every other character with `_`.
 
 The following code demonstrates the usage of the <ApiLink to="class/KeyValueStore">`KeyValueStore`</ApiLink>:
 

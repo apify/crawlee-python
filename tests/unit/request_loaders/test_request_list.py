@@ -534,7 +534,7 @@ async def test_name_derives_persistence_keys() -> None:
         pytest.param(None, 'a/b', id='persist-requests-key'),
     ],
 )
-def test_invalid_persistence_key_raises(name: str | None, persist_requests_key: str | None) -> None:
+def test_invalid_persist_key_raises(name: str | None, persist_requests_key: str | None) -> None:
     """A persistence key that isn't a valid key-value store key, also one built from `name`, raises `ValueError`."""
     with pytest.raises(ValueError, match='A key-value store key must'):
         RequestList(URLS, name=name, persist_requests_key=persist_requests_key)

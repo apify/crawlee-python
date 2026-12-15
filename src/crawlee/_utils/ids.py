@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+from crawlee._utils.docs import docs_group
+
 MAX_KEY_LENGTH = 256
 """The longest valid key-value store key."""
 
@@ -15,6 +17,20 @@ _KEY_PATTERN = re.compile(rf'[{_KEY_CHARACTERS}]{{1,{MAX_KEY_LENGTH}}}')
 
 _ID_PATTERN = re.compile(rf'[{_KEY_CHARACTERS}]{{1,{MAX_ID_LENGTH}}}')
 
+_INVALID_KEY_CHARACTER_PATTERN = re.compile(rf'[^{_KEY_CHARACTERS}]')
+
+
+@docs_group('Functions')
+def sanitize_key(value: str) -> str:
+    """Replace every character that a key-value store key can't contain with `_`.
+
+    It doesn't shorten the value or fill in an empty one.
+
+    Args:
+        value: The text to build a key from, such as a URL or a file name.
+    """
+    return _INVALID_KEY_CHARACTER_PATTERN.sub('_', value)
+
 
 def validate_key(key: str) -> None:
     """Check that a key is a valid key-value store key.
@@ -22,6 +38,8 @@ def validate_key(key: str) -> None:
     Raises:
         ValueError: If the key is empty, too long, or contains a character other than `a-zA-Z0-9!-_.'()`.
     """
+    validate_key_not_empty(key)
+
     if not _KEY_PATTERN.fullmatch(key):
         raise ValueError(
             f'A key-value store key must be at most {MAX_KEY_LENGTH} characters long and contain only the characters '

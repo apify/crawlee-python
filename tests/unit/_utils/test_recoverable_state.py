@@ -68,7 +68,7 @@ async def test_initialize_without_persistence_uses_copy_of_default_state() -> No
 
 def test_invalid_persist_key_raises() -> None:
     """An invalid `persist_state_key` raises `ValueError`, unless persistence is off."""
-    RecoverableState(default_state=_State(), persist_state_key='', persistence_enabled=False, logger=logger)
+    RecoverableState(default_state=_State(), persist_state_key='a/b', persistence_enabled=False, logger=logger)
 
     with pytest.raises(ValueError, match='A key-value store key must'):
         RecoverableState(default_state=_State(), persist_state_key='a/b', persistence_enabled=True, logger=logger)

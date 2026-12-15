@@ -543,11 +543,16 @@ class FileSystemKeyValueStoreBackend(KeyValueStoreBackend):
 
     def _encode_key(self, key: str) -> str:
         """Encode a key to make it safe for use in a file path."""
-        # `quote` keeps dots, so `.` and `..` would name the store directory and its parent.
-        if key in {'.', '..'}:
-            return key.replace('.', '%2E')
+        encoded_key = urllib.parse.quote(key, safe='')
 
-        return urllib.parse.quote(key, safe='')
+        # `quote` keeps dots, so `.` and `..` would name the store directory and its parent, and `__metadata__.json` or
+        # a key ending with `.__metadata__.json` would name the metadata file of the store or of a record, on a
+        # case-insensitive file system also in another letter case.
+        lowered_key = key.lower()
+        if lowered_key in {'.', '..', METADATA_FILENAME} or lowered_key.endswith(f'.{METADATA_FILENAME}'):
+            return encoded_key.replace('.', '%2E')
+
+        return encoded_key
 
     def _decode_key(self, encoded_key: str) -> str:
         """Decode a key that was encoded to make it safe for use in a file path."""

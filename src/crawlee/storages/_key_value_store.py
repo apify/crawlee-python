@@ -225,8 +225,8 @@ class KeyValueStore(Storage):
         Raises:
             TypeError: If `value` is neither `str` nor bytes, and `content_type` isn't JSON, or if JSON can't represent
                 it, for example a `dict` with `tuple` keys or an object of a type Pydantic can't serialize.
-            ValueError: If `key` isn't a valid key, or if `value` is stored as JSON and JSON can't serialize it, for
-                example because of a circular reference.
+            ValueError: If `value` isn't `None` and `key` isn't a valid key, or if `value` is stored as JSON and JSON
+                can't serialize it, for example because of a circular reference.
             LookupError: If `value` isn't bytes, and the charset of `content_type` is unknown.
             UnicodeEncodeError: If `value` isn't bytes, and the charset of `content_type` can't encode it.
         """
@@ -447,6 +447,9 @@ class KeyValueStore(Storage):
 
         Returns:
             Return the value of the key.
+
+        Raises:
+            ValueError: If `key` isn't a valid key.
         """
         default_value = {} if default_value is None else default_value
 

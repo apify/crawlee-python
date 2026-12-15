@@ -877,12 +877,15 @@ async def test_key_with_special_characters(kvs: KeyValueStore, special_key: str)
     assert await kvs.get_value(key=special_key) is None
 
 
-async def test_reads_and_deletes_take_any_key(kvs: KeyValueStore) -> None:
+async def test_invalid_key_stays_reachable(kvs: KeyValueStore) -> None:
     """A record that the backend holds under a key `set_value` rejects can still be read and deleted."""
     for key in ['a/b', 'a b']:
         await kvs._backend.set_value(key=key, value=b'value', content_type='text/plain')
 
     assert await kvs.get_value('a/b') == 'value'
+    record = await kvs.get_record('a/b')
+    assert record is not None
+    assert record.value == b'value'
     assert await kvs.record_exists('a b') is True
 
     await kvs.delete_value('a/b')
@@ -891,31 +894,24 @@ async def test_reads_and_deletes_take_any_key(kvs: KeyValueStore) -> None:
 
 
 @pytest.mark.parametrize(
-    'call',
+    ('call', 'match'),
     [
-        pytest.param(lambda kvs: kvs.set_value('a/b', 'value'), id='set-value'),
-        pytest.param(lambda kvs: kvs.get_auto_saved_value('a/b'), id='get-auto-saved-value'),
+        pytest.param(lambda kvs: kvs.set_value('a/b', 'value'), 'must be at most 256', id='set-value'),
+        pytest.param(lambda kvs: kvs.get_auto_saved_value('a/b'), 'must be at most 256', id='get-auto-saved-value'),
+        pytest.param(lambda kvs: kvs.get_value(''), 'must not be empty', id='get-value'),
+        pytest.param(lambda kvs: kvs.get_record(''), 'must not be empty', id='get-record'),
+        pytest.param(lambda kvs: kvs.record_exists(''), 'must not be empty', id='record-exists'),
+        pytest.param(lambda kvs: kvs.delete_value(''), 'must not be empty', id='delete-value'),
+        pytest.param(lambda kvs: kvs.set_value('', None), 'must not be empty', id='set-value-none'),
     ],
 )
-async def test_invalid_key_raises(kvs: KeyValueStore, call: Callable[[KeyValueStore], Awaitable[Any]]) -> None:
-    """Storing a value under an invalid key raises `ValueError`."""
-    with pytest.raises(ValueError, match='A key-value store key must be at most 256 characters'):
-        await call(kvs)
-
-
-@pytest.mark.parametrize(
-    'call',
-    [
-        pytest.param(lambda kvs: kvs.get_value(''), id='get-value'),
-        pytest.param(lambda kvs: kvs.get_record(''), id='get-record'),
-        pytest.param(lambda kvs: kvs.record_exists(''), id='record-exists'),
-        pytest.param(lambda kvs: kvs.delete_value(''), id='delete-value'),
-        pytest.param(lambda kvs: kvs.set_value('', None), id='set-value-none'),
-    ],
-)
-async def test_empty_key_raises(kvs: KeyValueStore, call: Callable[[KeyValueStore], Awaitable[Any]]) -> None:
-    """Reading or deleting a record under an empty key raises `ValueError`."""
-    with pytest.raises(ValueError, match='A key-value store key must not be empty'):
+async def test_invalid_key_raises(
+    kvs: KeyValueStore,
+    call: Callable[[KeyValueStore], Awaitable[Any]],
+    match: str,
+) -> None:
+    """Storing a value under an invalid key, or reading or deleting a record under an empty one, raises `ValueError`."""
+    with pytest.raises(ValueError, match=f'A key-value store key {match}'):
         await call(kvs)
 
 
