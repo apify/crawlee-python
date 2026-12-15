@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypedDict, 
 from pydantic import ConfigDict, Field, PlainValidator, RootModel
 
 from crawlee._utils.docs import docs_group
+from crawlee._utils.ids import validate_key, validate_key_not_empty
 
 if TYPE_CHECKING:
     import json
@@ -258,14 +259,18 @@ class KeyValueStoreChangeRecords:
         *,
         content_type: str | None = None,
     ) -> None:
+        # The key is checked and the value serialized right away, so that an invalid key or a value that can't be
+        # serialized fails in the request handler.
         if value is None:
+            validate_key_not_empty(key)
             self.updates[key] = None
             return
+
+        validate_key(key)
 
         # Import here to avoid circular imports.
         from crawlee.storages._utils import serialize_value  # noqa: PLC0415
 
-        # Serialized right away, so that a value that can't be stored fails in the request handler.
         content, resolved_content_type = await serialize_value(value, content_type)
         self.updates[key] = KeyValueStoreValue(content, resolved_content_type)
 

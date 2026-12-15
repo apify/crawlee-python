@@ -470,6 +470,16 @@ A custom `DatasetBackend` no longer filters the items or iterates over them:
 
 `KeyValueStore` now serializes a value before passing it to the storage backend, and parses the stored bytes after reading them. In v1, each storage backend did both on its own. The rules are the same for every storage backend. Where this section describes the v1 behavior, it's that of the file-system, SQL and Redis backends. `MemoryStorageClient` kept each value as it was set and reported its `sys.getsizeof()` as the record size. Now the size of a memory record is the byte length of the stored value, as with the other backends.
 
+### Keys are checked
+
+`set_value` raises `ValueError` for a key that's longer than 256 characters or contains a character other than `a-zA-Z0-9!-_.'()`. In v1, any key was accepted, and whether a record could be stored under it depended on the storage backend. Reading and deleting, including `set_value` with `None`, accept any key except an empty one, so the records that v1 stored under other keys stay reachable.
+
+`get_auto_saved_value` checks the key the same way. In a request handler, `set_value` on the store from `context.get_key_value_store()` raises the error right away, and the request fails.
+
+The keys of persisted state are checked when the component is created. A `persist_state_key` that isn't a valid key, or a `RequestList` `name` that makes one, raises `ValueError` from the constructor.
+
+`SqlStorageBackend` creates the `key` column of the `key_value_store_records` table for 256 characters. In a database that v1 created, the column holds only 255, so PostgreSQL and MySQL can't store a 256-character key there.
+
 ### `set_value` with `None` deletes the record
 
 `set_value(key, None)` deletes the record, the same as `delete_value(key)`, so a later `get_value` returns its `default_value`. In v1, it stored a record with the `application/x-none` content type, so `record_exists` returned `True` for it, and `get_value` returned `None`. A record stored that way by v1 still reads as `None`, and `record_exists` still returns `True` for it.

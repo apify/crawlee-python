@@ -543,6 +543,10 @@ class FileSystemKeyValueStoreBackend(KeyValueStoreBackend):
 
     def _encode_key(self, key: str) -> str:
         """Encode a key to make it safe for use in a file path."""
+        # `quote` keeps dots, so `.` and `..` would name the store directory and its parent.
+        if key in {'.', '..'}:
+            return key.replace('.', '%2E')
+
         return urllib.parse.quote(key, safe='')
 
     def _decode_key(self, encoded_key: str) -> str:

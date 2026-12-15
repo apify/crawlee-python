@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from crawlee._utils.ids import MAX_ID_LENGTH, validate_id
+from crawlee._utils.ids import MAX_ID_LENGTH, MAX_KEY_LENGTH, validate_id, validate_key
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
@@ -64,3 +64,32 @@ def test_longest_key_of_max_length_id_fits_key_limit() -> None:
     """The longest key built from an ID of the maximum length is a valid 256-character key."""
     predictor = DefaultRenderingTypePredictor(id='x' * MAX_ID_LENGTH)
     assert len(predictor._state._persist_state_key) == 256
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        pytest.param("a.b_c!(1)'-", id='all-allowed-special-characters'),
+        pytest.param('..', id='dots-only'),
+        pytest.param('x' * MAX_KEY_LENGTH, id='max-length'),
+    ],
+)
+def test_validate_key_accepts_valid_key(key: str) -> None:
+    """A valid key-value store key passes."""
+    validate_key(key)
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        pytest.param('a/b', id='slash'),
+        pytest.param('a b', id='space'),
+        pytest.param('caf\u00e9', id='non-ascii'),
+        pytest.param('', id='empty'),
+        pytest.param('x' * (MAX_KEY_LENGTH + 1), id='too-long'),
+    ],
+)
+def test_validate_key_rejects_invalid_key(key: str) -> None:
+    """An invalid key-value store key raises `ValueError`."""
+    with pytest.raises(ValueError, match='A key-value store key must be at most 256 characters'):
+        validate_key(key)

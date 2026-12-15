@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Generic, TypeVar
 
 from pydantic import BaseModel
 
+from crawlee._utils.ids import validate_key
 from crawlee._utils.raise_if_too_many_kwargs import raise_if_too_many_kwargs
 from crawlee._utils.wait import wait_for
 from crawlee.events._types import Event, EventPersistStateData
@@ -64,12 +65,18 @@ class RecoverableState(Generic[TStateModel]):
                 not provided, a system-wide KeyValueStore will be used, based on service locator configuration.
             persistence_timeout: Time limit for a single load, save or clear of the persisted state.
             logger: A logger instance for logging operations related to state persistence
+
+        Raises:
+            ValueError: If persistence is enabled and `persist_state_key` isn't a valid key-value store key.
         """
         raise_if_too_many_kwargs(
             persist_state_kvs_name=persist_state_kvs_name,
             persist_state_kvs_id=persist_state_kvs_id,
             persist_state_kvs_factory=persist_state_kvs_factory,
         )
+        if persistence_enabled:
+            validate_key(persist_state_key)
+
         if not persist_state_kvs_factory:
             logger.debug(
                 'No explicit key_value_store set for recoverable state. Recovery will use a system-wide KeyValueStore '

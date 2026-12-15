@@ -2,11 +2,37 @@ from __future__ import annotations
 
 import re
 
+MAX_KEY_LENGTH = 256
+"""The longest valid key-value store key."""
+
 MAX_ID_LENGTH = 217
 """The longest ID that keeps every key built from it within the 256-character key-value store key limit. The longest
 key prefix is `CRAWLEE_RENDERING_TYPE_PREDICTOR_STATE_`, with 39 characters."""
 
-_ID_PATTERN = re.compile(rf"[a-zA-Z0-9!\-_.'()]{{1,{MAX_ID_LENGTH}}}")
+_KEY_CHARACTERS = r"a-zA-Z0-9!\-_.'()"
+
+_KEY_PATTERN = re.compile(rf'[{_KEY_CHARACTERS}]{{1,{MAX_KEY_LENGTH}}}')
+
+_ID_PATTERN = re.compile(rf'[{_KEY_CHARACTERS}]{{1,{MAX_ID_LENGTH}}}')
+
+
+def validate_key(key: str) -> None:
+    """Check that a key is a valid key-value store key.
+
+    Raises:
+        ValueError: If the key is empty, too long, or contains a character other than `a-zA-Z0-9!-_.'()`.
+    """
+    if not _KEY_PATTERN.fullmatch(key):
+        raise ValueError(
+            f'A key-value store key must be at most {MAX_KEY_LENGTH} characters long and contain only the characters '
+            f"a-zA-Z0-9!-_.'(), got {key!r}."
+        )
+
+
+def validate_key_not_empty(key: str) -> None:
+    """Check that a key isn't empty, which is all that reading or deleting a record requires."""
+    if not key:
+        raise ValueError('A key-value store key must not be empty.')
 
 
 def validate_id(value: object, owner: str) -> None:
