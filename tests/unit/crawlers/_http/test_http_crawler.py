@@ -8,6 +8,7 @@ import pytest
 from crawlee.crawlers import HttpCrawler
 from crawlee.http_clients import HttpClient, HttpCrawlingResult
 from crawlee.sessions import SessionPool
+from crawlee.statistics import Statistics
 from tests._utils import open_throttler_held_until_reclaim
 
 if TYPE_CHECKING:
@@ -76,3 +77,68 @@ async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeyp
     assert session is not None
     assert session.error_score == 0
     assert session.is_usable
+
+
+@pytest.mark.parametrize(
+    ('body', 'content_type', 'expected_html'),
+    [
+        pytest.param(b'<p>caf\xc3\xa9</p>', 'text/html', '<p>café</p>', id='undeclared-utf-8'),
+        pytest.param(b'<p>caf\xe9</p>', 'text/html; charset=iso-8859-1', '<p>café</p>', id='charset-in-header'),
+        pytest.param(
+            b'<meta charset="windows-1252"><p>caf\xe9</p>',
+            'text/html',
+            '<meta charset="windows-1252"><p>café</p>',
+            id='charset-in-meta',
+        ),
+        pytest.param(b'\xef\xbb\xbf<p>hi</p>', 'text/html', '<p>hi</p>', id='utf-8-bom'),
+        pytest.param(b'\x89PNG\r\n\x1a\n\x00\xff\xfe', 'image/png', None, id='binary'),
+    ],
+)
+async def test_get_snapshot_decodes_the_page_charset(body: bytes, content_type: str, expected_html: str | None) -> None:
+    """The HTML snapshot is decoded with the page charset, and a body that is not text gives no HTML."""
+    http_client = AsyncMock(spec=HttpClient)
+    http_client.crawl.return_value = HttpCrawlingResult(
+        http_response=Mock(status_code=200, headers={'content-type': content_type}, read=AsyncMock(return_value=body))
+    )
+    snapshots = []
+
+    async def request_handler(context: HttpCrawlingContext) -> None:
+        snapshots.append(await context.get_snapshot())
+
+    crawler = HttpCrawler(http_client=http_client, request_handler=request_handler)
+    await crawler.run(['https://example.com/'])
+
+    assert len(snapshots) == 1
+    assert snapshots[0].html == expected_html
+
+
+@pytest.mark.parametrize(
+    ('body', 'content_type', 'expected_snapshots'),
+    [
+        pytest.param(b'<p>caf\xe9</p>', 'text/html; charset=iso-8859-1', ['<p>café</p>'], id='latin-1-page'),
+        pytest.param(b'\x89PNG\r\n\x1a\n\x00\xff\xfe', 'image/png', [], id='binary-page'),
+    ],
+)
+async def test_error_snapshot_of_a_non_utf_8_page(
+    body: bytes, content_type: str, expected_snapshots: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error snapshot keeps the HTML of a non-UTF-8 page and skips a binary one, without failing to capture."""
+    http_client = AsyncMock(spec=HttpClient)
+    http_client.crawl.return_value = HttpCrawlingResult(
+        http_response=Mock(status_code=200, headers={'content-type': content_type}, read=AsyncMock(return_value=body))
+    )
+    crawler = HttpCrawler(
+        http_client=http_client,
+        request_handler=AsyncMock(side_effect=RuntimeError('handler failed')),
+        statistics=Statistics.with_default_state(save_error_snapshots=True),
+        max_request_retries=0,
+    )
+
+    await crawler.run(['https://example.com/'])
+
+    kvs = await crawler.get_key_value_store()
+    snapshots = [
+        await kvs.get_value(key.key) async for key in kvs.iterate_keys() if key.key.startswith('ERROR_SNAPSHOT')
+    ]
+    assert snapshots == expected_snapshots
+    assert 'Error when trying to collect error snapshot' not in caplog.text

@@ -7,6 +7,7 @@ from typing_extensions import Self, TypeVar
 
 from crawlee._types import BasicCrawlingContext, EnqueueLinksFunction, ExtractLinksFunction, PageSnapshot
 from crawlee._utils.docs import docs_group
+from crawlee._utils.html import decode_html_body, get_declared_html_encoding
 from crawlee.http_clients import HttpCrawlingResult, HttpResponse
 
 TParseResult = TypeVar('TParseResult')
@@ -25,8 +26,19 @@ class HttpCrawlingContext(BasicCrawlingContext, HttpCrawlingResult):
         return cls(http_response=http_response, **context_kwargs)
 
     async def get_snapshot(self) -> PageSnapshot:
-        """Get snapshot of crawled page."""
-        return PageSnapshot(html=(await self.http_response.read()).decode('utf-8'))
+        """Get snapshot of crawled page.
+
+        The HTML is decoded with the charset the page declares, or as UTF-8 if it declares none. A body that is not
+        valid UTF-8 and declares no charset is not text, so the snapshot has no HTML.
+        """
+        body = await self.http_response.read()
+        encoding = get_declared_html_encoding(body, self.http_response.headers.get('content-type'))
+        if encoding is not None:
+            return PageSnapshot(html=decode_html_body(body, encoding))
+        try:
+            return PageSnapshot(html=body.decode('utf-8'))
+        except UnicodeDecodeError:
+            return PageSnapshot()
 
 
 @dataclass(frozen=True)
