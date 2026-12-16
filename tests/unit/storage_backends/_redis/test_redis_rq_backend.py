@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 
 from crawlee import Request
@@ -111,12 +112,7 @@ async def test_request_records_persistence(rq_backend: RedisRequestQueueBackend)
     await rq_backend.add_batch_of_requests(requests)
 
     # Verify request records are created
-    request_queue_response = await await_redis_response(
-        rq_backend.redis.lmpop(1, 'request_queues:test_request_queue:queue', direction='left', count=10)
-    )
-    assert request_queue_response is not None
-    assert isinstance(request_queue_response, list)
-    request_keys = request_queue_response[1]
+    request_keys = await await_redis_response(rq_backend.redis.zrange('request_queues:test_request_queue:queue', 0, -1))
     assert isinstance(request_keys, list)
     assert len(request_keys) == 3
 
@@ -127,6 +123,7 @@ async def test_request_records_persistence(rq_backend: RedisRequestQueueBackend)
     assert isinstance(requests_records_data, dict)
 
     for key in request_keys:
+        assert isinstance(key, bytes)
         request_data = json.loads(requests_records_data[key])
         assert 'url' in request_data
         assert request_data['url'].startswith('https://example.com/')
@@ -484,8 +481,8 @@ async def test_partial_reclaim_keeps_in_progress(
     fetched = await rq_backend.fetch_next_request()
     assert fetched is not None
 
-    # A queue of the wrong type fails the script on the push.
-    await await_redis_response(rq_backend.redis.set(rq_backend._queue_key, 'not a list'))
+    # A queue of the wrong type fails the script on the queue write.
+    await await_redis_response(rq_backend.redis.set(rq_backend._queue_key, 'not a sorted set'))
 
     with (
         patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
@@ -514,7 +511,7 @@ async def test_reclaim_lost_reply_queues_once(
     ):
         assert await rq_backend.reclaim_request(fetched) is None
 
-    queue = await await_redis_response(rq_backend.redis.lrange(rq_backend._queue_key, 0, -1))
+    queue = await await_redis_response(rq_backend.redis.zrange(rq_backend._queue_key, 0, -1))
     assert queue == [fetched.unique_key.encode()]
 
 
@@ -555,7 +552,38 @@ async def test_forefront_reclaim_stays_blocked(
     assert await rq_backend.reclaim_request(fetched, forefront=True) is not None
     await rq_backend._reclaim_stale_requests()
 
-    queue_length = await await_redis_response(rq_backend.redis.llen(rq_backend._queue_key))
+    queue_length = await await_redis_response(rq_backend.redis.zcard(rq_backend._queue_key))
+    assert queue_length == 0
+
+
+async def test_forefront_readd_moves_queued(rq_backend: RedisRequestQueueBackend) -> None:
+    """Test that a forefront add of a queued request moves it to the front and doesn't count it again."""
+    requests = [Request.from_url(f'https://example.com/{i}') for i in range(3)]
+    await rq_backend.add_batch_of_requests(requests)
+
+    response = await rq_backend.add_batch_of_requests([requests[2]], forefront=True)
+    assert response.processed_requests[0].was_already_present is True
+
+    queue = await await_redis_response(rq_backend.redis.zrange(rq_backend._queue_key, 0, -1))
+    assert queue == [requests[i].unique_key.encode() for i in (2, 0, 1)]
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.total_request_count == 3
+    assert metadata.pending_request_count == 3
+
+
+async def test_readd_reports_handled(rq_backend: RedisRequestQueueBackend) -> None:
+    """Test that adding a handled request again reports it as handled and doesn't queue it."""
+    request = Request.from_url('https://example.com/handled')
+    await rq_backend.add_batch_of_requests([request])
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    await rq_backend.mark_request_as_handled(fetched)
+
+    response = await rq_backend.add_batch_of_requests([request])
+    assert response.processed_requests[0].was_already_handled is True
+
+    queue_length = await await_redis_response(rq_backend.redis.zcard(rq_backend._queue_key))
     assert queue_length == 0
 
 
@@ -580,9 +608,11 @@ async def test_add_skips_handled_meanwhile(
         return await add_script(*args, **kwargs)
 
     with patch.object(rq_backend, '_add_requests_script', AsyncMock(side_effect=handle_then_add)):
-        await rq_backend.add_batch_of_requests([request])
+        response = await rq_backend.add_batch_of_requests([request])
 
-    queue_length = await await_redis_response(rq_backend.redis.llen(rq_backend._queue_key))
+    assert response.processed_requests[0].was_already_handled is True
+
+    queue_length = await await_redis_response(rq_backend.redis.zcard(rq_backend._queue_key))
     assert queue_length == 0
 
     metadata = await rq_backend.get_metadata()
@@ -592,15 +622,18 @@ async def test_add_skips_handled_meanwhile(
 async def test_add_lost_reply_counts_once(
     rq_backend: RedisRequestQueueBackend,
 ) -> None:
-    """Test that requests added by an add whose reply was lost are counted once."""
+    """Test that an add retried after a lost reply returns the request as processed and counts it once."""
     request = Request.from_url('https://example.com/lost-reply')
     lossy_script = _lose_first_reply(rq_backend._add_requests_script)
 
-    with patch.object(rq_backend, '_add_requests_script', lossy_script), pytest.raises(RedisError):
-        await rq_backend.add_batch_of_requests([request])
+    with (
+        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
+        patch.object(rq_backend, '_add_requests_script', lossy_script),
+    ):
+        response = await rq_backend.add_batch_of_requests([request])
 
-    # Adding the request again finds it already in the queue.
-    await rq_backend.add_batch_of_requests([request])
+    assert [processed.unique_key for processed in response.processed_requests] == [request.unique_key]
+    assert response.unprocessed_requests == []
 
     metadata = await rq_backend.get_metadata()
     assert metadata.pending_request_count == 1
@@ -616,7 +649,7 @@ async def test_add_batch_over_unpack_limit(
 
     await rq_backend.add_batch_of_requests(requests)
 
-    queue_length = await await_redis_response(rq_backend.redis.llen(rq_backend._queue_key))
+    queue_length = await await_redis_response(rq_backend.redis.zcard(rq_backend._queue_key))
     assert queue_length == 4000
 
     metadata = await rq_backend.get_metadata()
@@ -632,9 +665,163 @@ async def test_forefront_order_across_chunks(
     with patch.object(rq_backend, '_MAX_BATCH_ADD_SIZE', 2):
         await rq_backend.add_batch_of_requests(requests, forefront=True)
 
-    # One `lpush` of all keys leaves them in reverse order.
-    queue = await await_redis_response(rq_backend.redis.lrange(rq_backend._queue_key, 0, -1))
+    # A forefront add queues the requests in reverse order.
+    queue = await await_redis_response(rq_backend.redis.zrange(rq_backend._queue_key, 0, -1))
     assert queue == [request.unique_key.encode() for request in reversed(requests)]
+
+
+@pytest.mark.parametrize('stale', [pytest.param(False, id='reclaim'), pytest.param(True, id='stale-reclaim')])
+async def test_reclaim_queues_request_last(rq_backend: RedisRequestQueueBackend, *, stale: bool) -> None:
+    """Test that a request reclaimed by `reclaim_request` or as stale goes after the queued requests."""
+    requests = [Request.from_url(f'https://example.com/{i}') for i in range(3)]
+    await rq_backend.add_batch_of_requests(requests)
+
+    # A negative block time makes the fetch block the request only until a moment that has already passed.
+    with (
+        patch.object(rq_backend, '_MAX_BATCH_FETCH_SIZE', 1),
+        patch.object(rq_backend, '_block_request_time', timedelta(milliseconds=-1)),
+    ):
+        fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+
+    if stale:
+        await rq_backend._reclaim_stale_requests()
+    else:
+        await rq_backend.reclaim_request(fetched)
+
+    queue = await await_redis_response(rq_backend.redis.zrange(rq_backend._queue_key, 0, -1))
+    assert queue == [request.unique_key.encode() for request in [*requests[1:], requests[0]]]
+
+
+@pytest.mark.parametrize(
+    'broken_key',
+    [
+        pytest.param('data', id='data-hash'),
+        pytest.param('metadata', id='metadata'),
+    ],
+)
+async def test_partial_add_keeps_request_new(rq_backend: RedisRequestQueueBackend, broken_key: str) -> None:
+    """Test that an add script failing midway raises and doesn't leave the request reported as present."""
+    request = Request.from_url('https://example.com/script-error')
+    metadata = await await_redis_response(rq_backend.redis.json().get(rq_backend.metadata_key))
+
+    if broken_key == 'data':
+        # A data hash of the wrong type fails the script on its first write of a new request.
+        await await_redis_response(rq_backend.redis.set(rq_backend._data_key, 'not a hash'))
+    else:
+        # A missing metadata key fails the script on the counts, after the request is queued.
+        await await_redis_response(rq_backend.redis.delete(rq_backend.metadata_key))
+
+    with (
+        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
+        pytest.raises(RedisError),
+    ):
+        await rq_backend.add_batch_of_requests([request])
+
+    await await_redis_response(rq_backend.redis.delete(rq_backend._data_key))
+    await await_redis_response(rq_backend.redis.json().set(rq_backend.metadata_key, '$', metadata))
+
+    response = await rq_backend.add_batch_of_requests([request])
+    assert response.processed_requests[0].was_already_present is False
+
+
+async def test_add_failed_chunk_unprocessed(rq_backend: RedisRequestQueueBackend) -> None:
+    """Test that an add retries a failing chunk, then returns it and the later chunks as unprocessed."""
+    requests = [Request.from_url(f'https://example.com/{i}') for i in range(5)]
+    add_script = rq_backend._add_requests_script
+    assert add_script is not None
+
+    async def add_first_chunk(*args: Any, **kwargs: Any) -> Any:
+        if failing_script.await_count == 1:
+            return await add_script(*args, **kwargs)
+        raise RedisConnectionError('connection lost')
+
+    failing_script = AsyncMock(side_effect=add_first_chunk)
+
+    with (
+        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
+        patch.object(rq_backend, '_MAX_BATCH_ADD_SIZE', 2),
+        patch.object(rq_backend, '_add_requests_script', failing_script),
+    ):
+        response = await rq_backend.add_batch_of_requests(requests)
+
+    processed_keys = [request.unique_key for request in response.processed_requests]
+    unprocessed_keys = [request.unique_key for request in response.unprocessed_requests]
+    assert processed_keys == [request.unique_key for request in requests[:2]]
+    assert unprocessed_keys == [request.unique_key for request in requests[2:]]
+
+    # The first chunk takes one call, the failing one three, and the last chunk none.
+    assert failing_script.await_count == 4
+
+
+async def test_partial_fetch_keeps_queued(rq_backend: RedisRequestQueueBackend) -> None:
+    """Test that a fetch script failing midway leaves the request in the queue."""
+    request = Request.from_url('https://example.com/in-progress-error')
+    await rq_backend.add_batch_of_requests([request])
+
+    # An in-progress hash of the wrong type fails the script before the request leaves the queue.
+    await await_redis_response(rq_backend.redis.set(rq_backend._in_progress_key, 'not a hash'))
+
+    with (
+        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
+        pytest.raises(RedisError),
+    ):
+        await rq_backend.fetch_next_request()
+
+    await await_redis_response(rq_backend.redis.delete(rq_backend._in_progress_key))
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == request.unique_key
+
+
+async def test_is_finished_ignores_pending_count(rq_backend: RedisRequestQueueBackend) -> None:
+    """Test that `is_finished` checks the queue and the requests in progress, not the pending count."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+    assert await rq_backend.is_finished() is False
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+
+    assert await rq_backend.is_finished() is False
+
+    await rq_backend.mark_request_as_handled(fetched)
+    await await_redis_response(rq_backend.redis.json().set(rq_backend.metadata_key, '$.pending_request_count', 5))
+
+    assert await rq_backend.is_finished() is True
+
+
+async def test_is_finished_rereads_queue(rq_backend: RedisRequestQueueBackend) -> None:
+    """Test that `is_finished` reads the queue again with the requests in progress, after `is_empty` returns."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+
+    # A request reclaimed to the queue after `is_empty` returns is queued when `is_finished` reads the queue again.
+    with patch.object(rq_backend, 'is_empty', AsyncMock(return_value=True)):
+        assert await rq_backend.is_finished() is False
+
+
+async def test_open_converts_v1_list_queue(
+    rq_backend: RedisRequestQueueBackend,
+    redis_client: FakeAsyncRedis,
+) -> None:
+    """Test that opening a request queue whose queue is a v1 list converts it and keeps the order of the list."""
+    requests = [Request.from_url(f'https://example.com/{i}') for i in range(3)]
+    await rq_backend.add_batch_of_requests(requests)
+
+    # Rebuild the queue as the list v1 kept, in an order that differs from the add.
+    listed_keys = [request.unique_key for request in reversed(requests)]
+    await await_redis_response(rq_backend.redis.delete(rq_backend._queue_key))
+    await await_redis_response(rq_backend.redis.rpush(rq_backend._queue_key, *listed_keys))
+
+    reopened = await RedisStorageBackend(
+        redis=redis_client, queue_dedup_strategy=rq_backend._dedup_strategy
+    ).create_rq_backend(name='test_request_queue')
+
+    fetched_keys = []
+    while (request := await reopened.fetch_next_request()) is not None:
+        fetched_keys.append(request.unique_key)
+
+    assert fetched_keys == listed_keys
 
 
 @pytest.mark.parametrize(

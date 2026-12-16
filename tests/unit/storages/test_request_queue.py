@@ -457,6 +457,65 @@ async def test_batch_fetched_in_order_added(rq: RequestQueue, *, forefront: bool
     assert fetched_urls == [f'https://example.com/{i}' for i in expected_order]
 
 
+async def test_forefront_readd_moves_to_front(rq: RequestQueue) -> None:
+    """Test that a forefront add of queued requests moves them to the front without queuing them twice."""
+    await rq.add_requests([f'https://example.com/{i}' for i in range(3)])
+
+    await rq.add_requests(['https://example.com/0', 'https://example.com/1'], forefront=True)
+
+    fetched_urls = []
+    while (request := await rq.fetch_next_request()) is not None:
+        fetched_urls.append(request.url)
+        await rq.mark_request_as_handled(request)
+
+    assert fetched_urls == ['https://example.com/1', 'https://example.com/0', 'https://example.com/2']
+
+
+@pytest.mark.parametrize(
+    'forefront',
+    [
+        pytest.param(False, id='regular'),
+        pytest.param(True, id='forefront'),
+    ],
+)
+async def test_readd_keeps_queued_request_data(rq: RequestQueue, *, forefront: bool) -> None:
+    """Test that adding a queued request again keeps the data it was queued with."""
+    await rq.add_request(Request.from_url('https://example.com/page', user_data={'version': 1}))
+
+    await rq.add_request(Request.from_url('https://example.com/page', user_data={'version': 2}), forefront=forefront)
+
+    fetched = await rq.fetch_next_request()
+    assert fetched is not None
+    assert fetched.user_data['version'] == 1
+
+
+async def test_forefront_readd_skips_in_progress(rq: RequestQueue) -> None:
+    """Test that a forefront add of a request in progress doesn't queue it again."""
+    await rq.add_requests([f'https://example.com/{i}' for i in range(3)])
+
+    in_progress = await rq.fetch_next_request()
+    assert in_progress is not None
+
+    processed = await rq.add_request(in_progress, forefront=True)
+    assert processed is not None
+    assert processed.was_already_present is True
+    assert processed.was_already_handled is False
+
+    await rq.mark_request_as_handled(in_progress)
+
+    fetched_urls = []
+    while (request := await rq.fetch_next_request()) is not None:
+        fetched_urls.append(request.url)
+        await rq.mark_request_as_handled(request)
+
+    assert fetched_urls == ['https://example.com/1', 'https://example.com/2']
+
+    metadata = await rq.get_metadata()
+    assert metadata.total_request_count == 3
+    assert metadata.pending_request_count == 0
+    assert metadata.handled_request_count == 3
+
+
 async def test_fetch_next_request_and_mark_handled(rq: RequestQueue) -> None:
     """Test fetching and marking requests as handled."""
     # Add some requests

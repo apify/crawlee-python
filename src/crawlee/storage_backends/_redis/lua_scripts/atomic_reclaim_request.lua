@@ -28,8 +28,15 @@ if forefront then
     })
     redis.call('hset', in_progress_key, unique_key, in_progress_data)
 else
-    -- Redis doesn't roll back a script that fails midway, so the request leaves `in_progress` only after the push
-    redis.call('rpush', queue_key, unique_key)
+    -- The request goes after the last queued request
+    local last = redis.call('zrange', queue_key, -1, -1, 'WITHSCORES')
+    local score = 1
+    if last[2] then
+        score = tonumber(last[2]) + 1
+    end
+
+    -- Redis doesn't roll back a script that fails midway, so the request leaves `in_progress` only once it's queued
+    redis.call('zadd', queue_key, score, unique_key)
     redis.call('hdel', in_progress_key, unique_key)
 end
 
