@@ -305,16 +305,6 @@ def _get_parser(content_type: str = '', url: str | None = None) -> _XmlSitemapPa
     return _XmlSitemapParser()
 
 
-def _get_origin_url(source: SitemapSource) -> str:
-    """Determine the origin URL for a sitemap source."""
-    if url := source.get('url'):
-        return url
-    if source['type'] == 'raw' and 'content' in source:
-        # Raw sources without a known URL get a consistent content-derived identifier.
-        return f'raw://{sha256(source["content"].encode()).hexdigest()}'
-    return ''
-
-
 async def _process_sitemap_item(
     item: _SitemapItem,
     source: SitemapSource,
@@ -390,8 +380,8 @@ async def _process_raw_source(
     parser = _get_parser('text/xml')
 
     try:
-        # The origin is the same for every item of the source, and for a raw source it is a hash of the whole content.
-        origin_url = _get_origin_url(source)
+        # A raw source without a known URL gets a consistent content-derived identifier, the same for every item.
+        origin_url = source.get('url') or f'raw://{sha256(content.encode()).hexdigest()}'
 
         # Process the content
         async for item in parser.process_chunk(content):
