@@ -377,6 +377,10 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 
 `RequestQueueMetadata` no longer has the `had_multiple_clients` field, the same as in Crawlee JS. In v1, only `SqlStorageClient` set it to `True`, and the other built-in storage clients always reported `False`. A custom request queue backend can stop setting it. `SqlStorageBackend` no longer creates the `had_multiple_clients` column of the `request_queues` table and the `client_id` column of the `request_queue_metadata_buffer` table, so request queues don't work in a database created by v1. Datasets and key-value stores in such a database keep working.
 
+### SQL table changes
+
+`SqlStorageBackend` no longer creates the `buffer_locked_until` column of the `datasets`, `key_value_stores` and `request_queues` tables. A database created by v1 keeps the column, which v2 doesn't use. On MySQL and MariaDB, the `data` column of the `request_queue_records` table is now `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
+
 ### Metadata timestamps are approximate
 
 `FileSystemStorageBackend`, `SqlStorageBackend` and `RedisStorageBackend` now write `accessed_at` and `modified_at` to the storage metadata less often, so the stored timestamps can trail the last access or modification by a few seconds. In v1, they were written at once, and `MemoryStorageBackend` still writes them that way. A purge writes them at once on every backend.
@@ -1335,6 +1339,10 @@ To persist the requests, the list reads the whole iterator on first use and keep
 
 The requests record is a gzipped JSON array of the requests, the same as in Crawlee JS. A record that v1 stored under an explicit `persist_requests_key` as a JSON object is still read.
 
+### A `RequestList` that fails to load stays failed
+
+If the first use of a `RequestList` fails or is cancelled while it reads the source to persist the requests or to skip to a restored position, every later call raises `RuntimeError` and the list persists no requests. To try again, create a new list. A failure before the list reads the source, such as a storage error, lets the next call load again. In v1, later calls went on as if the load had succeeded and served whatever the source had left.
+
 ### Request counts
 
 `RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` without a `persist_requests_key` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
@@ -1840,6 +1848,8 @@ When the handling of a failed request that can still be retried times out, the c
 An error in taking a session or in storing the results of the request handler now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. In v1, an error in storing the results or in marking the request logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` A mark that fails on both attempts after the handler succeeded now ends the crawl without this ERROR, and `run()` raises its error. An error in storing the results also logs the new DEBUG message `Failed to store the request result` with the traceback. A commit that times out fails with `Committing the request handler result timed out after <seconds> seconds`. For details, see [An error in taking a session or storing the results retries the request](#an-error-in-taking-a-session-or-storing-the-results-retries-the-request).
 
 An error in a middleware cleanup now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. It also logs the new DEBUG message `An exception occurred during the finalization of crawling context` with the traceback. When another error or a cancellation takes the place of a cleanup error, the cleanup error is logged instead with the new WARNING `Failed to clean up a middleware for the request <url>` and its traceback. In v1, a cleanup error logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
+
+The SQL request queue no longer recounts its requests after a failed add, since the add leaves the counts right. It no longer logs the DEBUG message `Failed to recount requests after a failed add: ...`.
 
 A cancelled `run()` doesn't log `Final request statistics` or `Error analysis`. For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
 
