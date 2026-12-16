@@ -9,6 +9,7 @@ from typing_extensions import override
 
 from crawlee import service_locator
 from crawlee._utils.docs import docs_group
+from crawlee._utils.wait import as_error_unless_cancelled
 from crawlee.request_loaders import FinishedStatus, ReadyStatus, RequestManager, WaitingStatus
 from crawlee.storage_backends.models import AddRequestsResponse
 
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
     from crawlee.storage_backends.models import ProcessedRequest, RequestQueueMetadata
 
 logger = getLogger(__name__)
+
+_BACKGROUND_BATCH_ERROR_MESSAGE = 'Failed to add a batch of requests to the request queue in the background'
 
 
 @docs_group('Storages')
@@ -218,16 +221,23 @@ class RequestQueue(Storage, RequestManager):
             for i in range(batch_size, len(transformed_requests), batch_size):
                 batch = transformed_requests[i : i + batch_size]
                 try:
-                    await self._process_batch(
-                        batch,
-                        base_retry_wait=wait_time_between_batches,
-                        forefront=forefront,
-                    )
+                    try:
+                        await self._process_batch(
+                            batch,
+                            base_retry_wait=wait_time_between_batches,
+                            forefront=forefront,
+                        )
+                    except asyncio.CancelledError as exc:
+                        # A backend that awaits a future that something else cancelled raises a `CancelledError` that
+                        # no cancel of this task explains. It fails the batch like any other error.
+                        if (error := as_error_unless_cancelled(exc)) is None:
+                            raise
+                        raise error from exc
                 except Exception:
                     if wait_for_all_requests_to_be_added and not task.cancelling():
                         raise
                     # Nobody raises the error of this batch: the caller doesn't wait for it, or the wait already ended.
-                    logger.exception('Failed to add a batch of requests to the request queue in the background')
+                    logger.exception(_BACKGROUND_BATCH_ERROR_MESSAGE)
                 # A backend can swallow the cancel of this task or turn it into an error, and the task stops anyway.
                 if task.cancelling():
                     return
@@ -254,9 +264,7 @@ class RequestQueue(Storage, RequestManager):
                 ):
                     # The batch failed on its own just as the wait ended, so nobody raises its error. A batch that
                     # fails after the cancel below logs its error itself.
-                    logger.error(
-                        'Failed to add a batch of requests to the request queue in the background', exc_info=error
-                    )
+                    logger.error(_BACKGROUND_BATCH_ERROR_MESSAGE, exc_info=error)
                 remaining_batches_task.cancel()
                 # Unlike awaiting the task, `asyncio.wait` lets another cancel of the caller through.
                 await asyncio.wait((remaining_batches_task,))
