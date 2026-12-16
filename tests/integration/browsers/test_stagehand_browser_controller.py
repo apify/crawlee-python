@@ -372,3 +372,18 @@ async def test_fixed_profile_session_end_failure_can_be_retried(
     await controller.close()
     assert session_mock.end.await_count == 2
     assert not controller.is_browser_connected
+
+
+async def test_fixed_profile_session_end_failure_after_disconnect_closes(
+    controller: StagehandBrowserController, session_mock: MagicMock, browser: Browser
+) -> None:
+    """A failed session end doesn't block closing once the browser is disconnected."""
+    page = await controller.new_page(browser_new_context_options={'user_data_dir': 'profile'})
+    await page.close()
+    await browser.close()
+    session_mock.end.side_effect = OSError('session server is gone')
+
+    await controller.close()
+
+    assert session_mock.end.await_count == 1
+    assert not controller.is_browser_connected

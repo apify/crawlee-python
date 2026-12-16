@@ -185,7 +185,9 @@ class StagehandBrowserController(BrowserController):
             try:
                 await self._session.end()
             except Exception:
-                if self._uses_fixed_profile and not force:
+                # A disconnected browser no longer holds the profile, so the pool can launch a replacement.
+                browser_connected = self._browser is not None and self._browser.is_connected()
+                if self._uses_fixed_profile and not force and browser_connected:
                     raise
                 logger.warning('Failed to end Stagehand session gracefully.', exc_info=True)
             self._session = None
