@@ -494,7 +494,7 @@ class RedisRequestQueueBackend {
 %% ========================
 
 class RequestQueueKeys{
-    request_queues:[name]:queue - List
+    request_queues:[name]:queue - Sorted Set
     request_queues:[name]:data - Hash
     request_queues:[name]:in_progress - Hash
     request_queues:[name]:added_bloom_filter - Bloom Filter | bloom queue_dedup_strategy
