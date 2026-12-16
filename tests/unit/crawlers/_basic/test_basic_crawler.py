@@ -53,7 +53,7 @@ from crawlee.events import (
 )
 from crawlee.http_clients import HttpResponse, ImpitHttpClient
 from crawlee.http_clients._types import HttpClientInterface
-from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
+from crawlee.proxy_configuration import ProxyConfiguration, ProxyConfigurationInterface, ProxyInfo
 from crawlee.request_loaders import (
     FinishedStatus,
     MinIntervalSignal,
@@ -4547,10 +4547,35 @@ async def test_missing_bound_session_gives_retired_stand_in(
     assert context.proxy_info is None
 
 
-async def test_proxy_info_comes_from_session() -> None:
+@pytest.mark.parametrize(
+    'create_proxy_configuration',
+    [
+        pytest.param(
+            lambda: ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']),
+            id='proxy-configuration',
+        ),
+        pytest.param(
+            lambda: Mock(
+                spec=ProxyConfigurationInterface,
+                new_proxy_info=AsyncMock(
+                    return_value=ProxyInfo(
+                        url='http://proxy.placeholder.com:8000',
+                        scheme='http',
+                        hostname='proxy.placeholder.com',
+                        port=8000,
+                    )
+                ),
+            ),
+            id='other-implementation',
+        ),
+    ],
+)
+async def test_proxy_info_comes_from_session(
+    create_proxy_configuration: Callable[[], ProxyConfigurationInterface],
+) -> None:
     """Test that the context gets the proxy that the default pool of the crawler gave the session."""
     contexts = list[BasicCrawlingContext]()
-    crawler = BasicCrawler(proxy_configuration=ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']))
+    crawler = BasicCrawler(proxy_configuration=create_proxy_configuration())
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
@@ -5570,6 +5595,27 @@ async def test_paced_crawl_wakes_at_ready_at(monkeypatch: pytest.MonkeyPatch) ->
     await asyncio.wait_for(crawler.run(urls), timeout=10)
 
     assert visited == urls
+
+
+async def test_throttler_over_limit_stops_crawl() -> None:
+    """A link to a domain beyond `max_throttled_domains` ends `run()` with the error and leaves its page unhandled."""
+    throttler = ThrottlingRequestManager(
+        await RequestQueue.open(),
+        domains='all',
+        request_manager_opener=RequestQueue.open,
+        max_throttled_domains=1,
+    )
+    crawler = BasicCrawler(request_manager=throttler)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(['https://second.placeholder.com/'])
+
+    with pytest.raises(RuntimeError, match=r'second\.placeholder\.com'):
+        await crawler.run(['https://first.placeholder.com/'])
+
+    assert await throttler.get_total_count() == 1
+    assert await throttler.get_handled_count() == 0
 
 
 async def test_run_cancels_pending_wake() -> None:

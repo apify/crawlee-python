@@ -161,6 +161,23 @@ async def test_transfers_only_when_loader_ready() -> None:
     loader.fetch_next_request.assert_not_awaited()
 
 
+async def test_failed_transfer_fetches_from_manager() -> None:
+    """Test that a request the manager refuses is dropped, and the fetch still returns the manager's next request."""
+    loader = create_autospec(RequestLoader, instance=True, spec_set=True)
+    loader.check_readiness.return_value = ReadyStatus()
+    refused = Request.from_url('https://refused.placeholder.com')
+    loader.fetch_next_request.return_value = refused
+    manager = create_autospec(RequestManager, instance=True, spec_set=True)
+    manager.add_request.side_effect = RuntimeError('refused')
+    manager.fetch_next_request.return_value = Request.from_url('https://a.placeholder.com')
+
+    request = await RequestManagerTandem(loader, manager).fetch_next_request()
+
+    assert request is not None
+    assert request.url == 'https://a.placeholder.com'
+    loader.mark_request_as_handled.assert_awaited_once_with(refused)
+
+
 async def test_total_count_counts_moved_once() -> None:
     """Test that a request moved from the loader to the manager counts once in the total."""
     tandem = RequestManagerTandem(
