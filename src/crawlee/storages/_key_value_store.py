@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import MutableMapping  # noqa: TC003
+from collections.abc import Mapping, MutableMapping
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, TypeVar, overload
 
@@ -232,12 +232,14 @@ class KeyValueStore(Storage):
         """
         if value is None:
             validate_key_not_empty(key)
+            self._update_autosaved_value(key, None)
             await self._backend.delete_value(key=key)
             return
 
         validate_key(key)
 
         value_bytes, content_type = await serialize_value(value, content_type)
+        self._update_autosaved_value(key, value)
         await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
 
     async def delete_value(self, key: str) -> None:
@@ -248,6 +250,7 @@ class KeyValueStore(Storage):
         """
         validate_key_not_empty(key)
 
+        self._update_autosaved_value(key, None)
         await self._backend.delete_value(key=key)
 
     async def iterate_keys(
@@ -479,6 +482,28 @@ class KeyValueStore(Storage):
         async with self._autosave_lock:
             for value in self._autosaved_values.values():
                 await value.persist_state()
+
+    def _update_autosaved_value(self, key: str, value: Any) -> None:
+        """Copy `value` into the cached auto-saved mapping for `key`, or clear it when `value` is `None`."""
+        recoverable_state = self._autosaved_values.get(key)
+        if recoverable_state is None or not recoverable_state.is_initialized:
+            return
+
+        cached_value = recoverable_state.current_value.root
+        if cached_value is value:
+            return
+
+        if value is None:
+            cached_value.clear()
+            return
+
+        if not isinstance(value, Mapping):
+            return
+
+        for cached_key in list(cached_value):
+            if cached_key not in value:
+                del cached_value[cached_key]
+        cached_value.update(value)
 
     async def _iterate_key_pages(
         self,

@@ -1842,6 +1842,87 @@ async def test_get_auto_saved_value_keeps_invalid_record(kvs: KeyValueStore) -> 
         await kvs.get_auto_saved_value('state')
 
 
+async def test_set_value_updates_autosaved_value(kvs: KeyValueStore) -> None:
+    """A later `set_value` replaces the auto-saved value, so the next persist keeps the written record."""
+    state = await kvs.get_auto_saved_value('state', {'a': 1, 'b': 2})
+
+    await kvs.set_value('state', {'a': 5})
+
+    assert state == {'a': 5}
+    assert await kvs.get_auto_saved_value('state') is state
+    assert await kvs.get_value('state') == {'a': 5}
+
+    await kvs.persist_autosaved_values()
+
+    assert await kvs.get_value('state') == {'a': 5}
+
+
+async def test_mutating_autosaved_value_after_set_value_persists(kvs: KeyValueStore) -> None:
+    """Mutating the dict returned by `get_auto_saved_value` still persists after a `set_value` on that key."""
+    state = await kvs.get_auto_saved_value('state', {'x': 1})
+
+    await kvs.set_value('state', {'y': 2})
+    state['z'] = 3
+
+    await kvs.persist_autosaved_values()
+
+    assert await kvs.get_value('state') == {'y': 2, 'z': 3}
+
+
+@pytest.mark.parametrize(
+    'clear',
+    [
+        pytest.param(lambda kvs: kvs.delete_value('state'), id='delete-value'),
+        pytest.param(lambda kvs: kvs.set_value('state', None), id='set-value-none'),
+    ],
+)
+async def test_clearing_autosaved_value_is_not_restored_on_persist(
+    kvs: KeyValueStore,
+    clear: Callable[[KeyValueStore], Awaitable[None]],
+) -> None:
+    """Deleting an auto-saved key empties the cached value, so the next persist does not restore the old record."""
+    other = await kvs.get_auto_saved_value('other', {'count': 1})
+    state = await kvs.get_auto_saved_value('state', {'x': 1})
+
+    await clear(kvs)
+
+    assert state == {}
+    assert await kvs.get_auto_saved_value('other') is other
+    assert await kvs.get_value('state') is None
+
+    other['count'] = 2
+    await kvs.persist_autosaved_values()
+
+    assert await kvs.get_value('other') == {'count': 2}
+    assert await kvs.get_value('state') == {}
+    assert await kvs.get_auto_saved_value('state') is state
+
+
+async def test_set_value_on_key_that_is_not_autosaved(kvs: KeyValueStore) -> None:
+    """`set_value` on a key that is not auto-saved leaves auto-saved values unchanged."""
+    state = await kvs.get_auto_saved_value('state', {'x': 1})
+
+    await kvs.set_value('unrelated', {'y': 2})
+    await kvs.persist_autosaved_values()
+
+    assert state == {'x': 1}
+    assert await kvs.get_value('state') == {'x': 1}
+    assert await kvs.get_value('unrelated') == {'y': 2}
+
+
+async def test_get_auto_saved_value_after_set_value_loads_written_record(kvs: KeyValueStore) -> None:
+    """A record written before it is auto-saved is loaded as the auto-saved value and kept on persist."""
+    await kvs.set_value('state', {'y': 2})
+
+    state = await kvs.get_auto_saved_value('state', {'x': 1})
+
+    assert state == {'y': 2}
+
+    await kvs.persist_autosaved_values()
+
+    assert await kvs.get_value('state') == {'y': 2}
+
+
 async def test_set_value_stores_snapshot(kvs: KeyValueStore) -> None:
     """Mutating a value after setting it doesn't change the stored value."""
     value: dict[str, Any] = {'key': 'value', 'nested': {'list': [1, 2]}}
