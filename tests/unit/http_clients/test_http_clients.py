@@ -231,6 +231,22 @@ async def test_redirect_response_closed_on_invalid_location(monkeypatch: pytest.
     redirect.aclose.assert_awaited_once()
 
 
+@pytest.mark.parametrize('location', ['ftp://example.com/file', 'file:///etc/passwd'])
+async def test_redirect_to_non_http_scheme_rejected(monkeypatch: pytest.MonkeyPatch, location: str) -> None:
+    """Test that a redirect to a scheme other than `http` and `https` raises and closes the redirect response."""
+    url = 'https://example.com/'
+    redirect = Mock(spec=HttpResponse, status_code=302, headers={'location': location}, url=url, headers_set_cookie=[])
+    fetch = AsyncMock(return_value=redirect)
+    client = ImpitHttpClient()
+    monkeypatch.setattr(client, '_fetch', fetch)
+
+    with pytest.raises(ValueError, match='unsupported URL scheme'):
+        await client.send_request(url)
+
+    fetch.assert_awaited_once()
+    redirect.aclose.assert_awaited_once()
+
+
 def test_see_other_keeps_head() -> None:
     """Test that a `303` redirect of a `HEAD` request is followed with `HEAD`."""
     assert _redirect_method(303, 'HEAD') == 'HEAD'

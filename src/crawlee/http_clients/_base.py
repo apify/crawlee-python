@@ -11,7 +11,7 @@ from yarl import URL
 
 from crawlee._types import HttpHeaders
 from crawlee._utils.docs import docs_group
-from crawlee._utils.urls import validate_http_url
+from crawlee._utils.urls import UNSUPPORTED_SCHEME_MESSAGE, validate_http_url
 from crawlee.sessions._cookies import SessionCookies
 
 if TYPE_CHECKING:
@@ -256,6 +256,7 @@ class BaseHttpClient(ABC):
             ProxyError: Raised if a proxy-related error occurs.
             TimeoutError: If the response does not arrive within `timeout`. Reading the body raises it as well.
             RuntimeError: If the server redirects more than 10 times.
+            ValueError: If a redirect points to a URL whose scheme is not `http` or `https`.
 
         Returns:
             The HTTP response received from the server.
@@ -306,13 +307,14 @@ class BaseHttpClient(ABC):
                     return response
 
                 next_url = _with_ascii_host(current_url.join(URL(location, encoded=True)))
-                if next_url.scheme not in _HTTP_SCHEMES:
-                    return response
             except BaseException:
                 await response.aclose()
                 raise
 
             await response.aclose()
+
+            if next_url.scheme not in _HTTP_SCHEMES:
+                raise ValueError(f'Redirect to {next_url} uses an {UNSUPPORTED_SCHEME_MESSAGE}')
 
             next_method = _redirect_method(response.status_code, method)
             if next_method != method:
