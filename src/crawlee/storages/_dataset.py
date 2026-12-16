@@ -12,6 +12,7 @@ from crawlee._utils.file import export_csv_to_stream, export_json_to_stream
 
 from ._base import Storage
 from ._key_value_store import KeyValueStore
+from ._transaction import active_storage_transaction, reject_in_storage_transaction
 from ._utils import DatasetItemSnapshots, snapshot_dataset_items, validate_storage_name
 
 if TYPE_CHECKING:
@@ -125,12 +126,14 @@ class Dataset(Storage):
 
     @override
     async def drop(self) -> None:
+        reject_in_storage_transaction('`Dataset.drop()`')
         storage_instance_manager = service_locator.storage_instance_manager
         storage_instance_manager.remove_from_cache(self)
         await self._backend.drop()
 
     @override
     async def purge(self) -> None:
+        reject_in_storage_transaction('`Dataset.purge()`')
         await self._backend.purge()
 
     async def push_data(self, data: Sequence[Mapping[str, JsonSerializable]] | Mapping[str, JsonSerializable]) -> None:
@@ -152,10 +155,14 @@ class Dataset(Storage):
                 `datetime`, or has a key JSON can't represent, such as a tuple.
             ValueError: If an item contains a circular reference, or a string with an unpaired surrogate.
         """
-        # Items pushed from a request handler were checked and copied there already.
+        # Items replayed by a storage transaction were checked and copied when they were pushed.
         snapshots = data if isinstance(data, DatasetItemSnapshots) else snapshot_dataset_items(data)
 
         if not snapshots:
+            return
+
+        if (transaction := active_storage_transaction()) is not None:
+            transaction.record_dataset_items(self, snapshots)
             return
 
         await self._backend.push_data(snapshots)

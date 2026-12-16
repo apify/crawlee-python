@@ -55,7 +55,11 @@ class Storage(ABC):
 
     @abstractmethod
     async def drop(self) -> None:
-        """Drop the storage, removing it from the underlying storage backend and clearing the cache."""
+        """Drop the storage, removing it from the underlying storage backend and clearing the cache.
+
+        Raises:
+            RuntimeError: If called inside a storage transaction.
+        """
 
     @abstractmethod
     async def purge(self) -> None:
@@ -63,4 +67,7 @@ class Storage(ABC):
 
         This method does not remove the storage itself, e.g. don't remove the metadata,
         but clears all items within it.
+
+        Raises:
+            RuntimeError: If called inside a storage transaction.
         """

@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import TYPE_CHECKING, Literal
+
+from crawlee._utils.docs import docs_group
+
+from ._utils import DatasetItemSnapshots
+
+if TYPE_CHECKING:
+    from collections.abc import Generator, Mapping
+
+    from crawlee import Request
+    from crawlee._types import JsonSerializable
+    from crawlee.storage_backends.models import KeyValueStoreRecord
+
+    from ._dataset import Dataset
+    from ._key_value_store import KeyValueStore
+    from ._request_queue import RequestQueue
+
+
+@docs_group('Storage data')
+@dataclass(frozen=True, kw_only=True)
+class StorageTransactionView:
+    """The storage writes that a storage transaction recorded, such as those of one request handler run.
+
+    The view holds the recorded items, records and requests themselves, so changing them changes what's committed.
+    """
+
+    dataset_items: dict[str, list[Mapping[str, JsonSerializable]]]
+    """The items pushed to each dataset, by the ID of the dataset, in the order they were pushed."""
+
+    enqueued_requests: dict[str, list[Request]]
+    """The requests added to each request queue, by the ID of the queue. Only requests whose adding was deferred to the
+    commit are recorded, each one once."""
+
+    key_value_store_changes: dict[str, dict[str, KeyValueStoreRecord | None]]
+    """The last record set under each key of each key-value store, by the ID of the store and the key, with `None` for
+    a deleted record."""
+
+
+_current_transaction: ContextVar[StorageTransaction | None] = ContextVar('storage_transaction', default=None)
+
+
+class StorageTransaction:
+    """Record the storage writes made while the transaction is active, and apply them all on `commit`.
+
+    Items pushed to a `Dataset` and records set or deleted in a `KeyValueStore` are recorded. Requests added to a
+    `RequestQueue` are added right away, unless `defer_request_queue_adds` is set. Once the transaction is no longer
+    open, writes go straight to the storages again.
+    """
+
+    def __init__(self, *, defer_request_queue_adds: bool = False) -> None:
+        self._state: Literal['open', 'committing', 'committed', 'failed', 'rolled_back'] = 'open'
+        self._defer_request_queue_adds = defer_request_queue_adds
+        self._dataset_items: dict[Dataset, DatasetItemSnapshots] = {}
+        self._key_value_store_changes: dict[KeyValueStore, dict[str, KeyValueStoreRecord | None]] = {}
+        self._request_queue_adds: dict[RequestQueue, dict[str, tuple[Request, bool]]] = {}
+        """The deferred requests of each queue by unique key, each with its `forefront` flag."""
+
+    @property
+    def is_active(self) -> bool:
+        """Whether the transaction records the writes, which is only while it's open."""
+        return self._state == 'open'
+
+    @property
+    def defer_request_queue_adds(self) -> bool:
+        """Whether requests added to a `RequestQueue` are recorded too, and added only on `commit`."""
+        return self._defer_request_queue_adds
+
+    @contextmanager
+    def activate(self) -> Generator[None]:
+        """Make the transaction current inside the block and the tasks it starts, and roll it back on an error."""
+        token = _current_transaction.set(self)
+        try:
+            yield
+        except BaseException:
+            self.rollback()
+            raise
+        finally:
+            _current_transaction.reset(token)
+
+    def record_dataset_items(self, dataset: Dataset, items: DatasetItemSnapshots) -> None:
+        """Record items pushed to `dataset`."""
+        self._dataset_items.setdefault(dataset, DatasetItemSnapshots()).extend(items)
+
+    def record_key_value_store_change(
+        self, key_value_store: KeyValueStore, key: str, record: KeyValueStoreRecord | None
+    ) -> None:
+        """Record a record set under `key` in `key_value_store`, or a deletion of the record for `None`."""
+        self._key_value_store_changes.setdefault(key_value_store, {})[key] = record
+
+    def get_key_value_store_changes(self, key_value_store: KeyValueStore) -> Mapping[str, KeyValueStoreRecord | None]:
+        """Return the records recorded for `key_value_store` by key, with `None` for a deleted record."""
+        return self._key_value_store_changes.get(key_value_store, {})
+
+    def record_request_queue_add(self, request_queue: RequestQueue, request: Request, *, forefront: bool) -> bool:
+        """Record a request added to `request_queue`, and return whether the transaction already holds it.
+
+        A request already held isn't recorded again, as the queue doesn't add a request it already has. A forefront add
+        moves it to the front, as the queue does.
+        """
+        requests = self._request_queue_adds.setdefault(request_queue, {})
+        if request.unique_key in requests:
+            if forefront:
+                recorded_request, _ = requests.pop(request.unique_key)
+                requests[request.unique_key] = (recorded_request, True)
+            return True
+
+        # A copy, so that a change to the request after the call doesn't change what's added.
+        requests[request.unique_key] = (request.model_copy(deep=True), forefront)
+        return False
+
+    def get_request_queue_add(self, request_queue: RequestQueue, unique_key: str) -> Request | None:
+        """Return the request recorded for `request_queue` under `unique_key`, if any."""
+        recorded = self._request_queue_adds.get(request_queue, {}).get(unique_key)
+        return None if recorded is None else recorded[0]
+
+    def absorb(self, other: StorageTransaction) -> None:
+        """Take over the writes that `other` recorded, as if they were made in this transaction.
+
+        The writes are applied when this transaction commits. `other` stops recording, as if it had committed.
+        """
+        other._state = 'committed'
+        for dataset, items in other._dataset_items.items():
+            self.record_dataset_items(dataset, items)
+
+        for key_value_store, changes in other._key_value_store_changes.items():
+            self._key_value_store_changes.setdefault(key_value_store, {}).update(changes)
+
+        for request_queue, requests in other._request_queue_adds.items():
+            recorded = self._request_queue_adds.setdefault(request_queue, {})
+            for unique_key, request in requests.items():
+                recorded.setdefault(unique_key, request)
+
+    def view(self) -> StorageTransactionView:
+        """Return the recorded writes."""
+        return StorageTransactionView(
+            dataset_items={dataset.id: list(items) for dataset, items in self._dataset_items.items()},
+            enqueued_requests={
+                request_queue.id: [request for request, _ in requests.values()]
+                for request_queue, requests in self._request_queue_adds.items()
+            },
+            key_value_store_changes={
+                key_value_store.id: dict(changes) for key_value_store, changes in self._key_value_store_changes.items()
+            },
+        )
+
+    async def commit(self) -> None:
+        """Apply the recorded writes, unless the transaction is no longer open.
+
+        The key-value stores are written first and the datasets last, since a retry after a failed commit sets the
+        records and adds the requests again without a change, but would push the items twice.
+        """
+        if self._state != 'open':
+            return
+
+        self._state = 'committing'
+
+        try:
+            for key_value_store, changes in self._key_value_store_changes.items():
+                for key, record in changes.items():
+                    if record is None:
+                        await key_value_store.delete_value(key)
+                    else:
+                        await key_value_store.set_value(key, record.value, content_type=record.content_type)
+
+            for request_queue, requests in self._request_queue_adds.items():
+                for forefront in (False, True):
+                    batch = [
+                        request for request, request_forefront in requests.values() if request_forefront is forefront
+                    ]
+                    if batch:
+                        await request_queue.add_requests(
+                            batch,
+                            forefront=forefront,
+                            wait_time_between_batches=timedelta(0),
+                            wait_for_all_requests_to_be_added=True,
+                        )
+
+            for dataset, items in self._dataset_items.items():
+                await dataset.push_data(items)
+        except BaseException:
+            self._state = 'failed'
+            raise
+
+        self._state = 'committed'
+
+    def rollback(self) -> None:
+        """Drop the recorded writes, unless the transaction is no longer open."""
+        if self._state == 'open':
+            self._state = 'rolled_back'
+
+
+def active_storage_transaction() -> StorageTransaction | None:
+    """Return the current storage transaction if it's open."""
+    transaction = _current_transaction.get()
+    if transaction is None or not transaction.is_active:
+        return None
+    return transaction
+
+
+@docs_group('Functions')
+def reject_in_storage_transaction(operation: str) -> None:
+    """Raise a `RuntimeError` inside a storage transaction, such as in a request handler.
+
+    Call it at the start of an operation that can't be rolled back with the storage writes of the request. In a
+    request handler, the error fails the request like any other error, so its storage writes are dropped. Inside
+    `direct_storage_access()`, it doesn't raise.
+
+    ### Usage
+
+    ```python
+    from crawlee.storages import reject_in_storage_transaction
+
+    async def send_invoice(order_id: str) -> None:
+        reject_in_storage_transaction('send_invoice()')
+        ...
+    ```
+
+    Args:
+        operation: The name of the operation, for the error message.
+
+    Raises:
+        RuntimeError: If a storage transaction is active.
+    """
+    if active_storage_transaction() is not None:
+        raise RuntimeError(
+            f"{operation} can't be used inside a storage transaction, since it can't be rolled back. To apply it right "
+            'away, call it inside `direct_storage_access()`.'
+        )
+
+
+@docs_group('Functions')
+@contextmanager
+def direct_storage_access() -> Generator[None]:
+    """Apply the storage operations made inside the block right away, outside of the storage transaction.
+
+    Crawlers record the storage writes of a request in a storage transaction, and apply them only once the request
+    succeeds. Writes made inside this block, and in the tasks started inside it, are applied right away and stay when
+    the request fails. Operations that can't be rolled back, such as `Dataset.drop`, are allowed inside it.
+
+    ### Usage
+
+    ```python
+    from crawlee.storages import Dataset, direct_storage_access
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        with direct_storage_access():
+            dataset = await Dataset.open(name='scratch')
+            await dataset.drop()
+    ```
+    """
+    token = _current_transaction.set(None)
+    try:
+        yield
+    finally:
+        _current_transaction.reset(token)
