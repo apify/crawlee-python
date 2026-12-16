@@ -199,7 +199,7 @@ The `Request.forefront` property is removed. In v1, only proxy tiers set it, and
 
 The change affects code that reads the properties from a `Request` it created itself or fetched from a request manager:
 
-- To read the properties, wrap the request with `CrawlingRequest.from_request()`. It returns a copy.
+- To read the properties, use `CrawlingRequest.from_request(request)`. It returns a copy.
 - To set them on a new request, create it with `CrawlingRequest.from_url()`.
 - `Request.from_url()` takes the same arguments as before. It stores `max_retries`, `session_id` and `enqueue_strategy` under the `__crawlee` key of `user_data`, and the stored format doesn't change.
 
@@ -220,6 +220,8 @@ print(CrawlingRequest.from_request(request).crawl_depth)
 ```
 
 The crawler makes a `CrawlingRequest` copy of every request it fetches from its request manager. A custom request manager gets that copy back in `reclaim_request` and `mark_request_as_handled`, so it has to match requests by `unique_key`, not by identity. The crawler also copies the `Request` objects that you pass to `context.add_requests`. It sets the crawl depth and the enqueue strategy on the copies, and your objects stay unchanged.
+
+A crawling context that you build yourself, such as in a test of a router, needs a `CrawlingRequest` as its `request`. The router sets `request.state`, so with a plain `Request` it raises `ValueError`. A `Request` and a `CrawlingRequest` with the same data aren't equal, since pydantic models of different classes never are. To check whether `context.request` is a request that you added, compare their `unique_key` values.
 
 `RequestOptions` no longer has the `id` key. `Request` has no `id` field, and `Request.from_url()` ignored the value.
 
