@@ -28,7 +28,7 @@ class ParselParser(AbstractHttpParser[Selector, Selector]):
 
     @override
     async def parse_text(self, text: str) -> Selector:
-        return Selector(text=text)
+        return await asyncio.to_thread(Selector, text=text)
 
     @override
     async def select(self, parsed_content: Selector, selector: str) -> Sequence[Selector]:

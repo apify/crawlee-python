@@ -1007,6 +1007,31 @@ async def test_adaptive_context_helpers_on_changed_selector(test_urls: list[str]
     mocked_h3_handler.assert_called_once_with(expected_h3_tag)
 
 
+async def test_adaptive_context_parsed_content_includes_inline_script_changes(server_url: URL) -> None:
+    """Browser mode parses the rendered DOM, including elements added by an inline script."""
+    browser_only_predictor = _SimpleRenderingTypePredictor(
+        rendering_types=cycle(['client only']),
+        detection_probability_recommendation=cycle([0]),
+    )
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        max_request_retries=1,
+        rendering_type_predictor=browser_only_predictor,
+    )
+    rendered_h2 = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        rendered_h2(context.parsed_content.css('h2::text').get())
+
+    content = (
+        f'<h1>{_H1_TEXT}</h1><script>document.body.insertAdjacentHTML("beforeend", "<h2>{_H2_TEXT}</h2>");</script>'
+    )
+    url = server_url.with_path('echo_content').with_query(content=content)
+    await crawler.run([str(url)])
+
+    rendered_h2.assert_called_once_with(_H2_TEXT)
+
+
 async def test_adaptive_context_query_non_existing_element(test_urls: list[str]) -> None:
     """Test that querying non-existing selector returns `None`"""
     browser_only_predictor_no_detection = _SimpleRenderingTypePredictor(

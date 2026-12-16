@@ -211,8 +211,13 @@ class AdaptivePlaywrightCrawlingContext(
         # block_requests and goto_options are useful only on pre-navigation contexts. It is useless here.
         context_kwargs.pop('block_requests')
         context_kwargs.pop('goto_options')
+        content_type = (http_response.headers.get('content-type') or '').split(';')[0].strip().lower()
+        if content_type in {'text/html', 'application/xhtml+xml'}:
+            parsed_content = await parser.parse_text(await context.page.content())
+        else:
+            parsed_content = await parser.parse(http_response)
         return cls(
-            parsed_content=await parser.parse_text(await context.page.content()),
+            parsed_content=parsed_content,
             http_response=http_response,
             _static_parser=parser,
             **context_kwargs,
