@@ -883,33 +883,38 @@ async def test_failed_mark_gets_second_attempt(caplog: pytest.LogCaptureFixture,
 
 
 async def test_cleanup_error_retries_request() -> None:
-    """A cleanup error drops the results, gives the error handler the basic context and retries without `mark_bad`."""
+    """A cleanup error retries without `mark_bad`, drops the results and passes the basic context to both handlers."""
     cleanup_error = RuntimeError('Crash during middleware finalization')
-    cleanup = AsyncMock(side_effect=[cleanup_error, None])
 
     async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
         yield HttpCrawlingContext.from_basic_crawling_context(context, Mock(spec=HttpResponse))
-        await cleanup()
+        raise cleanup_error
 
     async def push_url(context: BasicCrawlingContext) -> None:
         await context.push_data({'url': context.request.url})
 
-    crawler = BasicCrawler(configure_logging=False, _context_pipeline=ContextPipeline().compose(step))
+    crawler = BasicCrawler(
+        configure_logging=False, max_request_retries=1, _context_pipeline=ContextPipeline().compose(step)
+    )
     handler_mock = AsyncMock(side_effect=push_url)
     crawler.router.default_handler(handler_mock)
     error_handler_mock = AsyncMock()
     crawler.error_handler(error_handler_mock)
+    failed_request_handler_mock = AsyncMock()
+    crawler.failed_request_handler(failed_request_handler_mock)
 
     with patch.object(Session, 'mark_bad') as mark_bad_mock:
-        await crawler.run(['https://a.placeholder.com'])
+        stats = await crawler.run(['https://a.placeholder.com'])
 
     data = await crawler.get_data()
-    assert data.items == [{'url': 'https://a.placeholder.com'}]
+    assert data.items == []
     assert handler_mock.await_count == 2
-    error_handler_mock.assert_awaited_once()
-    context, error = error_handler_mock.await_args_list[0].args
-    assert type(context) is BasicCrawlingContext
-    assert error is cleanup_error
+    assert stats.requests_failed == 1
+    for handler in (error_handler_mock, failed_request_handler_mock):
+        handler.assert_awaited_once()
+        context, error = handler.await_args_list[0].args
+        assert type(context) is BasicCrawlingContext
+        assert error is cleanup_error
     mark_bad_mock.assert_not_called()
 
 

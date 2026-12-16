@@ -195,6 +195,7 @@ async def test_handles_exceptions_in_middleware_initialization() -> None:
         pytest.param('cancellation', asyncio.CancelledError, id='task-cancelled'),
         pytest.param('cleanup', ContextPipelineFinalizationError, id='earlier-cleanup-error'),
         pytest.param('later-cancellation', asyncio.CancelledError, id='later-cancellation'),
+        pytest.param('later-second-yield', RuntimeError, id='later-second-yield'),
         pytest.param('later-base-exception', _CustomBaseError, id='later-base-exception'),
     ],
 )
@@ -211,6 +212,8 @@ async def test_shadowed_cleanup_error_logged(
         if failure == 'later-cancellation':
             pipeline_task.cancel()
             await asyncio.sleep(0)
+        if failure == 'later-second-yield':
+            yield context
         if failure == 'later-base-exception':
             raise _CustomBaseError
 
