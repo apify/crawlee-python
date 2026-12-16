@@ -11,6 +11,8 @@ All notable changes to this project will be documented in this file.
 - **playwright:** Support session cookies without a domain ([#2593](https://github.com/apify/crawlee-python/pull/2593)) ([682a570](https://github.com/apify/crawlee-python/commit/682a5701c9d31c9a3f21d6a277c9e78ff49f1e56)) by [@Habibeyilmazz](https://github.com/Habibeyilmazz)
 - **sql:** Don't apply MySQL settings to SQLite or PostgreSQL ([#2637](https://github.com/apify/crawlee-python/pull/2637)) ([da16b6c](https://github.com/apify/crawlee-python/commit/da16b6cbf5d3216fc3193a530fad5e295c469940)) by [@Mantisus](https://github.com/Mantisus)
 - **playwright:** Don't leak custom headers to later navigations ([#2628](https://github.com/apify/crawlee-python/pull/2628)) ([7605629](https://github.com/apify/crawlee-python/commit/76056295d1ff7ba14e2c3651c98345f10f33a343)) by [@Pijukatel](https://github.com/Pijukatel)
+- **statistics:** Save error snapshots of non-UTF-8 pages ([#2729](https://github.com/apify/crawlee-python/pull/2729)) ([890ab05](https://github.com/apify/crawlee-python/commit/890ab050fa7b40e96c68db88fa0f19a7d1279804)) by [@LStar977](https://github.com/LStar977), closes [#2660](https://github.com/apify/crawlee-python/issues/2660)
+- **sitemap:** Parse XML sitemaps that use namespace prefixes ([#2631](https://github.com/apify/crawlee-python/pull/2631)) ([1cd5f11](https://github.com/apify/crawlee-python/commit/1cd5f11546f572a7ec15c4bba5d7a32abfba9466)) by [@ThanhNguyxn07](https://github.com/ThanhNguyxn07), closes [#2630](https://github.com/apify/crawlee-python/issues/2630)
 
 <!-- git-cliff-unreleased-end -->
 
