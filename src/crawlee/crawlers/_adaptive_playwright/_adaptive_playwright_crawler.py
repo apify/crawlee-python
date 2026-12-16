@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from crawlee._types import SkippedReason, UseStateFunction
+    from crawlee.crawlers._abstract_http._abstract_http_crawler import HttpCrawlerOptions
     from crawlee.crawlers._basic._basic_crawler import _BasicCrawlerOptions
 
 
@@ -139,6 +140,7 @@ class AdaptivePlaywrightCrawler(
         rendering_type_predictor: RenderingTypePredictor | None = None,
         result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
+        static_crawler_specific_kwargs: HttpCrawlerOptions[ParsedHttpCrawlingContext[TStaticParseResult]] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         statistics: Statistics[AdaptivePlaywrightCrawlerStatisticState] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
@@ -153,7 +155,7 @@ class AdaptivePlaywrightCrawler(
             result_checker: Function that evaluates whether crawling result is valid or not.
             result_comparator: Function that compares two crawling results and decides whether they are equivalent.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
-            static_crawler_specific_kwargs: `AbstractHttpCrawler` only kwargs that are passed to the sub crawler.
+            static_crawler_specific_kwargs: `AbstractHttpCrawler` kwargs passed only to the static sub crawler.
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
             statistics: A custom `Statistics[AdaptivePlaywrightCrawlerStatisticState]` instance, allowing the use of
                 non-default configuration.
@@ -173,12 +175,18 @@ class AdaptivePlaywrightCrawler(
         super().__init__(statistics=adaptive_statistics, **kwargs)
 
         # Sub crawlers related.
+        static_crawler_specific_kwargs = static_crawler_specific_kwargs or {}
         playwright_crawler_specific_kwargs = playwright_crawler_specific_kwargs or _PlaywrightCrawlerAdditionalOptions()
 
         # Each sub crawler will use custom logger .
         static_logger = getLogger('Subcrawler_static')
         static_logger.setLevel(logging.ERROR)
-        basic_crawler_kwargs_for_static_crawler: _BasicCrawlerOptions = {'_logger': static_logger, **kwargs}
+        static_crawler_kwargs: HttpCrawlerOptions[ParsedHttpCrawlingContext[TStaticParseResult]] = {
+            '_logger': static_logger,
+            **kwargs,
+            **static_crawler_specific_kwargs,
+            'statistics': _NonPersistentStatistics(),
+        }
 
         pw_logger = getLogger('Subcrawler_playwright')
         pw_logger.setLevel(logging.ERROR)
@@ -189,8 +197,7 @@ class AdaptivePlaywrightCrawler(
 
         static_crawler = static_crawler_class(
             parser=static_parser,
-            statistics=_NonPersistentStatistics(),
-            **basic_crawler_kwargs_for_static_crawler,
+            **static_crawler_kwargs,
         )
         playwright_crawler = PlaywrightCrawler(
             statistics=_NonPersistentStatistics(),
@@ -245,6 +252,11 @@ class AdaptivePlaywrightCrawler(
             *self._additional_context_managers,
             self.rendering_type_predictor,
             static_crawler.statistics,
+            *(
+                [static_crawler._http_client]  # noqa: SLF001  # Intentional access to private member.
+                if static_crawler._http_client is not self._http_client  # noqa: SLF001
+                else []
+            ),
             playwright_crawler.statistics,
             playwright_crawler._browser_pool,  # noqa: SLF001 # Intentional access to private member.
         ]
@@ -263,6 +275,7 @@ class AdaptivePlaywrightCrawler(
         parser_type: BeautifulSoupParserType = 'lxml',
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         statistics: Statistics[StatisticsState] | None = None,
+        static_crawler_specific_kwargs: HttpCrawlerOptions[ParsedHttpCrawlingContext[BeautifulSoup]] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag]:
         """Create `AdaptivePlaywrightCrawler` that uses `BeautifulSoup` for parsing static content."""
@@ -275,19 +288,21 @@ class AdaptivePlaywrightCrawler(
             result_checker=result_checker,
             result_comparator=result_comparator,
             static_parser=BeautifulSoupParser(parser=parser_type),
+            static_crawler_specific_kwargs=static_crawler_specific_kwargs,
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             statistics=adaptive_statistics,
             **kwargs,
         )
 
     @classmethod
-    def with_parsel_static_parser(
+    def with_parsel_static_parser(  # noqa: PLR0917
         cls,
         rendering_type_predictor: RenderingTypePredictor | None = None,
         result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         statistics: Statistics[StatisticsState] | None = None,
+        static_crawler_specific_kwargs: HttpCrawlerOptions[ParsedHttpCrawlingContext[Selector]] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector]:
         """Create `AdaptivePlaywrightCrawler` that uses `Parcel` for parsing static content."""
@@ -300,6 +315,7 @@ class AdaptivePlaywrightCrawler(
             result_checker=result_checker,
             result_comparator=result_comparator,
             static_parser=ParselParser(),
+            static_crawler_specific_kwargs=static_crawler_specific_kwargs,
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             statistics=adaptive_statistics,
             **kwargs,
