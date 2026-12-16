@@ -320,13 +320,17 @@ class BrowserPool:
                 self._pre_page_create_hooks, page_id, browser_controller, browser_new_context_options, proxy_info
             )
 
-            page = await asyncio.wait_for(
-                browser_controller.new_page(
-                    browser_new_context_options=browser_new_context_options,
-                    proxy_info=proxy_info,
-                ),
-                timeout,
-            )
+            try:
+                page = await asyncio.wait_for(
+                    browser_controller.new_page(
+                        browser_new_context_options=browser_new_context_options,
+                        proxy_info=proxy_info,
+                    ),
+                    timeout,
+                )
+            except Exception:
+                self._retire_browser(browser_controller)
+                raise
         except asyncio.TimeoutError as exc:
             raise TimeoutError(f'Creating a new page with plugin {plugin} timed out.') from exc
         except RuntimeError as exc:
@@ -349,8 +353,12 @@ class BrowserPool:
         self,
         browser_plugin: BrowserPlugin,
     ) -> BrowserController | None:
-        """Pick a browser with free capacity that matches the specified plugin."""
-        for browser in self._active_browsers:
+        """Pick a connected browser with free capacity that matches the specified plugin."""
+        for browser in list(self._active_browsers):
+            if not browser.is_browser_connected:
+                self._retire_browser(browser)
+                continue
+
             if browser.has_free_capacity and browser.AUTOMATION_LIBRARY == browser_plugin.AUTOMATION_LIBRARY:
                 return browser
 
@@ -382,11 +390,12 @@ class BrowserPool:
         return browser
 
     def _identify_inactive_browsers(self) -> None:
-        """Identify inactive browsers and move them to the inactive list if their idle time exceeds the threshold."""
+        """Identify inactive or disconnected browsers and move them to the inactive list."""
         for browser in list(self._active_browsers):
-            if browser.idle_time >= self._browser_inactive_threshold and not browser.is_opening_pages:
-                self._active_browsers.remove(browser)
-                self._inactive_browsers.append(browser)
+            if (
+                not browser.is_browser_connected or browser.idle_time >= self._browser_inactive_threshold
+            ) and not browser.is_opening_pages:
+                self._retire_browser(browser)
 
     async def _close_inactive_browsers(self) -> None:
         """Close the browsers that have no active pages and have been idle for a certain period."""

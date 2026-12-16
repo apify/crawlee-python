@@ -81,10 +81,14 @@ class PlaywrightPersistentBrowser(Browser):
             user_data_dir=user_data_dir, **launch_options
         )
 
-        if self._temp_dir:
-            self._context.on('close', self._delete_temp_dir)
+        self._context.on('close', self._on_context_close)
 
         return self._context
+
+    async def _on_context_close(self, _: BrowserContext | None = None) -> None:
+        self._is_connected = False
+        if self._temp_dir:
+            await self._delete_temp_dir()
 
     async def _delete_temp_dir(self, _: BrowserContext | None = None) -> None:
         """Remove the temporary user data directory, retrying until the browser releases its files.
