@@ -405,7 +405,7 @@ async def test_playwright_only_post_navigation_hook(test_urls: list[str]) -> Non
 
 
 async def test_adaptive_crawling_result(test_urls: list[str]) -> None:
-    """Tests that result only from one sub crawler is saved.
+    """Tests that the storage writes of only one sub crawler are stored, also those to a storage the handler opens.
 
     Enforced rendering type detection to run both sub crawlers."""
     static_only_predictor_enforce_detection = _SimpleRenderingTypePredictor()
@@ -418,14 +418,70 @@ async def test_adaptive_crawling_result(test_urls: list[str]) -> None:
         try:
             # page is available only if it was crawled by PlaywrightCrawler.
             context.page  # noqa:B018 Intentionally "useless expression". Can trigger exception.
-            await context.push_data({'handler': 'pw'})
+            handler = 'pw'
         except AdaptiveContextError:
-            await context.push_data({'handler': 'bs'})
+            handler = 'bs'
+
+        await context.push_data({'handler': handler})
+        kvs = await KeyValueStore.open(name='adaptive-results')
+        await kvs.set_value('handler', handler)
+        links = await RequestQueue.open(name='adaptive-links')
+        await links.add_request(f'https://placeholder.com/{handler}')
 
     await crawler.run(test_urls[:1])
 
     # Enforced rendering type detection will trigger both sub crawlers, but only pw crawler result is saved.
     assert (await crawler.get_data()).items == [{'handler': 'pw'}]
+    kvs = await KeyValueStore.open(name='adaptive-results')
+    assert await kvs.get_value('handler') == 'pw'
+    links = await RequestQueue.open(name='adaptive-links')
+    assert await links.get_total_count() == 1
+    assert await links.get_request('https://placeholder.com/pw') is not None
+
+
+async def test_result_checker_gets_run_writes(test_urls: list[str]) -> None:
+    """`result_checker` gets the storage writes of the static run and the request."""
+    result_checker = Mock(return_value=True)
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([0])),
+        result_checker=result_checker,
+    )
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        await context.push_data({'handler': 'bs'})
+
+    await crawler.run(test_urls[:1])
+
+    dataset = await crawler.get_dataset()
+    result, result_context = result_checker.call_args.args
+    assert result.dataset_items == {dataset.id: [{'handler': 'bs'}]}
+    assert result_context.request.url == test_urls[0]
+
+
+async def test_result_comparator_gets_run_writes(test_urls: list[str]) -> None:
+    """`result_comparator` gets the storage writes of the static and the browser run, and the request."""
+    result_comparator = Mock(return_value=True)
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(), result_comparator=result_comparator
+    )
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            context.page  # noqa:B018 Intentionally "useless expression". Can trigger exception.
+            handler = 'pw'
+        except AdaptiveContextError:
+            handler = 'bs'
+        await context.push_data({'handler': handler})
+
+    await crawler.run(test_urls[:1])
+
+    dataset = await crawler.get_dataset()
+    static_result, browser_result, result_context = result_comparator.call_args.args
+    assert static_result.dataset_items == {dataset.id: [{'handler': 'bs'}]}
+    assert browser_result.dataset_items == {dataset.id: [{'handler': 'pw'}]}
+    assert result_context.request.url == test_urls[0]
 
 
 @pytest.mark.parametrize(
@@ -552,7 +608,7 @@ async def test_adaptive_crawling_statistics(test_urls: list[str]) -> None:
 
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         rendering_type_predictor=static_only_predictor_no_detection,
-        result_checker=lambda result: False,  #  noqa: ARG005  # Intentionally unused argument.
+        result_checker=lambda _result, _context: False,
         # Navigation has its own budget. Exceeding either one retries the request and re-increments every counter.
         request_handler_timeout=timedelta(minutes=5),
         playwright_crawler_specific_kwargs={'navigation_timeout': timedelta(minutes=5)},
@@ -804,7 +860,7 @@ async def test_on_skipped_request(
             rendering_types=cycle([rendering_type]),
             detection_probability_recommendation=cycle([detection_probability]),
         ),
-        result_checker=lambda _: static_result_valid,
+        result_checker=lambda _result, _context: static_result_valid,
         respect_robots_txt_file=True,
     )
     skip = Mock()

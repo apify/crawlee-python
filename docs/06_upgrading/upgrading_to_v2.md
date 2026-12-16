@@ -62,9 +62,8 @@ The protocols that public signatures use are now exported, so you can type your 
 
 Secondary arguments of the public API are now keyword-only. The main argument of each call, such as a key, a value, a selector or a path, stays positional. In the following signatures, the arguments after `*` are keyword-only. Passing one of them positionally raises `TypeError`, so pass it by name:
 
-- `context.push_data(data, *, dataset_id, dataset_name, dataset_alias)`, and the same for `RequestHandlerRunResult.push_data`.
-- `context.add_requests(requests, *, rq_id, rq_name, rq_alias)`, and the same for `RequestHandlerRunResult.add_requests`.
-- `BasicCrawlingContext.create_modified_copy(*, push_data, add_requests, get_key_value_store)`.
+- `context.push_data(data, *, dataset_id, dataset_name, dataset_alias)`.
+- `context.add_requests(requests, *, rq_id, rq_name, rq_alias)`.
 - `BasicCrawler.get_data(*, dataset_id, dataset_name, dataset_alias, ...)` and `BasicCrawler.export_data(path, *, dataset_id, dataset_name, dataset_alias, ...)`.
 - `KeyValueStore.set_value(key, value, *, content_type)`, also on the key-value store returned by `context.get_key_value_store()`.
 - `KeyValueStore.iterate_keys`, `iterate_values`, `iterate_entries` and `list_keys`, which take `exclusive_start_key` and `limit` by keyword only.
@@ -290,13 +289,80 @@ The crawler gives the handling of a failed request `internal_timeout` to finish,
 
 The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, giving it back, and taking a session. Marking a request as handled gets a second attempt, since a mark can take effect and still fail, such as a database call that commits and then times out. A mark of a failed request gets no second attempt when the time for handling that request runs out first. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `SqlStorageBackend` and `RedisStorageBackend` make up to 3 attempts at a failed database call. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, and so does a failure of both attempts at a mark. Only an error in taking a session or in adding the requests from the request handler fails just that request. A custom request manager or request queue backend should also accept marking a request that's already handled without raising, since the second attempt can repeat a mark that took effect.
 
+## Storage writes of a failed request are dropped
+
+The crawler runs each request in a storage transaction. Items pushed to a `Dataset` and records set or deleted in a `KeyValueStore` are stored only once the request handler succeeds, and dropped when the request fails. The transaction covers every storage that the handler or a navigation hook writes to, also one it opens itself, such as with `Dataset.open()`. In v1, only `context.push_data` and the key-value store from `context.get_key_value_store()` waited for the handler, and a storage opened in the handler was written right away. Error handlers, failed request handlers, the `on_skipped_request` callback, event listeners and the state from `use_state` write right away, as in v1. `enqueue_links` in an error handler or a failed request handler now adds its links. In v1, it added nothing.
+
+In the handler, `get_value`, `get_record` and `record_exists` see the records that the handler has set or deleted. Listing the keys of a key-value store and reading the items of a dataset, such as with `iterate_keys`, `get_data` or `export_to`, return only the stored data, without the writes of the handler. `context.get_key_value_store()` now returns a `KeyValueStore`, so all of its methods are available.
+
+### Requests are added right away
+
+`context.add_requests`, `enqueue_links` and `RequestQueue.add_requests` add the requests when you call them, and the requests stay in the queue when the request fails. In v1, the crawler added the requests from the context helpers after the handler succeeded. A retry adds the requests again, and the queue skips the ones it already has. Requests created with `always_enqueue=True` get a new unique key on each attempt, so each failed attempt leaves its own copies in the queue.
+
+`context.add_requests` and `enqueue_links` now return once every batch is processed, and add the batches without a pause between them. Requests that the storage backend still doesn't take after the retries are logged as a warning and left out. A batch that fails raises its error, which fails the request and marks its session as bad, like any other error in the handler. In an error handler or a failed request handler, the error ends the crawl, as does any other error raised there. In v1, the requests past the first batch were added in the background.
+
+### Operations that can't be rolled back raise
+
+Inside a request handler, these operations raise a `RuntimeError`:
+
+- `drop()` and `purge()` of a `Dataset`, `KeyValueStore` or `RequestQueue`.
+- `fetch_next_request()`, `mark_request_as_handled()` and `reclaim_request()` of a `RequestQueue`.
+
+To run them, or to write to a storage right away, wrap the code in the new `direct_storage_access()` context manager from `crawlee.storages`:
+
+```python
+from crawlee.storages import Dataset, direct_storage_access
+
+
+@crawler.router.default_handler
+async def handler(context: BasicCrawlingContext) -> None:
+    with direct_storage_access():
+        dataset = await Dataset.open(name='scratch')
+        await dataset.drop()
+```
+
+To make an operation of your own raise the same way in a request handler, call the new `reject_in_storage_transaction()` from `crawlee.storages` at its start.
+
+A crawler run from the request handler of another crawler isn't part of that request, so its writes are stored right away.
+
+### `result_checker` and `result_comparator` get the storage writes
+
+`AdaptivePlaywrightCrawler` records the storage writes of each sub crawler run, and commits only those of the run it keeps. The recorded writes include the requests added to a request queue, which are added only with the kept run. In v1, it recorded per run only the writes made through `context.push_data`, `context.add_requests` and the key-value store from `context.get_key_value_store()`.
+
+The `result_checker` and `result_comparator` now get a `StorageTransactionView` in place of `RequestHandlerRunResult`, and an `AdaptiveResultContext` with the request as the last argument:
+
+```python
+from crawlee.crawlers import AdaptiveResultContext
+from crawlee.storages import StorageTransactionView
+
+
+def result_checker(
+    result: StorageTransactionView, context: AdaptiveResultContext
+) -> bool:
+    return bool(result.dataset_items)
+
+
+def result_comparator(
+    result_1: StorageTransactionView,
+    result_2: StorageTransactionView,
+    context: AdaptiveResultContext,
+) -> bool:
+    return result_1.dataset_items == result_2.dataset_items
+```
+
+`dataset_items` holds the pushed items by dataset ID, `key_value_store_changes` the records by store ID and key, and `enqueued_requests` the added requests by queue ID.
+
+### The result buffer types are removed
+
+`RequestHandlerRunResult`, `KeyValueStoreInterface`, `GetKeyValueStoreFromRequestHandlerFunction` and the other types of the result buffer are removed from `crawlee._types`, and so is `BasicCrawlingContext.create_modified_copy()`. To create a context with other fields, use `dataclasses.replace()`.
+
 ## An error in taking a session or storing the results retries the request
 
-An error in taking a session for a request or in storing the results of its request handler now fails only that request. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`, the same as Crawlee JS. In v1, such an error ended the crawl. A failure of both attempts at marking the request as handled after the handler succeeded still ends the crawl. The request manager then can't record finished requests, and a retry would run the handler and push its items again. Crawlee JS retries the request after a failed mark. The results are the records written to `context.get_key_value_store()`, the requests from `context.add_requests` and the items from `context.push_data`. Storing them now gets `internal_timeout` to finish, and a timeout retries the request like any other error.
+An error in taking a session for a request or in storing the results of its request handler now fails only that request. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`, the same as Crawlee JS. In v1, such an error ended the crawl. A failure of both attempts at marking the request as handled after the handler succeeded still ends the crawl. The request manager then can't record finished requests, and a retry would run the handler and push its items again. Crawlee JS retries the request after a failed mark. The results are the storage writes of the request handler. For what they cover, see [Storage writes of a failed request are dropped](#storage-writes-of-a-failed-request-are-dropped). Storing them now gets `internal_timeout` to finish, and a timeout retries the request like any other error.
 
 The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. When taking the session failed, its session is a retired one without a proxy, which isn't in the session pool, and `context.send_request` raises a `RuntimeError`. An error in storing the results doesn't mark the session as bad, since the session didn't cause it. Crawlee JS marks the session as bad for it. An error from a session pool that is no longer active, such as one exited during the run, still ends the crawl.
 
-The crawler now writes the key-value store records first, then adds the requests, and pushes the dataset items last. In v1, it wrote the records last. A retry after a failed commit runs the request handler again. Its records overwrite the ones already written, and the request queue doesn't add the same request twice. The dataset items go last, so they're pushed again only when pushing them failed after some of them were stored. Requests created with `always_enqueue=True` are added again, since each run of the handler gives them a new unique key.
+The crawler now writes the key-value store records first and pushes the dataset items last. In v1, it wrote the records last. A retry after a failed commit runs the request handler again. Its records overwrite the ones already written. The dataset items go last, so they're pushed again only when pushing them failed after some of them were stored.
 
 An outage of the session pool, the key-value store or the dataset now fails every request that needs it while the outage lasts. A failed request is marked as handled, so a later `run()` doesn't retry it. `run()` returns as usual, so check `requests_failed` in the statistics it returns. With `abort_on_error=True`, the crawler stops at the first such error.
 
@@ -539,8 +605,6 @@ async def main() -> None:
 ### Items pushed in a request handler
 
 `context.push_data` checks and copies the items when you call it, the same way as `Dataset.push_data`. Changes made to an item afterwards aren't stored when the crawler commits the results of the handler. In v1, the crawler kept the items themselves until the commit, so those changes were stored. An item that can't be serialized now raises from `push_data` in the handler, so only that request fails. In v1, an item that the storage backend couldn't store raised during the commit and ended the crawler run.
-
-`RequestHandlerRunResult.push_data_calls`, which the `result_checker` and `result_comparator` of `AdaptivePlaywrightCrawler` receive, holds these copies in a list, also when the handler pushed a single dict. In v1, it held the data as it was passed.
 
 ### Custom dataset backends
 
@@ -1467,6 +1531,10 @@ In v1, `RequestQueue.purge()` worked around a storage backend that didn't suppor
 ### `RequestQueue.add_requests` rejects a `batch_size` below 1
 
 `RequestQueue.add_requests()` raises a `ValueError` for a `batch_size` below 1 before it adds any request. In v1, a `batch_size` of 0 added no request, and a negative one left out the last requests. `crawler.add_requests()` passes `batch_size` to the queue, so it raises too.
+
+### `RequestQueue.add_requests` no longer waits `wait_time_between_batches` before a retry
+
+`RequestQueue.add_requests()` retries the requests that the storage backend didn't process up to 5 times. It now waits 1 second before the first retry, 2 seconds before the second, and so on, whatever `wait_time_between_batches` is. In v1, it waited `wait_time_between_batches` times the number of the attempt, so `crawler.add_requests()`, which passes no pause by default, retried at once.
 
 ### `SitemapRequestLoader` and requests in progress
 

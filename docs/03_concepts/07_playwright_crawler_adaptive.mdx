@@ -55,6 +55,8 @@ See the following example about how to create request handler and use context he
     {AdaptivePlaywrightCrawlerHandler}
 </RunnableCodeBlock>
 
+The request handler can run once with each sub crawler for the same request. Each run records its storage writes, and the crawler commits only those of the run it keeps. The requests that a run adds to a request queue are recorded too, so they're added only with the writes of the kept run. For how the writes are committed, see [Crawling context](./crawling-context#results-are-committed-after-the-handler-succeeds).
+
 ## Crawler configuration
 
 To use <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink> it is recommended to use one of the prepared factory methods that will create the crawler with specific HTTP-based sub crawler variant: <ApiLink to="class/AdaptivePlaywrightCrawler#with_beautifulsoup_static_parser">`AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser`</ApiLink> or <ApiLink to="class/AdaptivePlaywrightCrawler#with_parsel_static_parser">`AdaptivePlaywrightCrawler.with_parsel_static_parser`</ApiLink>.
@@ -82,9 +84,9 @@ To control which pages are crawled by which method you can use following argumen
 
 <ApiLink to="class/RenderingTypePredictor">`RenderingTypePredictor`</ApiLink> - Class that can give recommendations about which sub crawler should be used for specific url. Predictor will also recommend to use both sub crawlers for some page from time to time, to check that the given recommendation was correct. Predictor should be able to learn from previous results and gradually give more reliable recommendations. If you pass in a predictor, enter it with `async with` before you run the crawler.
 
-`result_checker` - Is a function that checks result created from crawling a page. By default, it always returns `True`.
+`result_checker` - Is a function that checks result created from crawling a page with the HTTP-based sub crawler. It gets the storage writes of the run as a <ApiLink to="class/StorageTransactionView">`StorageTransactionView`</ApiLink> and an <ApiLink to="class/AdaptiveResultContext">`AdaptiveResultContext`</ApiLink> with the request. By default, it always returns `True`.
 
-`result_comparator` - Is a function that compares two results (HTTP-based sub crawler result and playwright based sub crawler result) and returns `True` if they are considered the same. By default, this function compares calls of context helper `push_data` by each sub crawler. This function is used by `rendering_type_predictor` to evaluate whether HTTP-based crawler has the same results as playwright based sub crawler.
+`result_comparator` - Is a function that compares two results (HTTP-based sub crawler result and playwright based sub crawler result) and returns `True` if they are considered the same. It gets the storage writes of both runs and an `AdaptiveResultContext`. By default, this function compares the items that each sub crawler pushed to the datasets. This function is used by `rendering_type_predictor` to evaluate whether HTTP-based crawler has the same results as playwright based sub crawler.
 
 See the following example about how to pass prediction related arguments:
 

@@ -3,12 +3,11 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypedDict, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypedDict, overload
 
 from pydantic import ConfigDict, Field, PlainValidator, RootModel
 
 from crawlee._utils.docs import docs_group
-from crawlee._utils.ids import validate_key, validate_key_not_empty
 
 if TYPE_CHECKING:
     import json
@@ -16,7 +15,7 @@ if TYPE_CHECKING:
     import re
     from collections.abc import Awaitable, Coroutine, MutableMapping, Sequence
     from datetime import timedelta
-    from typing import NotRequired, Required, Self, Unpack
+    from typing import NotRequired, Required, Unpack
 
     from crawlee import Glob, Request
     from crawlee._request import CrawlingRequest, RequestOptions
@@ -27,13 +26,10 @@ if TYPE_CHECKING:
     from crawlee.sessions._types import ISession
     from crawlee.storage_backends import StorageBackend
     from crawlee.storages import KeyValueStore
-    from crawlee.storages._utils import DatasetItemSnapshots
 
     JsonSerializable = Mapping[str, 'JsonSerializable'] | Sequence['JsonSerializable'] | str | int | float | bool | None
 else:
     from pydantic import JsonValue as JsonSerializable
-
-T = TypeVar('T')
 
 HttpMethod = Literal['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH']
 
@@ -189,207 +185,8 @@ class EnqueueLinksKwargs(TypedDict):
     anywhere in the URL, like `re.search`. A glob must match the whole URL and is case-insensitive."""
 
 
-class AddRequestsKwargs(EnqueueLinksKwargs):
-    """Keyword arguments for the `add_requests` methods."""
-
-    requests: Sequence[str | Request]
-    """Requests to be added to the `RequestManager`."""
-
-    rq_id: str | None
-    """ID of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be provided."""
-
-    rq_name: str | None
-    """Name of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be provided.
-    """
-
-    rq_alias: str | None
-    """Alias of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be provided.
-    """
-
-
 class PushDataKwargs(TypedDict):
     """Keyword arguments for dataset's `push_data` method."""
-
-
-class PushDataFunctionCall(PushDataKwargs):
-    data: DatasetItemSnapshots
-    dataset_id: str | None
-    dataset_name: str | None
-    dataset_alias: str | None
-
-
-@docs_group('Storages')
-class IRequestHandlerKeyValueStore(Protocol):
-    """The (limited) part of the `KeyValueStore` interface that should be accessible from a request handler."""
-
-    @overload
-    async def get_value(self, key: str) -> Any: ...
-
-    @overload
-    async def get_value(self, key: str, default_value: T) -> T: ...
-
-    @overload
-    async def get_value(self, key: str, default_value: T | None = None) -> T | None: ...
-
-    async def get_value(self, key: str, default_value: T | None = None) -> T | None:
-        """Get a value from the key-value store.
-
-        Args:
-            key: Key of the record to retrieve.
-            default_value: Default value returned in case the record does not exist.
-        """
-
-    async def set_value(
-        self,
-        key: str,
-        value: Any,
-        *,
-        content_type: str | None = None,
-    ) -> None:
-        """Set a value in the key-value store.
-
-        Args:
-            key: Key of the record to set.
-            value: Value to set. `None` deletes the record.
-            content_type: The MIME content type of the value. If not provided, it's derived from the value.
-        """
-
-
-@dataclass()
-class KeyValueStoreValue:
-    content: bytes
-    content_type: str
-
-
-class KeyValueStoreChangeRecords:
-    def __init__(self, actual_key_value_store: KeyValueStore) -> None:
-        self.updates = dict[str, KeyValueStoreValue | None]()
-        """The pending value of each key, serialized as it will be stored, or `None` to delete the record."""
-        self._actual_key_value_store = actual_key_value_store
-
-    async def set_value(
-        self,
-        key: str,
-        value: Any,
-        *,
-        content_type: str | None = None,
-    ) -> None:
-        # The key is checked and the value serialized right away, so that an invalid key or a value that can't be
-        # serialized fails in the request handler.
-        if value is None:
-            validate_key_not_empty(key)
-            self.updates[key] = None
-            return
-
-        validate_key(key)
-
-        # Import here to avoid circular imports.
-        from crawlee.storages._utils import serialize_value  # noqa: PLC0415
-
-        content, resolved_content_type = await serialize_value(value, content_type)
-        self.updates[key] = KeyValueStoreValue(content, resolved_content_type)
-
-    @overload
-    async def get_value(self, key: str) -> Any: ...
-
-    @overload
-    async def get_value(self, key: str, default_value: T) -> T: ...
-
-    @overload
-    async def get_value(self, key: str, default_value: T | None = None) -> T | None: ...
-
-    async def get_value(self, key: str, default_value: T | None = None) -> T | None:
-        if key in self.updates:
-            update = self.updates[key]
-
-            # A pending `None` deletes the record once the changes are committed.
-            if update is None:
-                return default_value
-
-            # Import here to avoid circular imports.
-            from crawlee.storages._utils import parse_value  # noqa: PLC0415
-
-            try:
-                return cast('T', parse_value(update.content, update.content_type))
-            except ValueError as exc:
-                exc.add_note(
-                    f"The value set under key '{key}' in this request handler can't be parsed as "
-                    f"'{update.content_type}'."
-                )
-                raise
-
-        return await self._actual_key_value_store.get_value(key, default_value)
-
-
-class RequestHandlerRunResult:
-    """Record of calls to storage-related context helpers."""
-
-    def __init__(
-        self,
-        *,
-        key_value_store_getter: GetKeyValueStoreFunction,
-    ) -> None:
-        self._key_value_store_getter = key_value_store_getter
-        self.add_requests_calls = list[AddRequestsKwargs]()
-        self.push_data_calls = list[PushDataFunctionCall]()
-        self.key_value_store_changes = dict[tuple[str | None, str | None, str | None], KeyValueStoreChangeRecords]()
-
-    async def add_requests(
-        self,
-        requests: Sequence[str | Request],
-        *,
-        rq_id: str | None = None,
-        rq_name: str | None = None,
-        rq_alias: str | None = None,
-        **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> None:
-        """Track a call to the `add_requests` context helper."""
-        specified_params = sum(1 for param in [rq_id, rq_name, rq_alias] if param is not None)
-        if specified_params > 1:
-            raise ValueError('Only one of `rq_id`, `rq_name` or `rq_alias` can be provided.')
-        self.add_requests_calls.append(
-            AddRequestsKwargs(requests=requests, rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
-        )
-
-    async def push_data(
-        self,
-        data: Sequence[Mapping[str, JsonSerializable]] | Mapping[str, JsonSerializable],
-        *,
-        dataset_id: str | None = None,
-        dataset_name: str | None = None,
-        dataset_alias: str | None = None,
-        **kwargs: Unpack[PushDataKwargs],
-    ) -> None:
-        """Track a call to the `push_data` context helper."""
-        # Import here to avoid circular imports.
-        from crawlee.storages._utils import snapshot_dataset_items  # noqa: PLC0415
-
-        # Checked and copied right away, so that an item that can't be serialized fails in the request handler.
-        items = snapshot_dataset_items(data)
-
-        self.push_data_calls.append(
-            PushDataFunctionCall(
-                data=items,
-                dataset_id=dataset_id,
-                dataset_name=dataset_name,
-                dataset_alias=dataset_alias,
-                **kwargs,
-            )
-        )
-
-    async def get_key_value_store(
-        self,
-        *,
-        id: str | None = None,
-        name: str | None = None,
-        alias: str | None = None,
-    ) -> IRequestHandlerKeyValueStore:
-        if (id, name, alias) not in self.key_value_store_changes:
-            self.key_value_store_changes[id, name, alias] = KeyValueStoreChangeRecords(
-                await self._key_value_store_getter(id=id, name=name, alias=alias)
-            )
-
-        return self.key_value_store_changes[id, name, alias]
 
 
 @docs_group('Functions')
@@ -596,29 +393,6 @@ class GetKeyValueStoreFunction(Protocol):
 
 
 @docs_group('Functions')
-class GetKeyValueStoreFromRequestHandlerFunction(Protocol):
-    """A function for accessing a `KeyValueStore` from a request handler.
-
-    It retrieves the `KeyValueStore` with the given ID, name or alias, as an `IRequestHandlerKeyValueStore`.
-    """
-
-    def __call__(
-        self,
-        *,
-        id: str | None = None,
-        name: str | None = None,
-        alias: str | None = None,
-    ) -> Coroutine[None, None, IRequestHandlerKeyValueStore]:
-        """Call dunder method.
-
-        Args:
-            id: The ID of the `KeyValueStore` to get.
-            name: The name of the `KeyValueStore` to get (global scope, named storage).
-            alias: The alias of the `KeyValueStore` to get (run scope, unnamed storage).
-        """
-
-
-@docs_group('Functions')
 class PushDataFunction(Protocol):
     """A function for pushing data to a `Dataset`.
 
@@ -756,7 +530,7 @@ class BasicCrawlingContext:
     use_state: UseStateFunction
     """Use state crawling context helper function."""
 
-    get_key_value_store: GetKeyValueStoreFromRequestHandlerFunction
+    get_key_value_store: GetKeyValueStoreFunction
     """Get key-value store crawling context helper function."""
 
     log: logging.Logger
@@ -775,25 +549,6 @@ class BasicCrawlingContext:
     def __hash__(self) -> int:
         """Return hash of the context. Each context is considered unique."""
         return id(self)
-
-    def create_modified_copy(
-        self,
-        *,
-        push_data: PushDataFunction | None = None,
-        add_requests: AddRequestsFunction | None = None,
-        get_key_value_store: GetKeyValueStoreFromRequestHandlerFunction | None = None,
-    ) -> Self:
-        """Create a modified copy of the crawling context with specified changes."""
-        modifications = dict[str, Any]()
-
-        if push_data is not None:
-            modifications['push_data'] = push_data
-        if add_requests is not None:
-            modifications['add_requests'] = add_requests
-        if get_key_value_store is not None:
-            modifications['get_key_value_store'] = get_key_value_store
-
-        return dataclasses.replace(self, **modifications)
 
 
 class GetDataKwargs(TypedDict):

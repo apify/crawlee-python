@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-from unittest.mock import Mock
-
 import pytest
 
 from crawlee import ConcurrencySettings, HttpHeaders
-from crawlee._types import KeyValueStoreChangeRecords
 
 
 @pytest.mark.parametrize(
@@ -64,20 +61,3 @@ def test_concurrency_settings_explicit_desired_concurrency_out_of_bounds(kwargs:
 def test_http_headers_keep_order(headers: HttpHeaders, expected: list[tuple[str, str]]) -> None:
     """Test that `HttpHeaders` keeps the headers in the given order, and `|` overrides a header in place."""
     assert list(headers.items()) == expected
-
-
-@pytest.mark.parametrize(
-    ('key', 'value'),
-    [
-        pytest.param('a/b', 'value', id='invalid-key'),
-        pytest.param('', None, id='empty-key-deletion'),
-    ],
-)
-async def test_change_records_reject_invalid_key(key: str, value: str | None) -> None:
-    """A `set_value` in a request handler raises for an invalid key and records no change."""
-    change_records = KeyValueStoreChangeRecords(Mock())
-
-    with pytest.raises(ValueError, match='A key-value store key must'):
-        await change_records.set_value(key, value)
-
-    assert change_records.updates == {}

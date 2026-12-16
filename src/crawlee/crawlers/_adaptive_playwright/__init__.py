@@ -7,6 +7,7 @@ from ._adaptive_playwright_crawling_context import (
     AdaptivePlaywrightPostNavCrawlingContext,
     AdaptivePlaywrightPreNavCrawlingContext,
 )
+from ._result_comparator import AdaptiveResultContext
 
 _install_import_hook(__name__)
 
@@ -27,6 +28,7 @@ __all__ = [
     'AdaptivePlaywrightCrawlingContext',
     'AdaptivePlaywrightPostNavCrawlingContext',
     'AdaptivePlaywrightPreNavCrawlingContext',
+    'AdaptiveResultContext',
     'RenderingType',
     'RenderingTypePrediction',
     'RenderingTypePredictor',

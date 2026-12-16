@@ -7,14 +7,14 @@ from unittest import mock
 import pytest
 
 from crawlee import ConcurrencySettings, Glob, HttpHeaders, Request, RequestTransformAction, SkippedReason
-from crawlee.crawlers import ParselCrawler
+from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
 from crawlee.storages import RequestQueue
 
 if TYPE_CHECKING:
     from yarl import URL
 
     from crawlee._request import RequestOptions
-    from crawlee.crawlers import BasicCrawlingContext, ParselCrawlingContext
+    from crawlee.crawlers import BasicCrawlingContext
     from crawlee.http_clients._base import BaseHttpClient
 
 
@@ -338,6 +338,50 @@ async def test_on_skipped_request(server_url: URL, http_client: BaseHttpClient) 
         mock.call(str(server_url / 'page_4'), 'DETAIL', 'start', 'robots_txt'),
     ]
     skip.assert_has_calls(expected_skip_calls, any_order=True)
+
+
+async def test_on_skipped_request_writes_stay(server_url: URL, http_client: BaseHttpClient) -> None:
+    """Storage writes of the skipped request callback stay when the request that found the links fails."""
+    crawler = ParselCrawler(http_client=http_client, respect_robots_txt_file=True, max_request_retries=0)
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        await context.enqueue_links()
+        raise RuntimeError('Request handler failed')
+
+    @crawler.on_skipped_request
+    async def skipped_hook(request: Request, _reason: SkippedReason) -> None:
+        dataset = await crawler.get_dataset()
+        await dataset.push_data({'url': request.url})
+
+    await crawler.run([str(server_url / 'start_enqueue')])
+
+    stored_urls = sorted(str(item['url']) for item in (await crawler.get_data()).items)
+    assert stored_urls == [str(server_url / f'page_{index}') for index in range(1, 5)]
+
+
+async def test_enqueue_links_in_failed_handler(server_url: URL, http_client: BaseHttpClient) -> None:
+    """`enqueue_links` in the failed request handler adds the links of the failed page."""
+    crawler = ParselCrawler(http_client=http_client, max_request_retries=0)
+    start_url = str(server_url / 'start_enqueue')
+    visit = mock.Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        visit(context.request.url)
+        if context.request.url == start_url:
+            raise RuntimeError('Request handler failed')
+
+    @crawler.failed_request_handler
+    async def failed_handler(context: BasicCrawlingContext, _error: Exception) -> None:
+        assert isinstance(context, ParselCrawlingContext)
+        await context.enqueue_links()
+
+    await crawler.run([start_url])
+
+    visit.assert_has_calls(
+        [mock.call(str(server_url / 'sub_index')), mock.call(str(server_url / 'page_1'))], any_order=True
+    )
 
 
 async def test_extract_links(server_url: URL, http_client: BaseHttpClient) -> None:

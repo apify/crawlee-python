@@ -75,7 +75,7 @@ At DEBUG, the crawler logs these messages for every request:
 
 - `Processing request` when it starts on the request.
 - `Received a response` when an HTTP-based or Playwright crawler gets a response, with its `status_code`.
-- `Committed the request handler result` when it stores the data and adds the requests from your handler, with the number of `push_data_calls` and `add_requests_calls`.
+- `Committed the request handler result` when it stores the dataset items and the key-value store records from your handler. In `AdaptivePlaywrightCrawler`, it also adds the requests then.
 - `Request handled` when the request is done.
 
 ## Request context in log records
