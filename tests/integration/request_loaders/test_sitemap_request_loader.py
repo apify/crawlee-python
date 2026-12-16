@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-from crawlee import Glob
+from crawlee import CrawlingRequest, Glob
 from crawlee.request_loaders._sitemap_request_loader import SitemapRequestLoader
 from tests._utils import (
     get_basic_results,
@@ -390,7 +390,7 @@ async def test_sitemap_loader_stamps_request_enqueue_strategy(server_url: URL, h
     loader = SitemapRequestLoader([str(sitemap_url)], http_client=http_client, enqueue_strategy='same-domain')
     request = await loader.fetch_next_request()
     assert request is not None
-    assert request.enqueue_strategy == 'same-domain'
+    assert CrawlingRequest.from_request(request).enqueue_strategy == 'same-domain'
     await loader.mark_request_as_handled(request)
 
 

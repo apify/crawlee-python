@@ -66,6 +66,10 @@ The request handler can also decide whether to retry. Raising a <ApiLink to="cla
 
 When the retries run out, the crawler calls the failed request handler and marks the request as handled. For error handlers, failed request handlers, and the related options, see [Error handling](./error-handling).
 
+## Crawler properties
+
+In request handlers, hooks and error handlers, `context.request` is a <ApiLink to="class/CrawlingRequest">`CrawlingRequest`</ApiLink>, a subclass of `Request`. It has properties for the data the crawler stores under the `__crawlee` key of `user_data`, such as `crawl_depth`, `state` and `max_retries`. A `Request` fetched from a request queue or another request loader doesn't have them. To read them from such a request, use `CrawlingRequest.from_request(request)`, which returns a copy.
+
 ## Crawl depth
 
 The `crawl_depth` property tells how many links away from a start request a request is. Requests you pass to `run` or `add_requests` on the crawler have depth 0. Each request created by `context.enqueue_links` or `context.add_requests` gets the depth of the current request plus one.

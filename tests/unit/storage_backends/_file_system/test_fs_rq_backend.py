@@ -7,7 +7,7 @@ from unittest.mock import DEFAULT, AsyncMock, Mock, patch
 
 import pytest
 
-from crawlee import Request, service_locator
+from crawlee import CrawlingRequest, Request, service_locator
 from crawlee._utils.file import atomic_write
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
@@ -255,7 +255,7 @@ async def test_snake_case_files_from_v1_are_still_read() -> None:
     """Metadata and request files with snake_case keys, as Crawlee v1 wrote them, still load."""
     storage_backend = FileSystemStorageBackend()
     backend = await storage_backend.create_rq_backend(name='snake-case-rq')
-    request = Request.from_url('https://example.com/1', label='detail')
+    request = CrawlingRequest.from_url('https://example.com/1', label='detail')
     request.crawl_depth = 2
     await backend.add_batch_of_requests([request])
     rq_id = (await backend.get_metadata()).id
@@ -274,7 +274,7 @@ async def test_snake_case_files_from_v1_are_still_read() -> None:
     assert fetched is not None
     assert fetched.unique_key == request.unique_key
     assert fetched.label == 'detail'
-    assert fetched.crawl_depth == 2
+    assert CrawlingRequest.from_request(fetched).crawl_depth == 2
 
     await reopened_backend.drop()
 

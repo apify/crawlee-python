@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from crawlee import Request
+from crawlee import CrawlingRequest, Request
 
 
 def test_from_url_does_not_mutate_caller_user_data() -> None:
@@ -38,5 +38,34 @@ def test_from_url_keeps_crawlee_data_when_supplied() -> None:
         'maxRetries': 3,
         'enqueueStrategy': 'same-hostname',
     }
-    assert request.max_retries == 3
-    assert request.enqueue_strategy == 'same-hostname'
+    crawling_request = CrawlingRequest.from_request(request)
+    assert crawling_request.max_retries == 3
+    assert crawling_request.enqueue_strategy == 'same-hostname'
+
+
+def test_crawling_request_from_request_exposes_crawlee_data() -> None:
+    """`CrawlingRequest.from_request` exposes the crawler options that `Request.from_url` stored."""
+    request = Request.from_url('https://example.com', label='detail', session_id='session-1', max_retries=2)
+
+    crawling_request = CrawlingRequest.from_request(request)
+
+    assert crawling_request.unique_key == request.unique_key
+    assert crawling_request.label == 'detail'
+    assert crawling_request.session_id == 'session-1'
+    assert crawling_request.max_retries == 2
+    assert crawling_request.crawl_depth == 0
+    assert crawling_request.model_dump() == request.model_dump()
+
+
+def test_crawling_request_from_request_copies_data() -> None:
+    """Changes to a `CrawlingRequest` made by `from_request` don't change the source `Request`."""
+    request = Request.from_url('https://example.com', user_data={'key': 'value'})
+
+    crawling_request = CrawlingRequest.from_request(request)
+    crawling_request.crawl_depth = 3
+    crawling_request.user_data['key'] = 'changed'
+    crawling_request.retry_count = 1
+
+    assert request.user_data['key'] == 'value'
+    assert '__crawlee' not in request.model_dump()['user_data']
+    assert request.retry_count == 0

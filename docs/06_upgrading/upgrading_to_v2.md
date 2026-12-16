@@ -193,6 +193,36 @@ A session now gets its proxy once, when it's created, as described in [Sessions 
 
 The `Request.forefront` property is removed. In v1, only proxy tiers set it, and a request on which you set it yourself was retried at the front of the queue. The crawler now reclaims a failed request for a retry at the back of the queue, and a request deferred by a `RequestThrottledError` at the front. To enqueue a request at the front, pass `forefront=True` to `crawler.add_requests()`, or to `add_requests` or `reclaim_request` of the request manager.
 
+## Crawler properties move to `CrawlingRequest`
+
+`Request` is the request that request loaders and storages keep. Its crawler properties move to a new subclass, `CrawlingRequest`: `crawl_depth`, `state`, `max_retries`, `session_id`, `enqueue_strategy`, `skip_navigation` and `crawlee_data`. In request handlers, hooks and error handlers, `context.request` is a `CrawlingRequest`, so code that reads these properties there needs no change.
+
+The change affects code that reads the properties from a `Request` it created itself or fetched from a request manager:
+
+- To read the properties, wrap the request with `CrawlingRequest.from_request()`. It returns a copy.
+- To set them on a new request, create it with `CrawlingRequest.from_url()`.
+- `Request.from_url()` takes the same arguments as before. It stores `max_retries`, `session_id` and `enqueue_strategy` under the `__crawlee` key of `user_data`, and the stored format doesn't change.
+
+**Before (v1):**
+
+```python
+request = await request_queue.fetch_next_request()
+print(request.crawl_depth)
+```
+
+**Now (v2):**
+
+```python
+from crawlee import CrawlingRequest
+
+request = await request_queue.fetch_next_request()
+print(CrawlingRequest.from_request(request).crawl_depth)
+```
+
+The crawler makes a `CrawlingRequest` copy of every request it fetches from its request manager. A custom request manager gets that copy back in `reclaim_request` and `mark_request_as_handled`, so it has to match requests by `unique_key`, not by identity. The crawler also copies the `Request` objects that you pass to `context.add_requests`. It sets the crawl depth and the enqueue strategy on the copies, and your objects stay unchanged.
+
+`RequestOptions` no longer has the `id` key. `Request` has no `id` field, and `Request.from_url()` ignored the value.
+
 ## `on_skipped_request` receives the `Request`
 
 The callback registered with `on_skipped_request` gets the skipped `Request` as its first argument, so it can read the request's `user_data` and `label`. In v1, it got only the URL string. Update the callback's signature and read the URL from `request.url`.

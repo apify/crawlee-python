@@ -23,7 +23,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, create_autospec
 
 import pytest
 
-from crawlee import ConcurrencySettings, Glob, service_locator
+from crawlee import ConcurrencySettings, CrawlingRequest, Glob, service_locator
 from crawlee._log_config import CrawleeLogFormatter
 from crawlee._request import Request, RequestState
 from crawlee._types import BasicCrawlingContext, EnqueueLinksKwargs
@@ -419,7 +419,7 @@ async def test_error_handler_return_ignored(error: Exception) -> None:
     assert await queue.get_request(returned_request.unique_key) is None
     stored_request = await queue.get_request(request.unique_key)
     assert stored_request is not None
-    assert stored_request.state == RequestState.ERROR
+    assert CrawlingRequest.from_request(stored_request).state == RequestState.ERROR
 
 
 @pytest.mark.parametrize(
@@ -1366,7 +1366,9 @@ async def test_handlers_use_context_helpers(tmp_path: Path, handler: str) -> Non
 
     assert test_value == await kvs.get_value(test_key)
     assert [test_data] == (await dataset.get_data()).items
-    assert test_request == await rq.fetch_next_request()
+    fetched_request = await rq.fetch_next_request()
+    assert fetched_request is not None
+    assert fetched_request.unique_key == test_request.unique_key
 
 
 async def test_send_request_forwards_arguments_to_http_client() -> None:
@@ -2626,7 +2628,7 @@ async def test_max_crawl_depth() -> None:
     async def handler(context: BasicCrawlingContext) -> None:
         processed_urls.append(context.request.url)
 
-    start_request = Request.from_url('https://someplace.com/', label='start')
+    start_request = CrawlingRequest.from_url('https://someplace.com/', label='start')
     start_request.crawl_depth = 2
 
     stats = await crawler.run([start_request])
@@ -4989,7 +4991,10 @@ async def test_add_requests_with_rq_param(queue_name: str | None, queue_alias: s
     while request := await rq.fetch_next_request():
         requests_from_queue.append(request)
 
-    assert requests_from_queue == check_requests
+    assert [request.unique_key for request in requests_from_queue] == [request.unique_key for request in check_requests]
+    assert [CrawlingRequest.from_request(request).crawl_depth for request in requests_from_queue] == [1, 1, 1]
+    # The crawler sets the crawl depth on copies of the requests.
+    assert [CrawlingRequest.from_request(request).crawl_depth for request in check_requests] == [0, 0, 0]
     assert visit_urls == {'https://start.placeholder.com'}
 
     await rq.drop()

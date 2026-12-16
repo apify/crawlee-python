@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from crawlee import Request
+from crawlee import CrawlingRequest
 from crawlee._types import BasicCrawlingContext
 from crawlee.crawlers import ContextPipeline
 from crawlee.errors import (
@@ -42,7 +42,7 @@ async def test_calls_consumer_without_middleware() -> None:
 
     pipeline = ContextPipeline()
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),
@@ -107,7 +107,7 @@ async def test_calls_consumers_and_middlewares() -> None:
     pipeline = ContextPipeline[BasicCrawlingContext]().compose(middleware_a).compose(middleware_b)
 
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),
@@ -135,7 +135,7 @@ async def test_wraps_consumer_errors() -> None:
 
     pipeline = ContextPipeline()
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),
@@ -166,7 +166,7 @@ async def test_handles_exceptions_in_middleware_initialization() -> None:
 
     pipeline = ContextPipeline().compose(step_1).compose(step_2)
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),
@@ -239,7 +239,7 @@ async def test_shadowed_cleanup_error_logged(
 
     pipeline = ContextPipeline().compose(step_1).compose(step_2).compose(step_3)
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),
@@ -285,7 +285,7 @@ async def test_cleanup_protocol_error_propagates(violation: str, message: str) -
 
     pipeline = ContextPipeline().compose(step)
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),
@@ -327,7 +327,7 @@ async def test_wraps_stray_cancelled_error(
 
     pipeline = ContextPipeline().compose(step)
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),
@@ -370,7 +370,7 @@ async def test_task_cancellation_propagates(*, in_middleware: bool) -> None:
 
     pipeline = ContextPipeline().compose(step)
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),

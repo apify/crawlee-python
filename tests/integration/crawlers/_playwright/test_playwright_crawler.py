@@ -12,6 +12,7 @@ import pytest
 
 from crawlee import (
     ConcurrencySettings,
+    CrawlingRequest,
     Glob,
     HttpHeaders,
     Request,
@@ -214,10 +215,8 @@ async def test_redirect_handling(server_url: URL, redirect_server_url: URL) -> N
         handled_urls.add(context.request.loaded_url or '')
 
     # Request with redirects
-    request = Request.from_url(url=redirect_url)
-
     # Ensure that the request uses the same origin strategy - `redirect_target` will be considered out of scope
-    request.crawlee_data.enqueue_strategy = 'same-origin'
+    request = Request.from_url(url=redirect_url, enqueue_strategy='same-origin')
 
     # No URLs should be visited in the run
     await crawler.run([request])
@@ -1441,7 +1440,7 @@ async def test_request_state(server_url: URL) -> None:
     crawler = PlaywrightCrawler(request_manager=queue)
 
     success_request = Request.from_url(str(server_url))
-    assert success_request.state == RequestState.UNPROCESSED
+    assert CrawlingRequest.from_request(success_request).state == RequestState.UNPROCESSED
 
     error_request = Request.from_url(str(server_url / 'error'), user_data={'cause_error': True})
 
@@ -1470,7 +1469,7 @@ async def test_request_state(server_url: URL) -> None:
     handled_success_request = await queue.get_request(success_request.unique_key)
 
     assert handled_success_request is not None
-    assert handled_success_request.state == RequestState.DONE
+    assert CrawlingRequest.from_request(handled_success_request).state == RequestState.DONE
 
     assert requests_states[success_request.unique_key] == {
         'pre_navigation': RequestState.BEFORE_NAV,
@@ -1479,7 +1478,7 @@ async def test_request_state(server_url: URL) -> None:
 
     handled_error_request = await queue.get_request(error_request.unique_key)
     assert handled_error_request is not None
-    assert handled_error_request.state == RequestState.ERROR
+    assert CrawlingRequest.from_request(handled_error_request).state == RequestState.ERROR
 
     assert requests_states[error_request.unique_key] == {
         'pre_navigation': RequestState.BEFORE_NAV,
