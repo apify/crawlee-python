@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import re
-
 from parsel import Selector
 
-from crawlee._utils.html_to_text import _ANY_CONSECUTIVE_WHITE_SPACES, BLOCK_TAGS, SKIP_TAGS
+from crawlee._utils.html_to_text import _ANY_CONSECUTIVE_WHITE_SPACES, _LEADING_NEWLINE, BLOCK_TAGS, SKIP_TAGS
 
 
 def html_to_text(source: str | Selector) -> str:
@@ -33,7 +31,12 @@ def html_to_text(source: str | Selector) -> str:
             parts.append(part)
             last = part[-1]
 
-    def _extract_text(elements: list[Selector], *, compress: bool = True) -> None:
+    def _extract_text(
+        elements: list[Selector],
+        *,
+        in_pre: bool = False,
+        parent_is_pre: bool = False,
+    ) -> None:
         """Extract text content from HTML elements while preserving formatting.
 
         Perform custom HTML parsing to match the behavior of the JavaScript version of Crawlee. Handles whitespace
@@ -41,39 +44,56 @@ def html_to_text(source: str | Selector) -> str:
 
         Args:
             elements: A list of selectors representing the HTML elements.
-            compress: Whether to compress consecutive whitespace outside of `<pre>` blocks.
+            in_pre: Whether traversal is inside a `<pre>` element.
+            parent_is_pre: Whether the direct parent of `elements` is a `<pre>` element.
         """
-        for element in elements:
+        for idx, element in enumerate(elements):
             tag = element.root.tag if hasattr(element.root, 'tag') else None
 
             if tag is None:
-                # Compress white spaces outside of pre block
-                compr = re.sub(_ANY_CONSECUTIVE_WHITE_SPACES, ' ', element.root) if compress else element.root
-                # If text is empty or ends with a whitespace, don't add the leading whitespace or new line
-                if (compr.startswith((' ', '\n'))) and (not last or last.isspace()):
-                    compr = compr[1:]
+                text = element.root
+                if in_pre:
+                    # Strip a single newline right after `<pre>` that lxml keeps.
+                    compr = _LEADING_NEWLINE.sub('', text, count=1) if parent_is_pre and idx == 0 else text
+                else:
+                    compr = _ANY_CONSECUTIVE_WHITE_SPACES.sub(' ', text)
+                    if compr.startswith(' ') and (not last or last.isspace()):
+                        compr = compr[1:]
                 push(compr)
-
-            if tag in SKIP_TAGS or not isinstance(tag, str):
                 continue
 
-            if tag == 'br':
+            if not isinstance(tag, str):
+                continue
+
+            tag_name = tag.lower()
+            if tag_name in SKIP_TAGS:
+                continue
+
+            if tag_name == 'br':
                 push('\n')
-            elif tag == 'td':
-                _extract_text(element.xpath('./node()'))
+            elif tag_name in {'td', 'th'}:
+                _extract_text(element.xpath('./node()'), in_pre=in_pre)
                 push('\t')
             else:
-                is_block_tag = tag in BLOCK_TAGS if tag else False
+                is_block_tag = tag_name in BLOCK_TAGS
 
                 if is_block_tag and last and last != '\n':
                     push('\n')
 
-                _extract_text(element.xpath('./node()'), compress=tag != 'pre')
+                is_pre = tag_name == 'pre'
+                _extract_text(element.xpath('./node()'), in_pre=in_pre or is_pre, parent_is_pre=is_pre)
 
                 if is_block_tag and last != '\n':
                     push('\n')
 
-    # Start processing the root elements
-    _extract_text(selector.xpath('/*'))
+    # If the HTML document has a body (outside any skipped tag), convert only that; otherwise convert the root.
+    body = [
+        el
+        for el in selector.xpath('descendant-or-self::body')
+        if not any(
+            isinstance(ancestor.tag, str) and ancestor.tag.lower() in SKIP_TAGS for ancestor in el.root.iterancestors()
+        )
+    ]
+    _extract_text(body or selector.xpath('/*'))
 
     return ''.join(parts).strip()

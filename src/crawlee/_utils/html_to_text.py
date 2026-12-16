@@ -6,7 +6,18 @@ import re
 # Tags based on Javascript implementation of htmlToText from:
 # https://github.com/apify/crawlee/blob/master/packages/utils/src/internals/cheerio.ts#L11
 # Originally added here: https://github.com/apify/apify-ts/commit/4c0e5e3e7377536a449bb7b205132348ad3b0fe9
-SKIP_TAGS = {'script', 'style', 'canvas', 'svg', 'noscript', 'title'}
+SKIP_TAGS = {
+    'script',
+    'style',
+    'canvas',
+    'svg',
+    'noscript',
+    'title',
+    'template',
+    'iframe',
+    'noembed',
+    'noframes',
+}
 BLOCK_TAGS = {
     'p',
     'h1',
@@ -22,13 +33,33 @@ BLOCK_TAGS = {
     'address',
     'blockquote',
     'dl',
+    'dt',
+    'dd',
     'div',
     'fieldset',
+    'legend',
     'form',
     'table',
+    'caption',
     'tr',
     'select',
     'option',
+    'hr',
+    'article',
+    'aside',
+    'section',
+    'nav',
+    'header',
+    'footer',
+    'main',
+    'hgroup',
+    'figure',
+    'figcaption',
+    'details',
+    'summary',
+    'dialog',
+    'menu',
 }
 
 _ANY_CONSECUTIVE_WHITE_SPACES = re.compile(r'\s+')
+_LEADING_NEWLINE = re.compile(r'^\r?\n')

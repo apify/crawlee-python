@@ -180,8 +180,34 @@ But,
         pytest.param('<SCRIPT>Skip_scripts();</SCRIPT><div>Div1</div>', 'Div1', id='skip-uppercase-script'),
         pytest.param('<svg>Skip svg</svg><div>Div1</div>', 'Div1', id='skip-svg'),
         pytest.param('<canvas>Skip canvas</canvas><div>Div1</div>', 'Div1', id='skip-canvas'),
+        pytest.param('<template><div>Skip {{ template }}</div></template><div>Div1</div>', 'Div1', id='skip-template'),
+        pytest.param(
+            '<ul><template x-for="item in items"><li x-text="item.name">Placeholder</li></template>'
+            '<li>Item 1</li></ul>',
+            'Item 1',
+            id='skip-template-in-list',
+        ),
+        pytest.param(
+            '<div>Div1</div><iframe src="/map">Your browser does not support iframes.</iframe><div>Div2</div>',
+            'Div1\nDiv2',
+            id='skip-iframe',
+        ),
+        pytest.param('<div>Div1</div><noembed>Install the plugin</noembed>', 'Div1', id='skip-noembed'),
+        pytest.param('<div>Div1</div><noframes><p>This page uses frames.</p></noframes>', 'Div1', id='skip-noframes'),
+        pytest.param(
+            '<html><frameset><noframes><body>This page uses frames.</body></noframes></frameset></html>',
+            '',
+            id='skip-noframes-with-body',
+        ),
         pytest.param('<b>A  B  C  D  E\n\nF  G</b>', 'A B C D E F G', id='collapse-whitespace'),
         pytest.param('<pre>A  B  C  D  E\n\nF  G</pre>', 'A  B  C  D  E\n\nF  G', id='keep-pre-whitespace'),
+        pytest.param('<pre><code>A  B\n  C</code></pre>', 'A  B\n  C', id='keep-pre-code-whitespace'),
+        pytest.param('<pre>A  <b>B\n  <i>C  D</i></b></pre>', 'A  B\n  C  D', id='keep-nested-pre-whitespace'),
+        pytest.param(
+            '<pre><code><span>a</span><br><span>    b</span></code></pre>',
+            'a\n    b',
+            id='keep-pre-leading-spaces-after-br',
+        ),
         pytest.param(
             '<h1>Heading 1</h1><div><div><div><div>Deep  Div</div></div></div></div><h2>Heading       2</h2>',
             'Heading 1\nDeep Div\nHeading 2',
@@ -208,6 +234,30 @@ But,
             'Cell A1\tCell A2\tCell A3 \t\nCell B1\tCell B2',
             id='table',
         ),
+        pytest.param(
+            '<table><tr><th>Name</th><th>Phone</th></tr><tr><td>Alice</td><td>555-1234</td></tr></table>',
+            'Name\tPhone\t\nAlice\t555-1234',
+            id='table-headers',
+        ),
+        pytest.param(
+            '<section>Call 555-1234</section><section>9876 Main St</section>',
+            'Call 555-1234\n9876 Main St',
+            id='sections',
+        ),
+        pytest.param(
+            '<header>Head</header><nav>Menu</nav><main><article>One</article><article>Two</article></main>'
+            '<aside>Side</aside><footer>Foot</footer>',
+            'Head\nMenu\nOne\nTwo\nSide\nFoot',
+            id='html5-landmarks',
+        ),
+        pytest.param('A<hr>B', 'A\nB', id='hr'),
+        pytest.param('<dl><dt>Term</dt><dd>Definition</dd></dl>', 'Term\nDefinition', id='definition-list'),
+        pytest.param(
+            '<figure><img src="x.png"><figcaption>Caption</figcaption></figure>After',
+            'Caption\nAfter',
+            id='figure-and-figcaption',
+        ),
+        pytest.param('<details><summary>Summary</summary>Details</details>', 'Summary\nDetails', id='details-summary'),
         pytest.param('<span>&aacute; &eacute;</span>', 'á é', id='html-entities'),
     ],
 )
@@ -231,6 +281,22 @@ def test_html_to_text_parsel() -> None:
 
 def test_html_to_text_beautifulsoup() -> None:
     assert html_to_text_beautifulsoup(BeautifulSoup(_EXAMPLE_HTML, features='lxml')) == _EXPECTED_TEXT
+
+
+def test_html_to_text_converts_only_body_when_present() -> None:
+    """When a `<body>` element exists, elements outside it (such as `<head>`) are excluded."""
+    html = '<html><head><p>Head text</p></head><body><p>Body text</p></body></html>'
+
+    assert html_to_text_beautifulsoup(BeautifulSoup(html, features='html.parser')) == 'Body text'
+    assert html_to_text_parsel(Selector(text=html, type='xml')) == 'Body text'
+
+
+def test_html_to_text_converts_fragment_without_body() -> None:
+    """Documents without a `<body>` element convert from their root elements."""
+    html = '<h1>Text outside of body</h1>'
+
+    assert html_to_text_beautifulsoup(BeautifulSoup(html, features='html.parser')) == 'Text outside of body'
+    assert html_to_text_parsel(Selector(text=html, type='xml')) == 'Text outside of body'
 
 
 @pytest.mark.parametrize(
