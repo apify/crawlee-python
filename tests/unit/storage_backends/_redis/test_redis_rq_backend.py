@@ -803,6 +803,36 @@ async def test_partial_fetch_keeps_queued(rq_backend: RedisRequestQueueBackend) 
     assert fetched.unique_key == request.unique_key
 
 
+async def test_concurrent_fetch_waits_for_batch(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fetch or `is_empty` made during a batch fetch waits for the batch, so each fetch gets a request."""
+    await rq_backend.add_batch_of_requests(
+        [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    )
+
+    fetch_script = rq_backend._fetch_script
+    assert fetch_script is not None
+    released = asyncio.Event()
+
+    async def held_fetch_script(*args: Any, **kwargs: Any) -> Any:
+        await released.wait()
+        return await fetch_script(*args, **kwargs)
+
+    monkeypatch.setattr(rq_backend, '_fetch_script', held_fetch_script)
+
+    fetches = asyncio.gather(rq_backend.fetch_next_request(), rq_backend.fetch_next_request())
+    is_empty = asyncio.create_task(rq_backend.is_empty())
+    # Gives `is_empty` time to answer before the batch lands if it doesn't wait for the batch.
+    await asyncio.wait([is_empty], timeout=0.1)
+    released.set()
+
+    first, second = await fetches
+    assert first is not None
+    assert second is not None
+    assert await is_empty is True
+
+
 async def test_is_finished_ignores_pending_count(rq_backend: RedisRequestQueueBackend) -> None:
     """Test that `is_finished` checks the queue and the requests in progress, not the pending count."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])

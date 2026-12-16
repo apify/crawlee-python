@@ -281,7 +281,7 @@ async def test_retry_limit(crawler_kwargs: dict[str, Any], max_retries: int | No
     assert handler_mock.await_count == expected_attempts
 
 
-async def test_no_new_tasks_while_only_request_in_progress() -> None:
+async def test_no_new_tasks_while_only_request_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     """No new tasks should be scheduled while queue is empty and only one request is in progress."""
     concurrency = 4
     crawler = BasicCrawler(
@@ -289,20 +289,16 @@ async def test_no_new_tasks_while_only_request_in_progress() -> None:
     )
 
     request_manager = await crawler.get_request_manager()
+    fetch_next_request = AsyncMock(wraps=request_manager.fetch_next_request)
+    monkeypatch.setattr(request_manager, 'fetch_next_request', fetch_next_request)
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         await asyncio.sleep(0.2)
 
-    with patch.object(
-        request_manager,
-        'fetch_next_request',
-        wraps=request_manager.fetch_next_request,
-    ) as fetch_counter:
-        await crawler.run(['https://a.placeholder.com'])
+    await crawler.run(['https://a.placeholder.com'])
 
-        # `concurrency` tasks can be scheduled if control was never yielded with `await` during task scheduling
-        assert 1 <= fetch_counter.call_count <= 4
+    fetch_next_request.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
