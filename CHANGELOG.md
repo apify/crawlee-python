@@ -4,7 +4,9 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
-## 1.11.7 - **not yet released**
+<!-- git-cliff-unreleased-end -->
+
+## [1.11.7](https://github.com/apify/crawlee-python/releases/tag/v1.11.7) (2026-12-16)
 
 ### 🐛 Bug Fixes
 
@@ -17,8 +19,6 @@ All notable changes to this project will be documented in this file.
 ### ⚡ Performance
 
 - **sitemap:** Hash raw sitemap content once per source ([#2730](https://github.com/apify/crawlee-python/pull/2730)) ([17ac44c](https://github.com/apify/crawlee-python/commit/17ac44c9a7a154ba065db55005b078c9e4a93be0)) by [@rohan4naik](https://github.com/rohan4naik), closes [#2699](https://github.com/apify/crawlee-python/issues/2699)
-
-<!-- git-cliff-unreleased-end -->
 
 ## [1.11.6](https://github.com/apify/crawlee-python/releases/tag/v1.11.6) (2026-12-11)
 
