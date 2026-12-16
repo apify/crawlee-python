@@ -755,6 +755,50 @@ async def test_session_cookie_without_domain_is_sent_on_navigation(server_url: U
     assert len(sessions[0].cookies) == 1
 
 
+@pytest.mark.parametrize(
+    ('cookie_header', 'expected_cookies'),
+    [
+        pytest.param('theme=dark; lang=en', {'consent': 'accepted', 'theme': 'dark', 'lang': 'en'}, id='new-cookies'),
+        pytest.param('consent=declined', {'consent': 'declined'}, id='same-name-as-session-cookie'),
+        pytest.param(
+            '__Host-token=abc; theme=dark',
+            {'consent': 'accepted', 'theme': 'dark'},
+            id='cookie-rejected-by-browser-is-skipped',
+        ),
+    ],
+)
+async def test_cookie_header_is_merged_into_browser_cookies(
+    server_url: URL,
+    cookie_header: str,
+    expected_cookies: dict[str, str],
+) -> None:
+    """A `Cookie` request header is merged into the session cookies, also for later requests of the page."""
+    session_pool = SessionPool(max_pool_size=1, create_session_settings={'cookies': {'consent': 'accepted'}})
+    crawler = PlaywrightCrawler(session_pool=session_pool, max_request_retries=0)
+    navigation_cookies: list[dict[str, str]] = []
+    fetch_cookies: list[dict[str, str]] = []
+    sessions: list[Session] = []
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        assert context.session is not None
+        sessions.append(context.session)
+        navigation_cookies.append((await context.response.json())['cookies'])
+        fetch_cookies.append(
+            await context.page.evaluate("async () => (await (await fetch('/cookies')).json()).cookies")
+        )
+
+    await crawler.run([Request.from_url(str(server_url / 'cookies'), headers={'Cookie': cookie_header})])
+
+    assert navigation_cookies == [expected_cookies]
+    assert fetch_cookies == [expected_cookies]
+    # Unchanged header cookies are not copied into the session of the request that carries them.
+    assert len(sessions) == 1
+    assert {cookie['name']: cookie['value'] for cookie in sessions[0].cookies.get_cookies_as_dicts()} == {
+        'consent': 'accepted'
+    }
+
+
 async def test_custom_fingerprint_uses_generator_options(server_url: URL) -> None:
     min_width = 300
     max_width = 600

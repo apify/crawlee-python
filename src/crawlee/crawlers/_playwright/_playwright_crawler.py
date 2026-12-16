@@ -14,7 +14,7 @@ from typing_extensions import NotRequired, TypedDict, TypeVar
 from yarl import URL
 
 from crawlee._request import Request, RequestOptions, RequestState
-from crawlee._types import BasicCrawlingContext, ConcurrencySettings
+from crawlee._types import BasicCrawlingContext, ConcurrencySettings, HttpHeaders
 from crawlee._utils.blocked import RETRY_CSS_SELECTORS
 from crawlee._utils.docs import docs_group
 from crawlee._utils.time import SharedTimeout
@@ -375,15 +375,32 @@ class PlaywrightCrawler(
 
         context.register_deferred_cleanup(lambda: context.page.__aexit__(None, None, None))
 
+        request_host = URL(context.request.url).host_subcomponent
         if context.session:
             session_cookies = context.session.cookies.get_cookies_as_playwright_format()
             # A cookie without a domain applies to any domain, but a browser stores every cookie under one, so such
             # a cookie is set for the host of the request.
-            if request_host := URL(context.request.url).host_subcomponent:
+            if request_host:
                 for cookie in session_cookies:
                     if not cookie.get('domain'):
                         cookie['domain'] = request_host
             await self._update_cookies(context.page, session_cookies)
+
+        # A route cannot override the `Cookie` header, so the cookies of a `Cookie` request header are set as browser
+        # cookies for the origin of the request instead. They are set after the session cookies so that they win over
+        # a cookie with the same name, domain, and path. Like any browser cookie, they stay in the browser context
+        # after the request, so in a shared context later requests to the same host send them too.
+        headers: HttpHeaders | dict[str, str] = context.request.headers
+        if request_host and 'cookie' in headers:
+            origin_url = f'{URL(context.request.url).origin()}/'
+            for name, value in _cookies_from_header(headers['cookie']):
+                try:
+                    await context.page.context.add_cookies([{'name': name, 'value': value, 'url': origin_url}])
+                except playwright.async_api.Error as exc:  # noqa: PERF203
+                    # The browser rejects a cookie it could not receive from the origin, such as a `__Secure-` or
+                    # `__Host-` cookie on plain HTTP. Each cookie is added on its own, so the others are still set.
+                    context.log.warning(f'Cookie {name!r} from the `Cookie` request header was not set: {exc.message}')
+            headers = {name: value for name, value in headers.items() if name != 'cookie'}
 
         if context.request.method != 'GET':
             # Call the notification only once
@@ -397,11 +414,11 @@ class PlaywrightCrawler(
         # Apply the custom method, headers, and payload to the navigation request only; the details of doing
         # that correctly live in `NavigationRequestInterceptor`.
         interceptor = None
-        if context.request.headers or context.request.method != 'GET':
+        if headers or context.request.method != 'GET':
             interceptor = NavigationRequestInterceptor(
                 context.page,
                 method=context.request.method,
-                headers=context.request.headers,
+                headers=headers,
                 payload=context.request.payload,
             )
             await interceptor.register()
@@ -611,16 +628,21 @@ class PlaywrightCrawler(
         skipped_cookies = {frozenset(cookie.items()) for cookie in skip}
         changed_cookies = [cookie for cookie in pw_cookies if frozenset(cookie.items()) not in skipped_cookies]
         # A session cookie without a domain is set in the browser for the host of the request. That browser cookie
-        # is not copied back while it stays the same, so the session does not end up holding the cookie twice.
-        any_domain_cookies = {
+        # is not copied back while it stays the same, so the session does not end up holding the cookie twice. A
+        # cookie from the `Cookie` header of this request is not copied back into its session either while it stays
+        # the same.
+        crawler_set_cookies = {
             (cookie['name'], cookie['value'], cookie.get('path'))
             for cookie in context.session.cookies.get_cookies_as_dicts()
             if not cookie.get('domain')
         }
+        if 'cookie' in context.request.headers:
+            header_cookies = _cookies_from_header(context.request.headers['cookie'])
+            crawler_set_cookies.update((name, value, '/') for name, value in header_cookies)
         changed_cookies = [
             cookie
             for cookie in changed_cookies
-            if (cookie.get('name'), cookie.get('value'), cookie.get('path')) not in any_domain_cookies
+            if (cookie.get('name'), cookie.get('value'), cookie.get('path')) not in crawler_set_cookies
         ]
         context.session.cookies.set_cookies_from_playwright_format(changed_cookies)
         return pw_cookies
@@ -649,6 +671,20 @@ class PlaywrightCrawler(
     async def _update_cookies(self, page: Page, cookies: list[PlaywrightCookieParam]) -> None:
         """Update the cookies in the page context."""
         await page.context.add_cookies([{**cookie} for cookie in cookies])
+
+
+def _cookies_from_header(cookie_header: str) -> list[tuple[str, str]]:
+    """Parse a `Cookie` request header into `(name, value)` pairs.
+
+    Pairs without a name are skipped, since a browser cookie needs one.
+    """
+    cookies: list[tuple[str, str]] = []
+    for pair in cookie_header.split(';'):
+        name, separator, value = pair.partition('=')
+        name = name.strip()
+        if separator and name:
+            cookies.append((name, value.strip()))
+    return cookies
 
 
 class _PlaywrightCrawlerAdditionalOptions(TypedDict):

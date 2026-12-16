@@ -6,14 +6,17 @@ from unittest import mock
 import pytest
 
 from crawlee import (
+    Request,
     service_locator,
 )
 from crawlee.configuration import Configuration
 from crawlee.crawlers import (
     PlaywrightCrawler,
 )
+from crawlee.crawlers._playwright._playwright_crawler import _cookies_from_header
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.proxy_configuration import ProxyConfiguration
+from crawlee.sessions import Session
 
 
 async def test_passing_configuration() -> None:
@@ -72,3 +75,36 @@ def test_robots_txt_uses_custom_http_client() -> None:
 
     assert crawler._robots_txt_http_client is http_client
     assert http_client not in crawler._additional_context_managers
+
+
+@pytest.mark.parametrize(
+    ('cookie_header', 'expected'),
+    [
+        pytest.param('a=1; b=2', [('a', '1'), ('b', '2')], id='two-cookies'),
+        pytest.param(' a = 1 ;b=x=y;', [('a', '1'), ('b', 'x=y')], id='spaces-and-equals-in-value'),
+        pytest.param('a=; =1; flag', [('a', '')], id='skips-pairs-without-name'),
+        pytest.param('', [], id='empty-header'),
+    ],
+)
+def test_cookies_from_header(cookie_header: str, expected: list[tuple[str, str]]) -> None:
+    """A `Cookie` header is parsed into `(name, value)` pairs."""
+    assert _cookies_from_header(cookie_header) == expected
+
+
+async def test_cookie_header_is_not_copied_to_session() -> None:
+    """Unchanged cookies from the `Cookie` request header stay out of the session, changed ones are copied."""
+    session = Session(cookies={'consent': 'accepted'})
+    browser_cookies = [
+        {'name': 'consent', 'value': 'declined', 'domain': 'site.placeholder.com', 'path': '/'},
+        {'name': 'theme', 'value': 'light', 'domain': 'site.placeholder.com', 'path': '/'},
+        {'name': 'token', 'value': 'abc', 'domain': 'site.placeholder.com', 'path': '/'},
+    ]
+    page = mock.Mock()
+    page.context.cookies = mock.AsyncMock(return_value=browser_cookies)
+    request = Request.from_url('https://site.placeholder.com/', headers={'Cookie': 'consent=declined; theme=dark'})
+    context = mock.Mock(session=session, page=page, request=request)
+
+    await PlaywrightCrawler()._copy_browser_cookies_to_session(context)
+
+    session_cookies = {cookie['name']: cookie['value'] for cookie in session.cookies.get_cookies_as_dicts()}
+    assert session_cookies == {'consent': 'accepted', 'theme': 'light', 'token': 'abc'}
