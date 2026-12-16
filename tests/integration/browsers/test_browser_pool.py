@@ -695,3 +695,69 @@ async def test_failed_fixed_profile_close_does_not_block_other_browsers(
         assert pool.inactive_browsers == [profile_browser]
         assert not plain_browser.is_browser_connected
         assert 'Failed to close the inactive browser of the profile' in caplog.text
+
+
+async def test_fixed_profile_waits_for_the_controller_capacity(tmp_path: Path) -> None:
+    """Profile reservations use the controller's actual limit, including pages still in hooks."""
+
+    class PluginWithDifferentLimit(PlaywrightBrowserPlugin):
+        @property
+        def max_open_pages_per_browser(self) -> int:
+            return 20
+
+    plugin = PluginWithDifferentLimit(user_data_dir=tmp_path / 'profile', max_open_pages_per_browser=1)
+    first_reserved = asyncio.Event()
+    release_hook = asyncio.Event()
+    async with BrowserPool([plugin]) as pool:
+
+        @pool.pre_page_create_hook
+        async def hold_first_page(
+            page_id: str, _browser: BrowserController, _options: dict[str, Any], _proxy: ProxyInfo | None
+        ) -> None:
+            if page_id == 'first':
+                first_reserved.set()
+                await release_hook.wait()
+
+        first_task = asyncio.create_task(pool.new_page(page_id='first'))
+        second_task = None
+        try:
+            await asyncio.wait_for(first_reserved.wait(), timeout=10)
+            owner = pool.active_browsers[0]
+            second_task = asyncio.create_task(pool.new_page(page_id='second'))
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(second_task), timeout=0.15)
+
+            release_hook.set()
+            first = await asyncio.wait_for(first_task, timeout=10)
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(second_task), timeout=0.15)
+            await first.page.close()
+
+            second = await asyncio.wait_for(second_task, timeout=10)
+            assert pool.active_browsers == [owner]
+            await second.page.close()
+        finally:
+            tasks = [first_task] if second_task is None else [first_task, second_task]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_custom_playwright_launcher_does_not_inherit_profile_serialization(tmp_path: Path) -> None:
+    """A custom launcher that ignores the configured profile can open separate browsers."""
+
+    class CustomPlugin(PlaywrightBrowserPlugin):
+        async def new_browser(self) -> PlaywrightBrowserController:
+            assert self._playwright
+            browser = await self._playwright.chromium.launch(**self.browser_launch_options)
+            return PlaywrightBrowserController(browser, max_open_pages_per_browser=1)
+
+    plugin = CustomPlugin(user_data_dir=tmp_path / 'unused-profile', max_open_pages_per_browser=1)
+    async with BrowserPool([plugin]) as pool:
+        first = await pool.new_page()
+        try:
+            second = await asyncio.wait_for(pool.new_page(), timeout=3)
+            assert len(pool.active_browsers) == 2
+            await second.page.close()
+        finally:
+            await first.page.close()

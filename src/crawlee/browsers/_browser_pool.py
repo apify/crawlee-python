@@ -388,7 +388,7 @@ class BrowserPool:
                 owner_plugin, browser = owner
                 pending = self._profile_pending[browser]
                 if browser in self._active_browsers and owner_plugin is plugin and browser.is_browser_connected:
-                    if browser.pages_count + pending < plugin.max_open_pages_per_browser:
+                    if browser._has_capacity_for_pending_pages(pending):  # noqa: SLF001
                         self._profile_pending[browser] += 1
                         return browser
                 elif not browser.pages and not pending and not browser.is_opening_pages:

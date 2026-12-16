@@ -106,6 +106,12 @@ class StagehandBrowserController(BrowserController):
     def has_free_capacity(self) -> bool:
         return (self.pages_count + self._opening_pages_count) < self._max_open_pages_per_browser
 
+    @override
+    def _has_capacity_for_pending_pages(self, pending_pages: int) -> bool:
+        # The pool still counts its reservations once their controller calls are in flight.
+        occupied_slots = self.pages_count + max(pending_pages, self._opening_pages_count)
+        return self.has_free_capacity and occupied_slots < self._max_open_pages_per_browser
+
     @property
     @override
     def is_opening_pages(self) -> bool:
