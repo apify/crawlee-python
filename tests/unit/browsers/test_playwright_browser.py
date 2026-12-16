@@ -99,3 +99,19 @@ async def test_warn_when_temp_folder_cannot_be_deleted(
         await persist_browser._delete_temp_dir()
 
     assert 'Could not remove the temporary user data directory' in caplog.text
+
+
+async def test_context_close_marks_persistent_browser_disconnected(tmp_path: Path) -> None:
+    """Closing the underlying persistent context marks `PlaywrightPersistentBrowser` as disconnected."""
+    context = Mock()
+    browser_type = Mock()
+    browser_type.launch_persistent_context = AsyncMock(return_value=context)
+
+    persist_browser = PlaywrightPersistentBrowser(browser_type, user_data_dir=tmp_path, browser_launch_options={})
+    await persist_browser.new_context()
+    assert persist_browser.is_connected() is True
+
+    close_listener = context.on.call_args.args[1]
+    await close_listener(context)
+
+    assert persist_browser.is_connected() is False
