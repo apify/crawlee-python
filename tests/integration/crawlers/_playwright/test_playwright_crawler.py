@@ -268,6 +268,33 @@ async def test_chromium_headless_headers(
     assert 'headless' not in headers['user-agent'].lower()
 
 
+@pytest.mark.parametrize(
+    'fingerprint_generator',
+    [
+        pytest.param(None, id='no-fingerprint-generator'),
+        pytest.param('default', id='default-fingerprint-generator'),
+    ],
+)
+async def test_chromium_headless_page_matches_headers(
+    fingerprint_generator: FingerprintGenerator | Literal['default'] | None, server_url: URL
+) -> None:
+    """Headless Chromium hides `navigator.webdriver` and reports the same user agent to scripts as in its headers."""
+    crawler = PlaywrightCrawler(headless=True, browser_type='chromium', fingerprint_generator=fingerprint_generator)
+    seen = dict[str, Any]()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        seen['headers'] = json.loads(await context.response.text())
+        seen['user_agent'] = await context.page.evaluate('navigator.userAgent')
+        seen['webdriver'] = await context.page.evaluate('navigator.webdriver')
+
+    await crawler.run([str(server_url / 'headers')])
+
+    assert seen['webdriver'] is False
+    assert 'headless' not in seen['user_agent'].lower()
+    assert seen['user_agent'] == seen['headers']['user-agent']
+
+
 @pytest.mark.run_alone
 async def test_firefox_headless_headers(header_network: dict, server_url: URL) -> None:
     browser_type: BrowserType = 'firefox'
