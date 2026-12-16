@@ -4,7 +4,7 @@ import logging
 from collections import UserString, deque
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -575,6 +575,60 @@ async def test_export_to_invalid_content_type(dataset: Dataset) -> None:
     """Test exporting dataset with invalid content type raises error."""
     with pytest.raises(ValueError, match=r'Unsupported content type'):
         await dataset.export_to(key='invalid_export', content_type='invalid')  # ty: ignore[no-matching-overload]
+
+
+@pytest.mark.parametrize(
+    ('content_type', 'expected_record'),
+    [
+        pytest.param('json', [{'id': 1, 'name': 'Item 1'}], id='json'),
+        pytest.param('csv', 'id,name\n1,Item 1\n', id='csv'),
+    ],
+)
+async def test_export_to_kvs_alias(
+    dataset: Dataset,
+    storage_backend: StorageBackend,
+    content_type: Literal['json', 'csv'],
+    expected_record: Any,
+) -> None:
+    """Test exporting dataset to a key-value store opened by alias."""
+    await dataset.push_data([{'id': 1, 'name': 'Item 1'}])
+
+    await dataset.export_to(
+        key='dataset_export',
+        content_type=content_type,
+        to_kvs_alias='export-alias',
+        to_kvs_storage_backend=storage_backend,
+    )
+
+    kvs = await KeyValueStore.open(alias='export-alias', storage_backend=storage_backend)
+    default_kvs = await KeyValueStore.open(storage_backend=storage_backend)
+    assert await kvs.get_value(key='dataset_export') == expected_record
+    assert await default_kvs.get_value(key='dataset_export') is None
+
+    await kvs.drop()
+
+
+@pytest.mark.parametrize(
+    ('to_kvs_id', 'to_kvs_name'),
+    [
+        pytest.param('some-id', None, id='id-and-alias'),
+        pytest.param(None, 'some-name', id='name-and-alias'),
+    ],
+)
+async def test_export_to_rejects_alias_with_id_or_name(
+    dataset: Dataset,
+    to_kvs_id: str | None,
+    to_kvs_name: str | None,
+) -> None:
+    """Test exporting dataset fails when the alias is given together with an ID or a name."""
+    with pytest.raises(ValueError, match=r'Only one of "id", "name", "alias" can be specified'):
+        await dataset.export_to(
+            key='dataset_export',
+            content_type='json',
+            to_kvs_id=to_kvs_id,
+            to_kvs_name=to_kvs_name,
+            to_kvs_alias='some-alias',
+        )
 
 
 async def test_export_with_multiple_kwargs(dataset: Dataset, tmp_path: Path) -> None:
