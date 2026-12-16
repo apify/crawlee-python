@@ -158,7 +158,7 @@ class _XMLSaxSitemapHandler(ContentHandler):
             self._root_tag_name = tag
             # Under a prefixed root, unprefixed tags belong to the default namespace, which may be an extension's.
             default_namespace = attrs.get('xmlns')
-            if ':' in name and default_namespace is not None:
+            if ':' in name and default_namespace:
                 self._unprefixed_tags_are_sitemap_tags = default_namespace.strip() in SITEMAP_NAMESPACES
 
         if tag in ('loc', 'lastmod', 'changefreq', 'priority'):

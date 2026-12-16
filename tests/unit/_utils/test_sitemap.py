@@ -719,6 +719,13 @@ async def test_sitemap_with_entity_declaration_is_rejected(caplog: pytest.LogCap
             id='prefixed-root-without-default-namespace',
         ),
         pytest.param(
+            '<s:urlset xmlns:s="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns="">'
+            '<url><loc>https://example.com/a</loc></url>'
+            '</s:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-root-empty-default-namespace',
+        ),
+        pytest.param(
             '<ns0:urlset xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9" '
             'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">'
             '<ns0:url><ns0:loc>https://example.com/a</ns0:loc>'
