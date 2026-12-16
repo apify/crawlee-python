@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from typing_extensions import override
 
+from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.docs import docs_group
 from crawlee.configuration import Configuration
 from crawlee.storage_backends._base import StorageBackend
@@ -9,6 +12,9 @@ from crawlee.storage_backends._base import StorageBackend
 from ._dataset_backend import MemoryDatasetBackend
 from ._key_value_store_backend import MemoryKeyValueStoreBackend
 from ._request_queue_backend import MemoryRequestQueueBackend
+
+if TYPE_CHECKING:
+    from collections.abc import Hashable
 
 
 @docs_group('Storage backends')
@@ -25,7 +31,22 @@ class MemoryStorageBackend(StorageBackend):
 
     The memory storage backend is useful for testing and development environments, or short-lived crawler
     operations where persistence is not required.
+
+    Each instance opens its own storages.
     """
+
+    _instance_cache_key: str | None = None
+    """Random part of the cache key of this instance. Created on the first use, so subclasses don't need
+    `super().__init__()`.
+    """
+
+    @override
+    def get_storage_backend_cache_key(self, configuration: Configuration) -> Hashable:
+        # Not `id(self)` as in the SQL and Redis backends: memory storages don't keep their backend alive, so a new
+        # instance could reuse its address while they're still cached.
+        if self._instance_cache_key is None:
+            self._instance_cache_key = crypto_random_object_id()
+        return super().get_storage_backend_cache_key(configuration), self._instance_cache_key
 
     @override
     async def create_dataset_backend(

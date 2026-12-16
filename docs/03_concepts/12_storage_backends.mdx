@@ -131,6 +131,8 @@ Here is an example of how to configure the <ApiLink to="class/FileSystemStorageB
 
 The <ApiLink to="class/MemoryStorageBackend">`MemoryStorageBackend`</ApiLink> stores all data in memory using Python data structures. It provides fast access but does not persist data between runs, meaning all data is lost when the program terminates. This storage backend is primarily suitable for testing and development, and is usually not a good fit for production use. However, in some cases where speed is prioritized over persistence, it can make sense.
 
+Each `MemoryStorageBackend` instance opens its own storages. To read what a crawler stored, open the storage through the backend instance you passed to the crawler.
+
 :::warning Persistence limitation
 The `MemoryStorageBackend` does not persist data between runs. All data is lost when the program terminates.
 :::

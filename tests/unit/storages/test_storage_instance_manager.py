@@ -32,20 +32,24 @@ def storage_type(request: pytest.FixtureRequest) -> type[Storage]:
     return cast('type[Storage]', request.param)
 
 
-async def test_unique_storage_by_storage_backend(tmp_path: Path, storage_type: type[Storage]) -> None:
+@pytest.mark.parametrize(
+    'other_backend_type',
+    [
+        pytest.param(FileSystemStorageBackend, id='other-backend-type'),
+        pytest.param(MemoryStorageBackend, id='other-memory-instance'),
+    ],
+)
+async def test_unique_storage_by_storage_backend(
+    tmp_path: Path,
+    storage_type: type[Storage],
+    other_backend_type: type[MemoryStorageBackend | FileSystemStorageBackend],
+) -> None:
+    """Another storage backend opens a separate storage under the same arguments as a `MemoryStorageBackend`."""
     config = Configuration(purge_on_start=True, storage_dir=str(tmp_path))
 
     storage_1 = await storage_type.open(storage_backend=MemoryStorageBackend(), configuration=config)
-    storage_2 = await storage_type.open(storage_backend=FileSystemStorageBackend(), configuration=config)
+    storage_2 = await storage_type.open(storage_backend=other_backend_type(), configuration=config)
     assert storage_1 is not storage_2
-
-
-async def test_same_storage_when_different_backend(tmp_path: Path, storage_type: type[Storage]) -> None:
-    config = Configuration(purge_on_start=True, storage_dir=str(tmp_path))
-
-    storage_1 = await storage_type.open(storage_backend=MemoryStorageBackend(), configuration=config)
-    storage_2 = await storage_type.open(storage_backend=MemoryStorageBackend(), configuration=config)
-    assert storage_1 is storage_2
 
 
 async def test_unique_storage_by_storage_type(tmp_path: Path) -> None:
@@ -251,25 +255,15 @@ async def test_close_evicts_backend_storages(storage_type: type[Storage]) -> Non
         await storage_type.open(storage_backend=storage_backend)
 
 
-@pytest.mark.parametrize(
-    'backend_type',
-    [
-        pytest.param(MemoryStorageBackend, id='memory'),
-        pytest.param(FileSystemStorageBackend, id='file-system'),
-    ],
-)
-async def test_close_keeps_shared_storages(
-    tmp_path: Path,
-    storage_type: type[Storage],
-    backend_type: type[MemoryStorageBackend | FileSystemStorageBackend],
-) -> None:
-    """Closing a storage backend keeps its storages cached, since other instances of the backend share them."""
+async def test_close_keeps_shared_storages(tmp_path: Path, storage_type: type[Storage]) -> None:
+    """Closing a file-system storage backend keeps its storages cached, since its other instances share them."""
     config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
-    closed_backend = backend_type()
+    closed_backend = FileSystemStorageBackend()
     storage = await storage_type.open(name='shared', storage_backend=closed_backend, configuration=config)
     await closed_backend.close()
 
-    assert await storage_type.open(name='shared', storage_backend=backend_type(), configuration=config) is storage
+    other_backend = FileSystemStorageBackend()
+    assert await storage_type.open(name='shared', storage_backend=other_backend, configuration=config) is storage
 
 
 async def test_failed_close_registration_skips_cache(storage_type: type[Storage]) -> None:
