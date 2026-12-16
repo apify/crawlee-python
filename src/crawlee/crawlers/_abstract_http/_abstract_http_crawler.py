@@ -48,7 +48,7 @@ class HttpCrawlerOptions(
 
     save_response_cookies: NotRequired[bool]
     """Whether to save the cookies set by the responses to the session. The session cookies are sent either way. The
-    option doesn't apply to `context.send_request`.
+    option doesn't apply to `context.send_request` or to fetching robots.txt files with `respect_robots_txt_file`.
     """
 
 

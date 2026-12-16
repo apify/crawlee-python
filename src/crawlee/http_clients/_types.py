@@ -49,14 +49,14 @@ class HttpClientInterface(Collaborator, Protocol):
             method: The HTTP method to use.
             headers: The headers to include in the request.
             payload: The data to be sent as the request body.
-            session: The session whose cookies are sent and stored.
+            session: The session whose cookies are sent and stored, and whose proxy the request goes through.
             cookies: The cookies to send and store instead of the cookies of `session`.
-            proxy_info: The proxy to send the request through.
+            proxy_info: The proxy to send the request through instead of the proxy of `session`.
             timeout: Maximum time allowed to receive the response and read its body. With `'default'`, the default
                 timeout of the client applies. With `None`, apply no timeout and let the caller bound the request by
                 cancelling it.
-            ignore_tls_errors: Whether to ignore TLS certificate errors. Ignore them also when `proxy_info` sets
-                `ignore_tls_errors`.
+            ignore_tls_errors: Whether to ignore TLS certificate errors. Ignore them also when the proxy of the request
+                sets `ignore_tls_errors`.
 
         Returns:
             The HTTP response. The caller reads its body or calls `aclose` on it to release the connection.

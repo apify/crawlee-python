@@ -17,7 +17,7 @@ import PersistCookies from '!!raw-loader!roa-loader!./code_examples/cookie_manag
 
 Cookies carry login state, consent flags, CSRF tokens, and other per-user data that a site expects to see on every request.
 
-In Crawlee, cookies are stored on the <ApiLink to="class/Session">`Session`</ApiLink> that handles a request, in a <ApiLink to="class/SessionCookies">`SessionCookies`</ApiLink> jar. When a request runs on a session, the HTTP client sends the session's cookies with the request and writes any `Set-Cookie` from the response back onto the same jar. The next request on that session carries the updated cookies. To keep the response cookies out of the session, set <ApiLink to="class/HttpCrawlerOptions#save_response_cookies">`save_response_cookies`</ApiLink> to `False` on the crawler. The session's cookies are still sent.
+In Crawlee, cookies are stored on the <ApiLink to="class/Session">`Session`</ApiLink> that handles a request, in a <ApiLink to="class/SessionCookies">`SessionCookies`</ApiLink> jar. When a request runs on a session, the HTTP client sends the session's cookies with the request and writes any `Set-Cookie` from the response back onto the same jar. The next request on that session carries the updated cookies. To keep the response cookies out of the session, set <ApiLink to="class/HttpCrawlerOptions#save_response_cookies">`save_response_cookies`</ApiLink> to `False` on the crawler. The session's cookies are still sent. With `respect_robots_txt_file`, the cookies of the robots.txt responses are saved either way.
 
 Cookies follow the session, not the URL. Two requests share cookies when they run on the same session. For how sessions are created and rotated, see the [Session management](./session-management) guide.
 
