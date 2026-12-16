@@ -1,19 +1,30 @@
 from __future__ import annotations
 
 import sys
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from crawlee import service_locator
 from crawlee.browsers import (
     BrowserPool,
     PlaywrightBrowserPlugin,
     StagehandBrowserPlugin,
     StagehandOptions,
 )
+from crawlee.configuration import Configuration
 from crawlee.crawlers import (
     StagehandCrawler,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+class _ConfigToSuperCrawler(StagehandCrawler):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(configuration=Configuration(headless=False), **kwargs)
 
 
 def test_init_raises_with_browser_pool_and_params() -> None:
@@ -39,6 +50,23 @@ def test_init_raises_with_mixed_plugins_in_browser_pool() -> None:
 def test_init_with_valid_browser_pool() -> None:
     pool = BrowserPool(plugins=[StagehandBrowserPlugin()])
     StagehandCrawler(browser_pool=pool)
+
+
+@pytest.mark.parametrize(
+    'create_crawler',
+    [
+        pytest.param(lambda: StagehandCrawler(configuration=Configuration(headless=False)), id='passed-to-crawler'),
+        pytest.param(_ConfigToSuperCrawler, id='passed-to-super-init'),
+    ],
+)
+def test_default_pool_uses_crawler_config(create_crawler: Callable[[], StagehandCrawler]) -> None:
+    """The browser pool a crawler creates takes the browser options from the crawler's configuration."""
+    service_locator.set_configuration(Configuration(headless=True))
+
+    crawler = create_crawler()
+
+    [plugin] = crawler._browser_pool.plugins
+    assert plugin.browser_launch_options['headless'] is False
 
 
 async def test_run_needs_entered_browser_pool() -> None:

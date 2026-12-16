@@ -62,7 +62,8 @@ class RecoverableState(Generic[TStateModel]):
             persist_state_kvs_id: The identifier of the KeyValueStore to use for persistence.
                 If neither a name nor and id are supplied, the default store will be used.
             persist_state_kvs_factory: Factory that can be awaited to create KeyValueStore to use for persistence. If
-                not provided, a system-wide KeyValueStore will be used, based on service locator configuration.
+                not provided, the KeyValueStore is opened with the service locator active when the object is created:
+                the crawler's within its methods, the global one elsewhere.
             persistence_timeout: Time limit for a single load, save or clear of the persisted state.
             logger: A logger instance for logging operations related to state persistence
 
@@ -79,10 +80,9 @@ class RecoverableState(Generic[TStateModel]):
 
         if not persist_state_kvs_factory:
             logger.debug(
-                'No explicit key_value_store set for recoverable state. Recovery will use a system-wide KeyValueStore '
-                'based on service_locator configuration, potentially calling service_locator.set_storage_backend in '
-                'the process. It is recommended to initialize RecoverableState with explicit key_value_store to avoid '
-                'global side effects.'
+                'No explicit key_value_store set for recoverable state. Recovery will use a KeyValueStore opened with '
+                'the active service locator, potentially retrieving its storage backend in the process. It is '
+                'recommended to initialize RecoverableState with explicit key_value_store to avoid side effects.'
             )
 
         self._default_state = default_state
@@ -95,11 +95,21 @@ class RecoverableState(Generic[TStateModel]):
         self._persist_state_key = persist_state_key
         self._persistence_timeout = persistence_timeout
         if persist_state_kvs_factory is None:
+            # Import here to avoid circular imports.
+            from crawlee._service_locator import active_service_locator  # noqa: PLC0415
+
+            # Taken at creation, so that the state stays in one storage backend, whichever crawler uses it.
+            service_locator = active_service_locator.get()
 
             async def kvs_factory() -> KeyValueStore:
                 from crawlee.storages import KeyValueStore  # noqa: PLC0415 avoid circular import
 
-                return await KeyValueStore.open(name=persist_state_kvs_name, id=persist_state_kvs_id)
+                return await KeyValueStore.open(
+                    name=persist_state_kvs_name,
+                    id=persist_state_kvs_id,
+                    configuration=service_locator.get_configuration(),
+                    storage_backend=service_locator.get_storage_backend(),
+                )
 
             self._persist_state_kvs_factory = kvs_factory
         else:

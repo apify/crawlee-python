@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from crawlee.configuration import Configuration
+    from crawlee.storage_backends import StorageBackend
 
 
 @dataclass(kw_only=True)
@@ -36,6 +37,9 @@ class LoadSignalStartContext:
 
     configuration: Configuration
     """The `Configuration` of the `ConcurrencySystem`, which holds the limits of the built-in signals."""
+
+    storage_backend: StorageBackend | None = None
+    """The storage backend of the `ConcurrencySystem`. If `None`, the signals use the one active when they start."""
 
 
 @docs_group('Autoscaling')

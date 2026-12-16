@@ -6,14 +6,17 @@ import logging
 import threading
 import weakref
 from collections.abc import AsyncGenerator, AsyncIterable, Callable, Iterable, Iterator
+from contextvars import copy_context
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from crawlee import Request, service_locator
+from crawlee._service_locator import ServiceLocator, active_service_locator
 from crawlee.events import Event, EventManager, EventPersistStateData
 from crawlee.request_loaders import RequestList, RequestListState
+from crawlee.storage_backends import MemoryStorageBackend
 from crawlee.storages import KeyValueStore
 
 URLS = ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
@@ -961,3 +964,21 @@ async def test_close_before_failed_first_use_stops_listening(monkeypatch: pytest
         await event_manager.wait_for_all_listeners_to_complete()
 
         set_value.assert_not_called()
+
+
+async def test_requests_store_taken_at_creation() -> None:
+    """A list keeps its requests in the storage backend of the service locator active when it's created."""
+    storage_backend = MemoryStorageBackend()
+    context = copy_context()
+    context.run(active_service_locator.set, ServiceLocator(storage_backend=storage_backend))
+    key = 'bound-requests'
+
+    first_list = context.run(RequestList, ['https://a.placeholder.com'], persist_requests_key=key)
+    await first_list.fetch_next_request()
+    second_list = context.run(RequestList, ['https://b.placeholder.com'], persist_requests_key=key)
+    request = await second_list.fetch_next_request()
+
+    assert request is not None
+    assert request.url == 'https://a.placeholder.com'
+    kvs = await KeyValueStore.open(storage_backend=storage_backend)
+    assert await kvs.get_value(key) is not None

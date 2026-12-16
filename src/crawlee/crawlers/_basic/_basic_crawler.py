@@ -26,10 +26,8 @@ from cachetools import LRUCache
 from typing_extensions import TypeVar
 from yarl import URL
 
-from crawlee import RequestTransformAction, service_locator
 from crawlee._log_config import configure_logger, string_to_log_level
 from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestState
-from crawlee._service_locator import ServiceLocator
 from crawlee._types import (
     BasicCrawlingContext,
     EnqueueLinksKwargs,
@@ -89,11 +87,13 @@ from ._logging_utils import (
     get_one_line_error_summary_if_possible,
     reduce_asyncio_timeout_error_to_relevant_traceback_parts,
 )
+from ._service_scope import _ServiceScopedCrawler
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, MutableMapping
     from types import TracebackType
 
+    from crawlee import RequestTransformAction
     from crawlee._types import (
         ConcurrencySettings,
         DeferredCleanupCallback,
@@ -280,7 +280,7 @@ class _CrawlerIdentity:
 
 
 @docs_group('Crawlers')
-class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
+class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsState]):
     """A basic web crawler providing a framework for crawling websites.
 
     The `BasicCrawler` provides a low-level functionality for crawling websites, allowing users to define their
@@ -465,13 +465,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self._default_rq_alias = None if self.__identity.instance_index == 0 else f'__default_{self._id}__'
         self._consumer = ConcurrencyConsumer(id=self._id)
 
-        if not configuration:
-            configuration = service_locator.get_configuration()
+        # A subclass can pass other services here than those passed to the class, as long as nothing has used them.
+        if configuration is not None:
+            self._service_locator.set_configuration(configuration)
 
-        if not storage_backend:
-            storage_backend = service_locator.get_storage_backend()
-
-        self._service_locator = ServiceLocator(configuration=configuration, storage_backend=storage_backend)
+        if storage_backend is not None:
+            self._service_locator.set_storage_backend(storage_backend)
 
         config = self._service_locator.get_configuration()
 

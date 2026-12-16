@@ -8,6 +8,7 @@ import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import suppress
+from contextvars import copy_context
 from datetime import timedelta
 from functools import update_wrapper
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from crawlee import service_locator
+from crawlee._service_locator import ServiceLocator, active_service_locator, global_service_locator
 from crawlee._utils.wait import wait_for_all_tasks_to_finish
 from crawlee.events import Event, EventManager, EventPersistStateData, EventSystemInfoData, LocalEventManager
 
@@ -1076,6 +1078,40 @@ def test_loop_end_wait_uses_close_timeout(monkeypatch: pytest.MonkeyPatch) -> No
     # One wait for the running listeners, and one for those of the final event.
     assert wait_mock.await_count == 2
     assert all(call.kwargs['timeout'] == close_timeout for call in wait_mock.await_args_list)
+
+
+@pytest.mark.parametrize(
+    'entered',
+    [
+        pytest.param(False, id='lazy-start'),
+        pytest.param(True, id='entered'),
+    ],
+)
+async def test_periodic_events_skip_service_scope(*, entered: bool) -> None:
+    """A manager started from a crawler's method emits its periodic events without that crawler's services."""
+    event_manager = EventManager(persist_state_interval=timedelta(milliseconds=10))
+    context = copy_context()
+    context.run(active_service_locator.set, ServiceLocator())
+    record_locator = MagicMock()
+    emitted = asyncio.Event()
+
+    async def listener() -> None:
+        record_locator(active_service_locator.get())
+        emitted.set()
+
+    if entered:
+        await asyncio.create_task(event_manager.__aenter__(), context=context)
+        event_manager.on(event=Event.PERSIST_STATE, listener=listener)
+    else:
+        context.run(event_manager.on, event=Event.PERSIST_STATE, listener=listener)
+
+    try:
+        await asyncio.wait_for(emitted.wait(), timeout=5)
+    finally:
+        if entered:
+            await event_manager.__aexit__(None, None, None)
+
+    assert record_locator.call_args_list[0].args[0] is global_service_locator
 
 
 async def test_first_persist_state_delayed(async_listener: AsyncMock) -> None:

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any
 
 from crawlee._utils.docs import docs_group
+from crawlee._utils.time import context_without_active_timeouts
 from crawlee.configuration import Configuration
 from crawlee.errors import ServiceConflictError
 from crawlee.events import EventManager, LocalEventManager
 from crawlee.storage_backends import FileSystemStorageBackend, StorageBackend
 
 if TYPE_CHECKING:
+    from contextvars import Context
+
     from crawlee.storages._storage_instance_manager import StorageInstanceManager
 
 from logging import getLogger
@@ -65,18 +69,16 @@ class ServiceLocator:
     def get_event_manager(self) -> EventManager:
         """Get the event manager shared by the whole process.
 
-        The default one is created from the global configuration.
+        The default one is created from the configuration of the service locator that asks for it first.
         """
         if ServiceLocator.global_event_manager is None:
             logger.debug('No event manager set, implicitly creating and using default LocalEventManager.')
-            if service_locator._configuration is None:
+            if self._configuration is None:
                 logger.warning(
-                    'Implicit creation of the event manager will implicitly set the global configuration as side '
-                    'effect. The event manager is shared by the whole process, so it does not use a configuration '
-                    'passed to a crawler. It is advised to explicitly first set the global configuration or the event '
-                    'manager instead.'
+                    'Implicit creation of the event manager will implicitly set the configuration as side effect. '
+                    'It is advised to explicitly first set the configuration or the event manager instead.'
                 )
-            ServiceLocator.global_event_manager = LocalEventManager.from_config(service_locator.get_configuration())
+            ServiceLocator.global_event_manager = LocalEventManager.from_config(self.get_configuration())
 
         return ServiceLocator.global_event_manager
 
@@ -138,5 +140,58 @@ class ServiceLocator:
 
         return ServiceLocator.global_storage_instance_manager
 
+    def reset(self) -> None:
+        """Drop the services, so that they can be set again, for example between tests.
 
-service_locator = ServiceLocator()
+        The event manager and the cache of opened storages are shared by the whole process, so a call on any service
+        locator drops them too. The event manager isn't stopped.
+
+        Raises:
+            RuntimeError: If called within the methods of a crawler.
+        """
+        if active_service_locator.get() is not global_service_locator:
+            raise RuntimeError('Cannot reset the services within the methods of a crawler.')
+
+        self._configuration = None
+        self._storage_backend = None
+        ServiceLocator.global_event_manager = None
+        self.storage_instance_manager.clear_cache()
+
+
+global_service_locator = ServiceLocator()
+"""The services used outside the methods of a crawler."""
+
+active_service_locator: ContextVar[ServiceLocator] = ContextVar(
+    'active_service_locator', default=global_service_locator
+)
+"""The service locator of the crawler whose method is running, or the global one."""
+
+
+class _ActiveServiceLocator(ServiceLocator):
+    """Resolve every attribute on the active service locator, and refuse writes."""
+
+    def __init__(self) -> None:
+        """Initialize without any state, since the active service locator holds it."""
+
+    def __getattribute__(self, name: str) -> Any:
+        if name.startswith('__'):
+            return object.__getattribute__(self, name)
+        return getattr(active_service_locator.get(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError(
+            f'Cannot set {name!r} on `service_locator`, use its `set_*()` or `reset()` methods instead.'
+        )
+
+
+service_locator: ServiceLocator = _ActiveServiceLocator()
+
+
+def context_without_service_scope() -> Context:
+    """Copy the current context without the service locator of a crawler and without the entered `SharedTimeout`s.
+
+    A task started in it keeps neither the services of the crawler whose method started it nor its timeouts.
+    """
+    context = context_without_active_timeouts()
+    context.run(active_service_locator.set, global_service_locator)
+    return context

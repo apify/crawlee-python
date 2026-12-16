@@ -10,6 +10,7 @@ from crawlee.configuration import Configuration
 from crawlee.errors import ServiceConflictError
 from crawlee.events import LocalEventManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
+from crawlee.storages import Dataset
 
 
 def test_default_configuration() -> None:
@@ -78,14 +79,14 @@ def test_locators_share_event_manager() -> None:
     assert scoped_locator.get_event_manager() is service_locator.get_event_manager()
 
 
-def test_event_manager_uses_global_config() -> None:
-    """The default event manager takes its intervals from the global configuration, whoever creates it."""
+def test_event_manager_uses_first_locator_config() -> None:
+    """The default event manager takes its intervals from the configuration of the service locator that asks first."""
     service_locator.set_configuration(Configuration(persist_state_interval=timedelta(seconds=7)))
     scoped_locator = ServiceLocator(configuration=Configuration(persist_state_interval=timedelta(seconds=3)))
 
     event_manager = scoped_locator.get_event_manager()
 
-    assert event_manager._persist_state_interval == timedelta(seconds=7)
+    assert event_manager._persist_state_interval == timedelta(seconds=3)
 
 
 def test_default_storage_backend() -> None:
@@ -115,3 +116,27 @@ def test_storage_backend_conflict() -> None:
 
     with pytest.raises(ServiceConflictError, match=r'StorageBackend is already in use.'):
         service_locator.set_storage_backend(custom_storage_backend)
+
+
+def test_attribute_write_raises() -> None:
+    """`service_locator` refuses attribute writes, which would go nowhere."""
+    with pytest.raises(AttributeError, match='Cannot set'):
+        service_locator._configuration = Configuration()
+
+
+async def test_reset_drops_services() -> None:
+    """`reset` drops the services, the event manager and the cached storages, so new ones can be set."""
+    service_locator.get_configuration()
+    service_locator.get_storage_backend()
+    service_locator.get_event_manager()
+    dataset = await Dataset.open()
+
+    service_locator.reset()
+
+    configuration = Configuration()
+    storage_backend = MemoryStorageBackend()
+    event_manager = LocalEventManager()
+    service_locator.set_configuration(configuration)
+    service_locator.set_storage_backend(storage_backend)
+    service_locator.set_event_manager(event_manager)
+    assert await Dataset.open(storage_backend=FileSystemStorageBackend()) is not dataset

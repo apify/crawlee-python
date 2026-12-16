@@ -20,6 +20,7 @@ from crawlee.autoscaling._throughput_concurrency_system import (
     _Member,
     _ThroughputController,
 )
+from crawlee.storage_backends import MemoryStorageBackend
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Iterator
@@ -930,6 +931,17 @@ def test_emits_experimental_warning() -> None:
     """Building the system warns that it is experimental."""
     with pytest.warns(UserWarning, match='experimental'):
         make_system()
+
+
+def test_storage_backend_reaches_snapshotter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The storage backend passed to the system reaches the snapshotter that starts the load signals."""
+    snapshotter_class = Mock(return_value=AsyncMock(spec=Snapshotter))
+    monkeypatch.setattr('crawlee.autoscaling._concurrency_system.Snapshotter', snapshotter_class)
+    storage_backend = MemoryStorageBackend()
+
+    ThroughputConcurrencySystem(storage_backend=storage_backend)
+
+    assert snapshotter_class.call_args.kwargs['storage_backend'] is storage_backend
 
 
 def test_tuning_by_subclassing(clock: FakeClock) -> None:

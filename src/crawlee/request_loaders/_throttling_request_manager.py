@@ -11,8 +11,7 @@ from urllib.parse import quote
 from typing_extensions import override
 from yarl import URL
 
-from crawlee._service_locator import ServiceLocator
-from crawlee._service_locator import service_locator as global_service_locator
+from crawlee._service_locator import ServiceLocator, active_service_locator
 from crawlee._utils.crypto import compute_short_hash
 from crawlee._utils.docs import docs_group
 from crawlee._utils.ids import validate_id
@@ -155,8 +154,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 `persist_state_key`. Defaults to a per-process counter of the `ThrottlingRequestManager` instances
                 created without an `id`. Pass the same `id` after a restart to resume the requests of the previous run.
                 Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
-            service_locator: Service locator for creating sub-managers and the default `inner`. If not provided,
-                defaults to the global service locator, ensuring consistency with the crawler's storage backend.
+            service_locator: Service locator for creating sub-managers and the default `inner`. Defaults to the one
+                active when the manager is created: the crawler's within its methods, the global one elsewhere.
             base_delay: Initial delay after the first 429 response from a domain. Must be positive.
             max_delay: Maximum delay between requests to a rate-limited domain. Must be positive.
             max_domain_stall: How long a domain may rate-limit every request before the crawler raises
@@ -211,7 +210,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._owns_inner = inner is None
         """Whether `inner` is the default store, which `drop()` forgets so the next use opens it again."""
         self._inner_lock = asyncio.Lock()
-        self._service_locator = service_locator if service_locator is not None else global_service_locator
+        self._service_locator = service_locator if service_locator is not None else active_service_locator.get()
         self._base_delay = base_delay
         self._max_delay = max_delay
         self._max_domain_stall = max_domain_stall
