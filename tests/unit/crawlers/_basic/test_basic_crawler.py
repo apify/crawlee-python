@@ -613,6 +613,21 @@ async def test_error_handler_crash_reclaims_request() -> None:
     handler_calls.assert_called_once()
 
 
+async def test_failed_request_copy_reclaims_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetched request that can't be copied ends the crawl and goes back to the request manager unprocessed."""
+    request_handler = AsyncMock()
+    crawler = BasicCrawler(configure_logging=False, request_handler=request_handler)
+    monkeypatch.setattr(CrawlingRequest, 'from_request', Mock(side_effect=TypeError('Copy failed')))
+
+    with pytest.raises(TypeError, match='Copy failed'):
+        async with asyncio.timeout(10):
+            await crawler.run(['https://a.placeholder.com'])
+
+    request_handler.assert_not_awaited()
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.fetch_next_request() is not None
+
+
 async def test_failed_mark_ends_crawl() -> None:
     """A mark that fails on both attempts ends the crawl without retrying the request, which goes back to the queue."""
     request_handler = AsyncMock()

@@ -1944,13 +1944,15 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if fetched_request is None:
             return
 
-        # Request managers match requests by `unique_key`, so they accept the copy back in `reclaim_request` and
-        # `mark_request_as_handled`.
-        request = CrawlingRequest.from_request(fetched_request)
-
+        # A failure before the copy exists, such as a `user_data` value that can't be copied, reclaims the fetched
+        # request.
+        request: Request = fetched_request
         deferred_cleanup: list[Callable[[], Awaitable[None]]] = []
 
         try:
+            # Request managers match requests by `unique_key`, so they accept the copy back in `reclaim_request` and
+            # `mark_request_as_handled`.
+            request = CrawlingRequest.from_request(fetched_request)
             await self.__process_request(request, deferred_cleanup)
         except BaseException:
             # The error ends the run. Failing it first keeps the pool from starting new requests while the reclaim and
@@ -1980,7 +1982,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                         raise
                     self._logger.exception('Error in deferred cleanup', exc_info=stray_error)
 
-    async def __reclaim_request_after_failure(self, request: CrawlingRequest) -> None:
+    async def __reclaim_request_after_failure(self, request: Request) -> None:
         try:
             await self._reclaim_request(request)
         except (Exception, CancelledError):
