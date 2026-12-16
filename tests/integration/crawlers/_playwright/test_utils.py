@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import pytest
 from playwright.async_api import async_playwright
 
-from crawlee.crawlers._playwright._utils import block_requests, infinite_scroll
+from crawlee.crawlers._playwright._utils import NavigationRequestInterceptor, block_requests, infinite_scroll
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -179,3 +179,22 @@ async def test_block_requests_with_custom_patterns(server_url: URL) -> None:
     # The page requests both resources, and only the script is blocked
     assert requested == {'resource_loading_page', 'test.js', 'test.png'}
     assert blocked == {'test.js'}
+
+
+async def test_navigation_request_interceptor_stop(server_url: URL) -> None:
+    """A stopped `NavigationRequestInterceptor` adds no headers to a navigation that starts afterwards."""
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        page = await browser.new_page()
+
+        interceptor = NavigationRequestInterceptor(page, headers={'Authorization': 'Bearer secret-token'})
+        await interceptor.register()
+        interceptor.stop()
+
+        response = await page.goto(str(server_url / 'headers'))
+        assert response is not None
+        received_headers = await response.json()
+
+        await browser.close()
+
+    assert 'authorization' not in received_headers
