@@ -328,8 +328,9 @@ class BrowserPool:
                     ),
                     timeout,
                 )
-            except Exception:
-                self._retire_browser(browser_controller)
+            except Exception as exc:
+                if isinstance(exc, asyncio.TimeoutError) or not browser_controller.is_browser_connected:
+                    self._retire_browser(browser_controller)
                 raise
         except asyncio.TimeoutError as exc:
             raise TimeoutError(f'Creating a new page with plugin {plugin} timed out.') from exc
@@ -392,9 +393,8 @@ class BrowserPool:
     def _identify_inactive_browsers(self) -> None:
         """Identify inactive or disconnected browsers and move them to the inactive list."""
         for browser in list(self._active_browsers):
-            if (
-                not browser.is_browser_connected or browser.idle_time >= self._browser_inactive_threshold
-            ) and not browser.is_opening_pages:
+            is_idle = browser.idle_time >= self._browser_inactive_threshold and not browser.is_opening_pages
+            if not browser.is_browser_connected or is_idle:
                 self._retire_browser(browser)
 
     async def _close_inactive_browsers(self) -> None:

@@ -85,12 +85,12 @@ class PlaywrightPersistentBrowser(Browser):
 
         return self._context
 
-    async def _on_context_close(self, _: BrowserContext | None = None) -> None:
+    async def _on_context_close(self, _: BrowserContext) -> None:
         self._is_connected = False
         if self._temp_dir:
             await self._delete_temp_dir()
 
-    async def _delete_temp_dir(self, _: BrowserContext | None = None) -> None:
+    async def _delete_temp_dir(self) -> None:
         """Remove the temporary user data directory, retrying until the browser releases its files.
 
         Browser helper processes can outlive the context: they keep files in the directory open, which makes the removal

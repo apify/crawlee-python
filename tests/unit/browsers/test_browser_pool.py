@@ -52,9 +52,15 @@ def _make_plugin(controllers: Sequence[Mock]) -> Mock:
     return plugin
 
 
-async def test_retires_browser_when_new_page_fails() -> None:
-    """A browser whose `new_page` call raises is retired and the next `new_page` launches a new browser."""
-    broken_browser = _make_controller(new_page_side_effect=OSError('Target browser crashed'))
+async def test_retires_browser_when_new_page_fails_on_disconnected_browser() -> None:
+    """A browser that disconnects while `new_page` fails is retired and the next `new_page` launches a new browser."""
+    broken_browser = _make_controller()
+
+    async def crash_on_new_page(*_args: object, **_kwargs: object) -> None:
+        broken_browser.is_browser_connected = False
+        raise OSError('Target browser crashed')
+
+    broken_browser.new_page = AsyncMock(side_effect=crash_on_new_page)
     healthy_browser = _make_controller()
     plugin = _make_plugin([broken_browser, healthy_browser])
 
@@ -94,6 +100,60 @@ async def test_retires_browser_when_new_page_times_out() -> None:
 
         assert healthy_browser in pool.active_browsers
         healthy_browser.new_page.assert_awaited_once()
+
+
+async def test_keeps_browser_active_when_new_page_fails_at_capacity() -> None:
+    """Concurrent `new_page` hitting capacity leaves the connected browser active."""
+    initial_page = Mock()
+    initial_page.close = AsyncMock()
+    page = Mock()
+    page.close = AsyncMock()
+    browser = _make_controller(
+        new_page_side_effect=[initial_page, page, ValueError('Cannot open more pages in this browser.')],
+    )
+    plugin = _make_plugin([browser])
+    first_hook_entered = asyncio.Event()
+    second_hook_entered = asyncio.Event()
+    release_hooks = asyncio.Event()
+
+    async with BrowserPool([plugin]) as pool:
+        # Launch the browser once so both concurrent calls pick it.
+        await pool.new_page()
+
+        @pool.pre_page_create_hook
+        async def sync_hook(*_args: object) -> None:
+            if first_hook_entered.is_set():
+                second_hook_entered.set()
+            else:
+                first_hook_entered.set()
+            await release_hooks.wait()
+
+        task_1 = asyncio.create_task(pool.new_page())
+        task_2 = asyncio.create_task(pool.new_page())
+        await asyncio.wait_for(second_hook_entered.wait(), timeout=5)
+        release_hooks.set()
+
+        results = await asyncio.gather(task_1, task_2, return_exceptions=True)
+
+        assert any(isinstance(result, ValueError) for result in results)
+        assert browser in pool.active_browsers
+        assert browser not in pool.inactive_browsers
+        plugin.new_browser.assert_awaited_once()
+
+
+async def test_keeps_browser_active_when_new_page_fails_while_connected() -> None:
+    """A non-timeout error on a still-connected browser (such as a config `TypeError`) leaves it active."""
+    browser = _make_controller(new_page_side_effect=TypeError('unexpected keyword argument'))
+    plugin = _make_plugin([browser])
+
+    async with BrowserPool([plugin]) as pool:
+        for _ in range(3):
+            with pytest.raises(TypeError, match='unexpected keyword argument'):
+                await pool.new_page()
+
+        assert browser in pool.active_browsers
+        assert browser not in pool.inactive_browsers
+        plugin.new_browser.assert_awaited_once()
 
 
 async def test_keeps_browser_active_when_pre_page_create_hook_fails() -> None:
@@ -139,14 +199,19 @@ async def test_skips_and_retires_disconnected_browser() -> None:
 
 
 async def test_identify_inactive_browsers_retires_disconnected_browser() -> None:
-    """Disconnected browsers are moved out of `active_browsers` before reaching `browser_inactive_threshold`."""
+    """Disconnected browsers are retired immediately, while idle connected browsers wait for `is_opening_pages`."""
     disconnected_idle = _make_controller(is_connected=False, idle_time=timedelta(seconds=0))
     disconnected_opening = _make_controller(
         is_connected=False,
         is_opening_pages=True,
         idle_time=timedelta(seconds=0),
     )
-    connected_idle = _make_controller(is_connected=True, idle_time=timedelta(seconds=0))
+    connected_idle_opening = _make_controller(
+        is_connected=True,
+        is_opening_pages=True,
+        idle_time=timedelta(hours=2),
+    )
+    connected_active = _make_controller(is_connected=True, idle_time=timedelta(seconds=0))
     plugin = _make_plugin([])
 
     async with BrowserPool(
@@ -155,11 +220,15 @@ async def test_identify_inactive_browsers_retires_disconnected_browser() -> None
         identify_inactive_browsers_interval=timedelta(hours=1),
         close_inactive_browsers_interval=timedelta(hours=1),
     ) as pool:
-        pool._active_browsers.extend([disconnected_idle, disconnected_opening, connected_idle])
+        pool._active_browsers.extend(
+            [disconnected_idle, disconnected_opening, connected_idle_opening, connected_active]
+        )
 
         pool._identify_inactive_browsers()
 
         assert disconnected_idle not in pool.active_browsers
         assert disconnected_idle in pool.inactive_browsers
-        assert disconnected_opening in pool.active_browsers
-        assert connected_idle in pool.active_browsers
+        assert disconnected_opening not in pool.active_browsers
+        assert disconnected_opening in pool.inactive_browsers
+        assert connected_idle_opening in pool.active_browsers
+        assert connected_active in pool.active_browsers
