@@ -14,6 +14,10 @@ All notable changes to this project will be documented in this file.
 - **statistics:** Save error snapshots of non-UTF-8 pages ([#2729](https://github.com/apify/crawlee-python/pull/2729)) ([890ab05](https://github.com/apify/crawlee-python/commit/890ab050fa7b40e96c68db88fa0f19a7d1279804)) by [@LStar977](https://github.com/LStar977), closes [#2660](https://github.com/apify/crawlee-python/issues/2660)
 - **sitemap:** Parse XML sitemaps that use namespace prefixes ([#2631](https://github.com/apify/crawlee-python/pull/2631)) ([1cd5f11](https://github.com/apify/crawlee-python/commit/1cd5f11546f572a7ec15c4bba5d7a32abfba9466)) by [@ThanhNguyxn07](https://github.com/ThanhNguyxn07), closes [#2630](https://github.com/apify/crawlee-python/issues/2630)
 
+### ⚡ Performance
+
+- **sitemap:** Hash raw sitemap content once per source ([#2730](https://github.com/apify/crawlee-python/pull/2730)) ([17ac44c](https://github.com/apify/crawlee-python/commit/17ac44c9a7a154ba065db55005b078c9e4a93be0)) by [@rohan4naik](https://github.com/rohan4naik), closes [#2699](https://github.com/apify/crawlee-python/issues/2699)
+
 <!-- git-cliff-unreleased-end -->
 
 ## [1.11.6](https://github.com/apify/crawlee-python/releases/tag/v1.11.6) (2026-12-11)
