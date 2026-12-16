@@ -1081,6 +1081,12 @@ from crawlee.crawlers import ParselCrawler
 crawler = ParselCrawler(blocked_status_codes=[])
 ```
 
+### `PlaywrightCrawler` raises `ProxyError` on proxy errors in navigation
+
+When a page fails to load because of its proxy, `PlaywrightCrawler` raises a `ProxyError`, with Playwright's `Error` as its cause. Examples are Chromium's `net::ERR_PROXY_CONNECTION_FAILED` and Firefox's `NS_ERROR_PROXY_CONNECTION_REFUSED`. Like other session errors, it retires the session and counts towards `max_request_retries`. The `error_handler` and the `failed_request_handler` get the `ProxyError`. In v1, the request failed with Playwright's `Error`, and the session was only marked bad.
+
+The proxy of the new session applies to the retry only with `use_incognito_pages=True`. For details, see [Sessions carry their proxy](#sessions-carry-their-proxy).
+
 ## HTTP clients
 
 The HTTP clients follow the design of Crawlee JS v4. A client sends a single request, and the base class handles redirects and cookies the same way for every client. The base class `HttpClient` is now `BaseHttpClient`, because it only helps implement the new `HttpClientInterface` protocol. Update your imports and subclasses.
