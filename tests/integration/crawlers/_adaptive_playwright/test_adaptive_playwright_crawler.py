@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, call, patch
 import pytest
 from bs4 import Tag
 from parsel import Selector
+from pydantic import BaseModel
 from typing_extensions import override
 
 from crawlee import ConcurrencySettings, Request
@@ -30,7 +31,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 )
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
-from crawlee.errors import RequestThrottledError
+from crawlee.errors import RequestThrottledError, RequestValidationError
 from crawlee.http_clients import HttpResponse, ImpitHttpClient
 from crawlee.http_clients._types import HttpClientInterface
 from crawlee.sessions import Session, SessionPool
@@ -710,6 +711,33 @@ async def test_route_timeout_in_sub_crawler(test_urls: list[str]) -> None:
 
     assert stats.requests_succeeded == 1
     mocked_static_handler.assert_called_once_with()
+
+
+async def test_invalid_user_data_raises_in_sub_crawler(test_urls: list[str]) -> None:
+    """Test that invalid `user_data` of an added request raises in the request handler of a sub crawler."""
+    static_only_predictor_no_detection = _SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([0]))
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=static_only_predictor_no_detection,
+    )
+    mocked_handler = Mock()
+
+    class Product(BaseModel):
+        sku: str
+
+    @crawler.router.handler('PRODUCT', user_data_model=Product)
+    async def product_handler(_context: AdaptivePlaywrightCrawlingContext) -> None:
+        pass
+
+    @crawler.router.default_handler
+    async def default_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        with pytest.raises(RequestValidationError, match='sku'):
+            await context.add_requests([Request.from_url(test_urls[1], label='PRODUCT')])
+        mocked_handler()
+
+    stats = await crawler.run(test_urls[:1])
+
+    assert stats.requests_succeeded == 1
+    mocked_handler.assert_called_once_with()
 
 
 async def test_pre_nav_hook_extends_timeout(test_urls: list[str]) -> None:

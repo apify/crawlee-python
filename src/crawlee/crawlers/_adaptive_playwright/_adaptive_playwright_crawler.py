@@ -433,6 +433,7 @@ class AdaptivePlaywrightCrawler(
         # sub crawlers. The `request` itself is shared, so mutations to it persist.
         result = RequestHandlerRunResult(
             key_value_store_getter=self.get_key_value_store,
+            requests_validator=self._check_added_requests,
         )
         context_linked_to_result = BasicCrawlingContext(
             request=context.request,

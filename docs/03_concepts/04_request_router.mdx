@@ -18,6 +18,7 @@ import FailedRequestHandler from '!!raw-loader!roa-loader!./code_examples/reques
 import PlaywrightPreNavigation from '!!raw-loader!roa-loader!./code_examples/request_router/playwright_pre_navigation.py';
 import AdaptiveCrawlerHandlers from '!!raw-loader!roa-loader!./code_examples/request_router/adaptive_crawler_handlers.py';
 import RouterMiddleware from '!!raw-loader!roa-loader!./code_examples/request_router/router_middleware.py';
+import UserDataModels from '!!raw-loader!roa-loader!./code_examples/request_router/user_data_models.py';
 
 The <ApiLink to="class/Router">`Router`</ApiLink> class manages request flow and coordinates the execution of user-defined logic in Crawlee projects. It routes incoming requests to appropriate user-defined handlers based on labels, manages error scenarios, and provides hooks for pre-navigation execution. The <ApiLink to="class/Router">`Router`</ApiLink> serves as the orchestrator for all crawling operations, ensuring that each request is processed by the correct handler according to its type and label.
 
@@ -67,6 +68,19 @@ When the time a request needs only becomes clear while the handler runs, await <
 
 <RunnableCodeBlock className="language-python" language="python">
     {HandlerTimeouts}
+</RunnableCodeBlock>
+
+### Validating user data
+
+To make sure that a handler gets the `user_data` it expects, pass a [Pydantic](https://docs.pydantic.dev/) model as `user_data_model` to <ApiLink to="class/Router#handler">`router.handler()`</ApiLink> or <ApiLink to="class/Router#default_handler">`router.default_handler()`</ApiLink>. Crawlee validates the data twice:
+
+- When a request is added through `crawler.run()`, `crawler.add_requests()`, `context.add_requests()` or `context.enqueue_links()`. A mismatch raises <ApiLink to="class/RequestValidationError">`RequestValidationError`</ApiLink> right there. Requests added to another queue with `rq_id`, `rq_name` or `rq_alias` aren't validated.
+- Before the middlewares and the handler run. This covers requests added directly to the request queue. A request that doesn't match the model fails without a retry.
+
+The parsed data replaces the original `user_data`, so the handler gets converted values and defaults. The values stay JSON-compatible, for example a date is a string, and they are stored under the field names of the model, not under their aliases. Keys that the model doesn't declare are dropped, unless it sets `extra='allow'`. The `label` is always kept, and the model validates it only when it has a `label` field.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {UserDataModels}
 </RunnableCodeBlock>
 
 ## Middleware

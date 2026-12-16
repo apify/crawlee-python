@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, create_autospec, patch
 
 import pytest
+from pydantic import BaseModel
 
 from crawlee import ConcurrencySettings, Glob, service_locator
 from crawlee._log_config import CrawleeLogFormatter
@@ -40,6 +41,7 @@ from crawlee.errors import (
     PersistentRateLimitError,
     RequestCollisionError,
     RequestThrottledError,
+    RequestValidationError,
     RetryRequestError,
     SessionError,
     UserDefinedErrorHandlerError,
@@ -6591,3 +6593,122 @@ async def test_consumer_carries_crawler_id() -> None:
 
     consumers = {booking.args[0] for booking in try_register_task_start.call_args_list}
     assert consumers == {ConcurrencyConsumer(id='my-crawler')}
+
+
+class _Product(BaseModel):
+    sku: str
+    price: float
+
+
+@pytest.fixture
+def product_router() -> Router[BasicCrawlingContext]:
+    """A router that validates the `user_data` of requests with the `PRODUCT` label, with a mock as its handler."""
+    router = Router[BasicCrawlingContext]()
+    router.handler('PRODUCT', user_data_model=_Product)(AsyncMock())
+    return router
+
+
+def _product_request(url: str = 'https://product.placeholder.com', **user_data: Any) -> Request:
+    return Request.from_url(url, label='PRODUCT', user_data=user_data)
+
+
+async def test_add_requests_rejects_invalid_user_data(product_router: Router[BasicCrawlingContext]) -> None:
+    """Invalid `user_data` of one request raises and keeps all the requests of the call out of the queue."""
+    crawler = BasicCrawler(request_handler=product_router)
+
+    with pytest.raises(RequestValidationError, match='price'):
+        await crawler.add_requests([_product_request(sku='a', price=1), _product_request('https://b.com', sku='b')])
+
+    assert await (await crawler.get_request_manager()).get_total_count() == 0
+
+
+async def test_add_requests_stores_parsed_user_data(product_router: Router[BasicCrawlingContext]) -> None:
+    """The queue gets the parsed `user_data`, and the request of the caller stays as it is."""
+    crawler = BasicCrawler(request_handler=product_router)
+    request = _product_request(sku='a', price='42')
+
+    await crawler.add_requests([request])
+
+    stored_request = await (await crawler.get_request_manager()).fetch_next_request()
+    assert stored_request is not None
+    assert stored_request.user_data['price'] == 42.0
+    assert stored_request.label == 'PRODUCT'
+    assert request.user_data['price'] == '42'
+
+
+async def test_add_url_rejected_by_default_handler_model() -> None:
+    """A URL without `user_data` is validated against the model of the default handler."""
+    crawler = BasicCrawler()
+    crawler.router.default_handler(user_data_model=_Product)(AsyncMock())
+
+    with pytest.raises(RequestValidationError, match='sku'):
+        await crawler.run(['https://a.placeholder.com'])
+
+
+async def test_context_add_requests_rejects_invalid_user_data(product_router: Router[BasicCrawlingContext]) -> None:
+    """Invalid `user_data` raises inside the request handler, which can then recover from it."""
+    crawler = BasicCrawler(request_handler=product_router)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        with pytest.raises(RequestValidationError, match='price'):
+            await context.add_requests([_product_request(sku='a')])
+        if context.request.url.endswith('/start'):
+            await context.add_requests(['/relative', _product_request(sku='a', price='42')])
+
+    stats = await crawler.run(['https://product.placeholder.com/start'])
+
+    assert stats.requests_failed == 0
+    assert stats.requests_succeeded == 3
+
+
+async def test_error_handler_add_requests_rejects_invalid_user_data(
+    product_router: Router[BasicCrawlingContext],
+) -> None:
+    """Requests added from the failed request handler, which go to the queue right away, are validated too."""
+    crawler = BasicCrawler(request_handler=product_router, max_request_retries=0)
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    errors = list[RequestValidationError]()
+
+    @crawler.failed_request_handler
+    async def failed_handler(context: BasicCrawlingContext, error: Exception) -> None:
+        with pytest.raises(RequestValidationError) as exc_info:
+            await context.add_requests([_product_request(sku='a')])
+        errors.append(exc_info.value)
+
+    stats = await crawler.run(['https://product.placeholder.com/start'])
+
+    assert len(errors) == 1
+    assert stats.requests_total == 1
+
+
+async def test_add_requests_to_other_queue_not_validated(product_router: Router[BasicCrawlingContext]) -> None:
+    """Requests added to another queue aren't validated, since another crawler handles them."""
+    crawler = BasicCrawler(request_handler=product_router)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests([_product_request(sku='a')], rq_alias='other')
+
+    stats = await crawler.run(['https://product.placeholder.com/start'])
+
+    assert stats.requests_failed == 0
+    other_queue = await RequestQueue.open(alias='other')
+    assert await other_queue.get_total_count() == 1
+
+
+async def test_invalid_stored_request_fails_without_retry(product_router: Router[BasicCrawlingContext]) -> None:
+    """A request added directly to the queue is validated before its handler runs, and it fails without a retry."""
+    queue = await RequestQueue.open()
+    await queue.add_request(_product_request(sku='a'))
+    failed_request_handler = AsyncMock()
+    crawler = BasicCrawler(request_handler=product_router, request_manager=queue)
+    crawler.failed_request_handler(failed_request_handler)
+
+    stats = await crawler.run()
+
+    assert stats.requests_failed == 1
+    failed_request_handler.assert_awaited_once()
+    failed_context, error = failed_request_handler.await_args_list[0].args
+    assert isinstance(error, RequestValidationError)
+    assert failed_context.request.retry_count == 0

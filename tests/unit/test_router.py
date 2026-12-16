@@ -1,21 +1,27 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from crawlee import Request
 from crawlee._types import BasicCrawlingContext
+from crawlee.errors import RequestValidationError
 from crawlee.router import Router
 from crawlee.sessions import Session
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 
 class MockContext(BasicCrawlingContext):
-    def __init__(self, *, label: str | None) -> None:
+    def __init__(self, *, label: str | None, user_data: Mapping[str, Any] | None = None) -> None:
         super().__init__(
-            request=Request.from_url(url='https://example.com/', user_data={'label': label}),
+            request=Request.from_url(url='https://example.com/', user_data={**(user_data or {}), 'label': label}),
             session=Session(),
             send_request=AsyncMock(),
             add_requests=AsyncMock(),
@@ -326,3 +332,147 @@ def test_router_max_handler_timeout(
         pass
 
     assert router.get_max_request_handler_timeout() == expected_timeout
+
+
+class Product(BaseModel):
+    sku: str
+    price: float = 1.5
+
+
+class ProductWithLabel(BaseModel):
+    label: Literal['PRODUCT']
+    sku: str
+
+
+class StrictProduct(BaseModel):
+    """A model whose dump differs from its input: an alias, a computed field and a date that is stored as a string."""
+
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+    product_id: int = Field(validation_alias='productId', serialization_alias='id')
+    released: date
+
+    @computed_field
+    @property
+    def url(self) -> str:
+        return f'https://example.com/{self.product_id}'
+
+
+@pytest.mark.parametrize(
+    ('model', 'user_data', 'expected_user_data'),
+    [
+        pytest.param(Product, {'sku': 'a', 'price': '42'}, {'sku': 'a', 'price': 42.0}, id='coerced-value'),
+        pytest.param(Product, {'sku': 'a'}, {'sku': 'a', 'price': 1.5}, id='default-value'),
+        pytest.param(Product, {'sku': 'a', 'price': 2, 'x': 1}, {'sku': 'a', 'price': 2.0}, id='undeclared-key'),
+        pytest.param(ProductWithLabel, {'sku': 'a'}, {'sku': 'a'}, id='declared-label'),
+        pytest.param(
+            StrictProduct,
+            {'productId': 1, 'released': '2026-01-31'},
+            {'product_id': 1, 'released': '2026-01-31'},
+            id='strict-model-with-aliases',
+        ),
+    ],
+)
+async def test_user_data_replaced_with_parsed(
+    model: type[BaseModel], user_data: dict[str, Any], expected_user_data: dict[str, Any]
+) -> None:
+    """Test that the handler gets the parsed `user_data`, and that a retry of the stored request gets the same data."""
+    router = Router[MockContext]()
+    handler = AsyncMock()
+    router.handler('PRODUCT', user_data_model=model)(handler)
+    context = MockContext(label='PRODUCT', user_data=user_data)
+    context.request.crawl_depth = 3
+
+    await router(context)
+
+    assert dict(context.request.user_data) == {**expected_user_data, 'label': 'PRODUCT'}
+    assert context.request.label == 'PRODUCT'
+    assert context.request.crawl_depth == 3
+
+    stored_request = Request.model_validate_json(context.request.model_dump_json(by_alias=True))
+    retry_context = MockContext(label='PRODUCT', user_data=dict(stored_request.user_data))
+    await router(retry_context)
+
+    assert handler.await_count == 2
+    assert dict(retry_context.request.user_data) == {**expected_user_data, 'label': 'PRODUCT'}
+
+
+@pytest.mark.parametrize(
+    ('model', 'user_data', 'expected_location'),
+    [
+        pytest.param(Product, {}, ('sku',), id='missing-key'),
+        pytest.param(Product, {'sku': 1}, ('sku',), id='wrong-type'),
+        pytest.param(
+            StrictProduct,
+            {'productId': 1, 'released': '2026-01-31', 'extra': 1},
+            ('extra',),
+            id='forbidden-key',
+        ),
+    ],
+)
+async def test_invalid_user_data_raises(
+    model: type[BaseModel], user_data: dict[str, Any], expected_location: tuple[str, ...]
+) -> None:
+    """Test that invalid `user_data` raises before any middleware or the handler runs."""
+    router = Router[MockContext]()
+    middleware = AsyncMock()
+    handler = AsyncMock()
+    router.use(middleware)
+    router.handler('PRODUCT', user_data_model=model)(handler)
+
+    with pytest.raises(RequestValidationError, match='label `PRODUCT` failed validation') as exc_info:
+        await router(MockContext(label='PRODUCT', user_data=user_data))
+
+    assert exc_info.value.label == 'PRODUCT'
+    assert [error['loc'] for error in exc_info.value.errors] == [expected_location]
+    middleware.assert_not_awaited()
+    handler.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ('label', 'expected_model'),
+    [
+        pytest.param('PRODUCT', Product, id='handler-with-model'),
+        pytest.param('PLAIN', None, id='handler-without-model'),
+        pytest.param('UNKNOWN', ProductWithLabel, id='unknown-label-falls-back-to-default-handler'),
+        pytest.param(None, ProductWithLabel, id='no-label-falls-back-to-default-handler'),
+    ],
+)
+def test_user_data_model_by_label(label: str | None, expected_model: type[BaseModel] | None) -> None:
+    """Test that the model is taken from the handler that the router would invoke for the label."""
+    router = Router[MockContext]()
+    router.handler('PRODUCT', user_data_model=Product)(AsyncMock())
+    router.handler('PLAIN')(AsyncMock())
+    router.default_handler(user_data_model=ProductWithLabel)(AsyncMock())
+
+    assert router.get_user_data_model(label) is expected_model
+
+
+async def test_label_changed_by_middleware_validated() -> None:
+    """Test that a request relabeled by a middleware is validated against the model of its new handler."""
+    router = Router[MockContext]()
+    handler = AsyncMock()
+
+    @router.use
+    async def relabel(context: MockContext) -> None:
+        context.request.user_data['label'] = 'PRODUCT'
+
+    router.handler('PRODUCT', user_data_model=Product)(handler)
+    router.default_handler(AsyncMock())
+
+    with pytest.raises(RequestValidationError, match='sku'):
+        await router(MockContext(label=None))
+
+    handler.assert_not_awaited()
+
+
+async def test_user_data_untouched_without_model() -> None:
+    """Test that a handler without a model gets the original `user_data`."""
+    router = Router[MockContext]()
+    router.handler('PRODUCT')(AsyncMock())
+    context = MockContext(label='PRODUCT', user_data={'sku': 1})
+    user_data = context.request.user_data
+
+    await router(context)
+
+    assert context.request.user_data is user_data

@@ -77,7 +77,7 @@ from crawlee.errors import (
 from crawlee.events._types import Event, EventPersistStateData, EventStatusMessageData
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.request_loaders import MinIntervalSignal, RateLimitedSignal
-from crawlee.router import Router
+from crawlee.router import Router, validate_user_data
 from crawlee.sessions import Session, SessionPool
 from crawlee.statistics import Statistics, StatisticsState
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
@@ -1263,6 +1263,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         Raises:
             RuntimeError: If it has to fetch a robots.txt file while a session pool passed to the crawler isn't entered.
+            RequestValidationError: If the `user_data` of a request doesn't match the model that the router has for its
+                label. None of the requests is added then.
         """
         allowed_requests = []
         skipped = list[Request]()
@@ -1283,6 +1285,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             await asyncio.gather(*skipped_tasks)
             self._logger.warning('Some requests were skipped because they were disallowed based on the robots.txt file')
 
+        allowed_requests = [self._validate_added_request(request) for request in allowed_requests]
         request_manager = await self.get_request_manager()
 
         await request_manager.add_requests(
@@ -1806,6 +1809,34 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             else:
                 yield Request.from_url(url)
 
+    def _validate_added_request(self, request: str | Request) -> str | Request:
+        """Validate the `user_data` of a request being added, if the router has a model for its label.
+
+        Returns a copy of the request with the parsed data, so that the request of the caller stays as it is.
+        """
+        label = request.label if isinstance(request, Request) else None
+        # Not `self.router`, which would create an empty router, and the `router` setter would then refuse the user's.
+        model = self._router.get_user_data_model(label) if self._router is not None else None
+        if model is None:
+            return request
+
+        if isinstance(request, str):
+            request = Request.from_url(request)
+
+        user_data = validate_user_data(request.user_data, label=label, model=model)
+        return request.model_copy(update={'user_data': user_data})
+
+    def _check_added_requests(self, requests: Sequence[str | Request]) -> None:
+        """Raise an error if the `user_data` of any request doesn't match the model that the router has for its label.
+
+        It leaves the requests as they are. A URL can still be relative here, so it isn't converted to a request.
+        """
+        for request in requests:
+            label, user_data = (request.label, request.user_data) if isinstance(request, Request) else (None, {})
+            model = self.router.get_user_data_model(label)
+            if model is not None:
+                validate_user_data(user_data, label=label, model=model)
+
     async def _add_requests(
         self,
         context: BasicCrawlingContext,
@@ -1817,7 +1848,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         **kwargs: Unpack[EnqueueLinksKwargs],
     ) -> None:
         """Add requests method aware of the crawling context."""
-        if rq_id or rq_name or rq_alias:
+        uses_own_request_manager = not (rq_id or rq_name or rq_alias)
+        if not uses_own_request_manager:
             request_manager: RequestManager = await RequestQueue.open(
                 id=rq_id,
                 name=rq_name,
@@ -1829,7 +1861,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             request_manager = await self.get_request_manager()
 
         limit = kwargs.get('limit')
-        context_aware_requests = list[Request]()
+        context_aware_requests = list[str | Request]()
         base_url = kwargs.get('base_url') or context.request.loaded_url or context.request.url
         requests_iterator = self._convert_url_to_request_iterator(requests, base_url)
         filter_requests_iterator = self._enqueue_links_filter_iterator(requests_iterator, context.request.url, **kwargs)
@@ -1841,7 +1873,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             dst_request.crawl_depth = context.request.crawl_depth + 1
 
             if self._max_crawl_depth is None or dst_request.crawl_depth <= self._max_crawl_depth:
-                context_aware_requests.append(dst_request)
+                # The requests in another queue aren't handled by the router of this crawler.
+                context_aware_requests.append(
+                    self._validate_added_request(dst_request) if uses_own_request_manager else dst_request
+                )
 
         return await request_manager.add_requests(context_aware_requests)
 
@@ -2025,7 +2060,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             session_error = error
             session = Session(id=request.session_id, retired=True)
         proxy_info = session.proxy_info
-        result = RequestHandlerRunResult(key_value_store_getter=self.get_key_value_store)
+        result = RequestHandlerRunResult(
+            key_value_store_getter=self.get_key_value_store,
+            requests_validator=self._check_added_requests,
+        )
         send_request = (
             self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append)
             if session_error is None

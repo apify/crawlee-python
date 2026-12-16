@@ -31,7 +31,7 @@ The `url`, `method`, `payload`, and `unique_key` fields are frozen. To change th
 
 The `label` decides which handler processes a request. The <ApiLink to="class/Router">`Router`</ApiLink> looks up a handler registered for the request's label and falls back to the default handler when there's no label or no matching handler. For details, see [Request router](./request-router).
 
-The `user_data` mapping carries data from the handler that created a request to the handler that processes it. It's stored with the request in the queue, so it survives retries and crawler restarts with a persistent storage. Values must be JSON-serializable. Crawlee also keeps its own metadata under the reserved `__crawlee` key of `user_data`, so don't write to that key.
+The `user_data` mapping carries data from the handler that created a request to the handler that processes it. It's stored with the request in the queue, so it survives retries and crawler restarts with a persistent storage. Values must be JSON-serializable. Crawlee also keeps its own metadata under the reserved `__crawlee` key of `user_data`, so don't write to that key. To validate the data before a handler gets it, see [Validating user data](./request-router#validating-user-data).
 
 Both `label` and `user_data` can be set on a single request with `from_url`, or on every link enqueued from a page with `context.enqueue_links` and `context.add_requests`. In the following example, the start request carries a `source` value, and the default handler enqueues the links it finds with the `DETAIL` label and extra user data that the detail handler reads.
 

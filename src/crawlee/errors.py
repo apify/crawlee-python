@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-from typing import Generic
+from typing import TYPE_CHECKING, Generic
 
 from typing_extensions import TypeVar, override
 
 from crawlee._types import BasicCrawlingContext
 from crawlee._utils.docs import docs_group
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pydantic_core import ErrorDetails
 
 __all__ = [
     'ContextPipelineFinalizationError',
@@ -19,6 +24,7 @@ __all__ = [
     'RequestCollisionError',
     'RequestHandlerError',
     'RequestThrottledError',
+    'RequestValidationError',
     'RetryRequestError',
     'ServiceConflictError',
     'SessionError',
@@ -43,6 +49,20 @@ class NonRetryableError(Exception):
 
     The crawler skips the error handler and passes the request to the failed request handler right away.
     """
+
+
+@docs_group('Errors')
+class RequestValidationError(NonRetryableError):
+    """Raised when the `user_data` of a request doesn't match the model that the router has for its label.
+
+    The same data would fail again, so the request isn't retried.
+    """
+
+    def __init__(self, label: str | None, errors: Sequence[ErrorDetails]) -> None:
+        details = '\n'.join(f'- {".".join(map(str, error["loc"])) or "user_data"}: {error["msg"]}' for error in errors)
+        super().__init__(f'`user_data` of a request with label `{label}` failed validation:\n{details}')
+        self.label = label
+        self.errors = errors
 
 
 @docs_group('Errors')

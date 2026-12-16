@@ -314,8 +314,10 @@ class RequestHandlerRunResult:
         self,
         *,
         key_value_store_getter: GetKeyValueStoreFunction,
+        requests_validator: Callable[[Sequence[str | Request]], None] | None = None,
     ) -> None:
         self._key_value_store_getter = key_value_store_getter
+        self._requests_validator = requests_validator
         self.add_requests_calls = list[AddRequestsKwargs]()
         self.push_data_calls = list[PushDataFunctionCall]()
         self.key_value_store_changes = dict[tuple[str | None, str | None, str | None], KeyValueStoreChangeRecords]()
@@ -333,6 +335,12 @@ class RequestHandlerRunResult:
         specified_params = sum(1 for param in [rq_id, rq_name, rq_alias] if param is not None)
         if specified_params > 1:
             raise ValueError('Only one of `rq_id`, `rq_name` or `rq_alias` can be provided.')
+
+        # Checked right away, so that invalid `user_data` fails in the request handler. The requests in another queue
+        # aren't handled by the router of this crawler.
+        if self._requests_validator is not None and specified_params == 0:
+            self._requests_validator(requests)
+
         self.add_requests_calls.append(
             AddRequestsKwargs(requests=requests, rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
         )
