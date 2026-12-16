@@ -20,6 +20,16 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 
+def _snapshot(request: Request) -> Request:
+    """Return an independent `Request` copy of `request`, round-tripped through JSON.
+
+    The JSON is the same as the SQL and Redis backends store. The backend stores and returns such copies, so changing a
+    request after it's added or returned doesn't change the stored one, and a subclass such as `CrawlingRequest` is
+    stored as a plain `Request`.
+    """
+    return Request.model_validate_json(request.model_dump_json(by_alias=True))
+
+
 class MemoryRequestQueueBackend(RequestQueueBackend):
     """Memory implementation of the request queue backend.
 
@@ -178,10 +188,10 @@ class MemoryRequestQueueBackend(RequestQueueBackend):
                 continue
 
             # A new request is appended to the end of the queue. A re-add of a still-pending request keeps the
-            # originally enqueued object: the incoming duplicate is typically a freshly built one that lost the
+            # originally enqueued request: the incoming duplicate is typically a freshly built one that lost the
             # state accumulated so far (e.g. `retry_count`).
             if not was_already_present:
-                self._pending_requests[request.unique_key] = request
+                self._pending_requests[request.unique_key] = _snapshot(request)
                 new_total_request_count += 1
                 new_pending_request_count += 1
 
@@ -221,16 +231,17 @@ class MemoryRequestQueueBackend(RequestQueueBackend):
 
         # Mark as in progress.
         self._in_progress_requests[request.unique_key] = request
-        return request
+        return _snapshot(request)
 
     @override
     async def get_request(self, unique_key: str) -> Request | None:
         await self._update_metadata(update_accessed_at=True)
-        return (
+        request = (
             self._pending_requests.get(unique_key)
             or self._in_progress_requests.get(unique_key)
             or self._handled_requests.get(unique_key)
         )
+        return None if request is None else _snapshot(request)
 
     @override
     async def mark_request_as_handled(self, request: Request) -> ProcessedRequest | None:
@@ -243,7 +254,7 @@ class MemoryRequestQueueBackend(RequestQueueBackend):
             request.handled_at = datetime.now(UTC)
 
         # Move request to handled storage.
-        self._handled_requests[request.unique_key] = request
+        self._handled_requests[request.unique_key] = _snapshot(request)
 
         # Remove from in-progress.
         del self._in_progress_requests[request.unique_key]
@@ -276,8 +287,8 @@ class MemoryRequestQueueBackend(RequestQueueBackend):
         del self._in_progress_requests[request.unique_key]
 
         # Add the request back to the pending queue. Unlike a re-add, a reclaim carries the state accumulated
-        # while the request was in progress, so the reclaimed object supersedes the one that was fetched.
-        self._pending_requests[request.unique_key] = request
+        # while the request was in progress, so the reclaimed request supersedes the one that was fetched.
+        self._pending_requests[request.unique_key] = _snapshot(request)
         if forefront:
             self._pending_requests.move_to_end(request.unique_key, last=False)
 

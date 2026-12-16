@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from crawlee import Request
+from crawlee import CrawlingRequest, Request
 from crawlee.storage_backends import MemoryStorageBackend
 
 if TYPE_CHECKING:
@@ -222,11 +222,12 @@ async def test_readd_keeps_the_originally_enqueued_request(rq_backend: MemoryReq
     await rq_backend.add_batch_of_requests([duplicate])
     await rq_backend.add_batch_of_requests([duplicate], forefront=True)
 
-    assert await rq_backend.get_request(original.unique_key) is original
+    assert await rq_backend.get_request(original.unique_key) == original
     assert await rq_backend.is_empty() is False
 
     fetched = await rq_backend.fetch_next_request()
-    assert fetched is original
+    assert fetched == original
+    assert fetched is not None
     assert fetched.user_data['version'] == 1
     await rq_backend.mark_request_as_handled(fetched)
 
@@ -308,17 +309,18 @@ async def test_reclaim_stores_the_modified_request(rq_backend: MemoryRequestQueu
     await rq_backend.add_batch_of_requests([request])
 
     fetched = await rq_backend.fetch_next_request()
-    assert fetched is request
+    assert fetched == request
 
     modified = request.model_copy(deep=True)
     modified.user_data['reclaimed'] = True
     await rq_backend.reclaim_request(modified)
 
-    assert await rq_backend.get_request(request.unique_key) is modified
+    assert await rq_backend.get_request(request.unique_key) == modified
     assert await rq_backend.is_empty() is False
 
     reclaimed = await rq_backend.fetch_next_request()
-    assert reclaimed is modified
+    assert reclaimed == modified
+    assert reclaimed is not None
     assert reclaimed.user_data['reclaimed'] is True
 
 
@@ -341,3 +343,34 @@ async def test_reclaim_to_forefront_moves_request_to_the_front(rq_backend: Memor
         'https://example.com/1',
         'https://example.com/2',
     ]
+
+
+async def test_changing_added_or_fetched_request_keeps_stored_one(rq_backend: MemoryRequestQueueBackend) -> None:
+    """Changing a request after it's added or fetched doesn't change the request the queue stores."""
+    request = Request.from_url('https://example.com/page', user_data={'key': 'added'})
+    await rq_backend.add_batch_of_requests([request])
+    request.user_data['key'] = 'changed-after-add'
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.user_data['key'] == 'added'
+    fetched.user_data['key'] = 'changed-after-fetch'
+
+    stored = await rq_backend.get_request(request.unique_key)
+    assert stored is not None
+    assert stored.user_data['key'] == 'added'
+
+
+async def test_crawling_request_is_stored_as_request(rq_backend: MemoryRequestQueueBackend) -> None:
+    """A `CrawlingRequest` given back to the queue is stored and returned as a plain `Request`."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/page')])
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+
+    crawling_request = CrawlingRequest.from_request(fetched)
+    crawling_request.crawl_depth = 2
+    await rq_backend.mark_request_as_handled(crawling_request)
+
+    stored = await rq_backend.get_request(fetched.unique_key)
+    assert type(stored) is Request
+    assert CrawlingRequest.from_request(stored).crawl_depth == 2
