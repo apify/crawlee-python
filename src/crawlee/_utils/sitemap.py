@@ -388,10 +388,11 @@ async def _process_raw_source(
 
     content = source['content']
     parser = _get_parser('text/xml')
-    # The origin is the same for every item of the source, and for a raw source it is a hash of the whole content.
-    origin_url = _get_origin_url(source)
 
     try:
+        # The origin is the same for every item of the source, and for a raw source it is a hash of the whole content.
+        origin_url = _get_origin_url(source)
+
         # Process the content
         async for item in parser.process_chunk(content):
             async for result in _process_sitemap_item(
