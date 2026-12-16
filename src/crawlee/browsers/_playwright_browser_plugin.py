@@ -115,9 +115,9 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
     @property
     @override
     def _persistent_profile(self) -> str | Path | None:
-        if getattr(self, '_use_incognito_pages', False):
+        if self._use_incognito_pages:
             return None
-        return getattr(self, '_user_data_dir', None)
+        return self._user_data_dir
 
     @property
     @override
