@@ -89,14 +89,6 @@ async def wait_for_all_tasks_to_finish(
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
-            # If task is done, access the result to clear any exceptions
-            else:
-                try:
-                    task.result()
-                except asyncio.CancelledError:
-                    pass
-                except Exception as e:
-                    logger.warning('Task raised an exception: %s', e)
 
 
 def as_error_unless_cancelled(exc: asyncio.CancelledError) -> RuntimeError | None:

@@ -15,7 +15,7 @@ from crawlee import service_locator
 from crawlee._utils.urls import REDACTED_PROXY_PASSWORD
 from crawlee.events import EventManager
 from crawlee.events._types import Event, EventPersistStateData
-from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
+from crawlee.proxy_configuration import ProxyConfiguration, ProxyConfigurationInterface, ProxyInfo
 from crawlee.sessions import Session, SessionOptions, SessionPool
 from crawlee.sessions._models import SessionPoolModel
 from crawlee.storages import KeyValueStore
@@ -98,7 +98,7 @@ async def test_add_session_options_build_session() -> None:
         username='user',
         password='s3cret',
     )
-    proxy_configuration = Mock(spec=ProxyConfiguration)
+    proxy_configuration = Mock(spec=ProxyConfigurationInterface)
     proxy_configuration.new_proxy_info = AsyncMock(return_value=proxy_info)
 
     async with SessionPool(
@@ -117,7 +117,7 @@ async def test_add_session_options_build_session() -> None:
 async def test_add_session_keeps_passed_session() -> None:
     """Test that `add_session` adds a passed `Session` as it is, without the factory or a proxy."""
     create_session_function = Mock(side_effect=lambda options: Session(**options))
-    proxy_configuration = Mock(spec=ProxyConfiguration)
+    proxy_configuration = Mock(spec=ProxyConfigurationInterface)
     passed_session = Session(id='named')
 
     async with SessionPool(
@@ -459,6 +459,17 @@ async def test_proxy_configuration_sets_session_proxy() -> None:
     assert [proxy_info.url for proxy_info in factory_proxy_infos] == proxy_urls
 
 
+async def test_falsy_proxy_configuration_sets_proxy() -> None:
+    """Test that the pool takes proxies from a proxy configuration that is falsy, such as an empty sized one."""
+    proxy_info = ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000)
+    proxy_configuration = Mock(new_proxy_info=AsyncMock(return_value=proxy_info), __bool__=Mock(return_value=False))
+
+    async with SessionPool(proxy_configuration=proxy_configuration, persistence_enabled=False) as sp:
+        session = await sp.get_session()
+
+    assert session.proxy_info == proxy_info
+
+
 async def test_restored_session_is_recreated_by_factory() -> None:
     """Test that a restored session goes through the factory with its state and the refreshed persisted proxy."""
     persisted_proxy_info = ProxyInfo(
@@ -479,7 +490,7 @@ async def test_restored_session_is_recreated_by_factory() -> None:
     ) as sp:
         await sp.get_session()
 
-    proxy_configuration = Mock(spec=ProxyConfiguration)
+    proxy_configuration = Mock(spec=ProxyConfigurationInterface)
     proxy_configuration.new_proxy_info = AsyncMock(return_value=refreshed_proxy_info)
     create_session_function = Mock(side_effect=lambda options: Session(**options))
 

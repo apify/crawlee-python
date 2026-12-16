@@ -1056,6 +1056,10 @@ async def request_handler(context: ParselCrawlingContext) -> None:
     session.user_data['logged_in'] = True
 ```
 
+### `proxy_configuration` is typed by a protocol
+
+`BasicCrawlerOptions.proxy_configuration` is typed by the new `ProxyConfigurationInterface` protocol from `crawlee.proxy_configuration`, so a type checker flags any other `ProxyConfiguration` method called through it, such as `new_url()`, and a `new_proxy_info()` call without an argument.
+
 ### `max_session_rotations` is removed
 
 Session errors no longer have their own retry budget, the same as in Crawlee JS v4. The `max_session_rotations` crawler option and the `Request.session_rotation_count` property are removed. A `SessionError`, which includes a `ProxyError` and a blocked response, retires the session and counts towards `max_request_retries` like any other error. With the defaults, a request that keeps failing with session errors gets 4 attempts instead of 10. To allow more attempts on blocked requests, raise `max_request_retries`.
@@ -1371,6 +1375,14 @@ A request manager that wraps another one also forwards the new `set_expected_req
 
 In v1, `RequestQueue.purge()` worked around a storage backend that didn't support purging. It dropped an unnamed queue and opened the default queue in its place, and it skipped a named queue with a warning. In v2, it raises the backend's `NotImplementedError`, the same as Crawlee JS. The Apify platform's storage backend doesn't support purging, so on the platform, call `drop()` or open a new queue instead.
 
+### `RequestQueue.add_requests` reports a failed batch
+
+`RequestQueue.add_requests()` adds the first batch before it returns and the rest in the background. With `wait_for_all_requests_to_be_added=True`, it now raises the error of the first background batch that fails, and the batches after it aren't added. In v1, it logged a warning and returned normally. A batch error that comes after the wait timed out or was cancelled is logged as an error. In v1, an error that the storage backend raised for the cancel came out of `add_requests()`, even in place of the caller's `CancelledError`. Without the wait, a batch that fails in the background is logged as an error, and the batches after it are still added. In v1, the first failed batch stopped the rest. `crawler.add_requests()` passes these options to the queue, so it behaves the same.
+
+### `RequestQueue.add_requests` rejects a `batch_size` below 1
+
+`RequestQueue.add_requests()` raises a `ValueError` for a `batch_size` below 1 before it adds any request. In v1, a `batch_size` of 0 added no request, and a negative one left out the last requests. `crawler.add_requests()` passes `batch_size` to the queue, so it raises too.
+
 ### `SitemapRequestLoader` and requests in progress
 
 `SitemapRequestLoader.mark_request_as_handled` now raises a `ValueError` for a request that the loader isn't processing, such as one it never returned or one that's already handled. Crawlee JS raises in the same case. In v1, such a call did nothing.
@@ -1457,7 +1469,7 @@ A `RequestThrottledError` you raise yourself now starts the domain's backoff and
 
 The `inner` argument of `ThrottlingRequestManager` is now optional, the same as in Crawlee JS. Without it, `request_manager_opener` opens the default store on first use, such as the default request queue for `RequestQueue.open`. Until then, and again after `drop()`, the `inner` property returns `None`, so its type is now `TRequestManager | None`. If you pass `inner`, the property returns it as before.
 
-Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Each throttler opens its per-domain queues under the alias `throttled-{id}-{domain}`, with both parts percent-encoded, where `{id}` is its new `id` argument or a per-process counter, so throttlers that list the same domain no longer share its queue. v2 doesn't open the `throttled-{domain}` queues that a v1 run left, so their requests are neither crawled nor purged. To keep them, add them to the new per-domain queues, or crawl them with a v1 run first.
+Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Each throttler opens its per-domain queues under the alias `throttled-{id}-{domain}`, with the domain in its punycode form and both parts percent-encoded, where `{id}` is its new `id` argument or a per-process counter, so throttlers that list the same domain no longer share its queue. v2 doesn't open the `throttled-{domain}` queues that a v1 run left, so their requests are neither crawled nor purged. To keep them, add them to the new per-domain queues, or crawl them with a v1 run first.
 
 ## Events
 
@@ -1850,6 +1862,8 @@ Each dataset logs the warning about unsupported arguments once for each set of a
 `RequestQueue.purge()` no longer logs the `Storage client "..." does not support purging the request queue.` warnings. It raises `NotImplementedError` instead. For details, see [`RequestQueue.purge` raises when the storage backend can't purge](#requestqueuepurge-raises-when-the-storage-backend-cant-purge).
 
 When the connection to Redis keeps failing while `RedisStorageBackend` adds requests, `RequestQueue.add_requests` logs the WARNING `Following requests were not processed even after 5 attempts:`, followed by the requests on the next line. In v1, the error was raised instead. For details, see [`RedisStorageBackend` keeps the request queue in a sorted set](#redisstoragebackend-keeps-the-request-queue-in-a-sorted-set).
+
+`RequestQueue.add_requests()` with `wait_for_all_requests_to_be_added=True` no longer logs the WARNING `Task raised an exception: <error>` when a batch fails. It raises the error instead. Without the wait, or after the wait timed out or was cancelled, a batch that fails in the background logs the new ERROR `Failed to add a batch of requests to the request queue in the background` with the traceback. For details, see [`RequestQueue.add_requests` reports a failed batch](#requestqueueadd_requests-reports-a-failed-batch).
 
 The WARNING `<error>: retrying (<attempt>/3)` that the crawler logged before another attempt at fetching a request, taking a session or marking a request as handled is removed. The crawler no longer retries fetching a request or taking a session, and a mark gets a second attempt after the new WARNING `Failed to mark request to <url> as handled, trying again: <error>`. For details, see [The crawler makes fewer attempts at request manager and session pool calls](#the-crawler-makes-fewer-attempts-at-request-manager-and-session-pool-calls).
 
