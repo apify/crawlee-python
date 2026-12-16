@@ -196,7 +196,7 @@ class StagehandBrowserController(BrowserController):
             if self._browser is not None and self._browser.is_connected():
                 await self._browser.close()
         finally:
-            # A disconnected browser distinguishes closed from not yet started.
+            # `self._browser` is left set: `None` means not yet started, a disconnected browser means closed.
             self._browser_context = None
 
     @override
