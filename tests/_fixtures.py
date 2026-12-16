@@ -12,7 +12,6 @@ import pytest
 from curl_cffi import CurlHttpVersion
 
 from crawlee import service_locator
-from crawlee._service_locator import ServiceLocator
 from crawlee._utils.public_suffix import PUBLIC_SUFFIX_LIST_SNAPSHOT
 from crawlee.crawlers import BasicCrawler
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
@@ -65,10 +64,7 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
         monkeypatch.setenv('CRAWLEE_STORAGE_DIR', str(tmp_path))
 
         # Reset the services in the service locator.
-        service_locator._configuration = None
-        ServiceLocator.global_event_manager = None
-        service_locator._storage_backend = None
-        service_locator.storage_instance_manager.clear_cache()
+        service_locator.reset()
 
         # Verify that the test environment was set up correctly.
         assert os.environ.get('CRAWLEE_STORAGE_DIR') == str(tmp_path)

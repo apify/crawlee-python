@@ -151,6 +151,41 @@ service_locator.set_configuration(Configuration(purge_on_start=False))
 
 To get a modified copy of an existing instance, use `model_copy(update=...)`. It takes field names, not the `CRAWLEE_` aliases, and doesn't validate the values.
 
+## Crawler methods use the crawler's services
+
+While a public method of a crawler runs, such as `run()` or `add_requests()`, `service_locator` returns the crawler's configuration and storage backend, also in the request handlers. In v1, it always returned the global ones. A storage opened in a request handler without a `storage_backend` now uses the crawler's storage backend, and `service_locator.get_configuration()` and `Configuration.get_global_configuration()` return the crawler's configuration there. The components a crawler creates use its services too, such as the log level it applies when it configures logging, the browser launch defaults of its browser pool and the storage backend that its load signals watch. For details, see [Service locator](../concepts/service-locator#services-in-crawler-methods).
+
+Note that:
+
+- `service_locator.set_configuration()` and `service_locator.set_storage_backend()` called within a crawler method act on the crawler's services. Once the crawler has used a service, as in a request handler, setting another instance raises a `ServiceConflictError`. In v1, they acted on the global services.
+- A crawler created within a method of another crawler takes that crawler's services for the ones you don't pass. In v1, it took the global ones.
+- A crawler takes a storage backend you don't pass from the global services when it first uses one, so you can still register a global storage backend after you create the crawler. In v1, creating the crawler took the global storage backend, so registering one afterwards raised a `ServiceConflictError`.
+- `Configuration.get_global_configuration()` called on a subclass of `Configuration` within a crawler method checks the crawler's configuration. With a `MyConfiguration` registered globally and a plain `Configuration` passed to the crawler, it raises a `TypeError` in a request handler.
+- A `ThrottlingRequestManager` without a `service_locator` keeps the service locator active when you create it. A `RequestList`, `SitemapRequestLoader`, `Statistics` or `SessionPool` without its own key-value store keeps it for the store it persists to, and `Statistics` for its error snapshots. Created at the top level of a script, they use the global services, also when you pass them to a crawler with services of its own. In v1, they opened their stores through the global services when they first used them.
+- The default event manager takes its intervals from the configuration active where something first uses it, such as the configuration of the first crawler that runs.
+- `HttpxHttpClient` sets the level of the `httpx2` logger whenever it opens a connection pool, as for its first request, from the configuration active there. In v1, it set the level when it was created, from the global configuration.
+
+`service_locator` raises an `AttributeError` on attribute writes. To drop the services between tests, call `service_locator.reset()`, which also drops the event manager and the cached storages. To replace a service in a test, set it with `service_locator.set_*()` after the reset.
+
+**Before (v1):**
+
+```python
+from crawlee import service_locator
+
+service_locator._configuration = None
+service_locator._storage_client = None
+service_locator._event_manager = None
+service_locator.storage_instance_manager.clear_cache()
+```
+
+**Now (v2):**
+
+```python
+from crawlee import service_locator
+
+service_locator.reset()
+```
+
 ## `STATUS_MESSAGE` replaces `CRAWLER_STATUS`
 
 The `Event.CRAWLER_STATUS` event is replaced by `Event.STATUS_MESSAGE`, whose value is `'statusMessage'`, the same as in Crawlee JS. Its payload model `EventCrawlerStatusData` is replaced by `EventStatusMessageData`, which keeps `crawler_id` and `message` and adds two fields:
@@ -1708,7 +1743,7 @@ A custom event manager that has to await something to start, such as a connectio
 
 `Statistics`, `SessionPool`, `DefaultRenderingTypePredictor` and `SitemapRequestLoader` now persist their state by default, the same as Crawlee JS. In v1, they persisted only with `persistence_enabled=True`, and `SitemapRequestLoader` only with a `persist_state_key`.
 
-The session pool and the predictor that a crawler creates persist to the crawler's key-value store, like its default statistics. The default statistics of `AdaptivePlaywrightCrawler` now persist there too. Instances you create yourself use the default key-value store of the global storage backend, even when the crawler has a storage backend of its own. When such an instance first loads its state, it retrieves the global storage backend, configuration and event manager from the `service_locator`, so setting any of them afterwards raises `ServiceConflictError`. A `Statistics`, `SessionPool` or `DefaultRenderingTypePredictor` loads its state when it's entered, and a `SitemapRequestLoader` right after it's created, so set these services before that. `SitemapRequestLoader` stores its state under `CRAWLEE_SITEMAP_REQUEST_LOADER_STATE` unless you pass a `persist_state_key`, which no longer accepts `None`. Loaders without their own key share it, so a loader created after another one in the same process has saved its state resumes that state instead of loading its own sitemaps. Give each loader its own `persist_state_key`.
+The session pool and the predictor that a crawler creates persist to the crawler's key-value store, like its default statistics. The default statistics of `AdaptivePlaywrightCrawler` now persist there too. Instances you create yourself use the default key-value store of the services active when you create them. Created at the top level of a script, that's the global storage backend, even when the crawler has a storage backend of its own. When such an instance first loads its state, it retrieves the storage backend, configuration and event manager of those services, so setting any of them afterwards raises `ServiceConflictError`. A `Statistics`, `SessionPool` or `DefaultRenderingTypePredictor` loads its state when it's entered, and a `SitemapRequestLoader` right after it's created, so set these services before that. `SitemapRequestLoader` stores its state under `CRAWLEE_SITEMAP_REQUEST_LOADER_STATE` unless you pass a `persist_state_key`, which no longer accepts `None`. Loaders without their own key share it, so a loader created after another one in the same process has saved its state resumes that state instead of loading its own sitemaps. Give each loader its own `persist_state_key`.
 
 To keep the v1 behavior, pass `persistence_enabled=False` to the instances you create. A crawler has no option to turn off persistence of the objects it creates, so pass your own instead. As described in [Crawlers manage only what they create](#crawlers-manage-only-what-they-create), enter a session pool or a predictor with `async with` before the run, but not the statistics, which the crawler enters itself.
 
@@ -2015,7 +2050,9 @@ The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tas
 
 The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
 
-The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now starts with `Implicit creation of the event manager will implicitly set the global configuration as side effect.` It comes when something first uses the event manager, such as a crawler run, where v1 logged it when a crawler was created.
+The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now reads `Implicit creation of the event manager will implicitly set the configuration as side effect. It is advised to explicitly first set the configuration or the event manager instead.` It comes when something outside the crawler's methods first uses the event manager while no global configuration is set, where v1 logged it when a crawler was created. Likewise, the warning about the implicit creation of the storage backend comes when a crawler that got a `configuration` but no `storage_backend` first uses a storage backend while no global configuration is set, where v1 logged it when such a crawler was created.
+
+The DEBUG message that a `RecoverableState` without a key-value store factory logs now reads `No explicit key_value_store set for recoverable state. Recovery will use a KeyValueStore opened with the active service locator, potentially retrieving its storage backend in the process. It is recommended to initialize RecoverableState with explicit key_value_store to avoid side effects.`
 
 When a run finishes, the crawler logs a new INFO message `Finished! Total <n> requests: <succeeded> succeeded, <failed> failed.` For details, see [`STATUS_MESSAGE` replaces `CRAWLER_STATUS`](#status_message-replaces-crawler_status).
 
