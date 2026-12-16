@@ -9,10 +9,15 @@ from crawlee._utils.docs import docs_group
 from crawlee.http_clients import HttpResponse
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-    from typing import NotRequired, Self
+    from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+    from datetime import timedelta
+    from typing import NotRequired, Self, Unpack
 
-    from playwright.async_api import Response
+    from playwright.async_api import Position, Response
+
+    from crawlee import RequestTransformAction
+    from crawlee._request import RequestOptions
+    from crawlee._types import EnqueueLinksKwargs, JsonSerializable
 
 
 @docs_group('Functions')
@@ -31,6 +36,63 @@ class BlockRequestsFunction(Protocol):
         Args:
             url_patterns: List of URL patterns to block. If None, uses default patterns.
             extra_url_patterns: Additional URL patterns to append to the main patterns list.
+        """
+
+
+@docs_group('Functions')
+class EnqueueLinksByClickingElementsFunction(Protocol):
+    """A function for enqueueing the URLs that a page navigates to when its elements are clicked.
+
+    Some pages navigate from click handlers, so their links have no `href` attribute that `enqueue_links` could
+    extract. This function clicks all the elements matching a selector, one by one. It enqueues the navigation requests
+    of the page, including their method, headers and payload, the URLs of the opened popups and the URLs passed to the
+    History API. The page itself stays where it is.
+
+    The clicked elements are moved and restyled so that the mouse can reach them, and the click handlers can change
+    the page too. Call this function as the last operation on the page.
+
+    Clicking takes time, so use a selector that matches only the elements expected to navigate. The clicks count
+    towards the request handler timeout, which `extend_timeout` can extend. In a headful browser only the elements of
+    the focused tab can be clicked reliably, so limit the crawler to one page at a time there.
+    """
+
+    async def __call__(
+        self,
+        *,
+        selector: str,
+        click_options: ClickOptions | None = None,
+        wait_for_page_idle: timedelta = ...,
+        max_wait_for_page_idle: timedelta = ...,
+        label: str | None = None,
+        user_data: Mapping[str, JsonSerializable] | None = None,
+        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None = None,
+        rq_id: str | None = None,
+        rq_name: str | None = None,
+        rq_alias: str | None = None,
+        **kwargs: Unpack[EnqueueLinksKwargs],
+    ) -> None:
+        """Call dunder method.
+
+        Args:
+            selector: A CSS or XPath selector of the elements to click.
+            click_options: Options for Playwright's `ElementHandle.click()` method.
+            wait_for_page_idle: How long the page has to be without a request, a navigation or a new popup after the
+                last click. Defaults to 1 second. Increase it when the page navigates later than that.
+            max_wait_for_page_idle: The maximum time to wait for the page to become idle. Defaults to 5 seconds.
+            label: Label for the newly created `Request` objects, used for request routing.
+            user_data: User data to be provided to the newly created `Request` objects.
+            transform_request_function: A function that takes `RequestOptions` and returns either:
+                - Modified `RequestOptions` to update the request configuration,
+                - `'skip'` to exclude the request from being enqueued,
+                - `'unchanged'` to use the original request options without modification.
+            rq_id: ID of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be
+                provided.
+            rq_name: Name of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`
+                can be provided.
+            rq_alias: Alias of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`
+                can be provided.
+            **kwargs: Options for filtering the requests. As with `enqueue_links`, the `strategy` defaults to
+                `same-hostname`.
         """
 
 
@@ -118,3 +180,28 @@ class GotoOptions(TypedDict):
 
     referer: NotRequired[str]
     """Referer header value."""
+
+
+class ClickOptions(TypedDict):
+    """Keyword arguments for Playwright's `ElementHandle.click()` method."""
+
+    button: NotRequired[Literal['left', 'middle', 'right']]
+    """The mouse button to click with, defaults to 'left'."""
+
+    click_count: NotRequired[int]
+    """The number of clicks, defaults to 1."""
+
+    delay: NotRequired[float]
+    """Time between pressing and releasing the mouse button in milliseconds, defaults to 0."""
+
+    force: NotRequired[bool]
+    """Whether to skip the checks that the element can be clicked, defaults to `False`."""
+
+    modifiers: NotRequired[Sequence[Literal['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift']]]
+    """Modifier keys to hold during the click."""
+
+    position: NotRequired[Position]
+    """A point to click, relative to the top-left corner of the element. Defaults to the center of the element."""
+
+    timeout: NotRequired[float]
+    """Maximum time in milliseconds to wait until the element can be clicked, defaults to the timeout of the page."""
