@@ -215,7 +215,7 @@ async def test_skips_and_retires_disconnected_browser() -> None:
 
 async def test_identify_inactive_browsers_retires_disconnected_browser() -> None:
     """Disconnected browsers are retired immediately, while idle connected browsers wait for `is_opening_pages`."""
-    disconnected_idle = _make_controller(is_connected=False, idle_time=timedelta(seconds=0))
+    disconnected = _make_controller(is_connected=False, idle_time=timedelta(seconds=0))
     disconnected_opening = _make_controller(
         is_connected=False,
         is_opening_pages=True,
@@ -235,14 +235,12 @@ async def test_identify_inactive_browsers_retires_disconnected_browser() -> None
         identify_inactive_browsers_interval=timedelta(hours=1),
         close_inactive_browsers_interval=timedelta(hours=1),
     ) as pool:
-        pool._active_browsers.extend(
-            [disconnected_idle, disconnected_opening, connected_idle_opening, connected_active]
-        )
+        pool._active_browsers.extend([disconnected, disconnected_opening, connected_idle_opening, connected_active])
 
         pool._identify_inactive_browsers()
 
-        assert disconnected_idle not in pool.active_browsers
-        assert disconnected_idle in pool.inactive_browsers
+        assert disconnected not in pool.active_browsers
+        assert disconnected in pool.inactive_browsers
         assert disconnected_opening not in pool.active_browsers
         assert disconnected_opening in pool.inactive_browsers
         assert connected_idle_opening in pool.active_browsers

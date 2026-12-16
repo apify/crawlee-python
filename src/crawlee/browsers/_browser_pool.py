@@ -354,7 +354,10 @@ class BrowserPool:
         self,
         browser_plugin: BrowserPlugin,
     ) -> BrowserController | None:
-        """Pick a connected browser with free capacity that matches the specified plugin."""
+        """Pick a connected browser with free capacity that matches the specified plugin.
+
+        Any disconnected browser found along the way is retired.
+        """
         for browser in list(self._active_browsers):
             if not browser.is_browser_connected:
                 self._retire_browser(browser)
