@@ -143,8 +143,8 @@ class _BasicCrawlerOptions(TypedDict):
     `SessionPoolInterface`. Keep it open with `async with` until every crawler using it has finished."""
 
     proxy_configuration: NotRequired[ProxyConfigurationInterface | None]
-    """A `ProxyConfiguration`, or another proxy configuration implementation, that assigns proxies to the sessions of
-    the crawler's default session pool. With a custom `session_pool`, pass it to the pool instead."""
+    """A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`, that assigns proxies to the
+    sessions of the crawler's default session pool. With a custom `session_pool`, pass it to the pool instead."""
 
     http_client: NotRequired[HttpClientInterface]
     """A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in HTTP crawlers, for
@@ -373,9 +373,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration, or another
                 implementation of `SessionPoolInterface`. Keep it open with `async with` until every crawler using it
                 has finished.
-            proxy_configuration: A `ProxyConfiguration`, or another proxy configuration implementation, that assigns
-                proxies to the sessions of the crawler's default session pool. With a custom `session_pool`, pass it to
-                the pool instead, since the crawler doesn't accept both.
+            proxy_configuration: A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`,
+                that assigns proxies to the sessions of the crawler's default session pool. With a custom
+                `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
             http_client: A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in
                 HTTP crawlers, for robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with`
                 until every crawler using it has finished. Without one, the crawler opens an `ImpitHttpClient` with

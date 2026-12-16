@@ -13,7 +13,7 @@ from crawlee._utils.urls import REDACTED_PROXY_PASSWORD, redact_proxy_url
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
-__all__ = ['ProxyConfiguration', 'ProxyInfo']
+__all__ = ['ProxyConfiguration', 'ProxyConfigurationInterface', 'ProxyInfo']
 
 
 @dataclass
@@ -120,7 +120,9 @@ class ProxyConfiguration:
 
         self._url_validator = TypeAdapter(AnyHttpUrl)
 
-        # Validation
+        # Unlike Crawlee JS, a configuration without proxies raises. JS accepts it only as a base for the Apify SDK
+        # subclass, and a bare instance fails on its first proxy pick. A custom proxy source implements
+        # `ProxyConfigurationInterface` instead.
         if sum(map(bool, (proxy_urls, new_url_function))) != 1:
             raise ValueError('Exactly one of `proxy_urls` and `new_url_function` must be specified (and non-empty).')
 

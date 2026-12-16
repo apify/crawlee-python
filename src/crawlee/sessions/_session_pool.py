@@ -69,14 +69,14 @@ class SessionPool:
                 options, so that a restored session keeps its state. The persisted state doesn't store proxy passwords,
                 so put the password back into both `url` and `password` of a restored `proxy_info` that still
                 `has_redacted_password`, or the pool drops the restored session. Defaults to `Session(**options)`.
-            proxy_configuration: A `ProxyConfiguration`, or another proxy configuration implementation, that assigns
-                proxies to the sessions that the pool creates or restores. Before calling `create_session_function`, the
-                pool sets `proxy_info` in the options to the result of `proxy_configuration.new_proxy_info()`, called
-                with the proxy of a restored session or of the options passed to `add_session`. A `Session` passed to
-                `add_session` keeps its own `proxy_info`. With a `ProxyConfiguration`, a restored session without a
-                proxy, for example because `new_url_function` returned `None` for it, gets a new one, and so does one
-                whose password `new_proxy_info()` can't recover, since the persisted state doesn't store it. The cookies
-                of such a session then go out through a new IP.
+            proxy_configuration: A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`,
+                that assigns proxies to the sessions that the pool creates or restores. Before calling
+                `create_session_function`, the pool sets `proxy_info` in the options to the result of
+                `proxy_configuration.new_proxy_info()`, called with the proxy of a restored session or of the options
+                passed to `add_session`. A `Session` passed to `add_session` keeps its own `proxy_info`. With a
+                `ProxyConfiguration`, a restored session without a proxy, for example because `new_url_function`
+                returned `None` for it, gets a new one, and so does one whose password `new_proxy_info()` can't recover,
+                since the persisted state doesn't store it. The cookies of such a session then go out through a new IP.
             persistence_enabled: Flag to enable or disable state persistence of the pool.
             persist_state_kvs_name: The name of the `KeyValueStore` used for state persistence.
             persist_state_key: The key under which the session pool's state is stored in the `KeyValueStore`.

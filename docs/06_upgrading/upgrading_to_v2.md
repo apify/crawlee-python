@@ -1040,9 +1040,9 @@ async def request_handler(context: ParselCrawlingContext) -> None:
 
 ### A crawler takes any proxy configuration
 
-The `proxy_configuration` option of a crawler and of a `SessionPool` takes any proxy configuration, not only a `ProxyConfiguration`. Such a configuration has an async `new_proxy_info()` method, which takes the current proxy of the session or `None`, and returns a `ProxyInfo`, or `None` for no proxy. For how it handles the proxy of a restored session, see [Proxy configuration](../concepts/proxy-management#proxy-configuration).
+The `proxy_configuration` option of a crawler and of a `SessionPool` takes any proxy configuration that implements the `ProxyConfigurationInterface` protocol from `crawlee.proxy_configuration`, not only a `ProxyConfiguration`. Such a configuration has an async `new_proxy_info()` method, which takes the current proxy of the session or `None`, and returns a `ProxyInfo`, or `None` for no proxy. For how it handles the proxy of a restored session, see [Proxy configuration](../concepts/proxy-management#proxy-configuration).
 
-`BasicCrawlerOptions.proxy_configuration` is typed by this method, so a type checker flags any other `ProxyConfiguration` method called through it, such as `new_url()`, and a `new_proxy_info()` call without an argument.
+`BasicCrawlerOptions.proxy_configuration` is typed by `ProxyConfigurationInterface`, so a type checker flags any other `ProxyConfiguration` method called through it, such as `new_url()`, and a `new_proxy_info()` call without an argument.
 
 ### `max_session_rotations` is removed
 
