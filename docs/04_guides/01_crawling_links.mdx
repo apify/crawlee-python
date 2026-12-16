@@ -108,7 +108,7 @@ You'll often want to follow only links that match certain patterns. Pass the `in
 
 Some pages navigate from JavaScript click handlers, so their links have no `href` attribute to extract. With <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>, you can use the <ApiLink to="class/EnqueueLinksByClickingElementsFunction">`enqueue_links_by_clicking_elements`</ApiLink> helper for them. It clicks all the elements matching a `selector`, one by one, and enqueues what the page tries to navigate to, without leaving the page:
 
-- Navigation requests, including their method, headers and payload, so submitted forms work too.
+- Navigation requests, including their method and payload, so submitted forms work too.
 - Pages opened in a new tab or window.
 - URLs set by single-page applications through the History API.
 
@@ -118,7 +118,7 @@ It takes the same filtering options as <ApiLink to="class/EnqueueLinksFunction">
     {ClickElementsExample}
 </RunnableCodeBlock>
 
-After the last click, the helper waits until the page is idle for `wait_for_page_idle`, one second by default, but no longer than `max_wait_for_page_idle`, five seconds by default. Increase them if the page navigates later than that.
+After the last click, the helper waits until the page is idle for `wait_for_page_idle`, one second by default, but no longer than `max_wait_for_page_idle`, five seconds by default. Increase them if the page navigates later than that. An element that can't be clicked is skipped after two seconds, which you can change with the `timeout` in `click_options`.
 
 :::caution
 

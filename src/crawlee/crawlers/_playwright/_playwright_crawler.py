@@ -553,7 +553,12 @@ class PlaywrightCrawler(
 
             robots_txt_file = await self._get_robots_txt_file_for_url(context.request.url)
 
-            interceptor = ClickNavigationInterceptor(context.page, logger=context.log)
+            interceptor = ClickNavigationInterceptor(
+                context.page,
+                logger=context.log,
+                logger_once=self._logger_once,
+                register_deferred_cleanup=context.register_deferred_cleanup,
+            )
             navigations = await interceptor.click_elements(
                 selector,
                 click_options=click_options or ClickOptions(),

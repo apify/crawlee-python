@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import timedelta
@@ -7,10 +8,12 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import Page
 
 from crawlee import ConcurrencySettings, Glob, Request
 from crawlee.crawlers import PlaywrightCrawler
 from crawlee.storages import RequestQueue
+from tests.integration import server
 
 if TYPE_CHECKING:
     from yarl import URL
@@ -90,6 +93,7 @@ async def test_enqueues_navigation(server_url: URL, body: str) -> None:
 
     assert list(results) == ['/page_x']
     assert results['/page_x'][0].method == 'GET'
+    assert not results['/page_x'][0].headers
 
 
 async def test_enqueues_all_elements(server_url: URL) -> None:
@@ -112,8 +116,10 @@ async def test_enqueues_all_elements(server_url: URL) -> None:
 
 
 @pytest.mark.parametrize('target', [pytest.param('_self', id='same-page'), pytest.param('_blank', id='popup')])
-async def test_enqueues_form_submissions(server_url: URL, target: str) -> None:
-    """Test that forms with the same URL are enqueued with their method, headers and payload."""
+async def test_enqueues_form_submissions(server_url: URL, target: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that forms with the same URL are enqueued with their method, headers and payload, and sent only once."""
+    post_endpoint = AsyncMock(side_effect=server.post_echo)
+    monkeypatch.setattr(server, 'post_echo', post_endpoint)
     forms = [
         f'<form method="post" action="/post" target="{target}"><input name="id" value="{i}"><button class="link">'
         '</button></form>'
@@ -136,6 +142,7 @@ async def test_enqueues_form_submissions(server_url: URL, target: str) -> None:
         ('POST', b'id=0', '0'),
         ('POST', b'id=1', '1'),
     ]
+    assert post_endpoint.await_count == 2
     for request, _ in handled:
         assert request.headers['content-type'] == 'application/x-www-form-urlencoded'
         assert not {'user-agent', 'accept-language', 'cookie'} & set(request.headers)
@@ -304,6 +311,96 @@ async def test_warns_about_removed_elements(server_url: URL, caplog: pytest.LogC
 
     assert set(results) == {'/a'}
     assert '1 of 2 elements matching ".link" were removed from the page' in caplog.text
+
+
+async def test_warns_about_removed_elements_once(server_url: URL, caplog: pytest.LogCaptureFixture) -> None:
+    """Test that the warning about removed elements is not repeated for every request."""
+    crawler = PlaywrightCrawler()
+
+    @crawler.router.default_handler
+    async def handler(context: PlaywrightCrawlingContext) -> None:
+        await context.enqueue_links_by_clicking_elements(selector='.link', limit=0)
+
+    links = '<div class="link" onclick="document.body.innerHTML = ``"></div><div class="link"></div>'
+
+    with caplog.at_level(logging.WARNING):
+        stats = await crawler.run([_page_url(server_url, f'{links}{i}') for i in range(2)])
+
+    assert stats.requests_failed == 0
+    assert caplog.text.count('were removed from the page') == 1
+
+
+async def test_unclickable_elements_do_not_exhaust_handler_timeout(server_url: URL) -> None:
+    """Test that elements which can't be clicked are skipped quickly without any `click_options`."""
+    body = (
+        '<div style="display: none"><span class="link"></span><span class="link"></span></div>'
+        '<div class="link" onclick="location.href = `/a`"></div>'
+    )
+    crawler = PlaywrightCrawler(request_handler_timeout=timedelta(seconds=15), max_request_retries=0)
+
+    results = await _crawl_clicked(server_url, body, crawler=crawler)
+
+    assert set(results) == {'/a'}
+
+
+async def test_closes_popups_opened_late(server_url: URL) -> None:
+    """Test that a popup which opens after the page was considered idle is closed when the request ends."""
+    # One page at a time, so that the second request starts after the first one ends.
+    crawler = PlaywrightCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    late_popups = list[Page]()
+
+    @crawler.router.default_handler
+    async def handler(context: PlaywrightCrawlingContext) -> None:
+        async with context.page.expect_popup() as popup_info:
+            await context.enqueue_links_by_clicking_elements(
+                selector='.link', label='LAST', wait_for_page_idle=timedelta(seconds=0.2)
+            )
+            await context.add_requests([Request.from_url(str(server_url / 'last'), label='LAST')])
+        popup = await popup_info.value
+        assert not popup.is_closed()
+        late_popups.append(popup)
+
+    @crawler.router.handler('LAST')
+    async def last_handler(context: PlaywrightCrawlingContext) -> None:
+        assert context.request.url == str(server_url / 'last')
+        assert [popup.is_closed() for popup in late_popups] == [True]
+
+    body = '<div class="link" onclick="setTimeout(() => window.open(`/late`), 1500)"></div>'
+    stats = await crawler.run([_page_url(server_url, body)])
+
+    assert stats.requests_failed == 0
+    assert len(late_popups) == 1
+
+
+async def test_popups_of_other_pages_are_kept(server_url: URL) -> None:
+    """Test that clicking on one page does not break a popup that another page of the same context opens meanwhile."""
+    crawler = PlaywrightCrawler()
+    popup_texts = list[str]()
+
+    @crawler.router.default_handler
+    async def handler(context: PlaywrightCrawlingContext) -> None:
+        other_page = await context.page.context.new_page()
+        await other_page.goto(str(server_url / 'get'))
+
+        async def open_popup() -> None:
+            await asyncio.sleep(0.5)
+            async with other_page.expect_popup() as popup_info:
+                await other_page.evaluate('() => { window.open(`/page_1`) }')
+            popup = await popup_info.value
+            popup_texts.append(await popup.inner_text('body'))
+            await popup.close()
+
+        await asyncio.gather(
+            context.enqueue_links_by_clicking_elements(selector='.link', wait_for_page_idle=timedelta(seconds=2)),
+            open_popup(),
+        )
+        await other_page.close()
+
+    stats = await crawler.run([_page_url(server_url, '<div class="link"></div>')])
+
+    assert stats.requests_failed == 0
+    assert len(popup_texts) == 1
+    assert popup_texts[0]
 
 
 async def test_no_matching_element(server_url: URL) -> None:

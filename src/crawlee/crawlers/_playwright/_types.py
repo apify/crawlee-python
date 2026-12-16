@@ -45,8 +45,11 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
 
     Some pages navigate from click handlers, so their links have no `href` attribute that `enqueue_links` could
     extract. This function clicks all the elements matching a selector, one by one. It enqueues the navigation requests
-    of the page, including their method, headers and payload, the URLs of the opened popups and the URLs passed to the
-    History API. The page itself stays where it is.
+    of the page and of the opened popups, and the URLs passed to the History API. The method and the payload of a
+    request are kept, and so are its headers unless it is a GET request. The page itself stays where it is.
+
+    The navigation requests don't reach the server during the clicking, with the exception of popups that open after
+    the page was considered idle. Such popups are not enqueued, and they are closed when the request ends.
 
     The clicked elements are moved and restyled so that the mouse can reach them, and the click handlers can change
     the page too. Call this function as the last operation on the page.
@@ -75,7 +78,8 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
 
         Args:
             selector: A CSS or XPath selector of the elements to click.
-            click_options: Options for Playwright's `ElementHandle.click()` method.
+            click_options: Options for Playwright's `ElementHandle.click()` method. The `timeout` of a click defaults to
+                2 seconds here, so that elements which can't be clicked don't use up the request handler timeout.
             wait_for_page_idle: How long the page has to be without a request, a navigation or a new popup after the
                 last click. Defaults to 1 second. Increase it when the page navigates later than that.
             max_wait_for_page_idle: The maximum time to wait for the page to become idle. Defaults to 5 seconds.

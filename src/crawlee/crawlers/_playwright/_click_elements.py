@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urljoin
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -11,16 +13,20 @@ from playwright.async_api import Request as PlaywrightRequest
 from crawlee._request import RequestOptions
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import timedelta
-    from logging import Logger
 
     from playwright.async_api import ElementHandle, Frame, JSHandle, Route
 
-    from crawlee._types import HttpMethod
+    from crawlee._types import DeferredCleanupCallback, HttpMethod
+    from crawlee._utils.log import LoggerOnce
 
     from ._types import ClickOptions
 
 _STARTING_Z_INDEX = 2147400000
+
+_DEFAULT_CLICK_TIMEOUT_MILLIS = 2000
+"""Playwright's own default of 30 seconds would let a few unclickable elements use up the request handler timeout."""
 
 _BROWSER_IDENTITY_HEADERS = {'accept-language', 'user-agent'}
 """Headers that describe the browser. The browser that opens the enqueued request later sends its own."""
@@ -65,16 +71,28 @@ class ClickNavigationInterceptor:
 
     It collects:
         - Navigation requests of the page, which are aborted.
-        - Popups, which are closed.
+        - Popups, which are closed. Their navigation requests don't reach the server.
         - URLs passed to the History API, whose methods are replaced while the elements are clicked.
 
-    Pages of a crawler can share a browser context, so requests are routed for this page only. Routing them for the
-    whole context would send the requests of all the other pages through this handler too.
+    The first navigation request of a popup is sent before the popup exists, so only a route of the whole browser
+    context can handle it. Other pages of the crawler can share the context, and their requests are passed on.
+
+    A popup that opens after the clicking is done is closed by a deferred cleanup, when the request ends.
     """
 
-    def __init__(self, page: Page, *, logger: Logger) -> None:
+    def __init__(
+        self,
+        page: Page,
+        *,
+        logger: logging.Logger,
+        logger_once: LoggerOnce,
+        register_deferred_cleanup: Callable[[DeferredCleanupCallback], None],
+    ) -> None:
         self._page = page
         self._logger = logger
+        self._logger_once = logger_once
+        self._register_deferred_cleanup = register_deferred_cleanup
+        self._is_collecting = True
         self._activity = asyncio.Event()
         self._popups = list[Page]()
         self._popup_navigation_requests = list[PlaywrightRequest]()
@@ -99,6 +117,10 @@ class ClickNavigationInterceptor:
         page = self._page
         history_capture: JSHandle | None = None
 
+        # The `popup` listener is kept until the page is closed, to find the popups that open late.
+        self._register_deferred_cleanup(self._close_popups)
+
+        await page.context.route('**/*', self._handle_context_route)
         await page.route('**/*', self._handle_route)
         page.on('request', self._handle_activity)
         page.on('framenavigated', self._handle_frame_navigated)
@@ -115,12 +137,12 @@ class ClickNavigationInterceptor:
             await self._wait_for_idle(wait_for_page_idle.total_seconds(), max_wait_for_page_idle.total_seconds())
         finally:
             page.context.remove_listener('request', self._handle_context_request)
-            page.remove_listener('popup', self._handle_popup)
             page.remove_listener('framenavigated', self._handle_frame_navigated)
             page.remove_listener('request', self._handle_activity)
 
             for popup in self._popups:
                 await self._collect_popup(popup, final=True)
+            self._is_collecting = False
 
             # Both fail when the page is closed. The history capture is also lost when the document is replaced.
             if history_capture is not None:
@@ -129,10 +151,13 @@ class ClickNavigationInterceptor:
                         self._add_navigation(url)
             with suppress(PlaywrightError):
                 await page.unroute('**/*', self._handle_route)
+            with suppress(PlaywrightError):
+                await page.context.unroute('**/*', self._handle_context_route)
 
         return list(self._navigations.values())
 
     async def _click(self, elements: list[ElementHandle], selector: str, click_options: ClickOptions) -> None:
+        click_options = {'timeout': _DEFAULT_CLICK_TIMEOUT_MILLIS, **click_options}
         clicked_count = 0
         detached_count = 0
 
@@ -150,12 +175,14 @@ class ClickNavigationInterceptor:
                 self._logger.debug('Clicking an element matching "%s" failed: %s', selector, exc)
 
         if detached_count:
-            self._logger.warning(
+            self._logger_once.log(
                 '%d of %d elements matching "%s" were removed from the page before they could be clicked, probably by '
                 'a script that an earlier click triggered.',
                 detached_count,
                 len(elements),
                 selector,
+                key=f'clicked_elements_removed:{selector}',
+                level=logging.WARNING,
             )
         self._logger.debug('Clicked %d of %d elements matching "%s".', clicked_count, len(elements), selector)
 
@@ -182,6 +209,32 @@ class ClickNavigationInterceptor:
         self._add_request(request)
         await route.abort('aborted')
 
+    async def _handle_context_route(self, route: Route, request: PlaywrightRequest) -> None:
+        if any(self._is_navigation_of(popup, request) for popup in self._popups):
+            await route.abort('aborted')
+        elif self._is_first_navigation_of_popup(request):
+            # The browser doesn't report a popup whose first request is aborted, so there would be no way to tell which
+            # page opened it.
+            await route.fulfill(body='', content_type='text/html')
+        else:
+            await route.fallback()
+
+    def _is_first_navigation_of_popup(self, request: PlaywrightRequest) -> bool:
+        """Check whether a request opens a popup, leaving out the popups that another page has certainly opened."""
+        if not request.is_navigation_request():
+            return False
+        try:
+            _ = request.frame
+        except PlaywrightError:
+            # The browser sends the whole URL of the opener, only its origin, or nothing, depending on the referrer
+            # policy and the target.
+            referer = request.headers.get('referer')
+            if referer is None:
+                return True
+            opener_urls = [frame.url.split('#')[0] for frame in self._page.frames]
+            return any(referer in (url, urljoin(url, '/')) for url in opener_urls)
+        return False
+
     def _handle_activity(self, _: PlaywrightRequest) -> None:
         self._activity.set()
 
@@ -191,9 +244,10 @@ class ClickNavigationInterceptor:
             self._add_navigation(frame.url)
 
     async def _handle_popup(self, popup: Page) -> None:
-        self._activity.set()
         self._popups.append(popup)
-        await self._collect_popup(popup)
+        if self._is_collecting:
+            self._activity.set()
+            await self._collect_popup(popup)
 
     async def _handle_context_request(self, request: PlaywrightRequest) -> None:
         if not request.is_navigation_request():
@@ -225,6 +279,12 @@ class ClickNavigationInterceptor:
         with suppress(PlaywrightError):
             await popup.close()
 
+    async def _close_popups(self) -> None:
+        """Close the popups that are still open. Closing the page that opened them leaves them open."""
+        for popup in self._popups:
+            with suppress(PlaywrightError):
+                await popup.close()
+
     @staticmethod
     def _is_navigation_of(page: Page, request: PlaywrightRequest) -> bool:
         if not request.is_navigation_request():
@@ -237,11 +297,15 @@ class ClickNavigationInterceptor:
             return False
 
     def _add_request(self, request: PlaywrightRequest) -> None:
-        headers = {
-            name: value
-            for name, value in request.headers.items()
-            if name not in _BROWSER_IDENTITY_HEADERS and not name.startswith('sec-ch-')
-        }
+        headers: dict[str, str] | None = None
+        # The browser sends its own headers with a GET request. Storing them would make the crawler route all the
+        # requests of the enqueued page, which turns off the HTTP cache.
+        if request.method != 'GET':
+            headers = {
+                name: value
+                for name, value in request.headers.items()
+                if name not in _BROWSER_IDENTITY_HEADERS and not name.startswith('sec-ch-')
+            }
         self._add_navigation(request.url, request.method, headers, request.post_data_buffer)
 
     def _add_navigation(
