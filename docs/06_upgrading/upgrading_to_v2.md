@@ -379,7 +379,17 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 
 ### SQL table changes
 
-`SqlStorageBackend` no longer creates the `buffer_locked_until` column of the `datasets`, `key_value_stores` and `request_queues` tables. A database created by v1 keeps the column, which v2 doesn't use. On MySQL and MariaDB, the `data` column of the `request_queue_records` table is now `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
+`SqlStorageBackend` creates its tables with these changes:
+
+- The `datasets`, `key_value_stores` and `request_queues` tables no longer have the `buffer_locked_until` column, which v2 doesn't use.
+- On MySQL and MariaDB, the `data` column of the `request_queue_records` table is `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
+- On MySQL and MariaDB, the `value` column of the `key_value_store_records` table is `LONGBLOB` instead of `BLOB`, so a value larger than 64 KB can be stored. In v1, setting such a value failed.
+- The `content_type` column of the `key_value_store_records` table holds 255 characters instead of 50. In v1, a longer content type, such as the 65-character type of an `.xlsx` file, failed on PostgreSQL, MySQL and MariaDB.
+- The `key` column of the `key_value_store_records` table and the `name` and `internal_name` columns of the storage tables compare text by code point, the same as the other storage backends. In v1, MySQL and MariaDB ignored the case, so keys or storage names that differed only in case pointed to the same record or storage, and `list_keys` ordered the keys and compared them with `exclusive_start_key` without the case. On PostgreSQL, `list_keys` followed the collation of the database.
+- On MySQL and MariaDB, the timestamp columns keep microseconds. In v1, they kept whole seconds.
+- On PostgreSQL, MySQL and MariaDB, the `item_id` column of the `dataset_records` table and the `id` column of the metadata buffer tables are 64-bit. In v1, they were 32-bit, so they ran out after about 2.1 billion dataset items or metadata updates.
+
+A database created by v1 keeps its old columns, since `SqlStorageBackend` creates only the tables that are missing.
 
 ### Metadata timestamps are approximate
 
