@@ -4,7 +4,7 @@ import asyncio
 import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
@@ -667,3 +667,31 @@ async def test_fixed_profile_new_page_during_pool_exit_raises_its_own_error(tmp_
     release.set()
     with pytest.raises(PlaywrightError):
         await asyncio.wait_for(new_page_task, 10)
+
+
+async def test_failed_fixed_profile_close_does_not_block_other_browsers(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error in closing a fixed profile browser is logged, and the other inactive browsers still close."""
+    profile_plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path / 'profile')
+    plain_plugin = PlaywrightBrowserPlugin()
+
+    async with BrowserPool([profile_plugin, plain_plugin]) as pool:
+        profile_page = await pool.new_page(browser_plugin=profile_plugin)
+        plain_page = await pool.new_page(browser_plugin=plain_plugin)
+        await profile_page.page.close()
+        await plain_page.page.close()
+
+        profile_browser, plain_browser = pool.active_browsers
+        pool._retire_browser(profile_browser)
+        pool._retire_browser(plain_browser)
+
+        with (
+            patch.object(profile_browser, 'close', AsyncMock(side_effect=RuntimeError('close failed'))),
+            caplog.at_level(logging.WARNING),
+        ):
+            await pool._close_inactive_browsers()
+
+        assert pool.inactive_browsers == [profile_browser]
+        assert not plain_browser.is_browser_connected
+        assert 'Failed to close the inactive browser of the profile' in caplog.text

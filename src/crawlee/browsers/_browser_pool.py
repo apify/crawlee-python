@@ -452,7 +452,14 @@ class BrowserPool:
             if not lock.locked() and browser in self._inactive_browsers:
                 async with lock:
                     if not browser.pages and not browser.is_opening_pages and not self._profile_pending[browser]:
-                        await self._close_profile_browser(profile, browser)
+                        try:
+                            await self._close_profile_browser(profile, browser)
+                        except Exception:
+                            logger.warning(
+                                'Failed to close the inactive browser of the profile %s, will retry.',
+                                profile,
+                                exc_info=True,
+                            )
 
         for browser in list(self._inactive_browsers):
             if browser not in self._profile_pending and not browser.pages and not browser.is_opening_pages:
