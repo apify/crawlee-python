@@ -129,8 +129,8 @@ _FLOAT_PATTERN = re.compile(r'-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?', re.AS
 class FormRequestOptions(TypedDict):
     """Options for the `Request` created from a form.
 
-    Mirrors `RequestOptions` without the URL, method and payload, which come from the form, without `id` and
-    `unique_key`, which can't be shared by several forms, and without `enqueue_strategy`, which enqueuing sets.
+    Mirrors `RequestOptions` without the URL, method and payload, which come from the form, without `unique_key`,
+    which can't be shared by several forms, and without `enqueue_strategy`, which enqueuing sets.
     """
 
     label: NotRequired[str | None]

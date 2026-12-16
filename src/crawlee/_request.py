@@ -36,8 +36,8 @@ class RequestState(IntEnum):
 class CrawleeRequestData(BaseModel):
     """The crawler data of a request, stored under the `__crawlee` key of its `user_data`.
 
-    `Request.from_url` writes the options a crawler reads, and a running crawler writes `state`. `CrawlingRequest`
-    exposes the fields as properties.
+    `Request.from_url` writes the options a crawler reads, and a running crawler writes `state`, `crawl_depth` and
+    `enqueue_strategy`. `CrawlingRequest` exposes the fields as properties.
     """
 
     model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, validate_by_alias=True)
