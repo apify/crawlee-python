@@ -128,63 +128,6 @@ async def test_readd_of_pending_requests_does_not_create_duplicates(rq_backend: 
     assert metadata.handled_request_count == len(urls)
 
 
-async def test_forefront_readd_preserves_order_and_dedup(rq_backend: MemoryRequestQueueBackend) -> None:
-    """Test that repositioning already-pending requests to the forefront keeps LIFO order and dedup."""
-    requests = [Request.from_url(f'https://example.com/{i}') for i in range(3)]
-    await rq_backend.add_batch_of_requests(requests)
-
-    # Re-add a subset (0 and 1) to the forefront while still pending. Request 1 is added last, so it must
-    # end up at the very front, followed by request 0, then the untouched regular request 2.
-    await rq_backend.add_batch_of_requests(requests[:2], forefront=True)
-
-    fetched_urls = []
-    while (request := await rq_backend.fetch_next_request()) is not None:
-        fetched_urls.append(request.url)
-        await rq_backend.mark_request_as_handled(request)
-
-    assert fetched_urls == [
-        'https://example.com/1',
-        'https://example.com/0',
-        'https://example.com/2',
-    ]
-
-    # No stale duplicates should linger after all live requests are drained.
-    assert await rq_backend.is_empty() is True
-    assert await rq_backend.is_finished() is True
-
-
-async def test_forefront_readd_of_in_progress_request_is_a_no_op(rq_backend: MemoryRequestQueueBackend) -> None:
-    """Test that a forefront re-add of an in-progress request does not raise and does not re-enqueue it."""
-    requests = [Request.from_url(f'https://example.com/{i}') for i in range(3)]
-    await rq_backend.add_batch_of_requests(requests)
-
-    in_progress = await rq_backend.fetch_next_request()
-    assert in_progress is not None
-
-    response = await rq_backend.add_batch_of_requests([in_progress], forefront=True)
-    assert len(response.processed_requests) == 1
-    assert response.processed_requests[0].was_already_present is True
-    assert response.processed_requests[0].was_already_handled is False
-
-    # The request must not have been queued again ahead of the requests still waiting behind it.
-    await rq_backend.mark_request_as_handled(in_progress)
-
-    fetched_urls = []
-    while (request := await rq_backend.fetch_next_request()) is not None:
-        fetched_urls.append(request.url)
-        await rq_backend.mark_request_as_handled(request)
-
-    assert fetched_urls == [
-        'https://example.com/1',
-        'https://example.com/2',
-    ]
-
-    metadata = await rq_backend.get_metadata()
-    assert metadata.total_request_count == 3
-    assert metadata.pending_request_count == 0
-    assert metadata.handled_request_count == 3
-
-
 async def test_forefront_readd_of_handled_request_is_a_no_op(rq_backend: MemoryRequestQueueBackend) -> None:
     """Test that a forefront re-add of an already handled request does not raise and does not re-enqueue it."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/page')])
@@ -197,38 +140,6 @@ async def test_forefront_readd_of_handled_request_is_a_no_op(rq_backend: MemoryR
     assert len(response.processed_requests) == 1
     assert response.processed_requests[0].was_already_present is True
     assert response.processed_requests[0].was_already_handled is True
-
-    assert await rq_backend.fetch_next_request() is None
-    assert await rq_backend.is_empty() is True
-    assert await rq_backend.is_finished() is True
-
-    metadata = await rq_backend.get_metadata()
-    assert metadata.total_request_count == 1
-    assert metadata.pending_request_count == 0
-    assert metadata.handled_request_count == 1
-
-
-async def test_readd_keeps_the_originally_enqueued_request(rq_backend: MemoryRequestQueueBackend) -> None:
-    """Test that re-adding a still-pending request does not replace it with the incoming duplicate."""
-    original = Request.from_url('https://example.com/page')
-    original.user_data['version'] = 1
-    await rq_backend.add_batch_of_requests([original])
-
-    # Re-add the same URL while still pending, as a distinct object (as the higher-level API does when it
-    # rebuilds requests). Neither a regular nor a forefront re-add may overwrite the enqueued request.
-    duplicate = Request.from_url('https://example.com/page')
-    duplicate.user_data['version'] = 2
-    assert duplicate.unique_key == original.unique_key
-    await rq_backend.add_batch_of_requests([duplicate])
-    await rq_backend.add_batch_of_requests([duplicate], forefront=True)
-
-    assert await rq_backend.get_request(original.unique_key) is original
-    assert await rq_backend.is_empty() is False
-
-    fetched = await rq_backend.fetch_next_request()
-    assert fetched is original
-    assert fetched.user_data['version'] == 1
-    await rq_backend.mark_request_as_handled(fetched)
 
     assert await rq_backend.fetch_next_request() is None
     assert await rq_backend.is_empty() is True

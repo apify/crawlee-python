@@ -381,6 +381,14 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 
 `SqlStorageBackend` no longer creates the `buffer_locked_until` column of the `datasets`, `key_value_stores` and `request_queues` tables. A database created by v1 keeps the column, which v2 doesn't use. On MySQL and MariaDB, the `data` column of the `request_queue_records` table is now `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
 
+### `RedisStorageBackend` keeps the request queue in a sorted set
+
+`RedisStorageBackend` keeps the queued requests of each request queue in a sorted set, `request_queues:{name}:queue`. In v1, it kept them in a list. When v2 opens a request queue written by v1, it converts the list and keeps the order. Don't use the same request queue from v1 and v2 at the same time, since v1 can't read the sorted set.
+
+Adding a request that's already queued with `forefront=True` now moves it to the front of the queue, the same as with the other built-in storage backends. In v1, the Redis backend left it in place.
+
+When the connection to Redis keeps failing while the backend adds requests, `RequestQueue.add_requests` tries the requests it didn't add again up to 5 times, and logs a warning if they're still not added. For a request handler, the requests it added are then dropped, and its request is still marked as handled. In v1, the error was raised, even when part of the batch was already added.
+
 ### Metadata timestamps are approximate
 
 `FileSystemStorageBackend`, `SqlStorageBackend` and `RedisStorageBackend` now write `accessed_at` and `modified_at` to the storage metadata less often, so the stored timestamps can trail the last access or modification by a few seconds. In v1, they were written at once, and `MemoryStorageBackend` still writes them that way. A purge writes them at once on every backend.
@@ -1852,6 +1860,8 @@ Messages that mentioned a storage client name the storage backend instead. The D
 Each dataset logs the warning about unsupported arguments once for each set of arguments, where v1 logged it on every call. For `iterate_items` and `list_items`, it reads `... of get_data are not supported by ...` with every backend, where v1 logged `of iterate` with the memory and file-system backends and `of iterate_items` with the Redis backend. `FileSystemStorageBackend` logs `File disappeared during get_data(): ...` where v1 logged `File disappeared during iterate_items(): ...`. The file-system, SQL and Redis backends log a new warning, `Dataset item ... in ... is not a dict, skipping`, for a stored dataset item that isn't a dict, which they skip. For details, see [Iteration reads the items a page at a time](#iteration-reads-the-items-a-page-at-a-time) and [Pushed items are checked and copied](#pushed-items-are-checked-and-copied).
 
 `RequestQueue.purge()` no longer logs the `Storage client "..." does not support purging the request queue.` warnings. It raises `NotImplementedError` instead. For details, see [`RequestQueue.purge` raises when the storage backend can't purge](#requestqueuepurge-raises-when-the-storage-backend-cant-purge).
+
+When the connection to Redis keeps failing while `RedisStorageBackend` adds requests, `RequestQueue.add_requests` logs the WARNING `Following requests were not processed even after 5 attempts:`, followed by the requests on the next line. In v1, the error was raised instead. For details, see [`RedisStorageBackend` keeps the request queue in a sorted set](#redisstoragebackend-keeps-the-request-queue-in-a-sorted-set).
 
 `RequestQueue.add_requests()` with `wait_for_all_requests_to_be_added=True` no longer logs the WARNING `Task raised an exception: <error>` when a batch fails. It raises the error instead. Without the wait, or after the wait timed out or was cancelled, a batch that fails in the background logs the new ERROR `Failed to add a batch of requests to the request queue in the background` with the traceback. For details, see [`RequestQueue.add_requests` reports a failed batch](#requestqueueadd_requests-reports-a-failed-batch).
 
