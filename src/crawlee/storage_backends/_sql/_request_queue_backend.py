@@ -192,6 +192,7 @@ class SqlRequestQueueBackend(
 
         # Clear recoverable state
         self._pending_fetch_cache.clear()
+        self._block_request_time = self._DEFAULT_BLOCK_REQUEST_TIME
 
     @override
     async def add_batch_of_requests(

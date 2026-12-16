@@ -2100,13 +2100,30 @@ async def test_processing_time_only_raises() -> None:
     ]
 
 
-async def test_purge_keeps_processing_time() -> None:
-    """Test that a purged queue doesn't pass a shorter expected processing time to the backend."""
+async def test_purge_resets_processing_time() -> None:
+    """A purge lets a later shorter expected processing time reach the backend."""
     backend = create_autospec(RequestQueueBackend, instance=True, spec_set=True)
     rq = RequestQueue(backend, id='test', name=None)
 
     await rq.set_expected_request_processing_time(timedelta(minutes=2))
     await rq.purge()
+    await rq.set_expected_request_processing_time(timedelta(minutes=1))
+
+    assert backend.set_expected_request_processing_time.await_args_list == [
+        call(timedelta(minutes=2)),
+        call(timedelta(minutes=1)),
+    ]
+
+
+async def test_failed_purge_keeps_processing_time() -> None:
+    """A purge the backend cannot perform leaves the expected processing time unchanged."""
+    backend = create_autospec(RequestQueueBackend, instance=True, spec_set=True)
+    backend.purge.side_effect = NotImplementedError('Purge is not supported.')
+    rq = RequestQueue(backend, id='test', name=None)
+
+    await rq.set_expected_request_processing_time(timedelta(minutes=2))
+    with pytest.raises(NotImplementedError, match='Purge is not supported'):
+        await rq.purge()
     await rq.set_expected_request_processing_time(timedelta(minutes=1))
 
     assert backend.set_expected_request_processing_time.await_args_list == [call(timedelta(minutes=2))]
