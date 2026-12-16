@@ -9,6 +9,7 @@ from unittest import mock
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from crawlee import (
     ConcurrencySettings,
@@ -453,6 +454,28 @@ async def test_proxy_error_rotates_session(unreachable_url: str) -> None:
     assert retry_count == 1
     assert len(session_ids) == 2
     assert session_ids[0] != session_ids[1]
+
+
+async def test_navigation_error_without_proxy_is_not_proxy_error(unreachable_url: str) -> None:
+    """A refused navigation without a proxy fails with Playwright's `Error`, not with `ProxyError`."""
+    crawler = PlaywrightCrawler(max_request_retries=1)
+    request_handler = AsyncMock()
+    crawler.router.default_handler(request_handler)
+    failed = Mock()
+
+    @crawler.failed_request_handler
+    async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
+        failed(context.request.retry_count, error)
+
+    await crawler.run([unreachable_url])
+
+    request_handler.assert_not_called()
+    failed.assert_called_once()
+    retry_count, error = failed.call_args.args
+    assert isinstance(error, PlaywrightError)
+    assert not isinstance(error, SessionError)
+    assert 'ERR_CONNECTION_REFUSED' in str(error)
+    assert retry_count == 1
 
 
 @pytest.mark.run_alone
