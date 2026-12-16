@@ -44,6 +44,7 @@ from crawlee.statistics import Statistics, StatisticsState
 
 from ._adaptive_playwright_crawler_statistics import AdaptivePlaywrightCrawlerStatisticState
 from ._adaptive_playwright_crawling_context import (
+    AdaptiveContextError,
     AdaptivePlaywrightCrawlingContext,
     AdaptivePlaywrightPostNavCrawlingContext,
     AdaptivePlaywrightPreNavCrawlingContext,
@@ -477,9 +478,9 @@ class AdaptivePlaywrightCrawler(
             if should_detect_rendering_type:
                 static_run = await self._crawl_one('static', context=context, use_state=use_initial_state_copy)
                 if static_run.exception is not None and _is_inconclusive_static_failure(static_run.exception):
-                    context.log.debug(
+                    context.log.warning(
                         f'Static crawler failed during rendering type detection for {context.request.url}, '
-                        'the result is not used',
+                        'the rendering type is not stored',
                         exc_info=static_run.exception,
                     )
                 else:
@@ -559,12 +560,13 @@ class AdaptivePlaywrightCrawler(
 def _is_inconclusive_static_failure(exception: Exception) -> bool:
     """Tell whether a failed static run says nothing about whether the page needs a browser.
 
-    A static run that could not fetch or prepare the page (a connection error, a proxy error, throttling) or that timed
-    out is inconclusive. A blocked session, an error status code, or an exception raised by the request handler is
-    evidence that the page needs a browser.
+    A static run that could not fetch or prepare the page (a connection error, a proxy error, a 429 recorded by a
+    `ThrottlingRequestManager`) or that timed out is inconclusive. A blocked session (including a 429 without a
+    `ThrottlingRequestManager`, which the browser may get past on a retry), an error status code, a hook accessing the
+    browser, or an exception raised by the request handler is evidence that the page needs a browser.
     """
     if isinstance(exception, ContextPipelineInitializationError):
-        return not isinstance(exception.wrapped_exception, HttpStatusCodeError)
+        return not isinstance(exception.wrapped_exception, (HttpStatusCodeError, AdaptiveContextError))
 
     return isinstance(exception, (ProxyError, asyncio.TimeoutError))
 

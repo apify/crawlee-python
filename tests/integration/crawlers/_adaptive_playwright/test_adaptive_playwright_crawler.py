@@ -470,6 +470,7 @@ def _http_result(status_code: int) -> HttpCrawlingResult:
         pytest.param(asyncio.TimeoutError(), [], id='timeout'),
         pytest.param(ProxyError(), [], id='proxy-error'),
         pytest.param(_http_result(403), ['client only'], id='blocked-status-code'),
+        pytest.param(_http_result(429), ['client only'], id='429-without-throttling-request-manager'),
         pytest.param(_http_result(404), ['client only'], id='client-error-status-code'),
     ],
 )
@@ -513,6 +514,25 @@ async def test_detection_run_error_in_static_handler_is_stored_as_client_only(te
 
     mocked_store_result.assert_called_once()
     assert mocked_store_result.call_args.args[1] == 'client only'
+
+
+async def test_detection_run_hook_accessing_page_is_stored_as_client_only(test_urls: list[str]) -> None:
+    """Test that a static detection run failing on a hook that reads `context.page` is a `client only` signal."""
+    predictor = _SimpleRenderingTypePredictor()
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(rendering_type_predictor=predictor)
+
+    @crawler.pre_navigation_hook
+    async def hook(context: AdaptivePlaywrightPreNavCrawlingContext) -> None:
+        context.page  # noqa: B018 Intentionally "useless expression". Raises outside the browser sub crawler.
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        await context.push_data({'url': context.request.url})
+
+    with patch.object(predictor, 'store_result', Mock()) as mocked_store_result:
+        await crawler.run(test_urls[:1])
+
+    assert [c.args[1] for c in mocked_store_result.call_args_list] == ['client only']
 
 
 async def test_detection_run_static_handler_timeout_is_not_stored(test_urls: list[str]) -> None:
