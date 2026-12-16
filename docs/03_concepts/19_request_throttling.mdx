@@ -39,11 +39,11 @@ To throttle every domain the crawl meets, pass `domains='all'`. Each domain gets
 A sub-manager is a store of its own, so `max_throttled_domains` caps how many domains the manager throttles, 100 by default. Adding a request for a domain beyond the cap raises `RuntimeError`. From then on, fetching and readiness checks raise it too, so the crawl stops once the requests in progress finish. Whether a restart recovers the requests beyond the cap depends on where they came from:
 
 - In a crawler, the page whose links went over the cap fails its attempt. If it has retries left, it stays in the queue, so after raising `max_throttled_domains`, a restart with the same `id` and `purge_on_start=False` crawls it again.
-- With a <ApiLink to="class/RequestManagerTandem">`RequestManagerTandem`</ApiLink>, requests that its loader hands over for domains beyond the cap don't reach the queue. The tandem drops each of them, logs an error and marks it handled in the loader. A loader that persists its progress, such as a <ApiLink to="class/SitemapRequestLoader">`SitemapRequestLoader`</ApiLink> or a named <ApiLink to="class/RequestList">`RequestList`</ApiLink>, doesn't hand them over again after a restart.
+- With a <ApiLink to="class/RequestManagerTandem">`RequestManagerTandem`</ApiLink>, a request that its loader hands over for a domain beyond the cap doesn't reach the queue. The tandem drops it, logs an error and marks it handled in the loader. Then the crawl stops, so only the requests that other tasks hand over at the same moment are dropped too. A loader that persists its progress, such as a <ApiLink to="class/SitemapRequestLoader">`SitemapRequestLoader`</ApiLink> or a named <ApiLink to="class/RequestList">`RequestList`</ApiLink>, doesn't hand the dropped requests over again after a restart.
 
 The manager keeps the domains it throttles in the default key-value store under `persist_state_key`, which defaults to `CRAWLEE_THROTTLED_DOMAINS_<id>`. A restart with `purge_on_start=False` reads the list and reopens their sub-managers. `drop()` deletes the list together with the sub-managers.
 
-Requests already in the wrapped queue when the crawl starts never went through the throttler. The manager hands them out unpaced and logs a warning when it hands out the first one. Once their domain has a robots.txt crawl-delay or a sub-manager, a request fetched during the domain's cooldown moves into its sub-manager, which counts toward `max_throttled_domains`.
+Requests already in the wrapped queue when the crawl starts never went through the throttler. The manager hands them out unpaced and logs a warning when it hands out the first one. They're also not deduplicated against the requests added through the manager, so a URL that's still pending in the wrapped queue can be crawled twice. Once their domain has a robots.txt crawl-delay or a sub-manager, a request fetched during the domain's cooldown moves into its sub-manager, which counts toward `max_throttled_domains`.
 
 ## How it works
 
@@ -80,7 +80,7 @@ Each throttled domain gets its own sub-manager, opened through the `request_mana
 Opening the sub-managers up front also makes requests that a previous run left behind visible again. Whether they're resumed or discarded depends on <ApiLink to="class/Configuration#purge_on_start">`Configuration.purge_on_start`</ApiLink>:
 
 - With the default `purge_on_start=True`, the leftover requests are purged when the sub-manager opens, just like the requests in an unnamed inner queue.
-- With `purge_on_start=False`, the leftover requests are picked up and crawled. Keep `throttle_by` the same between such runs. A site's sub-manager holds the requests of all its hosts, and a manager that throttles by hostname can't mark the ones for other hosts as handled.
+- With `purge_on_start=False`, the leftover requests are picked up and crawled. Keep `throttle_by` the same between such runs. Under a different `throttle_by`, a leftover request can belong to another domain than its sub-manager. Fetching such a request raises `RuntimeError`, which stops the crawl.
 
 :::warning
 

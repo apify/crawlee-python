@@ -425,8 +425,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             between two polls on the next one. To resume on time, wake up at the `ready_at` from `check_readiness()`.
 
         Raises:
-            RuntimeError: Once a request was refused over `max_throttled_domains`, or if a request from `inner` has
-                to move into the sub-manager of a domain beyond it.
+            RuntimeError: Once a request was refused over `max_throttled_domains`, if a request from `inner` has to
+                move into the sub-manager of a domain beyond it, or if a sub-manager holds a request of another
+                domain, such as one stored by a run with a different `throttle_by`.
         """
         if self._domain_limit_message is not None:
             raise RuntimeError(self._domain_limit_message)
@@ -450,6 +451,17 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 if request is None and state.crawl_delay_until == armed_crawl_delay_until:
                     state.crawl_delay_until = previous_crawl_delay_until
             if request is not None:
+                # Completions are routed by the request's domain, so a request in the store of another domain could
+                # never be marked as handled.
+                request_domain = self._extract_domain(request.url)
+                if request_domain != domain:
+                    await self._sub_managers[domain].reclaim_request(request, forefront=True)
+                    raise RuntimeError(
+                        f'Request {request.url} is stored under "{domain}", but `throttle_by={self._throttle_by!r}` '
+                        f'groups it under "{request_domain}". Its store was most likely filled by a run with a '
+                        'different `throttle_by`. Keep `throttle_by` the same between runs that resume stored '
+                        'requests, or start with `purge_on_start=True`.'
+                    )
                 # The window runs from the dispatch, so a slow fetch doesn't shorten it. A fetch slower than the
                 # crawl-delay outlives the arm, so a concurrent call may have dispatched to the domain meanwhile.
                 self._mark_domain_dispatched(domain)

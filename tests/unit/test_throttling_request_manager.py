@@ -2665,6 +2665,41 @@ async def test_all_domains_reopens_persisted_domains(fs_service_locator: Service
     assert request.url == f'https://{THROTTLED_DOMAIN}/page1'
 
 
+@pytest.mark.parametrize(
+    ('stored_by', 'fetched_by'),
+    [
+        pytest.param('hostname', 'registrable_domain', id='hostname-to-site'),
+        pytest.param('registrable_domain', 'hostname', id='site-to-hostname'),
+    ],
+)
+async def test_all_domains_throttle_by_change_raises(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    stored_by: Literal['hostname', 'registrable_domain'],
+    fetched_by: Literal['hostname', 'registrable_domain'],
+) -> None:
+    """A request stored under another `throttle_by` makes the fetch raise and stays queued for the original setting."""
+
+    def open_manager(throttle_by: Literal['hostname', 'registrable_domain']) -> ThrottlingRequestManager[RequestQueue]:
+        return ThrottlingRequestManager(
+            inner_queue,
+            domains='all',
+            throttle_by=throttle_by,
+            request_manager_opener=RequestQueue.open,
+            service_locator=service_locator,
+            id='switched',
+        )
+
+    await open_manager(stored_by).add_request('https://www.example.com/page1')
+
+    with pytest.raises(RuntimeError, match='throttle_by'):
+        await open_manager(fetched_by).fetch_next_request()
+
+    request = await open_manager(stored_by).fetch_next_request()
+    assert request is not None
+    assert request.url == 'https://www.example.com/page1'
+
+
 async def test_drop_forgets_discovered_domains(
     all_domains_manager: ThrottlingRequestManager[RequestQueue],
     service_locator: ServiceLocator,
