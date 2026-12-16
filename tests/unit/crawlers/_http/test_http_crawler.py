@@ -81,17 +81,19 @@ async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeyp
 @pytest.mark.parametrize(
     ('body', 'content_type', 'expected_html'),
     [
-        pytest.param(b'<p>caf\xc3\xa9</p>', 'text/html', '<p>café</p>', id='undeclared-utf-8'),
-        pytest.param(b'<p>caf\xe9</p>', 'text/html; charset=iso-8859-1', '<p>café</p>', id='charset-in-header'),
+        pytest.param(b'<p>\xc3\xa9t\xc3\xa9</p>', 'text/html', '<p>\u00e9t\u00e9</p>', id='undeclared-utf-8'),
         pytest.param(
-            b'<meta charset="windows-1252"><p>caf\xe9</p>',
+            b'<p>\xe9t\xe9</p>', 'text/html; charset=iso-8859-1', '<p>\u00e9t\u00e9</p>', id='charset-in-header'
+        ),
+        pytest.param(
+            b'<meta charset="windows-1252"><p>\xe9t\xe9</p>',
             'text/html',
-            '<meta charset="windows-1252"><p>café</p>',
+            '<meta charset="windows-1252"><p>\u00e9t\u00e9</p>',
             id='charset-in-meta',
         ),
         pytest.param(b'\xef\xbb\xbf<p>hi</p>', 'text/html', '<p>hi</p>', id='utf-8-bom'),
-        pytest.param(b'<p>caf\xe9</p>', 'text/html', '<p>caf\ufffd</p>', id='undeclared-latin-1-html'),
-        pytest.param(b'<a>caf\xe9</a>', 'application/xml', '<a>caf\ufffd</a>', id='undeclared-latin-1-xml'),
+        pytest.param(b'<p>\xe9t\xe9</p>', 'text/html', '<p>\ufffdt\ufffd</p>', id='undeclared-latin-1-html'),
+        pytest.param(b'<a>\xe9t\xe9</a>', 'application/xml', '<a>\ufffdt\ufffd</a>', id='undeclared-latin-1-xml'),
         pytest.param(b'\x89PNG\r\n\x1a\n\x00\xff\xfe', 'image/png', None, id='binary'),
     ],
 )
