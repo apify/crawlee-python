@@ -112,7 +112,7 @@ Header names are case-insensitive, and <ApiLink to="class/HttpHeaders">`HttpHead
 
 ## Custom headers in browser-based crawlers
 
-The `headers` field of a <ApiLink to="class/Request">`Request`</ApiLink> works differently in browser-based crawlers such as <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>. The custom headers are sent with the navigation request and any redirects it goes through, merged into the headers the browser sends on its own. They aren't attached to the requests the page then makes by itself, such as images, scripts, or API calls. The scoping keeps sensitive values like `Authorization` from leaking to third-party origins that the crawled page decides to contact.
+The `headers` field of a <ApiLink to="class/Request">`Request`</ApiLink> works differently in browser-based crawlers such as <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>. The custom headers are sent with the navigation request and any redirects it goes through, merged into the headers the browser sends on its own. They aren't attached to the requests the page then makes by itself, such as images, scripts, or API calls. The scoping keeps sensitive values like `Authorization` from leaking to third-party origins that the crawled page decides to contact. Crawlee applies the headers through Playwright, and Playwright's behavior decides two cases: a redirect can still take the headers to another origin, and a service worker can keep them from the navigation request. For details, see [Custom headers and redirects](#custom-headers-and-redirects) and [Custom headers and service workers](#custom-headers-and-service-workers).
 
 `context.request.headers` holds only the headers set on the request. The headers the browser adds on its own, such as `User-Agent` and `Accept-Language` from the fingerprint or header generator, don't appear there. To read all headers the browser sent with the navigation request, call `all_headers()` on the Playwright request in the request handler:
 
@@ -140,6 +140,52 @@ Either way, the header goes to every origin the page contacts, so use these opti
 <RunnableCodeBlock className="language-python" language="python">
     {BrowserPageHeadersExample}
 </RunnableCodeBlock>
+
+### Custom headers and redirects
+
+Crawlee doesn't handle the redirects of a navigation request itself. It passes the custom headers to Playwright through [`Route.continue_()`](https://playwright.dev/python/docs/api/class-route#route-continue), and Playwright's documented behavior applies from there, including its differences between browsers.
+
+:::caution Custom headers follow redirects
+
+The custom headers of a request also go to the targets of its redirects, and a redirect can lead to another origin. A site that redirects the navigation elsewhere makes the browser send values like `Authorization` or `X-Api-Key` to that other origin.
+
+:::
+
+According to the Playwright documentation, the `headers` option of `Route.continue_()` applies to both the routed request and any redirects it initiates. A [Playwright pull request](https://github.com/microsoft/playwright/pull/32970) documents this behavior with tests for different scenarios: redirects on the same origin and to another origin, with and without header overrides. What a redirect target receives depends on the browser:
+
+| Browser | Redirect on the same origin | Redirect to another origin |
+| --- | --- | --- |
+| Chromium | All custom headers | All custom headers |
+| Firefox | All custom headers | All custom headers |
+| WebKit | All custom headers | All custom headers except `Authorization` |
+
+In Chromium and Firefox, Playwright adds the custom headers to every redirect again. WebKit follows a redirect on its own and applies the [browser rule for redirects](https://fetch.spec.whatwg.org/#http-redirect-fetch), which removes `Authorization` when a redirect leads to another origin.
+
+Because Crawlee leaves redirects to Playwright, it has no option that changes this behavior.
+
+Crawlee's [check of the host that a request lands on](../guides/security-of-web-scraping#safe-defaults) doesn't protect the headers either. It rejects a request that a redirect took to another host, but it runs after the navigation, when that host has already received the custom headers.
+
+### Custom headers and service workers
+
+Crawlee applies the custom headers through Playwright's request routing, and [routing doesn't see a request that a service worker answers](https://playwright.dev/python/docs/api/class-page#page-route). A [service worker](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API) is a script that a site registers in the browser to answer the requests of its pages. By default, the pages of a crawler share one browser context, so a service worker that one page registers also controls the pages on its origin that the crawler opens later.
+
+:::caution Custom headers can miss the navigation request
+
+In Chromium and Firefox, the navigation request of a page that a service worker controls is sent without the custom headers.
+
+:::
+
+To avoid this, block service workers in the browser context, as the Playwright documentation recommends for request routing:
+
+```python
+from crawlee.crawlers import PlaywrightCrawler
+
+crawler = PlaywrightCrawler(
+    browser_new_context_options={'service_workers': 'block'},
+)
+```
+
+With service workers blocked, the features of a site that depend on them don't work, and the site can find out that its service worker wasn't registered.
 
 ## Header order and fingerprinting
 
