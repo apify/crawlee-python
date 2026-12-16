@@ -859,6 +859,7 @@ async def test_failed_mark_gets_second_attempt(caplog: pytest.LogCaptureFixture,
         configure_logging=False,
         request_handler=request_handler,
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
     )
     request_queue = await crawler.get_request_manager()
     backend = cast('RequestQueue', request_queue)._backend
@@ -925,6 +926,7 @@ async def test_commit_timeout_retries_request(
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         request_handler=AsyncMock(),
     )
     commit_key_value_store_changes = crawler._commit_key_value_store_changes
@@ -963,6 +965,7 @@ async def test_failure_timeout_retries_request(
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=2,
     )
     sessions = list[Session]()
@@ -996,6 +999,7 @@ async def test_failure_timeout_counts_one_retry() -> None:
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=1,
         request_handler=AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')),
     )
@@ -1022,6 +1026,7 @@ async def test_failure_timeout_skips_limit() -> None:
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=0,
     )
     handler_mock = AsyncMock(side_effect=[RetryRequestError(), None])
@@ -1042,6 +1047,7 @@ async def test_failure_timeout_reclaim_fails() -> None:
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=1,
         request_handler=AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')),
     )
@@ -1074,6 +1080,7 @@ async def test_final_failure_timeout_ends_crawl(max_request_retries: int, *, mar
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=max_request_retries,
         request_handler=request_handler,
     )
@@ -4105,6 +4112,7 @@ async def test_error_handler_extends_timeout() -> None:
     """Test that `extend_timeout` lets the error handler run past the timeout for handling a failure."""
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=1,
     )
     error_handler_finished = Mock()
@@ -5735,6 +5743,7 @@ async def test_deferred_reclaim_times_out(monkeypatch: pytest.MonkeyPatch) -> No
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         request_manager=throttler,
         request_handler=AsyncMock(side_effect=RequestThrottledError),
     )
