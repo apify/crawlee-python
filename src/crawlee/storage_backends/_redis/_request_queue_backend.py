@@ -575,7 +575,8 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             else:
                 script_keys.append(request.unique_key)
                 script_args.append(request.unique_key)
-                script_args.append(request.model_dump_json(by_alias=True))
+                # A request that's already added only moves, so the script gets it without its data.
+                script_args.append('' if is_added else request.model_dump_json(by_alias=True))
 
         if script_keys:
             # The script checks the requests again, since another client may add or handle them after the check.

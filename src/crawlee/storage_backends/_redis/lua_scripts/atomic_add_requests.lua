@@ -51,6 +51,9 @@ for i = 3, #ARGV, 2 do
             table.insert(moved_args, unique_key)
         end
         table.insert(statuses, STATUS_PRESENT)
+    elseif ARGV[i + 1] == '' then
+        -- Sent without data because it was added at the check, and a purge removed it since
+        table.insert(statuses, STATUS_PRESENT)
     else
         score = score + score_step
         table.insert(queue_args, score)

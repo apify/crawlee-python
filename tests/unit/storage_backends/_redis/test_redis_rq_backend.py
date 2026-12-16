@@ -619,6 +619,34 @@ async def test_add_skips_handled_meanwhile(
     assert metadata.pending_request_count == 0
 
 
+async def test_forefront_readd_purged_meanwhile(rq_backend: RedisRequestQueueBackend) -> None:
+    """Test that a forefront add sends a queued request without data and doesn't queue it after a purge meanwhile."""
+    request = Request.from_url('https://example.com/purged-meanwhile')
+    await rq_backend.add_batch_of_requests([request])
+
+    add_script = rq_backend._add_requests_script
+    assert add_script is not None
+
+    async def purge_then_add(*args: Any, **kwargs: Any) -> Any:
+        await rq_backend.purge()
+        return await add_script(*args, **kwargs)
+
+    script_mock = AsyncMock(side_effect=purge_then_add)
+    with patch.object(rq_backend, '_add_requests_script', script_mock):
+        response = await rq_backend.add_batch_of_requests([request], forefront=True)
+
+    assert script_mock.await_args is not None
+    assert script_mock.await_args.kwargs['args'][-1] == ''
+
+    assert response.processed_requests[0].was_already_present is True
+
+    queue_length = await await_redis_response(rq_backend.redis.zcard(rq_backend._queue_key))
+    assert queue_length == 0
+
+    request_data = await await_redis_response(rq_backend.redis.hget(rq_backend._data_key, request.unique_key))
+    assert request_data is None
+
+
 async def test_add_lost_reply_counts_once(
     rq_backend: RedisRequestQueueBackend,
 ) -> None:
