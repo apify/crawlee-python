@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
 from crawlee.browsers import BrowserPool, PlaywrightBrowserController, PlaywrightBrowserPlugin
@@ -643,3 +644,26 @@ async def test_fixed_profile_page_hooks_are_not_serialized(tmp_path: Path) -> No
         finally:
             first.cancel()
             await asyncio.gather(first, return_exceptions=True)
+
+
+async def test_fixed_profile_new_page_during_pool_exit_raises_its_own_error(tmp_path: Path) -> None:
+    """A fixed profile `new_page()` still running when the pool exits raises the browser error."""
+    plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path / 'profile')
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async with BrowserPool([plugin]) as pool:
+
+        @pool.pre_page_create_hook
+        async def wait_for_exit(
+            _page_id: str, _browser: BrowserController, _options: dict[str, Any], _proxy: ProxyInfo | None
+        ) -> None:
+            entered.set()
+            await release.wait()
+
+        new_page_task = asyncio.create_task(pool.new_page())
+        await asyncio.wait_for(entered.wait(), 10)
+
+    release.set()
+    with pytest.raises(PlaywrightError):
+        await asyncio.wait_for(new_page_task, 10)

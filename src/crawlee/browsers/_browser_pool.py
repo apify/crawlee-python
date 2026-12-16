@@ -348,7 +348,8 @@ class BrowserPool:
         except RuntimeError as exc:
             raise RuntimeError('Browser pool is not initialized.') from exc
         finally:
-            if reserved_browser is not None:
+            # The pool clears the counts on exit, while this call may still be running.
+            if reserved_browser in self._profile_pending:
                 self._profile_pending[reserved_browser] -= 1
 
         if browser_controller.total_opened_pages >= self._retire_browser_after_page_count:
