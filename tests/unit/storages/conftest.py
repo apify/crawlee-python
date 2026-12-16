@@ -30,7 +30,6 @@ _METADATA_TIMESTAMP_MODULES = [
     'crawlee.storage_backends._file_system._key_value_store_backend',
     'crawlee.storage_backends._file_system._request_queue_backend',
     'crawlee.storage_backends._sql._backend_mixin',
-    'crawlee.storage_backends._sql._dataset_backend',
     'crawlee.storage_backends._sql._key_value_store_backend',
     'crawlee.storage_backends._sql._request_queue_backend',
     'crawlee.storage_backends._redis._backend_mixin',
