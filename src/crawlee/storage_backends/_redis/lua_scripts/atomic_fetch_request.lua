@@ -5,7 +5,7 @@ local client_id = ARGV[1]
 local blocked_until_timestamp = ARGV[2]
 local batch_size = tonumber(ARGV[3])
 
--- Read batch unique_key from queue
+-- Read a batch of unique keys from the queue
 local unique_keys = redis.call('ZRANGE', queue_key, 0, batch_size - 1)
 if #unique_keys == 0 then
     return nil
