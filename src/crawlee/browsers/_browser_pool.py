@@ -99,7 +99,7 @@ class BrowserPool:
 
         self._profile_locks: dict[Path, asyncio.Lock] = {}
         self._profile_owners: dict[Path, tuple[BrowserPlugin, BrowserController]] = {}
-        self._profile_pending: dict[int, int] = {}
+        self._profile_pending: dict[BrowserController, int] = {}
 
         self._total_pages_count = 0
         self._retire_browser_after_page_count = retire_browser_after_page_count
@@ -349,7 +349,7 @@ class BrowserPool:
             raise RuntimeError('Browser pool is not initialized.') from exc
         finally:
             if reserved_browser is not None:
-                self._profile_pending[id(reserved_browser)] -= 1
+                self._profile_pending[reserved_browser] -= 1
 
         if browser_controller.total_opened_pages >= self._retire_browser_after_page_count:
             self._retire_browser(browser_controller)
@@ -371,7 +371,7 @@ class BrowserPool:
         """Pick a browser with free capacity that matches the specified plugin."""
         for browser in self._active_browsers:
             if (
-                id(browser) not in self._profile_pending
+                browser not in self._profile_pending
                 and browser.has_free_capacity
                 and browser.AUTOMATION_LIBRARY == browser_plugin.AUTOMATION_LIBRARY
             ):
@@ -385,10 +385,10 @@ class BrowserPool:
         async with self._profile_locks.setdefault(profile, asyncio.Lock()):
             while (owner := self._profile_owners.get(profile)) is not None:
                 owner_plugin, browser = owner
-                pending = self._profile_pending[id(browser)]
+                pending = self._profile_pending[browser]
                 if browser in self._active_browsers and owner_plugin is plugin and browser.is_browser_connected:
                     if browser.has_free_capacity and browser.pages_count + pending < plugin.max_open_pages_per_browser:
-                        self._profile_pending[id(browser)] += 1
+                        self._profile_pending[browser] += 1
                         return browser
                 elif not browser.pages and not pending and not browser.is_opening_pages:
                     self._retire_browser(browser)
@@ -400,7 +400,7 @@ class BrowserPool:
 
             browser = await self._launch_new_browser(page_id, plugin)
             self._profile_owners[profile] = (plugin, browser)
-            self._profile_pending[id(browser)] = 1
+            self._profile_pending[browser] = 1
             return browser
 
     async def _close_profile_browser(self, profile: Path, browser: BrowserController) -> None:
@@ -408,7 +408,7 @@ class BrowserPool:
         await browser.close()
         self._inactive_browsers.remove(browser)
         del self._profile_owners[profile]
-        del self._profile_pending[id(browser)]
+        del self._profile_pending[browser]
 
     def _retire_browser(self, browser: BrowserController) -> None:
         """Retire a browser by moving it to the inactive list."""
@@ -438,7 +438,7 @@ class BrowserPool:
     def _identify_inactive_browsers(self) -> None:
         """Identify inactive browsers and move them to the inactive list if their idle time exceeds the threshold."""
         for browser in list(self._active_browsers):
-            if id(browser) in self._profile_pending and (browser.pages or self._profile_pending[id(browser)]):
+            if browser in self._profile_pending and (browser.pages or self._profile_pending[browser]):
                 continue
             if browser.idle_time >= self._browser_inactive_threshold and not browser.is_opening_pages:
                 self._active_browsers.remove(browser)
@@ -450,11 +450,11 @@ class BrowserPool:
             lock = self._profile_locks[profile]
             if not lock.locked() and browser in self._inactive_browsers:
                 async with lock:
-                    if not browser.pages and not browser.is_opening_pages and not self._profile_pending[id(browser)]:
+                    if not browser.pages and not browser.is_opening_pages and not self._profile_pending[browser]:
                         await self._close_profile_browser(profile, browser)
 
         for browser in list(self._inactive_browsers):
-            if id(browser) not in self._profile_pending and not browser.pages and not browser.is_opening_pages:
+            if browser not in self._profile_pending and not browser.pages and not browser.is_opening_pages:
                 await browser.close()
                 self._inactive_browsers.remove(browser)
 
