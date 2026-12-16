@@ -53,7 +53,7 @@ from crawlee.events import (
 )
 from crawlee.http_clients import HttpResponse, ImpitHttpClient
 from crawlee.http_clients._types import HttpClientInterface
-from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
+from crawlee.proxy_configuration import ProxyConfiguration, ProxyConfigurationInterface, ProxyInfo
 from crawlee.request_loaders import (
     FinishedStatus,
     MinIntervalSignal,
@@ -4547,10 +4547,35 @@ async def test_missing_bound_session_gives_retired_stand_in(
     assert context.proxy_info is None
 
 
-async def test_proxy_info_comes_from_session() -> None:
+@pytest.mark.parametrize(
+    'create_proxy_configuration',
+    [
+        pytest.param(
+            lambda: ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']),
+            id='proxy-configuration',
+        ),
+        pytest.param(
+            lambda: Mock(
+                spec=ProxyConfigurationInterface,
+                new_proxy_info=AsyncMock(
+                    return_value=ProxyInfo(
+                        url='http://proxy.placeholder.com:8000',
+                        scheme='http',
+                        hostname='proxy.placeholder.com',
+                        port=8000,
+                    )
+                ),
+            ),
+            id='other-implementation',
+        ),
+    ],
+)
+async def test_proxy_info_comes_from_session(
+    create_proxy_configuration: Callable[[], ProxyConfigurationInterface],
+) -> None:
     """Test that the context gets the proxy that the default pool of the crawler gave the session."""
     contexts = list[BasicCrawlingContext]()
-    crawler = BasicCrawler(proxy_configuration=ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']))
+    crawler = BasicCrawler(proxy_configuration=create_proxy_configuration())
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
