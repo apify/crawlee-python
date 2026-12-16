@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Self, cast
 
+from sqlalchemy import CursorResult, delete, insert, select
 from sqlalchemy import func as sql_func
-from sqlalchemy import insert, select
 from sqlalchemy.exc import SQLAlchemyError
 from typing_extensions import override
 
@@ -36,7 +35,6 @@ logger = getLogger(__name__)
 class _DatasetMetadataUpdateParams(MetadataUpdateParams):
     """Parameters for updating dataset metadata."""
 
-    new_item_count: NotRequired[int]
     delta_item_count: NotRequired[int]
 
 
@@ -161,18 +159,16 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
     @retry_on_error(SQLAlchemyError)
     @override
     async def purge(self) -> None:
-        """Remove all items from this dataset while keeping the dataset structure.
+        """Remove all items from this dataset while keeping the dataset.
 
-        Resets item_count to 0 and deletes all records from dataset_records table.
+        Deletes this dataset's records from the `dataset_records` table and subtracts their number from the item count.
         """
-        now = datetime.now(UTC)
-        await self._purge(
-            metadata_kwargs=_DatasetMetadataUpdateParams(
-                new_item_count=0,
-                accessed_at=now,
-                modified_at=now,
-            )
-        )
+        async with self.get_session(with_simple_commit=True) as session:
+            result = await session.execute(delete(self._ITEM_TABLE).where(self._ITEM_TABLE.dataset_id == self._id))
+            result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
+            # A push commits its items together with the buffer record that counts them, so the count stays right also
+            # with pushes whose buffer records aren't applied yet.
+            await self._add_buffer_record(session, update_modified_at=True, delta_item_count=-result.rowcount)
 
     @retry_on_error(SQLAlchemyError)
     @override
@@ -312,7 +308,6 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
     @override
     def _specific_update_metadata(
         self,
-        new_item_count: int | None = None,
         delta_item_count: int | None = None,
         **_kwargs: dict[str, Any],
     ) -> dict[str, Any]:
@@ -320,14 +315,11 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
 
         Args:
             session: The SQLAlchemy AsyncSession to use for the update.
-            new_item_count: If provided, set item count to this value.
             delta_item_count: If provided, add this value to the current item count.
         """
         values_to_set: dict[str, Any] = {}
 
-        if new_item_count is not None:
-            values_to_set['item_count'] = new_item_count
-        elif delta_item_count:
+        if delta_item_count:
             # Use database-level for atomic updates
             values_to_set['item_count'] = self._METADATA_TABLE.item_count + delta_item_count
 
