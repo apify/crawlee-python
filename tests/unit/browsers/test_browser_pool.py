@@ -6,8 +6,9 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import Browser, BrowserContext, Page
 
-from crawlee.browsers import BrowserPool
+from crawlee.browsers import BrowserPool, PlaywrightBrowserController
 from crawlee.browsers._browser_controller import BrowserController
 from crawlee.browsers._browser_plugin import BrowserPlugin
 
@@ -41,7 +42,7 @@ def _make_controller(
     return controller
 
 
-def _make_plugin(controllers: Sequence[Mock]) -> Mock:
+def _make_plugin(controllers: Sequence[BrowserController | Mock]) -> Mock:
     plugin = Mock(spec=BrowserPlugin)
     plugin.AUTOMATION_LIBRARY = 'playwright'
     plugin.browser_type = 'chromium'
@@ -103,21 +104,35 @@ async def test_retires_browser_when_new_page_times_out() -> None:
 
 
 async def test_keeps_browser_active_when_new_page_fails_at_capacity() -> None:
-    """Concurrent `new_page` hitting capacity leaves the connected browser active."""
-    initial_page = Mock()
-    initial_page.close = AsyncMock()
-    page = Mock()
-    page.close = AsyncMock()
-    browser = _make_controller(
-        new_page_side_effect=[initial_page, page, ValueError('Cannot open more pages in this browser.')],
+    """Concurrent `new_page` calls racing for the last slot leave the connected browser active."""
+    context = AsyncMock(spec=BrowserContext)
+
+    def make_page() -> Mock:
+        page = Mock(spec=Page)
+        page.close = AsyncMock()
+        page.on = Mock()
+        return page
+
+    context.new_page = AsyncMock(side_effect=make_page)
+    playwright_browser = Mock(spec=Browser)
+    playwright_browser.contexts = []
+    playwright_browser.is_connected.return_value = True
+    playwright_browser.new_context = AsyncMock(return_value=context)
+    playwright_browser.close = AsyncMock()
+
+    controller = PlaywrightBrowserController(
+        playwright_browser,
+        max_open_pages_per_browser=2,
+        header_generator=None,
+        fingerprint_generator=None,
     )
-    plugin = _make_plugin([browser])
+    plugin = _make_plugin([controller])
     first_hook_entered = asyncio.Event()
     second_hook_entered = asyncio.Event()
     release_hooks = asyncio.Event()
 
     async with BrowserPool([plugin]) as pool:
-        # Launch the browser once so both concurrent calls pick it.
+        # Open one page first so a single free slot remains for the two concurrent calls below.
         await pool.new_page()
 
         @pool.pre_page_create_hook
@@ -135,9 +150,9 @@ async def test_keeps_browser_active_when_new_page_fails_at_capacity() -> None:
 
         results = await asyncio.gather(task_1, task_2, return_exceptions=True)
 
-        assert any(isinstance(result, ValueError) for result in results)
-        assert browser in pool.active_browsers
-        assert browser not in pool.inactive_browsers
+        assert sum(isinstance(result, ValueError) for result in results) == 1
+        assert controller in pool.active_browsers
+        assert controller not in pool.inactive_browsers
         plugin.new_browser.assert_awaited_once()
 
 
@@ -156,16 +171,16 @@ async def test_keeps_browser_active_when_new_page_fails_while_connected() -> Non
         plugin.new_browser.assert_awaited_once()
 
 
-async def test_keeps_browser_active_when_pre_page_create_hook_fails() -> None:
-    """A failure in a pre-page-create hook does not retire a healthy browser."""
+async def test_keeps_browser_active_when_pre_page_create_hook_times_out() -> None:
+    """A timeout raised by a pre-page-create hook does not retire a healthy browser."""
     browser = _make_controller()
     plugin = _make_plugin([browser])
-    hook = AsyncMock(side_effect=[ValueError('Hook error'), None])
+    hook = AsyncMock(side_effect=[asyncio.TimeoutError(), None])
 
     async with BrowserPool([plugin]) as pool:
         pool.pre_page_create_hook(hook)
 
-        with pytest.raises(ValueError, match='Hook error'):
+        with pytest.raises(TimeoutError, match='timed out'):
             await pool.new_page()
 
         assert browser in pool.active_browsers
