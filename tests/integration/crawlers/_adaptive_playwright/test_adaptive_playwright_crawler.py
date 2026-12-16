@@ -22,6 +22,7 @@ from crawlee.crawlers import (
     AdaptivePlaywrightPostNavCrawlingContext,
     AdaptivePlaywrightPreNavCrawlingContext,
     BasicCrawler,
+    PlaywrightCrawler,
     RenderingType,
     RenderingTypePrediction,
     RenderingTypePredictor,
@@ -1240,16 +1241,24 @@ async def test_static_crawler_specific_kwargs_applied(
         'ignore_http_error_status_codes': [404],
     }
 
-    crawler = crawler_factory(
-        static_kwargs,
-        rendering_type_predictor=_SimpleRenderingTypePredictor(
-            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
-        ),
-        http_client=shared_http_client,
-        ignore_http_error_status_codes=[500],
-    )
+    with patch(
+        'crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler.PlaywrightCrawler',
+        wraps=PlaywrightCrawler,
+    ) as pw_crawler_cls:
+        crawler = crawler_factory(
+            static_kwargs,
+            rendering_type_predictor=_SimpleRenderingTypePredictor(
+                rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+            ),
+            http_client=shared_http_client,
+            ignore_http_error_status_codes=[500],
+        )
 
-    assert crawler._ignore_http_error_status_codes == {500}
+    pw_crawler_cls.assert_called_once()
+    pw_kwargs = pw_crawler_cls.call_args.kwargs
+    assert pw_kwargs['http_client'] is shared_http_client
+    assert pw_kwargs['ignore_http_error_status_codes'] == [500]
+    assert 'navigation_timeout' not in pw_kwargs
 
     @crawler.router.default_handler
     async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:

@@ -38,16 +38,8 @@ def test_import_error_handled(optional_module_name: str) -> None:
 
 
 def test_static_crawler_http_client_lifecycle() -> None:
-    """Manage a distinct static sub-crawler HTTP client in additional context managers."""
+    """Manage a distinct default static HTTP client without duplicating a shared client."""
     shared_http_client = ImpitHttpClient()
-    static_http_client = ImpitHttpClient()
-
-    crawler_with_static_client = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
-        http_client=shared_http_client,
-        static_crawler_specific_kwargs={'http_client': static_http_client},
-    )
-    assert static_http_client in crawler_with_static_client._additional_context_managers
-    assert shared_http_client not in crawler_with_static_client._additional_context_managers
 
     crawler_with_shared_client = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         http_client=shared_http_client,

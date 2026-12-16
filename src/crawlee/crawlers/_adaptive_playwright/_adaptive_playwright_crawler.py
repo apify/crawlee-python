@@ -74,10 +74,10 @@ class _StaticCrawlerAdditionalOptions(TypedDict):
     """HTTP status codes that are typically considered errors but should be treated as successful responses."""
 
     additional_http_error_status_codes: NotRequired[Iterable[int]]
-    """Additional HTTP status codes to treat as errors, triggering automatic retries when encountered."""
+    """Additional HTTP status codes treated as errors on static attempts, triggering browser fallback."""
 
     retry_on_blocked: NotRequired[bool]
-    """If True, the static sub-crawler attempts to detect and retry blocked requests."""
+    """If True, the static sub-crawler attempts to detect blocked requests and fall back to the browser."""
 
 
 TStaticParseResult = TypeVar('TStaticParseResult')
