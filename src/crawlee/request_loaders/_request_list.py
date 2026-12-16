@@ -27,6 +27,11 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 
+def _retrieve_exception(read: asyncio.Future[Any]) -> None:
+    if not read.cancelled():
+        read.exception()
+
+
 @docs_group('Request loaders')
 class RequestListState(BaseModel):
     """The crawling position of a `RequestList`, as returned by `RequestList.get_state`."""
@@ -115,7 +120,10 @@ class RequestList(RequestLoader):
             self._requests = self._iterate_in_threadpool(requests)
 
         self._requests_lock: asyncio.Lock | None = None
+        self._pending_read: asyncio.Future[str | Request] | None = None
         self._initialized = False
+        self._load_error: BaseException | None = None
+        self._source_read_started = False
         self._closed = False
         self._initialize_lock = asyncio.Lock()
 
@@ -136,9 +144,19 @@ class RequestList(RequestLoader):
         if not self._initialized:
             async with self._initialize_lock:
                 if not self._initialized:
+                    # A load that failed after it started reading the source can't run again, since it would persist
+                    # only the rest of the source, or skip to the saved position from the wrong place.
+                    if self._load_error is not None:
+                        raise RuntimeError(
+                            "The request list failed to load, so it can't be used."
+                        ) from self._load_error
                     try:
                         await self._initialize()
                         self._initialized = True
+                    except BaseException as error:
+                        if self._source_read_started:
+                            self._load_error = error
+                        raise
                     finally:
                         # A list closed before its first use had no listener to remove then, so it's removed right away.
                         if self._closed:
@@ -166,6 +184,7 @@ class RequestList(RequestLoader):
 
             if persisted_requests is None:
                 requests_data = RequestListData(requests=[])
+                self._source_read_started = True
                 async for processing_request in self._requests:
                     try:
                         request = self._transform_request(processing_request)
@@ -186,7 +205,7 @@ class RequestList(RequestLoader):
             fetched_requests = [
                 request
                 async for request in self._dequeue_requests(state.next_index)
-                if request is not None and request.unique_key in state.in_progress
+                if request.unique_key in state.in_progress
             ]
 
         # Check consistency of the stored state and the request iterator
@@ -252,8 +271,16 @@ class RequestList(RequestLoader):
     @override
     async def check_readiness(self) -> RequestLoaderStatus:
         state = await self._get_state()
-        await self._ensure_next_request()
         if self._requests_to_retry or self._next[0] is not None:
+            return ReadyStatus()
+
+        # A read in flight, such as one left behind by a cancelled fetch, can take as long as the source does, so the
+        # list reports waiting instead of waiting for it.
+        if self._pending_read is not None and not self._pending_read.done():
+            return WaitingStatus()
+
+        await self._ensure_next_request()
+        if self._next[0] is not None:
             return ReadyStatus()
 
         return WaitingStatus() if state.in_progress else FinishedStatus()
@@ -264,6 +291,8 @@ class RequestList(RequestLoader):
         if self._requests_to_retry:
             return self._requests_to_retry.popleft()
 
+        # Both requests are read before the state changes, so that a failing or cancelled read can't leave a request in
+        # progress without returning it.
         await self._ensure_next_request()
 
         if self._next[0] is None:
@@ -272,12 +301,10 @@ class RequestList(RequestLoader):
         state.in_progress.add(self._next[0].unique_key)
 
         next_request = self._next[0]
-        if next_request is not None:
-            state.next_index += 1
-            state.next_unique_key = self._next[1].unique_key if self._next[1] is not None else None
+        state.next_index += 1
+        state.next_unique_key = self._next[1].unique_key if self._next[1] is not None else None
 
         self._next = (self._next[1], None)
-        await self._ensure_next_request()
 
         return next_request
 
@@ -311,24 +338,29 @@ class RequestList(RequestLoader):
         """
         self._closed = True
         await self._state.teardown()
+        # A read in flight would keep the source open. A finished one is skipped, since it may belong to an event loop
+        # that has ended.
+        if self._pending_read is not None and not self._pending_read.done():
+            self._pending_read.cancel()
+            await asyncio.wait([self._pending_read])
 
     async def _ensure_next_request(self) -> None:
         if self._requests_lock is None:
             self._requests_lock = asyncio.Lock()
 
         async with self._requests_lock:
-            if None in self._next:
-                if self._next[0] is None:
-                    to_enqueue = [item async for item in self._dequeue_requests(2)]
-                    self._next = (to_enqueue[0], to_enqueue[1])
-                else:
-                    to_enqueue = [item async for item in self._dequeue_requests(1)]
-                    self._next = (self._next[0], to_enqueue[0])
+            # Each request is kept as soon as it's read, so that a failing read doesn't drop the one read before it.
+            if self._next[0] is None:
+                async for request in self._dequeue_requests(1):
+                    self._next = (request, None)
+            if self._next[1] is None:
+                async for request in self._dequeue_requests(1):
+                    self._next = (self._next[0], request)
 
-    async def _dequeue_requests(self, count: int) -> AsyncGenerator[Request | None]:
+    async def _dequeue_requests(self, count: int) -> AsyncGenerator[Request]:
         while count > 0:
             try:
-                processing_request = await self._requests.__anext__()
+                processing_request = await self._read_source()
                 try:
                     request = self._transform_request(processing_request)
                 except ValidationError:
@@ -336,8 +368,31 @@ class RequestList(RequestLoader):
                     continue
                 yield request
             except StopAsyncIteration:
-                yield None
+                return
             count -= 1
+
+    async def _read_source(self) -> str | Request:
+        """Read the next item of the source, raising `StopAsyncIteration` at its end.
+
+        A cancelled call leaves the read running and the next call takes its item, so that the cancel neither loses the
+        item nor closes the source.
+        """
+        self._source_read_started = True
+        if self._pending_read is None:
+            self._pending_read = asyncio.ensure_future(self._requests.__anext__())
+            # A list abandoned after a cancelled read never takes its result, so asyncio would log its exception.
+            self._pending_read.add_done_callback(_retrieve_exception)
+
+        # Unlike awaiting the read, `asyncio.wait` doesn't cancel it when the caller is cancelled.
+        if not self._pending_read.done():
+            await asyncio.wait([self._pending_read])
+
+        read = self._pending_read
+        self._pending_read = None
+        # A read cancelled by `close()` or by the end of its event loop has no item, so a new read takes its place.
+        if read.cancelled():
+            return await self._read_source()
+        return read.result()
 
     async def _iterate_in_threadpool(self, iterable: Iterable[str | Request]) -> AsyncIterator[str | Request]:
         """Inspired by a function of the same name from encode/starlette."""

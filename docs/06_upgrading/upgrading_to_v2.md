@@ -1333,6 +1333,10 @@ To persist the requests, the list reads the whole iterator on first use and keep
 
 The requests record is a gzipped JSON array of the requests, the same as in Crawlee JS. A record that v1 stored under an explicit `persist_requests_key` as a JSON object is still read.
 
+### A `RequestList` that fails to load stays failed
+
+If the first use of a `RequestList` fails or is cancelled while it reads the source to persist the requests or to skip to a restored position, every later call raises `RuntimeError` and the list persists no requests. To try again, create a new list. A failure before the list reads the source, such as a storage error, lets the next call load again. In v1, later calls went on as if the load had succeeded and served whatever the source had left.
+
 ### Request counts
 
 `RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` without a `persist_requests_key` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
