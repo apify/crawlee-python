@@ -95,6 +95,8 @@ async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeyp
         pytest.param(b'<p>\xe9t\xe9</p>', 'text/html', '<p>\ufffdt\ufffd</p>', id='undeclared-latin-1-html'),
         pytest.param(b'<a>\xe9t\xe9</a>', 'application/xml', '<a>\ufffdt\ufffd</a>', id='undeclared-latin-1-xml'),
         pytest.param(b'\x89PNG\r\n\x1a\n\x00\xff\xfe', 'image/png', None, id='binary'),
+        pytest.param(b'%PDF-1.7\n\xe2\xe3\xcf\xd3', 'application/pdf; charset=utf-8', None, id='binary-with-charset'),
+        pytest.param(b'\xff\xfe\x00\xd8\x00\xdc', 'application/octet-stream', None, id='binary-with-bom-bytes'),
     ],
 )
 async def test_get_snapshot_decodes_the_page_charset(body: bytes, content_type: str, expected_html: str | None) -> None:

@@ -30,18 +30,16 @@ class HttpCrawlingContext(BasicCrawlingContext, HttpCrawlingResult):
     async def get_snapshot(self) -> PageSnapshot:
         """Get snapshot of crawled page.
 
-        The HTML is decoded with the charset the page declares. An HTML or XML page that declares none is decoded as
-        UTF-8 with undecodable bytes replaced. Any other body is kept only if it is valid UTF-8, so a binary body gives
-        a snapshot with no HTML.
+        An HTML or XML page is decoded with the charset it declares, or as UTF-8 with undecodable bytes replaced when
+        it declares none. Any other body is kept only if it is valid UTF-8, so a binary body gives a snapshot with no
+        HTML, even when its `Content-Type` declares a charset.
         """
         body = await self.http_response.read()
         content_type = self.http_response.headers.get('content-type')
-        encoding = get_declared_html_encoding(body, content_type)
-        if encoding is not None:
-            return PageSnapshot(html=decode_html_body(body, encoding))
         media_type = (content_type or '').split(';')[0].strip().lower()
         if media_type in _MARKUP_MEDIA_TYPES:
-            return PageSnapshot(html=decode_html_body(body, 'utf-8'))
+            encoding = get_declared_html_encoding(body, content_type) or 'utf-8'
+            return PageSnapshot(html=decode_html_body(body, encoding))
         try:
             return PageSnapshot(html=body.decode('utf-8'))
         except UnicodeDecodeError:
