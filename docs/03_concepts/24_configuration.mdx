@@ -20,7 +20,7 @@ The <ApiLink to="class/Configuration">`Configuration`</ApiLink> class holds the 
 2. An environment variable.
 3. The default value.
 
-Each option declares its environment variables explicitly. Most options accept two names, `CRAWLEE_<NAME>` and `APIFY_<NAME>`, so the same code reads the variables the Apify platform sets for an Actor. Names are case-insensitive. If both variables are set, the `APIFY_` one wins. Some variable names differ from the field name. For example `storage_dir` maps to `CRAWLEE_STORAGE_DIR` and `APIFY_LOCAL_STORAGE_DIR`, and interval options use a `_MILLIS` suffix and take milliseconds.
+Each option declares its environment variables explicitly. Most options accept two names, `CRAWLEE_<NAME>` and `APIFY_<NAME>`, so the same code reads the variables the Apify platform sets for an Actor. Names are case-insensitive. If both variables are set, the `APIFY_` one wins. An empty variable counts as unset. Some variable names differ from the field name. For example `storage_dir` maps to `CRAWLEE_STORAGE_DIR` and `APIFY_LOCAL_STORAGE_DIR`, and interval options use a `_MILLIS` suffix and take milliseconds.
 
 The constructor accepts the field name or any of its aliases. Interval options take a `timedelta`. Values coming from the environment are converted and validated, so `CRAWLEE_HEADLESS=false` becomes `False` and an out-of-range ratio raises a validation error.
 

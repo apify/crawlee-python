@@ -40,19 +40,24 @@ def test_configuration_accepts_in_range_max_used_memory_ratio(valid_value: float
 
 
 def test_empty_environment_variables_use_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that empty environment variables fall back to defaults."""
     monkeypatch.delenv('APIFY_HEADLESS', raising=False)
     monkeypatch.delenv('ACTOR_MEMORY_MBYTES', raising=False)
     monkeypatch.delenv('APIFY_MEMORY_MBYTES', raising=False)
+    monkeypatch.delenv('APIFY_LOCAL_STORAGE_DIR', raising=False)
     monkeypatch.setenv('CRAWLEE_HEADLESS', '')
     monkeypatch.setenv('CRAWLEE_MEMORY_MBYTES', '')
+    monkeypatch.setenv('CRAWLEE_STORAGE_DIR', '')
 
     config = Configuration()
 
     assert config.headless is True
     assert config.memory_mbytes is None
+    assert config.storage_dir == './storage'
 
 
 def test_empty_environment_alias_falls_through_to_next_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that an empty higher-priority environment variable falls through to the next value."""
     monkeypatch.setenv('APIFY_HEADLESS', '')
     monkeypatch.setenv('CRAWLEE_HEADLESS', 'false')
 
