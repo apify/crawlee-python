@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
+## 1.11.8 - **not yet released**
+
+### 🐛 Bug Fixes
+
+- **browsers:** Stop opening pages in crashed browsers ([#2740](https://github.com/apify/crawlee-python/pull/2740)) ([39612a2](https://github.com/apify/crawlee-python/commit/39612a2649ac4f0251ac8b53b0d4b4e138d1a71f)) by [@exdne](https://github.com/exdne), closes [#2712](https://github.com/apify/crawlee-python/issues/2712)
+
 <!-- git-cliff-unreleased-end -->
 
 ## [1.11.7](https://github.com/apify/crawlee-python/releases/tag/v1.11.7) (2026-12-16)
