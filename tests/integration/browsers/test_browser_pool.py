@@ -586,7 +586,7 @@ async def test_fixed_profile_relaunch_waits_for_open_page(tmp_path: Path) -> Non
         old = await pool.new_page()
         old_owner = pool.inactive_browsers[0]
         try:
-            with pytest.raises(TimeoutError):
+            with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(pool.new_page(), 0.15)
             assert before_launch.await_count == 1
             assert not old.page.is_closed()

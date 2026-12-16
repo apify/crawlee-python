@@ -118,7 +118,7 @@ async def test_stagehand_fixed_profile_relaunch_waits_for_session_end(tmp_path: 
         old = await pool.new_page()
         old_owner = pool.inactive_browsers[0]
         try:
-            with pytest.raises(TimeoutError):
+            with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(pool.new_page(), 0.15)
             assert before_launch.await_count == 1
         finally:
