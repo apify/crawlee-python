@@ -60,6 +60,12 @@ TPostNavContext = TypeVar(
 TCrawlingContext = TypeVar('TCrawlingContext', bound=PlaywrightCrawlingContext, default=PlaywrightCrawlingContext)
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
 
+_FIREFOX_PROXY_ERRORS = [
+    # Firefox reports proxy failures with its own error codes, such as `NS_ERROR_PROXY_CONNECTION_REFUSED`.
+    'NS_ERROR_PROXY_',
+    'NS_ERROR_UNKNOWN_PROXY_HOST',
+]
+
 
 @docs_group('Crawlers')
 class PlaywrightCrawler(
@@ -432,7 +438,7 @@ class PlaywrightCrawler(
         except playwright.async_api.TimeoutError as exc:
             raise TimeoutError from exc
         except playwright.async_api.Error as exc:
-            if any(needle in exc.message for needle in ROTATE_PROXY_ERRORS):
+            if any(needle in exc.message for needle in (*ROTATE_PROXY_ERRORS, *_FIREFOX_PROXY_ERRORS)):
                 raise ProxyError(exc.message) from exc
             raise
 

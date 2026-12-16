@@ -423,9 +423,19 @@ async def test_proxy_set() -> None:
     assert handler_data.get('proxy') == proxy_value
 
 
-async def test_proxy_error_rotates_session(unreachable_url: str) -> None:
+@pytest.mark.parametrize(
+    ('browser_type', 'expected_error_code'),
+    [
+        pytest.param('chromium', 'ERR_PROXY_CONNECTION_FAILED', id='chromium'),
+        pytest.param('firefox', 'NS_ERROR_PROXY_CONNECTION_REFUSED', id='firefox'),
+    ],
+)
+async def test_proxy_error_rotates_session(
+    unreachable_url: str, browser_type: BrowserType, expected_error_code: str
+) -> None:
     """A navigation that fails to connect to the proxy raises `ProxyError` and retries with a new session."""
     crawler = PlaywrightCrawler(
+        browser_type=browser_type,
         proxy_configuration=ProxyConfiguration(proxy_urls=[unreachable_url]),
         max_request_retries=1,
     )
@@ -450,15 +460,24 @@ async def test_proxy_error_rotates_session(unreachable_url: str) -> None:
     failed.assert_called_once()
     retry_count, error = failed.call_args.args
     assert isinstance(error, ProxyError)
-    assert 'ERR_PROXY_CONNECTION_FAILED' in str(error)
+    assert expected_error_code in str(error)
     assert retry_count == 1
     assert len(session_ids) == 2
     assert session_ids[0] != session_ids[1]
 
 
-async def test_navigation_error_without_proxy_is_not_proxy_error(unreachable_url: str) -> None:
+@pytest.mark.parametrize(
+    ('browser_type', 'expected_error_code'),
+    [
+        pytest.param('chromium', 'ERR_CONNECTION_REFUSED', id='chromium'),
+        pytest.param('firefox', 'NS_ERROR_CONNECTION_REFUSED', id='firefox'),
+    ],
+)
+async def test_navigation_error_without_proxy_is_not_proxy_error(
+    unreachable_url: str, browser_type: BrowserType, expected_error_code: str
+) -> None:
     """A refused navigation without a proxy fails with Playwright's `Error`, not with `ProxyError`."""
-    crawler = PlaywrightCrawler(max_request_retries=1)
+    crawler = PlaywrightCrawler(browser_type=browser_type, max_request_retries=1)
     request_handler = AsyncMock()
     crawler.router.default_handler(request_handler)
     failed = Mock()
@@ -474,7 +493,7 @@ async def test_navigation_error_without_proxy_is_not_proxy_error(unreachable_url
     retry_count, error = failed.call_args.args
     assert isinstance(error, PlaywrightError)
     assert not isinstance(error, SessionError)
-    assert 'ERR_CONNECTION_REFUSED' in str(error)
+    assert expected_error_code in str(error)
     assert retry_count == 1
 
 
