@@ -8,6 +8,7 @@ from typing_extensions import Self, TypeVar
 from crawlee._types import BasicCrawlingContext, EnqueueLinksFunction, ExtractLinksFunction, PageSnapshot
 from crawlee._utils.docs import docs_group
 from crawlee._utils.html import decode_html_body, get_declared_html_encoding
+from crawlee._utils.http import parse_content_type_media_type
 from crawlee.http_clients import HttpCrawlingResult, HttpResponse
 
 TParseResult = TypeVar('TParseResult')
@@ -36,8 +37,7 @@ class HttpCrawlingContext(BasicCrawlingContext, HttpCrawlingResult):
         """
         body = await self.http_response.read()
         content_type = self.http_response.headers.get('content-type')
-        media_type = (content_type or '').split(';')[0].strip().lower()
-        if media_type in _MARKUP_MEDIA_TYPES:
+        if parse_content_type_media_type(content_type) in _MARKUP_MEDIA_TYPES:
             encoding = get_declared_html_encoding(body, content_type) or 'utf-8'
             return PageSnapshot(html=decode_html_body(body, encoding))
         try:
