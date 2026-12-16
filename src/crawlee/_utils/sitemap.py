@@ -112,11 +112,24 @@ class _SitemapItem(TypedDict, total=False):
     priority: float | None
 
 
+# Namespaces of the sitemap protocol (https://www.sitemaps.org/protocol.html), including Google's legacy ones.
+SITEMAP_NAMESPACES = frozenset(
+    {
+        'http://www.sitemaps.org/schemas/sitemap/0.9',
+        'https://www.sitemaps.org/schemas/sitemap/0.9',
+        'http://www.google.com/schemas/sitemap/0.9',
+        'http://www.google.com/schemas/sitemap/0.84',
+    }
+)
+
+
 class _XMLSaxSitemapHandler(ContentHandler):
     def __init__(self) -> None:
         super().__init__()
         self._root_tag_name: str | None = None
-        self._tag_prefix = ''
+        # Prefixes bound to a sitemap namespace, e.g. `ns0` for `<ns0:urlset xmlns:ns0="...">`.
+        self._sitemap_prefixes: set[str] = set()
+        self._unprefixed_tags_are_sitemap_tags = True
         self._current_tag: str | None = None
         self._current_url: _SitemapItem = {}
         self._buffer: list[str] = []
@@ -127,19 +140,27 @@ class _XMLSaxSitemapHandler(ContentHandler):
         return self._items
 
     def _sitemap_tag(self, name: str) -> str | None:
-        """Return the local name of a sitemap tag, or `None` for a tag with another namespace prefix."""
+        """Return the local name of a sitemap protocol tag, or `None` for a tag of another namespace."""
         prefix, _, local_name = name.rpartition(':')
-        return local_name if prefix in ('', self._tag_prefix) else None
+        if not prefix:
+            return local_name if self._unprefixed_tags_are_sitemap_tags else None
+        return local_name if prefix in self._sitemap_prefixes else None
 
     @override
     def startElement(self, name: str, attrs: AttributesImpl) -> None:
-        if self._root_tag_name is None:
-            prefix, _, local_name = name.rpartition(':')
-            if local_name in ('urlset', 'sitemapindex'):
-                self._root_tag_name = local_name
-                self._tag_prefix = prefix
+        for attribute, value in attrs.items():
+            if attribute.startswith('xmlns:') and value.strip() in SITEMAP_NAMESPACES:
+                self._sitemap_prefixes.add(attribute.removeprefix('xmlns:'))
 
         tag = self._sitemap_tag(name)
+
+        if self._root_tag_name is None and tag in ('urlset', 'sitemapindex'):
+            self._root_tag_name = tag
+            # Under a prefixed root, unprefixed tags belong to the default namespace, which may be an extension's.
+            default_namespace = attrs.get('xmlns')
+            if ':' in name and default_namespace is not None:
+                self._unprefixed_tags_are_sitemap_tags = default_namespace.strip() in SITEMAP_NAMESPACES
+
         if tag in ('loc', 'lastmod', 'changefreq', 'priority'):
             self._current_tag = tag
             self._buffer = []
