@@ -3,13 +3,12 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, cast
 
 from typing_extensions import override
 
-from crawlee import Request, service_locator
+from crawlee import service_locator
 from crawlee._utils.docs import docs_group
-from crawlee._utils.wait import wait_for_all_tasks_to_finish
 from crawlee.request_loaders import FinishedStatus, ReadyStatus, RequestManager, WaitingStatus
 from crawlee.storage_backends.models import AddRequestsResponse
 
@@ -27,8 +26,6 @@ if TYPE_CHECKING:
     from crawlee.storage_backends.models import ProcessedRequest, RequestQueueMetadata
 
 logger = getLogger(__name__)
-
-T = TypeVar('T')
 
 
 @docs_group('Storages')
@@ -200,6 +197,9 @@ class RequestQueue(Storage, RequestManager):
         wait_for_all_requests_to_be_added: bool = False,
         wait_for_all_requests_to_be_added_timeout: timedelta | None = None,
     ) -> None:
+        if batch_size < 1:
+            raise ValueError(f'`batch_size` must be at least 1, got {batch_size}.')
+
         transformed_requests = self._transform_requests(requests)
         wait_time_secs = wait_time_between_batches.total_seconds()
 
@@ -213,13 +213,24 @@ class RequestQueue(Storage, RequestManager):
             )
 
         async def _process_remaining_batches() -> None:
+            # An eager task factory runs this before `remaining_batches_task` is assigned.
+            task = cast('asyncio.Task[None]', asyncio.current_task())
             for i in range(batch_size, len(transformed_requests), batch_size):
                 batch = transformed_requests[i : i + batch_size]
-                await self._process_batch(
-                    batch,
-                    base_retry_wait=wait_time_between_batches,
-                    forefront=forefront,
-                )
+                try:
+                    await self._process_batch(
+                        batch,
+                        base_retry_wait=wait_time_between_batches,
+                        forefront=forefront,
+                    )
+                except Exception:
+                    if wait_for_all_requests_to_be_added and not task.cancelling():
+                        raise
+                    # Nobody raises the error of this batch: the caller doesn't wait for it, or the wait already ended.
+                    logger.exception('Failed to add a batch of requests to the request queue in the background')
+                # A backend can swallow the cancel of this task or turn it into an error, and the task stops anyway.
+                if task.cancelling():
+                    return
                 if i + batch_size < len(transformed_requests):
                     await asyncio.sleep(wait_time_secs)
 
@@ -234,11 +245,37 @@ class RequestQueue(Storage, RequestManager):
 
         # Wait for all tasks to finish if requested
         if wait_for_all_requests_to_be_added:
-            await wait_for_all_tasks_to_finish(
-                (remaining_batches_task,),
-                logger=logger,
-                timeout=wait_for_all_requests_to_be_added_timeout,
-            )
+
+            async def _cancel_remaining_batches() -> None:
+                if (
+                    remaining_batches_task.done()
+                    and not remaining_batches_task.cancelled()
+                    and (error := remaining_batches_task.exception()) is not None
+                ):
+                    # The batch failed on its own just as the wait ended, so nobody raises its error. A batch that
+                    # fails after the cancel below logs its error itself.
+                    logger.error(
+                        'Failed to add a batch of requests to the request queue in the background', exc_info=error
+                    )
+                remaining_batches_task.cancel()
+                # Unlike awaiting the task, `asyncio.wait` lets another cancel of the caller through.
+                await asyncio.wait((remaining_batches_task,))
+
+            timeout = wait_for_all_requests_to_be_added_timeout
+            timeout_secs = timeout.total_seconds() if timeout is not None else None
+            try:
+                done, _ = await asyncio.wait((remaining_batches_task,), timeout=timeout_secs)
+            except asyncio.CancelledError:
+                logger.warning('Asyncio wait was cancelled; canceling unfinished tasks.')
+                await _cancel_remaining_batches()
+                raise
+
+            if done:
+                # Raises the error of the batch that failed.
+                remaining_batches_task.result()
+            else:
+                logger.warning('Waiting timeout reached; canceling unfinished tasks.')
+                await _cancel_remaining_batches()
 
     async def fetch_next_request(self) -> Request | None:
         """Return the next request in the queue to be processed.

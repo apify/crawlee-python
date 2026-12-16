@@ -1255,9 +1255,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         Args:
             requests: A list of requests to add to the queue.
             forefront: If True, add requests to the forefront of the queue.
-            batch_size: The number of requests to add in one batch.
+            batch_size: The number of requests to add in one batch, at least 1.
             wait_time_between_batches: Time to wait between adding batches.
-            wait_for_all_requests_to_be_added: If True, wait for all requests to be added before returning.
+            wait_for_all_requests_to_be_added: If True, wait for all requests to be added before returning, and raise
+                the error of the first batch that fails, without adding the batches after it. Otherwise, only the first
+                batch is awaited, and a later batch that fails is logged.
             wait_for_all_requests_to_be_added_timeout: Timeout for waiting for all requests to be added. `None` waits
                 without a limit, zero cancels the requests still being added right away.
 
