@@ -34,6 +34,16 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 VALID_CHANGE_FREQS = {'always', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'never'}
+SITEMAP_NAMESPACES = frozenset(
+    {
+        'http://www.sitemaps.org/schemas/sitemap/0.9',
+        'https://www.sitemaps.org/schemas/sitemap/0.9',
+        'http://www.google.com/schemas/sitemap/0.9',
+        'http://www.google.com/schemas/sitemap/0.84',
+    }
+)
+"""Namespaces of the sitemap protocol (https://www.sitemaps.org/protocol.html), including Google's legacy ones."""
+
 SITEMAP_HEADERS = {'accept': 'text/plain, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8'}
 SITEMAP_URL_PATTERN = re.compile(r'\/sitemap\.(?:xml|txt)(?:\.gz)?$', re.IGNORECASE)
 COMMON_SITEMAP_PATHS = ['/sitemap.xml', '/sitemap.txt', '/sitemap_index.xml']
@@ -110,17 +120,6 @@ class _SitemapItem(TypedDict, total=False):
     lastmod: datetime | None
     changefreq: str | None
     priority: float | None
-
-
-# Namespaces of the sitemap protocol (https://www.sitemaps.org/protocol.html), including Google's legacy ones.
-SITEMAP_NAMESPACES = frozenset(
-    {
-        'http://www.sitemaps.org/schemas/sitemap/0.9',
-        'https://www.sitemaps.org/schemas/sitemap/0.9',
-        'http://www.google.com/schemas/sitemap/0.9',
-        'http://www.google.com/schemas/sitemap/0.84',
-    }
-)
 
 
 class _XMLSaxSitemapHandler(ContentHandler):
