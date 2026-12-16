@@ -259,6 +259,12 @@ An error in the cleanup of a context pipeline middleware, the code after its `yi
 
 The pipeline also runs the remaining cleanups after one fails, while Crawlee JS stops at the first failed cleanup. A cleanup error doesn't replace a cancellation or an error that the request handler or a middleware has already raised. The crawler handles the earlier error or cancellation as usual and logs the cleanup error as a warning. The same goes for every cleanup error after the first one. A cancellation, a second `yield`, an interruption of the pipeline, or a `BaseException` that isn't an `Exception` in a later cleanup also propagates in place of the cleanup error, which is then logged as a warning. In v1, the remaining cleanups didn't run, and the cleanup error replaced the earlier error or cancellation.
 
+Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of an earlier error, which is then logged as a warning, and ends the crawl. It doesn't take the place of a cancellation, another `BaseException` that isn't an `Exception`, an earlier `CriticalError` or the error of a middleware that never yields.
+
+## `PersistentRateLimitError` is a `CriticalError`
+
+`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
+
 ## `BasicCrawlingContext` requires `extend_timeout`
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
@@ -674,7 +680,7 @@ async def main() -> None:
 
 ### A timeout or cancellation around `run()` raises
 
-In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. A further cancellation cancels the requests in progress. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics, but it gives the requests in progress at most 20 seconds to finish and then cancels them. A second Ctrl+C cancels them right away, where v1 cancelled one request with each further press. The crawler doesn't handle a third Ctrl+C, where v1 handled every press.
+In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. A further cancellation cancels the requests in progress. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a run that fails with an error other than a `CriticalError`. Ctrl+C still ends the crawl gracefully and returns the statistics, but it gives the requests in progress at most 20 seconds to finish and then cancels them. A second Ctrl+C cancels them right away, where v1 cancelled one request with each further press. The crawler doesn't handle a third Ctrl+C, where v1 handled every press.
 
 To limit how long a crawl runs and still get the statistics, stop the crawler when the time is up. The requests in progress still finish, so the crawl can end after the limit.
 
@@ -1874,6 +1880,10 @@ An error in taking a session or in storing the results of the request handler no
 An error in a middleware cleanup now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. It also logs the new DEBUG message `An exception occurred during the finalization of crawling context` with the traceback. When another error or a cancellation takes the place of a cleanup error, the cleanup error is logged instead with the new WARNING `Failed to clean up a middleware for the request <url>` and its traceback. In v1, a cleanup error logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 
 The SQL request queue no longer recounts its requests after a failed add, since the add leaves the counts right. It no longer logs the DEBUG message `Failed to recount requests after a failed add: ...`.
+
+When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when there were errors. In v1, `run()` raised `PersistentRateLimitError` without logging them. When saving the crawler state fails before `run()` raises a `CriticalError`, the crawler logs the new ERROR `Failed to save the crawler state` with the traceback and still raises the `CriticalError`. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
+
+When a `CriticalError` from a middleware cleanup takes the place of an error of the request handler or a middleware, the crawler logs that error with the new WARNING `A critical error in a middleware cleanup replaces the error of the request <url>` and its traceback. For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 
 A cancelled `run()` doesn't log `Final request statistics` or `Error analysis`. For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
 
