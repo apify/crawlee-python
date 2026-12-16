@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
@@ -18,10 +19,10 @@ from crawlee.configuration import Configuration
 from crawlee.request_loaders import MinIntervalSignal, PacingSignal, RateLimitedSignal, WaitingStatus
 from crawlee.request_loaders._throttling_request_manager import ThrottlingRequestManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
-from crawlee.storages import RequestQueue
+from crawlee.storages import KeyValueStore, RequestQueue
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Sequence
 
 THROTTLED_DOMAIN = 'throttled.com'
 SECOND_THROTTLED_DOMAIN = 'slow.com'
@@ -96,6 +97,38 @@ async def site_manager(
     )
 
 
+@pytest.fixture
+async def all_domains_manager(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+) -> ThrottlingRequestManager[RequestQueue]:
+    """Create a ThrottlingRequestManager that throttles every domain, at most two of them."""
+    return ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+        id='all',
+        max_throttled_domains=2,
+    )
+
+
+@pytest.fixture
+async def all_sites_manager(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+) -> ThrottlingRequestManager[RequestQueue]:
+    """Create a ThrottlingRequestManager that paces every site it meets, one request a minute."""
+    return ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        throttle_by='registrable_domain',
+        min_crawl_delay=timedelta(seconds=60),
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+    )
+
+
 def _make_request(url: str) -> Request:
     """Helper to create a Request object."""
     return Request.from_url(url)
@@ -109,7 +142,9 @@ def _frozen_clock() -> Generator[MagicMock]:
         yield clock
 
 
-async def _open_fs_manager(service_locator: ServiceLocator) -> ThrottlingRequestManager[RequestQueue]:
+async def _open_fs_manager(
+    service_locator: ServiceLocator, domains: Sequence[str] | Literal['all'] = TEST_DOMAINS
+) -> ThrottlingRequestManager[RequestQueue]:
     """Open a throttling manager over the persistent storage directory, as a fresh process would."""
     inner_queue = await RequestQueue.open(
         name='persistent-inner',
@@ -118,17 +153,28 @@ async def _open_fs_manager(service_locator: ServiceLocator) -> ThrottlingRequest
     )
     return ThrottlingRequestManager(
         inner_queue,
-        domains=TEST_DOMAINS,
+        domains=domains,
         request_manager_opener=RequestQueue.open,
         service_locator=service_locator,
         id='persistent',
     )
 
 
-async def _restart_fs_manager(service_locator: ServiceLocator) -> ThrottlingRequestManager[RequestQueue]:
+async def _restart_fs_manager(
+    service_locator: ServiceLocator, domains: Sequence[str] | Literal['all'] = TEST_DOMAINS
+) -> ThrottlingRequestManager[RequestQueue]:
     """Simulate a process restart by dropping cached storage instances and reopening the manager."""
     service_locator.storage_instance_manager.clear_cache()
-    return await _open_fs_manager(service_locator)
+    return await _open_fs_manager(service_locator, domains)
+
+
+async def _persisted_domains(service_locator: ServiceLocator, key: str) -> list[str] | None:
+    """Read the domain list that a manager with `domains='all'` persisted under `key`."""
+    kvs = await KeyValueStore.open(
+        storage_backend=service_locator.get_storage_backend(),
+        configuration=service_locator.get_configuration(),
+    )
+    return await kvs.get_value(key)
 
 
 # ── Request Routing Tests ─────────────────────────────────
@@ -319,9 +365,7 @@ async def test_rate_limit_paces_whole_site(site_manager: ThrottlingRequestManage
     ('url', 'key'),
     [
         pytest.param('https://a.example.co.uk/', 'example.co.uk', id='multi-label-suffix'),
-        pytest.param('http://127.0.0.1:8080/', '127.0.0.1', id='ipv4'),
         pytest.param('http://[::1]/', '::1', id='ipv6'),
-        pytest.param('http://localhost/', 'localhost', id='single-label'),
     ],
 )
 async def test_site_grouping_key(
@@ -1421,12 +1465,19 @@ async def test_sub_managers_opened_for_every_configured_domain(
     assert set(manager._sub_managers) == set(domains)
 
 
+@pytest.mark.parametrize(
+    'domains',
+    [
+        pytest.param([THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN], id='distinct'),
+        pytest.param([THROTTLED_DOMAIN, THROTTLED_DOMAIN.upper(), SECOND_THROTTLED_DOMAIN], id='listed-twice'),
+    ],
+)
 async def test_sub_managers_opened_once(
     inner_queue: RequestQueue,
     service_locator: ServiceLocator,
+    domains: list[str],
 ) -> None:
-    """Concurrent first calls open each sub-manager exactly once."""
-    domains = [THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN]
+    """Concurrent first calls open each sub-manager exactly once, even for a domain listed twice."""
     opener = AsyncMock(side_effect=RequestQueue.open)
     manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
         inner_queue,
@@ -1437,7 +1488,7 @@ async def test_sub_managers_opened_once(
 
     await asyncio.gather(manager.check_readiness(), manager.check_readiness(), manager.fetch_next_request())
 
-    assert opener.await_count == len(domains)
+    assert opener.await_count == 2
 
 
 async def test_default_inner_opened_on_first_use(
@@ -1671,12 +1722,14 @@ async def test_managers_with_different_ids_keep_separate_sub_managers(
 
 
 def test_id_defaults_to_counter(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
-    """Managers without an ID take the next counter value, and managers with an explicit ID don't advance it."""
+    """Only a constructed manager without an explicit ID advances the ID counter."""
 
-    def create_manager(id: str | None = None) -> ThrottlingRequestManager[RequestQueue]:
+    def create_manager(
+        id: str | None = None, domains: list[str] = TEST_DOMAINS
+    ) -> ThrottlingRequestManager[RequestQueue]:
         return ThrottlingRequestManager(
             inner_queue,
-            domains=TEST_DOMAINS,
+            domains=domains,
             request_manager_opener=RequestQueue.open,
             service_locator=service_locator,
             id=id,
@@ -1684,6 +1737,8 @@ def test_id_defaults_to_counter(inner_queue: RequestQueue, service_locator: Serv
 
     assert create_manager()._id == '0'
     assert create_manager(id='custom')._id == 'custom'
+    with pytest.raises(ValueError, match='not a valid hostname'):
+        create_manager(domains=['*.example.com'])
     assert create_manager()._id == '1'
 
 
@@ -1692,7 +1747,10 @@ def test_id_defaults_to_counter(inner_queue: RequestQueue, service_locator: Serv
     [
         pytest.param('shop', 'eu-shop.com', 'throttled-shop-eu-shop.com', id='hyphen-in-domain'),
         pytest.param('shop-eu', 'shop.com', 'throttled-shop%2Deu-shop.com', id='hyphen-in-id'),
-        pytest.param('a b/c', 'example.com', 'throttled-a%20b%2Fc-example.com', id='reserved-characters-in-id'),
+        pytest.param('shop', '::1', 'throttled-shop-%3A%3A1', id='reserved-characters-in-domain'),
+        pytest.param(
+            'shop', 'xn--e1afmkfd.xn--p1ai', 'throttled-shop-xn--e1afmkfd.xn--p1ai', id='internationalized-domain'
+        ),
     ],
 )
 async def test_sub_manager_alias_encodes_id_and_domain(
@@ -1702,7 +1760,7 @@ async def test_sub_manager_alias_encodes_id_and_domain(
     domain: str,
     expected_alias: str,
 ) -> None:
-    """The per-domain alias percent-encodes the ID and the domain, so different pairs never share an alias."""
+    """The per-domain alias percent-encodes the ID and the punycode domain, so different pairs never share an alias."""
     opener = AsyncMock(side_effect=RequestQueue.open)
     manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
         inner_queue,
@@ -1715,6 +1773,41 @@ async def test_sub_manager_alias_encodes_id_and_domain(
     await manager.check_readiness()
 
     assert [c.kwargs['alias'] for c in opener.await_args_list] == [expected_alias]
+
+
+async def test_sub_manager_long_alias_shortened(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """An alias over 255 characters is shortened with a hash, so domains that differ only at the end stay apart."""
+    long_host = '.'.join(['a' * 63] * 3 + ['b' * 50])
+    opener = AsyncMock(side_effect=RequestQueue.open)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains=[f'{long_host}.com', f'{long_host}.net'],
+        request_manager_opener=opener,
+        service_locator=service_locator,
+        id='shop',
+    )
+
+    await manager.check_readiness()
+
+    aliases = {c.kwargs['alias'] for c in opener.await_args_list}
+    assert len(aliases) == 2
+    assert all(len(alias) <= 255 for alias in aliases)
+
+
+async def test_all_domains_alias_encodes_asterisk(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """Under `domains='all'`, a `*` in a crawled hostname is percent-encoded in the alias, so it's a valid file name."""
+    opener = AsyncMock(side_effect=RequestQueue.open)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=opener,
+        service_locator=service_locator,
+        id='shop',
+    )
+
+    await manager.add_request('https://*.example.com/page1')
+
+    assert [c.kwargs['alias'] for c in opener.await_args_list] == ['throttled-shop-%2A.example.com']
 
 
 async def test_read_path_after_drop_reopens_sub_managers(
@@ -2126,6 +2219,583 @@ async def test_min_crawl_delay_must_not_be_negative(inner_queue: RequestQueue, s
             service_locator=service_locator,
             min_crawl_delay=timedelta(seconds=-1),
         )
+
+
+async def test_other_domains_string_is_rejected(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """A `domains` string other than `'all'` is rejected rather than read as a sequence of letters."""
+    with pytest.raises(ValueError, match='domains'):
+        ThrottlingRequestManager(
+            inner_queue,
+            domains='All',
+            request_manager_opener=RequestQueue.open,
+            service_locator=service_locator,
+        )
+
+
+@pytest.mark.parametrize(
+    'max_throttled_domains',
+    [
+        pytest.param(0, id='zero'),
+        pytest.param(-1, id='negative'),
+    ],
+)
+async def test_max_throttled_domains_must_be_positive(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    max_throttled_domains: int,
+) -> None:
+    """A non-positive `max_throttled_domains` is rejected."""
+    with pytest.raises(ValueError, match='max_throttled_domains'):
+        ThrottlingRequestManager(
+            inner_queue,
+            domains='all',
+            request_manager_opener=RequestQueue.open,
+            service_locator=service_locator,
+            max_throttled_domains=max_throttled_domains,
+        )
+
+
+@pytest.mark.parametrize(
+    ('manager_id', 'error'),
+    [
+        pytest.param('a b/c', ValueError, id='reserved-characters'),
+        pytest.param(5, TypeError, id='not-a-string'),
+    ],
+)
+async def test_id_invalid_as_key_is_rejected(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    manager_id: object,
+    error: type[Exception],
+) -> None:
+    """An explicit `id` that can't be part of a key-value store key is rejected."""
+    with pytest.raises(error, match='ThrottlingRequestManager'):
+        ThrottlingRequestManager(
+            inner_queue,
+            domains=TEST_DOMAINS,
+            request_manager_opener=RequestQueue.open,
+            service_locator=service_locator,
+            id=manager_id,  # ty: ignore[invalid-argument-type]
+        )
+
+
+async def test_empty_persist_state_key_is_rejected(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """An empty `persist_state_key` is rejected."""
+    with pytest.raises(ValueError, match='persist_state_key'):
+        ThrottlingRequestManager(
+            inner_queue,
+            domains='all',
+            request_manager_opener=RequestQueue.open,
+            service_locator=service_locator,
+            persist_state_key='',
+        )
+
+
+async def test_all_domains_sub_manager_per_domain(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+) -> None:
+    """Under `domains='all'`, each new domain gets a sub-manager of its own, and the domains are persisted in order."""
+    await all_domains_manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+    await all_domains_manager.add_requests([f'https://{SECOND_THROTTLED_DOMAIN}/page1'])
+
+    assert (await inner_queue.check_readiness()).status == 'finished'
+    assert await all_domains_manager._sub_managers[THROTTLED_DOMAIN].get_total_count() == 1
+    assert await all_domains_manager._sub_managers[SECOND_THROTTLED_DOMAIN].get_total_count() == 1
+    persisted = await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_all')
+    assert persisted == [THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN]
+
+
+async def test_all_domains_hostless_goes_to_inner(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+) -> None:
+    """Under `domains='all'`, a request without a hostname goes to `inner` and gets no sub-manager."""
+    await all_domains_manager.add_request('http:///page1')
+
+    assert await inner_queue.get_total_count() == 1
+    assert all_domains_manager._sub_managers == {}
+
+
+async def test_all_domains_paces_new_domain(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+) -> None:
+    """Under `domains='all'`, a new domain's requests are dispatched from its sub-manager, and a 429 backs it off."""
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+    await all_domains_manager.add_requests([url, f'https://{THROTTLED_DOMAIN}/page2'])
+
+    request = await all_domains_manager.fetch_next_request()
+    assert request is not None
+    assert all_domains_manager.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=60))) is True
+    await all_domains_manager.reclaim_request(request)
+
+    assert await all_domains_manager.fetch_next_request() is None
+    assert (await all_domains_manager.check_readiness()).status == 'waiting'
+
+
+async def test_all_domains_site_shares_one_clock(
+    all_sites_manager: ThrottlingRequestManager[RequestQueue],
+) -> None:
+    """Under `domains='all'` with `registrable_domain`, a site and its subdomains share one clock."""
+    await all_sites_manager.add_request('https://a.example.com/1')
+    await all_sites_manager.add_request('https://b.example.com/1')
+
+    request = await all_sites_manager.fetch_next_request()
+    assert request is not None
+    assert request.url == 'https://a.example.com/1'
+    assert await all_sites_manager.fetch_next_request() is None
+
+
+async def test_all_domains_hosts_without_site_apart(
+    all_sites_manager: ThrottlingRequestManager[RequestQueue],
+) -> None:
+    """Under `domains='all'` with `registrable_domain`, hosts without a registrable domain are paced per hostname."""
+    await all_sites_manager.add_request('http://127.0.0.1:8080/1')
+    await all_sites_manager.add_request('http://localhost:8080/1')
+
+    assert await all_sites_manager.fetch_next_request() is not None
+    assert await all_sites_manager.fetch_next_request() is not None
+    assert set(all_sites_manager._sub_managers) == {'127.0.0.1', 'localhost'}
+
+
+async def test_custom_persist_state_key(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+) -> None:
+    """An explicit `persist_state_key` is where `domains='all'` persists its domains."""
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+        persist_state_key='MY_DOMAINS',
+    )
+
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+
+    assert await _persisted_domains(service_locator, 'MY_DOMAINS') == [THROTTLED_DOMAIN]
+
+
+@pytest.mark.parametrize(
+    'batched',
+    [
+        pytest.param(False, id='add-request'),
+        pytest.param(True, id='add-requests'),
+    ],
+)
+async def test_all_domains_over_limit_rejected(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    *,
+    batched: bool,
+) -> None:
+    """A request for a domain beyond `max_throttled_domains` is added nowhere, and the requests that fit are added."""
+    urls = [f'https://{domain}/page1' for domain in (THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN, NON_THROTTLED_DOMAIN)]
+
+    if batched:
+        adding = all_domains_manager.add_requests(urls)
+    else:
+        for url in urls[:-1]:
+            await all_domains_manager.add_request(url)
+        adding = all_domains_manager.add_request(urls[-1])
+
+    with pytest.raises(RuntimeError, match=NON_THROTTLED_DOMAIN):
+        await adding
+
+    assert await all_domains_manager.get_total_count() == 2
+    assert NON_THROTTLED_DOMAIN not in all_domains_manager._sub_managers
+
+
+async def test_all_domains_over_limit_names_ten(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+) -> None:
+    """The error over `max_throttled_domains` names ten new domains and counts the rest."""
+    fitting = [f'https://{THROTTLED_DOMAIN}/page1', f'https://{SECOND_THROTTLED_DOMAIN}/page1']
+    over_limit = [f'https://site{i}.com/page1' for i in range(12)]
+
+    with pytest.raises(RuntimeError, match='and 2 more') as error:
+        await all_domains_manager.add_requests(fitting + over_limit)
+
+    assert '"site9.com"' in str(error.value)
+    assert '"site10.com"' not in str(error.value)
+
+
+async def test_all_domains_over_limit_stops_fetching(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+) -> None:
+    """After refusals over `max_throttled_domains`, fetching and readiness checks raise the first of them."""
+    await all_domains_manager.add_requests([f'https://{THROTTLED_DOMAIN}/page1', f'https://{SECOND_THROTTLED_DOMAIN}/'])
+    with pytest.raises(RuntimeError, match=NON_THROTTLED_DOMAIN):
+        await all_domains_manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page1')
+    with pytest.raises(RuntimeError, match=r'late\.com'):
+        await all_domains_manager.add_request('https://late.com/page1')
+
+    with pytest.raises(RuntimeError, match=NON_THROTTLED_DOMAIN):
+        await all_domains_manager.fetch_next_request()
+    with pytest.raises(RuntimeError, match=NON_THROTTLED_DOMAIN):
+        await all_domains_manager.check_readiness()
+
+
+@pytest.mark.parametrize(
+    'reset',
+    [
+        pytest.param('purge', id='purge'),
+        pytest.param('drop', id='drop'),
+    ],
+)
+async def test_all_domains_reset_clears_refusal(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    reset: Literal['purge', 'drop'],
+) -> None:
+    """`purge()` and `drop()` clear a refusal over `max_throttled_domains`, so fetching works again."""
+    await all_domains_manager.add_requests([f'https://{THROTTLED_DOMAIN}/page1', f'https://{SECOND_THROTTLED_DOMAIN}/'])
+    with pytest.raises(RuntimeError, match=NON_THROTTLED_DOMAIN):
+        await all_domains_manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page1')
+
+    await getattr(all_domains_manager, reset)()
+
+    assert (await all_domains_manager.check_readiness()).status == 'finished'
+    assert await all_domains_manager.fetch_next_request() is None
+
+
+async def test_all_domains_429_refused_untracked(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+) -> None:
+    """Under `domains='all'`, a 429 for a domain the manager has no state for is refused."""
+    assert all_domains_manager.record_pacing_signal(RateLimitedSignal(f'https://{THROTTLED_DOMAIN}/page1')) is False
+
+
+async def test_all_domains_retries_failed_open(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """A new domain whose sub-manager failed to open isn't persisted or counted, and opens on the next request."""
+    sub_queue = await RequestQueue.open(alias='retry-sub-queue', storage_backend=service_locator.get_storage_backend())
+    opener = AsyncMock(side_effect=[RuntimeError('storage unavailable'), sub_queue])
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=opener,
+        service_locator=service_locator,
+        id='retry',
+        max_throttled_domains=1,
+    )
+
+    with pytest.raises(RuntimeError, match='storage unavailable'):
+        await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+    assert await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_retry') is None
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+
+    assert await sub_queue.get_total_count() == 1
+    assert await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_retry') == [THROTTLED_DOMAIN]
+
+
+async def test_all_domains_failed_open_adds_rest(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """A batch with a domain whose sub-manager fails to open adds the other domains' requests, then raises."""
+    sub_queue = await RequestQueue.open(alias='rest-sub-queue', storage_backend=service_locator.get_storage_backend())
+    opener = AsyncMock(side_effect=[OSError('File name too long'), sub_queue])
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=opener,
+        service_locator=service_locator,
+    )
+
+    with pytest.raises(OSError, match='File name too long'):
+        await manager.add_requests([f'https://{SECOND_THROTTLED_DOMAIN}/page1', f'https://{THROTTLED_DOMAIN}/page1'])
+
+    assert await sub_queue.get_total_count() == 1
+
+
+async def test_all_domains_failed_hint_still_fetched(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new domain whose sub-manager failed to take the processing-time hint still has its requests fetched."""
+    sub_queue = await RequestQueue.open(alias='hint-sub-queue', storage_backend=service_locator.get_storage_backend())
+    failing_hint = AsyncMock(side_effect=RuntimeError('storage unavailable'))
+    monkeypatch.setattr(sub_queue, 'set_expected_request_processing_time', failing_hint)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=AsyncMock(return_value=sub_queue),
+        service_locator=service_locator,
+    )
+    await manager.set_expected_request_processing_time(timedelta(minutes=1))
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+
+    with pytest.raises(RuntimeError, match='storage unavailable'):
+        await manager.add_request(url)
+    await manager.add_request(url)
+
+    request = await manager.fetch_next_request()
+    assert request is not None
+    assert request.url == url
+
+
+async def test_all_domains_retries_failed_list_read(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+) -> None:
+    """A failed read of the persisted domain list is retried, so the persisted domains still get their sub-managers."""
+    failing_read = AsyncMock(side_effect=[RuntimeError('storage unavailable'), [THROTTLED_DOMAIN]])
+
+    with patch.object(KeyValueStore, 'get_value', failing_read):
+        with pytest.raises(RuntimeError, match='storage unavailable'):
+            await all_domains_manager.check_readiness()
+        await all_domains_manager.check_readiness()
+
+    assert set(all_domains_manager._sub_managers) == {THROTTLED_DOMAIN}
+
+
+async def test_all_domains_sub_manager_opened_once(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
+    """Concurrent adds for a new domain under `domains='all'` open its sub-manager once."""
+
+    async def open_after_yield(**kwargs: Any) -> RequestQueue:
+        # Lets the other adds reach the claim while this one is still opening the sub-manager.
+        await asyncio.sleep(0)
+        return await RequestQueue.open(**kwargs)
+
+    opener = AsyncMock(side_effect=open_after_yield)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=opener,
+        service_locator=service_locator,
+    )
+
+    await asyncio.gather(*(manager.add_request(f'https://{THROTTLED_DOMAIN}/page{i}') for i in range(3)))
+
+    assert opener.await_count == 1
+
+
+async def test_all_domains_crawl_delay_before_add(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+) -> None:
+    """Under `domains='all'`, a crawl-delay that arrives before the domain has requests paces them once added."""
+    signal = MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=60), scope='hostname')
+
+    assert all_domains_manager.record_pacing_signal(signal) is True
+    assert (await all_domains_manager.check_readiness()).status == 'finished'
+    assert await all_domains_manager.fetch_next_request() is None
+
+    await all_domains_manager.add_requests([f'https://{THROTTLED_DOMAIN}/page1', f'https://{THROTTLED_DOMAIN}/page2'])
+
+    assert await all_domains_manager.fetch_next_request() is not None
+    assert await all_domains_manager.fetch_next_request() is None
+    assert (await all_domains_manager.check_readiness()).status == 'waiting'
+
+
+async def test_all_domains_inner_request_migrates(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+) -> None:
+    """Under `domains='all'`, an inner request of a domain in a cooldown moves into a sub-manager opened for it."""
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+    await inner_queue.add_request(url)
+    all_domains_manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=1), scope='hostname'))
+    all_domains_manager.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=60)))
+
+    assert await all_domains_manager.fetch_next_request() is None
+
+    assert (await inner_queue.check_readiness()).status == 'finished'
+    assert await all_domains_manager._sub_managers[THROTTLED_DOMAIN].get_total_count() == 1
+
+
+async def test_all_domains_over_limit_inner_raises(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+) -> None:
+    """An inner request that has to move into a domain beyond `max_throttled_domains` raises and stays in `inner`."""
+    urls = [f'https://{NON_THROTTLED_DOMAIN}/page1', f'https://{NON_THROTTLED_DOMAIN}/page2']
+    await inner_queue.add_requests(urls)
+    signal = MinIntervalSignal(urls[0], interval=timedelta(seconds=60), scope='hostname')
+    all_domains_manager.record_pacing_signal(signal)
+    for domain in (THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN):
+        url = f'https://{domain}/page1'
+        await all_domains_manager.add_request(url)
+        all_domains_manager.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=60)))
+
+    # The first dispatch arms the crawl-delay, so the second request is fetched in the cooldown.
+    assert await all_domains_manager.fetch_next_request() is not None
+    with pytest.raises(RuntimeError, match=NON_THROTTLED_DOMAIN):
+        await all_domains_manager.fetch_next_request()
+
+    reclaimed = await inner_queue.fetch_next_request()
+    assert reclaimed is not None
+    assert reclaimed.url == urls[1]
+
+
+@pytest.mark.parametrize(
+    ('domains', 'warnings'),
+    [
+        pytest.param('all', 1, id='all-domains'),
+        pytest.param([SECOND_THROTTLED_DOMAIN], 0, id='listed-domains'),
+    ],
+)
+async def test_inner_requests_warn_once_under_all(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    caplog: pytest.LogCaptureFixture,
+    domains: list[str] | Literal['all'],
+    warnings: int,
+) -> None:
+    """Requests fetched from `inner` log a single warning that they aren't paced, only under `domains='all'`."""
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains=domains,
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+    )
+    await inner_queue.add_requests([f'https://{THROTTLED_DOMAIN}/page1', f'https://{THROTTLED_DOMAIN}/page2'])
+
+    with caplog.at_level(logging.WARNING, logger=MANAGER_MODULE):
+        assert await manager.fetch_next_request() is not None
+        assert await manager.fetch_next_request() is not None
+
+    assert len([r for r in caplog.records if 'go out unpaced' in r.getMessage()]) == warnings
+
+
+async def test_all_domains_reopens_persisted_domains(fs_service_locator: ServiceLocator) -> None:
+    """Under `domains='all'`, a restarted manager reopens the sub-managers of the domains a previous run met."""
+    manager = await _open_fs_manager(fs_service_locator, 'all')
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+
+    restarted = await _restart_fs_manager(fs_service_locator, 'all')
+
+    assert (await restarted.check_readiness()).status == 'ready'
+    request = await restarted.fetch_next_request()
+    assert request is not None
+    assert request.url == f'https://{THROTTLED_DOMAIN}/page1'
+
+
+@pytest.mark.parametrize(
+    ('stored_by', 'fetched_by'),
+    [
+        pytest.param('hostname', 'registrable_domain', id='hostname-to-site'),
+        pytest.param('registrable_domain', 'hostname', id='site-to-hostname'),
+    ],
+)
+async def test_all_domains_throttle_by_change_raises(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    stored_by: Literal['hostname', 'registrable_domain'],
+    fetched_by: Literal['hostname', 'registrable_domain'],
+) -> None:
+    """A request stored under another `throttle_by` makes the fetch raise and stays queued for the original setting."""
+
+    def open_manager(throttle_by: Literal['hostname', 'registrable_domain']) -> ThrottlingRequestManager[RequestQueue]:
+        return ThrottlingRequestManager(
+            inner_queue,
+            domains='all',
+            throttle_by=throttle_by,
+            request_manager_opener=RequestQueue.open,
+            service_locator=service_locator,
+            id='switched',
+        )
+
+    await open_manager(stored_by).add_request('https://www.example.com/page1')
+
+    with pytest.raises(RuntimeError, match='throttle_by'):
+        await open_manager(fetched_by).fetch_next_request()
+
+    request = await open_manager(stored_by).fetch_next_request()
+    assert request is not None
+    assert request.url == 'https://www.example.com/page1'
+
+
+async def test_drop_forgets_discovered_domains(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    service_locator: ServiceLocator,
+) -> None:
+    """`drop()` deletes the persisted domain list, so neither this manager nor a new one reopens the dropped domains."""
+    await all_domains_manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+
+    await all_domains_manager.drop()
+    await all_domains_manager.check_readiness()
+
+    assert all_domains_manager._sub_managers == {}
+    assert await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_all') is None
+
+
+async def test_drop_failed_delete_forgets_domains(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `drop()` whose delete of the domain list fails still doesn't reopen the dropped domains."""
+    await all_domains_manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+    store = all_domains_manager._domain_list_store
+    assert store is not None
+    monkeypatch.setattr(store, 'delete_value', AsyncMock(side_effect=RuntimeError('storage unavailable')))
+
+    with pytest.raises(RuntimeError, match='storage unavailable'):
+        await all_domains_manager.drop()
+    await all_domains_manager.check_readiness()
+
+    assert all_domains_manager._sub_managers == {}
+
+
+async def test_purge_keeps_discovered_domains(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    service_locator: ServiceLocator,
+) -> None:
+    """`purge()` keeps the discovered domains throttled and persisted."""
+    await all_domains_manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+
+    await all_domains_manager.purge()
+
+    assert set(all_domains_manager._sub_managers) == {THROTTLED_DOMAIN}
+    assert list(all_domains_manager._discovered_domains) == [THROTTLED_DOMAIN]
+    assert await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_all') == [THROTTLED_DOMAIN]
+
+
+async def test_all_domains_inner_finishes_in_inner(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+) -> None:
+    """A request fetched from `inner` is completed there, even if its domain gets a sub-manager while in progress."""
+    await inner_queue.add_request(f'https://{THROTTLED_DOMAIN}/start')
+    request = await all_domains_manager.fetch_next_request()
+    assert request is not None
+
+    await all_domains_manager.add_request(f'https://{THROTTLED_DOMAIN}/next')
+    await all_domains_manager.mark_request_as_handled(request)
+
+    assert (await inner_queue.check_readiness()).status == 'finished'
+
+
+async def test_processing_time_reaches_new_domain(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+) -> None:
+    """A sub-manager opened after `set_expected_request_processing_time` still gets the hint."""
+    sub_manager = AsyncMock(spec=RequestQueue)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=AsyncMock(return_value=sub_manager),
+        service_locator=service_locator,
+    )
+
+    await manager.set_expected_request_processing_time(timedelta(minutes=10))
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+
+    sub_manager.set_expected_request_processing_time.assert_awaited_once_with(timedelta(minutes=10))
+
+
+async def test_failed_domain_persist_adds_nothing(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new domain whose persisting fails gets no sub-manager, and its request is added nowhere."""
+    await all_domains_manager.check_readiness()
+    store = all_domains_manager._domain_list_store
+    assert store is not None
+    monkeypatch.setattr(store, 'set_value', AsyncMock(side_effect=RuntimeError('storage unavailable')))
+
+    with pytest.raises(RuntimeError, match='storage unavailable'):
+        await all_domains_manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+
+    assert THROTTLED_DOMAIN not in all_domains_manager._sub_managers
+    assert all_domains_manager._discovered_domains == {}
+    assert await all_domains_manager.get_total_count() == 0
 
 
 async def test_inner_request_migrates_while_throttled(
