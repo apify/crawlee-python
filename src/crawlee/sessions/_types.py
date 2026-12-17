@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, overload
 
-from crawlee._utils.context import CollaboratorInterface
+from crawlee._utils.context import ICollaborator
 from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 
 @docs_group('Session management')
-class SessionInterface(Protocol):
+class ISession(Protocol):
     """The contract between a crawler and the session it handles a request with.
 
     A session stands for one identity of the crawler: the cookies it sends and the proxy it uses. `Session` is the
@@ -45,7 +45,7 @@ class SessionInterface(Protocol):
 
 
 @docs_group('Session management')
-class SessionPoolInterface(CollaboratorInterface, Protocol):
+class ISessionPool(ICollaborator, Protocol):
     """The contract between a crawler and the pool it takes its sessions from.
 
     `SessionPool` is the default implementation. Anything matching this contract can take its place, such as a pool
@@ -61,12 +61,12 @@ class SessionPoolInterface(CollaboratorInterface, Protocol):
         """
 
     @overload
-    async def get_session(self, session_id: None = None) -> SessionInterface: ...
+    async def get_session(self, session_id: None = None) -> ISession: ...
 
     @overload
-    async def get_session(self, session_id: str) -> SessionInterface | None: ...
+    async def get_session(self, session_id: str) -> ISession | None: ...
 
-    async def get_session(self, session_id: str | None = None) -> SessionInterface | None:
+    async def get_session(self, session_id: str | None = None) -> ISession | None:
         """Get a session for a request.
 
         Args:

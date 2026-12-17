@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from crawlee.autoscaling import LoadRatioInfo, LoadSignalInterface, LoadSnapshot, SnapshotStore, SystemInfo
+from crawlee.autoscaling import ILoadSignal, LoadRatioInfo, LoadSnapshot, SnapshotStore, SystemInfo
 from crawlee.autoscaling._snapshotter import Snapshotter
 from crawlee.autoscaling._system_status import SystemStatus
 
@@ -18,14 +18,14 @@ def load_signal(name: str, snapshots: list[tuple[timedelta, bool]], *, overloade
     for age, is_overloaded in snapshots:
         store.push(LoadSnapshot(is_overloaded=is_overloaded, created_at=now - age))
 
-    signal = Mock(spec=LoadSignalInterface)
+    signal = Mock(spec=ILoadSignal)
     signal.name = name
     signal.overloaded_ratio = overloaded_ratio
     signal.get_sample.side_effect = store.get_sample
     return signal
 
 
-def snapshotter(*load_signals: LoadSignalInterface) -> Mock:
+def snapshotter(*load_signals: ILoadSignal) -> Mock:
     """Build a snapshotter owning the given signals."""
     return Mock(spec=Snapshotter, load_signals=list(load_signals))
 

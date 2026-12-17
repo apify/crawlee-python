@@ -44,7 +44,7 @@ from crawlee._types import (
     SendRequestFunction,
     SkippedReason,
 )
-from crawlee._utils.context import CollaboratorInterface
+from crawlee._utils.context import ICollaborator
 from crawlee._utils.docs import docs_group
 from crawlee._utils.file import atomic_write, export_csv_to_stream, export_json_to_stream
 from crawlee._utils.globs import check_url_patterns
@@ -104,14 +104,14 @@ if TYPE_CHECKING:
         JsonSerializable,
         PushDataKwargs,
     )
-    from crawlee.autoscaling._types import ConcurrencySystemInterface
+    from crawlee.autoscaling._types import IConcurrencySystem
     from crawlee.configuration import Configuration
     from crawlee.http_clients import HttpResponse
-    from crawlee.http_clients._types import HttpClientInterface
-    from crawlee.proxy_configuration import ProxyConfigurationInterface, ProxyInfo
+    from crawlee.http_clients._types import IHttpClient
+    from crawlee.proxy_configuration import IProxyConfiguration, ProxyInfo
     from crawlee.request_loaders import RequestManager
     from crawlee.sessions import SessionCookies
-    from crawlee.sessions._types import SessionInterface, SessionPoolInterface
+    from crawlee.sessions._types import ISession, ISessionPool
     from crawlee.statistics import FinalStatistics
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends.models import DatasetItemsListPage
@@ -120,7 +120,7 @@ TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, defau
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
 TRequestIterator = TypeVar('TRequestIterator', str, Request)
 TParams = ParamSpec('TParams')
-TCollaborator = TypeVar('TCollaborator', bound=CollaboratorInterface)
+TCollaborator = TypeVar('TCollaborator', bound=ICollaborator)
 
 ErrorHandler = Callable[[TCrawlingContext, Exception], Awaitable[None]]
 FailedRequestHandler = Callable[[TCrawlingContext, Exception], Awaitable[None]]
@@ -139,15 +139,15 @@ class _BasicCrawlerOptions(TypedDict):
     request_manager: NotRequired[RequestManager]
     """Manager of requests that should be processed by the crawler."""
 
-    session_pool: NotRequired[SessionPoolInterface]
+    session_pool: NotRequired[ISessionPool]
     """A custom `SessionPool` instance, allowing the use of non-default configuration, or another implementation of
-    `SessionPoolInterface`. Keep it open with `async with` until every crawler using it has finished."""
+    `ISessionPool`. Keep it open with `async with` until every crawler using it has finished."""
 
-    proxy_configuration: NotRequired[ProxyConfigurationInterface | None]
-    """A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`, that assigns proxies to the
-    sessions of the crawler's default session pool. With a custom `session_pool`, pass it to the pool instead."""
+    proxy_configuration: NotRequired[IProxyConfiguration | None]
+    """A `ProxyConfiguration`, or another implementation of `IProxyConfiguration`, that assigns proxies to the sessions
+    of the crawler's default session pool. With a custom `session_pool`, pass it to the pool instead."""
 
-    http_client: NotRequired[HttpClientInterface]
+    http_client: NotRequired[IHttpClient]
     """A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in HTTP crawlers, for
     robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with` until every crawler using it
     has finished. Without one, the crawler opens an `ImpitHttpClient` with `client_cache_size` set to the
@@ -178,7 +178,7 @@ class _BasicCrawlerOptions(TypedDict):
     concurrency_settings: NotRequired[ConcurrencySettings]
     """Settings to fine-tune concurrency levels."""
 
-    concurrency_system: NotRequired[ConcurrencySystemInterface]
+    concurrency_system: NotRequired[IConcurrencySystem]
     """A concurrency system to use instead of the default one, e.g. one shared between crawlers to cap their combined
     concurrency. Keep it open with `async with` until every crawler using it has finished. Cannot be combined with
     `concurrency_settings`."""
@@ -338,9 +338,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         configuration: Configuration | None = None,
         storage_backend: StorageBackend | None = None,
         request_manager: RequestManager | None = None,
-        session_pool: SessionPoolInterface | None = None,
-        proxy_configuration: ProxyConfigurationInterface | None = None,
-        http_client: HttpClientInterface | None = None,
+        session_pool: ISessionPool | None = None,
+        proxy_configuration: IProxyConfiguration | None = None,
+        http_client: IHttpClient | None = None,
         request_handler: Callable[[TCrawlingContext], Awaitable[None]] | None = None,
         max_request_retries: int = 3,
         max_requests_per_crawl: int | None = None,
@@ -350,7 +350,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         ignore_http_error_status_codes: Iterable[int] | None = None,
         blocked_status_codes: Iterable[int] | None = None,
         concurrency_settings: ConcurrencySettings | None = None,
-        concurrency_system: ConcurrencySystemInterface | None = None,
+        concurrency_system: IConcurrencySystem | None = None,
         request_handler_timeout: timedelta = timedelta(minutes=1),
         statistics: Statistics[TStatisticsState] | None = None,
         abort_on_error: bool = False,
@@ -372,11 +372,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             storage_backend: The storage backend for managing storages for the crawler and all its components.
             request_manager: Manager of requests that should be processed by the crawler.
             session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration, or another
-                implementation of `SessionPoolInterface`. Keep it open with `async with` until every crawler using it
-                has finished.
-            proxy_configuration: A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`,
-                that assigns proxies to the sessions of the crawler's default session pool. With a custom
-                `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
+                implementation of `ISessionPool`. Keep it open with `async with` until every crawler using it has
+                finished.
+            proxy_configuration: A `ProxyConfiguration`, or another implementation of `IProxyConfiguration`, that
+                assigns proxies to the sessions of the crawler's default session pool. With a custom `session_pool`,
+                pass it to the pool instead, since the crawler doesn't accept both.
             http_client: A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in
                 HTTP crawlers, for robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with`
                 until every crawler using it has finished. Without one, the crawler opens an `ImpitHttpClient` with
@@ -472,7 +472,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         # Core components
         self._request_manager = request_manager
-        self._session_pool: SessionPoolInterface = self._own_or_borrow(
+        self._session_pool: ISessionPool = self._own_or_borrow(
             session_pool,
             lambda: SessionPool(
                 id=id, persist_state_kvs_factory=self.get_key_value_store, proxy_configuration=proxy_configuration
@@ -493,7 +493,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             http_client,
             lambda: ImpitHttpClient(client_cache_size=self._session_pool.max_pool_size),
         )
-        self._robots_txt_http_client: HttpClientInterface = self._http_client
+        self._robots_txt_http_client: IHttpClient = self._http_client
 
         # Request router setup
         self._router: Router[TCrawlingContext] | None = None
@@ -585,7 +585,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         # The default system is built per run, so that a run is not scaled on the load and concurrency of the previous
         # one. A supplied system is known up front.
-        self._concurrency_system: ConcurrencySystemInterface | None = concurrency_system
+        self._concurrency_system: IConcurrencySystem | None = concurrency_system
         self._crawler_state_rec_task = RecurringTask(
             func=self._crawler_state_task,
             delay=status_message_logging_interval,
@@ -672,7 +672,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             del BasicCrawler.__ids_in_use[self._id]
 
     @cached_property
-    def _owned_collaborators(self) -> list[CollaboratorInterface]:
+    def _owned_collaborators(self) -> list[ICollaborator]:
         """The collaborators the crawler owns, which it enters and exits on every run.
 
         A robots.txt check before the run can enter the session pool, which the next run exits.
@@ -680,7 +680,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         return []
 
     @cached_property
-    def _borrowed_collaborators(self) -> list[CollaboratorInterface]:
+    def _borrowed_collaborators(self) -> list[ICollaborator]:
         """The collaborators passed in, which the caller enters and exits, so `run()` only checks they're active."""
         return []
 
@@ -721,7 +721,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self._router = router
 
     @property
-    def concurrency_system(self) -> ConcurrencySystemInterface | None:
+    def concurrency_system(self) -> IConcurrencySystem | None:
         """The concurrency system in use, `None` before the first run unless one was passed to the constructor.
 
         To retune a running crawl, pass in your own `ConcurrencySystem` and set its `min_concurrency` or
@@ -825,7 +825,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 reason=f'The crawler has reached its limit of {self._max_requests_per_crawl} requests per crawl. '
             )
 
-    async def _get_session(self) -> SessionInterface:
+    async def _get_session(self) -> ISession:
         """Take a session from the session pool."""
         return await wait_for(
             self._session_pool.get_session,
@@ -834,7 +834,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             f'{self._internal_timeout.total_seconds()} seconds',
         )
 
-    async def _get_session_by_id(self, session_id: str) -> SessionInterface | None:
+    async def _get_session_by_id(self, session_id: str) -> ISession | None:
         """Take the session with the given id from the session pool."""
         return await wait_for(
             partial(self._session_pool.get_session, session_id),
@@ -1148,7 +1148,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     def _create_run(self) -> CrawlerRun[TStatisticsState]:
         if self._borrowed_concurrency_system is not None:
-            concurrency_system: ConcurrencySystemInterface = self._borrowed_concurrency_system
+            concurrency_system: IConcurrencySystem = self._borrowed_concurrency_system
         else:
             concurrency_system = ConcurrencySystem(
                 self._concurrency_settings,
@@ -1735,7 +1735,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     def _prepare_send_request_function(
         self,
-        session: SessionInterface,
+        session: ISession,
         proxy_info: ProxyInfo | None,
         register_deferred_cleanup: Callable[[DeferredCleanupCallback], None],
     ) -> SendRequestFunction:

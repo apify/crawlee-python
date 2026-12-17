@@ -1,4 +1,4 @@
-from crawlee._types import KeyValueStoreInterface
+from crawlee._types import IKeyValueStore
 from crawlee._utils.ids import sanitize_key
 
 from ._dataset import Dataset
@@ -8,8 +8,8 @@ from ._use_state import use_state
 
 __all__ = [
     'Dataset',
+    'IKeyValueStore',
     'KeyValueStore',
-    'KeyValueStoreInterface',
     'RequestQueue',
     'sanitize_key',
     'use_state',

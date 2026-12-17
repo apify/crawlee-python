@@ -14,7 +14,7 @@ import pytest
 
 from crawlee import ConcurrencySettings
 from crawlee._utils.time import measure_time
-from crawlee.autoscaling import AutoscaledPool, ConcurrencyConsumer, ConcurrencySystemInterface
+from crawlee.autoscaling import AutoscaledPool, ConcurrencyConsumer, IConcurrencySystem
 from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ async def test_refuses_inactive_system(make_concurrency_system: type[Concurrency
 
 async def test_reports_system_concurrency() -> None:
     """Both concurrency numbers come from the system, so that a shared budget is reported as one."""
-    concurrency_system = Mock(spec=ConcurrencySystemInterface)
+    concurrency_system = Mock(spec=IConcurrencySystem)
     concurrency_system.desired_concurrency = 7
     concurrency_system.current_concurrency = 3
 
@@ -73,7 +73,7 @@ async def test_reports_system_concurrency() -> None:
 
 async def test_retries_refused_booking() -> None:
     """A slot taken by another pool between the capacity check and the booking only defers the task."""
-    concurrency_system = Mock(spec=ConcurrencySystemInterface)
+    concurrency_system = Mock(spec=IConcurrencySystem)
     concurrency_system.active = True
     concurrency_system.has_capacity_for_task.return_value = True
     # Only the second booking attempt is accepted, so the first task start is refused and later retried.
@@ -485,7 +485,7 @@ async def test_notify_wakes_pool(
 async def test_notify_without_run() -> None:
     """`notify` on a pool that isn't running has nothing to wake, so it does nothing."""
     pool = AutoscaledPool(
-        concurrency_system=Mock(spec=ConcurrencySystemInterface),
+        concurrency_system=Mock(spec=IConcurrencySystem),
         consumer=CONSUMER,
         run_task_function=AsyncMock(),
         is_task_ready_function=AsyncMock(),
@@ -816,7 +816,7 @@ async def test_abort_after_failure_cancels_tasks(make_concurrency_system: type[C
 async def test_abort_without_run_does_nothing() -> None:
     """`abort` on a pool that isn't running has nothing to interrupt, so it does nothing."""
     pool = AutoscaledPool(
-        concurrency_system=Mock(spec=ConcurrencySystemInterface),
+        concurrency_system=Mock(spec=IConcurrencySystem),
         consumer=CONSUMER,
         run_task_function=AsyncMock(),
         is_task_ready_function=AsyncMock(),
@@ -1411,7 +1411,7 @@ async def test_release_error_fails_run_or_logs(
     release_error_logged: bool,
 ) -> None:
     """An error from returning a task's slot fails the run, or is logged when the task itself already failed it."""
-    concurrency_system = Mock(spec=ConcurrencySystemInterface)
+    concurrency_system = Mock(spec=IConcurrencySystem)
     concurrency_system.active = True
     concurrency_system.has_capacity_for_task.return_value = True
     concurrency_system.try_register_task_start.return_value = True

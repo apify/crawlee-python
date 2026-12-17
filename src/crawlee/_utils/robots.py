@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from typing import Self
 
     from crawlee._types import EnqueueStrategy
-    from crawlee.http_clients._types import HttpClientInterface
+    from crawlee.http_clients._types import IHttpClient
     from crawlee.proxy_configuration import ProxyInfo
 
 
@@ -26,7 +26,7 @@ class RobotsTxtFile:
         self,
         url: str,
         robots: Protego,
-        http_client: HttpClientInterface | None = None,
+        http_client: IHttpClient | None = None,
         proxy_info: ProxyInfo | None = None,
     ) -> None:
         self._robots = robots
@@ -46,7 +46,7 @@ class RobotsTxtFile:
         return cls(url, robots)
 
     @classmethod
-    async def load(cls, url: str, http_client: HttpClientInterface, proxy_info: ProxyInfo | None = None) -> Self:
+    async def load(cls, url: str, http_client: IHttpClient, proxy_info: ProxyInfo | None = None) -> Self:
         """Load the robots.txt file for a given URL.
 
         Args:
@@ -81,7 +81,7 @@ class RobotsTxtFile:
         return cls(url, robots, http_client=http_client, proxy_info=proxy_info)
 
     @classmethod
-    async def find(cls, url: str, http_client: HttpClientInterface, proxy_info: ProxyInfo | None = None) -> Self:
+    async def find(cls, url: str, http_client: IHttpClient, proxy_info: ProxyInfo | None = None) -> Self:
         """Determine the location of a robots.txt file for a URL and fetch it.
 
         Args:

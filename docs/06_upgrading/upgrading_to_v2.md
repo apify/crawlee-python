@@ -43,19 +43,19 @@ service_locator.set_storage_backend(MemoryStorageBackend())
 crawler = ParselCrawler(storage_backend=MemoryStorageBackend())
 ```
 
-## Protocols end with `Interface`
+## Protocols start with `I`
 
-A protocol ends with `Interface`, and an abstract class that only helps implement a protocol starts with `Base`. Update your imports:
+A protocol starts with `I`, a callable protocol ends with `Function`, and an abstract class that only helps implement a protocol starts with `Base`. Update your imports:
 
 - `HttpClient` is now `BaseHttpClient`. For details, see [HTTP clients](#http-clients).
-- `PydanticAiHtmlExtractor` and `PydanticAiHtmlDistiller` are now `PydanticAiHtmlExtractorInterface` and `PydanticAiHtmlDistillerInterface`. Their base classes `BasePydanticAiHtmlExtractor` and `BasePydanticAiHtmlDistiller` keep their names.
+- `PydanticAiHtmlExtractor` and `PydanticAiHtmlDistiller` are now `IPydanticAiHtmlExtractor` and `IPydanticAiHtmlDistiller`. Their base classes `BasePydanticAiHtmlExtractor` and `BasePydanticAiHtmlDistiller` keep their names.
 
 The protocols that public signatures use are now exported, so you can type your own code against them without importing from private modules:
 
 - `crawlee.crawlers` exports the protocols of the crawling context helpers: `AddRequestsFunction`, `EnqueueLinksFunction`, `ExtendTimeoutFunction`, `ExtractLinksFunction`, `GetKeyValueStoreFromRequestHandlerFunction`, `PushDataFunction`, `SendRequestFunction` and `UseStateFunction`, plus `BlockRequestsFunction` of `PlaywrightPreNavCrawlingContext` and `ExtractFunction` of `PydanticAiCrawlingContext`.
-- `crawlee.storages` exports `KeyValueStoreInterface`, the key-value store that `context.get_key_value_store()` returns.
+- `crawlee.storages` exports `IKeyValueStore`, the key-value store that `context.get_key_value_store()` returns. In v1, it was `KeyValueStoreInterface` in the private `crawlee._types` module.
 - `crawlee.request_loaders` exports `OpenRequestManagerFunction`, the type of the `request_manager_opener` argument of `ThrottlingRequestManager`.
-- `crawlee.proxy_configuration` exports `NewUrlFunction`, the type of the `new_url_function` argument of `ProxyConfiguration`.
+- `crawlee.proxy_configuration` exports `NewUrlFunction`, the type of the `new_url_function` argument of `ProxyConfiguration`. In v1, it was the private `_NewUrlFunction`.
 
 ## Keyword-only arguments
 
@@ -743,7 +743,7 @@ A crawler now enters and exits only the objects it creates, the same as Crawlee 
 What you do with an object you pass depends on its type:
 
 - `SessionPool`, `BrowserPool`, an HTTP client and the `rendering_type_predictor` of `AdaptivePlaywrightCrawler`: enter it with `async with` before you run the crawler, or `run()` raises a `RuntimeError`. Keep it open until every crawler using it has finished.
-- The `extractor` of `PydanticAiCrawler`: enter it the same way. `PydanticAiDirectExtractor` is now an async context manager, like `PydanticAiSelectorExtractor`. Used on its own, either extractor has to be entered before `extract()` too, or it raises a `RuntimeError`. A selector extractor enters and exits its `fallback` itself, so don't enter the fallback yourself, and don't share one fallback between selector extractors that are entered at the same time. If your subclass of `BasePydanticAiHtmlExtractor` overrides `__aenter__` or `__aexit__`, call `super()`. A custom extractor that implements the `PydanticAiHtmlExtractorInterface` protocol directly needs the new `active` property, `__aenter__` and `__aexit__`.
+- The `extractor` of `PydanticAiCrawler`: enter it the same way. `PydanticAiDirectExtractor` is now an async context manager, like `PydanticAiSelectorExtractor`. Used on its own, either extractor has to be entered before `extract()` too, or it raises a `RuntimeError`. A selector extractor enters and exits its `fallback` itself, so don't enter the fallback yourself, and don't share one fallback between selector extractors that are entered at the same time. If your subclass of `BasePydanticAiHtmlExtractor` overrides `__aenter__` or `__aexit__`, call `super()`. A custom extractor that implements the `IPydanticAiHtmlExtractor` protocol directly needs the new `active` property, `__aenter__` and `__aexit__`.
 - `Statistics`: don't enter it yourself, or `run()` raises a `RuntimeError`. In v1, the crawler left entered statistics alone. Crawlers that run one after another can share an instance, including another crawler's statistics. The instance adds up their runs, so the `max_requests_per_crawl` of the second crawler counts the requests of the first one too. Two crawlers can't run with the same instance at the same time.
 
 **Before (v1):**
@@ -1051,9 +1051,9 @@ When another task exits `SessionPool` while the pool is still being entered, the
 
 ### A crawler takes any session pool
 
-The `session_pool` option of a crawler takes any session pool that implements the `SessionPoolInterface` protocol from `crawlee.sessions`, not only a `SessionPool`. Its sessions implement the `SessionInterface` protocol. For what the crawler expects from them, see [Custom session pools](../concepts/session-management#custom-session-pools).
+The `session_pool` option of a crawler takes any session pool that implements the `ISessionPool` protocol from `crawlee.sessions`, not only a `SessionPool`. Its sessions implement the `ISession` protocol. For what the crawler expects from them, see [Custom session pools](../concepts/session-management#custom-session-pools).
 
-`context.session` is typed by `SessionInterface`, so a type checker flags any other `Session` attribute read through it, such as `user_data` or `error_score`. With a `SessionPool`, `context.session` is a `Session`, so cast it:
+`context.session` is typed by `ISession`, so a type checker flags any other `Session` attribute read through it, such as `user_data` or `error_score`. With a `SessionPool`, `context.session` is a `Session`, so cast it:
 
 ```python
 from typing import cast
@@ -1072,7 +1072,7 @@ async def request_handler(context: ParselCrawlingContext) -> None:
 
 ### `proxy_configuration` is typed by a protocol
 
-`BasicCrawlerOptions.proxy_configuration` is typed by the new `ProxyConfigurationInterface` protocol from `crawlee.proxy_configuration`, so a type checker flags any other `ProxyConfiguration` method called through it, such as `new_url()`, and a `new_proxy_info()` call without an argument.
+`BasicCrawlerOptions.proxy_configuration` is typed by the new `IProxyConfiguration` protocol from `crawlee.proxy_configuration`, so a type checker flags any other `ProxyConfiguration` method called through it, such as `new_url()`, and a `new_proxy_info()` call without an argument.
 
 ### `max_session_rotations` is removed
 
@@ -1115,7 +1115,7 @@ The proxy of the new session applies to the retry only with `use_incognito_pages
 
 ## HTTP clients
 
-The HTTP clients follow the design of Crawlee JS v4. A client sends a single request, and the base class handles redirects and cookies the same way for every client. The base class `HttpClient` is now `BaseHttpClient`, because it only helps implement the new `HttpClientInterface` protocol. Update your imports and subclasses.
+The HTTP clients follow the design of Crawlee JS v4. A client sends a single request, and the base class handles redirects and cookies the same way for every client. The base class `HttpClient` is now `BaseHttpClient`, because it only helps implement the new `IHttpClient` protocol. Update your imports and subclasses.
 
 ### Responses are read lazily
 
@@ -1287,9 +1287,9 @@ class MyHttpClient(BaseHttpClient):
 
 ### A crawler takes any HTTP client
 
-The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client that implements the `HttpClientInterface` protocol from `crawlee.http_clients`: an async context manager with an `active` property and an async `send_request()` method with the arguments of `BaseHttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the session cookies and the redirects in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
+The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client that implements the `IHttpClient` protocol from `crawlee.http_clients`: an async context manager with an `active` property and an async `send_request()` method with the arguments of `BaseHttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the session cookies and the redirects in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
 
-`BasicCrawlerOptions.http_client` is typed by `HttpClientInterface`, so a type checker flags any other `BaseHttpClient` method called through it, such as `cleanup()`.
+`BasicCrawlerOptions.http_client` is typed by `IHttpClient`, so a type checker flags any other `BaseHttpClient` method called through it, such as `cleanup()`.
 
 ### `CurlImpersonateHttpClient` requires `curl-cffi` 0.17.1
 
@@ -1691,7 +1691,7 @@ Concurrency scaling moved from `AutoscaledPool`, and load monitoring from `Snaps
 
 ### `crawlee.autoscaling` replaces `crawlee._autoscaling`
 
-The autoscaling classes now live in the public `crawlee.autoscaling` package, which replaces the private `crawlee._autoscaling`. Import `AutoscaledPool`, `ConcurrencySystem`, `ConcurrencySystemInterface`, `ThroughputConcurrencySystem`, `ConcurrencyConsumer`, `SystemInfo` and `LoadRatioInfo` from there, along with the new load signal API: the `LoadSignalInterface` protocol, the built-in signals (`MemoryLoadSignal`, `EventLoopLoadSignal`, `CpuLoadSignal`, `StorageBackendLoadSignal`) and their options, `LoadSignalsOptions`, `SnapshotStore`, `LoadSnapshot` and `LoadSignalStartContext`. `Snapshotter` and `SystemStatus` stay internal.
+The autoscaling classes now live in the public `crawlee.autoscaling` package, which replaces the private `crawlee._autoscaling`. Import `AutoscaledPool`, `ConcurrencySystem`, `IConcurrencySystem`, `ThroughputConcurrencySystem`, `ConcurrencyConsumer`, `SystemInfo` and `LoadRatioInfo` from there, along with the new load signal API: the `ILoadSignal` protocol, the built-in signals (`MemoryLoadSignal`, `EventLoopLoadSignal`, `CpuLoadSignal`, `StorageBackendLoadSignal`) and their options, `LoadSignalsOptions`, `SnapshotStore`, `LoadSnapshot` and `LoadSignalStartContext`. `Snapshotter` and `SystemStatus` stay internal.
 
 ### `AutoscaledPool` only runs the task loop
 

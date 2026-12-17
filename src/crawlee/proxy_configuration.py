@@ -13,7 +13,7 @@ from crawlee._utils.urls import REDACTED_PROXY_PASSWORD, redact_proxy_url
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
-__all__ = ['NewUrlFunction', 'ProxyConfiguration', 'ProxyConfigurationInterface', 'ProxyInfo']
+__all__ = ['IProxyConfiguration', 'NewUrlFunction', 'ProxyConfiguration', 'ProxyInfo']
 
 
 @dataclass
@@ -63,7 +63,7 @@ class ProxyInfo:
 
 
 @docs_group('Configuration')
-class ProxyConfigurationInterface(Protocol):
+class IProxyConfiguration(Protocol):
     """The contract between a session pool and the source of the proxies of its sessions.
 
     `ProxyConfiguration` is the built-in implementation. Anything matching this contract can take its place, such as a
@@ -122,7 +122,7 @@ class ProxyConfiguration:
 
         # Unlike Crawlee JS, a configuration without proxies raises. JS accepts it only as a base for the Apify SDK
         # subclass, and a bare instance fails on its first proxy pick. A custom proxy source implements
-        # `ProxyConfigurationInterface` instead.
+        # `IProxyConfiguration` instead.
         if sum(map(bool, (proxy_urls, new_url_function))) != 1:
             raise ValueError('Exactly one of `proxy_urls` and `new_url_function` must be specified (and non-empty).')
 

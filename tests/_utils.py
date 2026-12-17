@@ -7,8 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Self, TypeVar, cast, overload
 from unittest.mock import AsyncMock, MagicMock, Mock
 
+from crawlee.http_clients import IHttpClient
 from crawlee.http_clients._base import HttpResponse
-from crawlee.http_clients._types import HttpClientInterface
 from crawlee.request_loaders import ThrottlingRequestManager, _throttling_request_manager
 from crawlee.storages import RequestQueue
 
@@ -26,7 +26,7 @@ T = TypeVar('T')
 
 
 class PlainHttpClient:
-    """An HTTP client that matches `HttpClientInterface` without inheriting from `BaseHttpClient`.
+    """An HTTP client that matches `IHttpClient` without inheriting from `BaseHttpClient`.
 
     It passes every request to the `send` mock.
     """
@@ -87,7 +87,7 @@ def make_status_stream_client(
         response.read_stream = read_stream
         return cast('HttpResponse', response)
 
-    client = AsyncMock(spec=HttpClientInterface)
+    client = AsyncMock(spec=IHttpClient)
     client.send_request.side_effect = send_request
     return client, attempts
 

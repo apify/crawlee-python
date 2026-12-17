@@ -39,7 +39,7 @@ class LoadSignalStartContext:
 
 
 @docs_group('Autoscaling')
-class LoadSignalInterface(Protocol):
+class ILoadSignal(Protocol):
     """Reports whether one resource is overloaded.
 
     A `ConcurrencySystem` evaluates all of its signals, and the system counts as overloaded when any of them is. The
@@ -102,7 +102,7 @@ class SnapshotStore(Generic[TSnapshot]):
     def use_sample_window(self, max_sample_window: timedelta) -> None:
         """Keep only the snapshots within `max_sample_window` of the latest one.
 
-        Call it from `LoadSignalInterface.start` with the window from its context. Until then, nothing is pruned.
+        Call it from `ILoadSignal.start` with the window from its context. Until then, nothing is pruned.
 
         Args:
             max_sample_window: How much history to keep.

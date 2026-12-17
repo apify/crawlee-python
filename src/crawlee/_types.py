@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from crawlee.http_clients import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
     from crawlee.sessions import SessionCookies
-    from crawlee.sessions._types import SessionInterface
+    from crawlee.sessions._types import ISession
     from crawlee.storage_backends import StorageBackend
     from crawlee.storages import KeyValueStore
     from crawlee.storages._utils import DatasetItemSnapshots
@@ -219,7 +219,7 @@ class PushDataFunctionCall(PushDataKwargs):
 
 
 @docs_group('Storages')
-class KeyValueStoreInterface(Protocol):
+class IKeyValueStore(Protocol):
     """The (limited) part of the `KeyValueStore` interface that should be accessible from a request handler."""
 
     @overload
@@ -383,7 +383,7 @@ class RequestHandlerRunResult:
         id: str | None = None,
         name: str | None = None,
         alias: str | None = None,
-    ) -> KeyValueStoreInterface:
+    ) -> IKeyValueStore:
         if (id, name, alias) not in self.key_value_store_changes:
             self.key_value_store_changes[id, name, alias] = KeyValueStoreChangeRecords(
                 await self._key_value_store_getter(id=id, name=name, alias=alias)
@@ -599,7 +599,7 @@ class GetKeyValueStoreFunction(Protocol):
 class GetKeyValueStoreFromRequestHandlerFunction(Protocol):
     """A function for accessing a `KeyValueStore` from a request handler.
 
-    It retrieves the `KeyValueStore` with the given ID, name or alias, as a `KeyValueStoreInterface`.
+    It retrieves the `KeyValueStore` with the given ID, name or alias, as an `IKeyValueStore`.
     """
 
     def __call__(
@@ -608,7 +608,7 @@ class GetKeyValueStoreFromRequestHandlerFunction(Protocol):
         id: str | None = None,
         name: str | None = None,
         alias: str | None = None,
-    ) -> Coroutine[None, None, KeyValueStoreInterface]:
+    ) -> Coroutine[None, None, IKeyValueStore]:
         """Call dunder method.
 
         Args:
@@ -738,7 +738,7 @@ class BasicCrawlingContext:
     request: Request
     """Request object for the current page being processed."""
 
-    session: SessionInterface
+    session: ISession
     """Session object for the current page being processed."""
 
     proxy_info: ProxyInfo | None
