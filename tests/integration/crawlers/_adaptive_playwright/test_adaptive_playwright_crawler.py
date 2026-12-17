@@ -1546,3 +1546,32 @@ async def test_static_sub_crawler_sends_through_crawler_http_client(test_urls: l
     assert stats.requests_succeeded == 1
     assert sending_clients == {crawler._http_client}
     assert closed_clients == {crawler._http_client}
+
+
+async def test_enqueue_links_by_clicking_elements(server_url: URL) -> None:
+    """Test that clicking elements is available in the browser sub crawler, and raises in the static one."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        max_request_retries=0,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([0])),
+    )
+    static_handler = Mock()
+    visited = list[str]()
+
+    @crawler.router.default_handler
+    async def handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            enqueue_links_by_clicking_elements = context.enqueue_links_by_clicking_elements
+        except AdaptiveContextError:
+            static_handler()
+            raise
+        await enqueue_links_by_clicking_elements(selector='.link', label='CLICKED')
+
+    @crawler.router.handler('CLICKED')
+    async def clicked_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        visited.append(context.request.url)
+
+    content = '<div class="link" onclick="location.href = `/clicked`"></div>'
+    await crawler.run([str((server_url / 'echo_content').with_query(content=content))])
+
+    static_handler.assert_called_once_with()
+    assert visited == [str(server_url / 'clicked')]
