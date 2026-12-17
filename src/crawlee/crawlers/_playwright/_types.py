@@ -49,7 +49,9 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
     request are kept, and so are its headers unless it is a GET request. The page itself stays where it is.
 
     The navigation requests don't reach the server during the clicking, with the exception of popups that open after
-    the page was considered idle. Such popups are not enqueued, and they are closed when the request ends.
+    the page was considered idle. Such popups are not enqueued, and they are closed when the request ends. Navigations
+    of iframes are not handled either: a form or a link that targets an iframe sends its request to the server, and the
+    request is not enqueued.
 
     Pages of a crawler can share a browser context. While the elements are clicked, a popup that another page of the
     context opens can get an empty page, when it sends no `referer` or only the origin of the clicked page.
