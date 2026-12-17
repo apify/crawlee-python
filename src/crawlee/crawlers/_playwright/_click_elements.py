@@ -120,14 +120,14 @@ class ClickNavigationInterceptor:
         # The `popup` listener is kept until the page is closed, to find the popups that open late.
         self._register_deferred_cleanup(self._close_popups)
 
-        await page.context.route('**/*', self._handle_context_route)
-        await page.route('**/*', self._handle_route)
         page.on('request', self._handle_activity)
         page.on('framenavigated', self._handle_frame_navigated)
         page.on('popup', self._handle_popup)
         page.context.on('request', self._handle_context_request)
 
         try:
+            await page.context.route('**/*', self._handle_context_route)
+            await page.route('**/*', self._handle_route)
             history_capture = await page.evaluate_handle(_CAPTURE_HISTORY_NAVIGATION)
             elements = await page.query_selector_all(selector)
             if not elements:

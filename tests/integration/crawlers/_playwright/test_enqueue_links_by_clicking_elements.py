@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
 from crawlee import ConcurrencySettings, Glob, Request
@@ -401,6 +402,30 @@ async def test_popups_of_other_pages_are_kept(server_url: URL) -> None:
     assert stats.requests_failed == 0
     assert len(popup_texts) == 1
     assert popup_texts[0]
+
+
+async def test_removes_context_route_when_page_route_fails(server_url: URL, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that the route of the browser context is removed when routing the page fails."""
+    crawler = PlaywrightCrawler(max_request_retries=0)
+    context_unroute = AsyncMock()
+    handled = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: PlaywrightCrawlingContext) -> None:
+        browser_context = context.page.context
+        context_unroute.side_effect = browser_context.unroute
+        monkeypatch.setattr(browser_context, 'unroute', context_unroute)
+        monkeypatch.setattr(context.page, 'route', AsyncMock(side_effect=PlaywrightError('Page closed')))
+
+        with pytest.raises(PlaywrightError, match='Page closed'):
+            await context.enqueue_links_by_clicking_elements(selector='.link')
+        handled()
+
+    stats = await crawler.run([_page_url(server_url, '<div class="link"></div>')])
+
+    assert stats.requests_failed == 0
+    handled.assert_called_once()
+    context_unroute.assert_awaited_once()
 
 
 async def test_no_matching_element(server_url: URL) -> None:
