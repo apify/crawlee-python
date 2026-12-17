@@ -281,10 +281,21 @@ async def test_retry_limit(crawler_kwargs: dict[str, Any], max_retries: int | No
     assert handler_mock.await_count == expected_attempts
 
 
-async def test_no_new_tasks_while_only_request_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    'use_tandem',
+    [
+        pytest.param(False, id='request-queue'),
+        pytest.param(True, id='tandem'),
+    ],
+)
+async def test_no_new_tasks_while_only_request_in_progress(
+    *, use_tandem: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """No new tasks should be scheduled while queue is empty and only one request is in progress."""
     concurrency = 4
+    url = 'https://a.placeholder.com'
     crawler = BasicCrawler(
+        request_manager=await RequestList([url]).to_tandem() if use_tandem else None,
         concurrency_settings=ConcurrencySettings(desired_concurrency=concurrency, max_concurrency=concurrency),
     )
 
@@ -296,7 +307,7 @@ async def test_no_new_tasks_while_only_request_in_progress(monkeypatch: pytest.M
     async def handler(context: BasicCrawlingContext) -> None:
         await asyncio.sleep(0.2)
 
-    await crawler.run(['https://a.placeholder.com'])
+    await crawler.run(None if use_tandem else [url])
 
     fetch_next_request.assert_awaited_once()
 

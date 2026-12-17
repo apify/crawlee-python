@@ -118,7 +118,7 @@ class SqlRequestQueueBackend(
 
         self._fetch_lock = asyncio.Lock()
         """Lets one batch fetch of this client run at a time, so that a concurrent fetch takes from the batch instead of
-        skipping its locked rows, and `is_empty` sees the requests the batch has taken.
+        racing it for the same rows, and `is_empty` sees the requests the batch has taken.
         """
 
         self.client_key = crypto_random_object_id(length=32)[:32]
