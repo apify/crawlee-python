@@ -131,7 +131,8 @@ class StagehandCrawler(
                 supported - use `navigation_timeout` instead.
             navigation_timeout: Timeout for the navigation phase (from opening the page to calling the request handler).
             Defaults to one minute.
-            save_response_cookies: Whether to save the cookies of the page to the session.
+            save_response_cookies: Whether to save the cookies of the page to the session. With
+                `respect_robots_txt_file`, the cookies of the robots.txt responses are saved either way.
             kwargs: Additional keyword arguments forwarded to `BasicCrawler`.
         """
         if browser_pool is not None:

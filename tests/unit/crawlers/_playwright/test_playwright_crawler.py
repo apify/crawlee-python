@@ -87,7 +87,7 @@ def test_import_error_handled() -> None:
 
 
 async def test_robots_txt_fetched_through_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The robots.txt file is fetched with a session that carries the configured proxy."""
+    """The robots.txt file is fetched through the configured proxy."""
     proxy_url = 'http://proxy.placeholder.com:8000'
     response = mock.MagicMock(status_code=200, read=mock.AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
     send_request = mock.AsyncMock(return_value=response)
@@ -101,7 +101,7 @@ async def test_robots_txt_fetched_through_proxy(monkeypatch: pytest.MonkeyPatch)
 
     send_request.assert_awaited_once()
     assert send_request.call_args.args == ('https://site.placeholder.com/robots.txt',)
-    assert send_request.call_args.kwargs['session'].proxy_info.url == proxy_url
+    assert send_request.call_args.kwargs['proxy_info'].url == proxy_url
 
 
 async def test_robots_txt_cookies_reach_session(monkeypatch: pytest.MonkeyPatch) -> None:

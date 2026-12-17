@@ -121,7 +121,7 @@ A crawler and <ApiLink to="class/SitemapRequestLoader">`SitemapRequestLoader`</A
 - Follow redirects and set `url` of the response to the final URL. The crawler checks that URL against the enqueue strategy and resolves relative links against it.
 - Follow only `http` and `https` redirects, stop after a limited number of them (`BaseHttpClient` raises an error after 10), and drop the `Authorization`, `Proxy-Authorization` and `Cookie` headers when a redirect leaves the origin. Navigation, sitemap and robots.txt requests rely on these rules, since the server decides where they redirect.
 - Send the cookies of `session` and store the cookies the server sets there, or use `cookies` instead when the caller passes them.
-- Route the request through the proxy from `proxy_info`, or through the proxy of `session` when `proxy_info` isn't passed, and raise <ApiLink to="class/ProxyError">`ProxyError`</ApiLink> when the proxy fails, so that the crawler retires the session. The crawler passes only `session` when it fetches robots.txt.
+- Route the request through the proxy from `proxy_info`, or through the proxy of `session` when `proxy_info` isn't passed, and raise <ApiLink to="class/ProxyError">`ProxyError`</ApiLink> when the proxy fails, so that the crawler retires the session.
 - Ignore TLS certificate errors with `ignore_tls_errors=True`, and also when the proxy of the request has `ignore_tls_errors` set.
 - Return an `HttpResponse` without reading the body.
 - Bound both receiving the response and reading the body by `timeout`, since sitemap loading has no timeout of its own. With `'default'`, the client's own default timeout applies. With `None`, there's no timeout, because crawlers bound a navigation request by cancelling it.
