@@ -901,9 +901,14 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
             sub_manager = await self._open_sub_manager(domain)
 
+            from crawlee.storages import direct_storage_access  # noqa: PLC0415 avoid circular import
+
             # Persisted after the open, so a domain whose store can't be opened never reaches the list a restart
-            # reopens, and before the registration, so no request lands in a store the list doesn't name.
-            await self._domain_list_store.set_value(self._persist_state_key, [*self._discovered_domains, domain])
+            # reopens, and before the registration, so no request lands in a store the list doesn't name. It's saved
+            # right away, not with the storage writes of the request that found the domain, since requests can land in
+            # the store before that request finishes.
+            with direct_storage_access():
+                await self._domain_list_store.set_value(self._persist_state_key, [*self._discovered_domains, domain])
             self._discovered_domains[domain] = None
 
             # Created before the registration, so the sub-manager is fetched from at once, even if the processing-time
