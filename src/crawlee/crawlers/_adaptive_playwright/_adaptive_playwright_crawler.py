@@ -62,7 +62,12 @@ if TYPE_CHECKING:
 
 
 class _StaticCrawlerAdditionalOptions(TypedDict):
-    """Additional arguments for the static `AbstractHttpCrawler` sub-crawler."""
+    """Additional arguments for the static `AbstractHttpCrawler` sub-crawler.
+
+    A value set here replaces the shared value of the same option for the static sub-crawler, and the two are not
+    merged. For example, a shared `ignore_http_error_status_codes=[500]` and a static `[404]` make the static
+    sub-crawler ignore only `404`.
+    """
 
     navigation_timeout: NotRequired[timedelta | None]
     """Timeout for the HTTP request."""
