@@ -11,6 +11,7 @@ from playwright.async_api import Page
 from playwright.async_api import Request as PlaywrightRequest
 
 from crawlee._request import RequestOptions
+from crawlee._utils.crypto import compute_short_hash
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -309,7 +310,28 @@ class ClickNavigationInterceptor:
                 for name, value in request.headers.items()
                 if name not in _BROWSER_IDENTITY_HEADERS and not name.startswith('sec-ch-')
             }
-        self._add_navigation(request.url, request.method, headers, request.post_data_buffer)
+        payload = request.post_data_buffer
+        if headers and payload:
+            headers, payload = self._with_stable_boundary(headers, payload)
+        self._add_navigation(request.url, request.method, headers, payload)
+
+    @staticmethod
+    def _with_stable_boundary(headers: dict[str, str], payload: bytes) -> tuple[dict[str, str], bytes]:
+        """Replace the boundary of a multipart form with one that depends only on the content of the form.
+
+        The browser generates a new boundary for every submission, so the same form would get a different unique key
+        each time.
+        """
+        content_type, separator, boundary = headers.get('content-type', '').partition('boundary=')
+        if not content_type.startswith('multipart/form-data') or not boundary:
+            return headers, payload
+
+        content_hash = compute_short_hash(payload.replace(boundary.encode(), b''), length=32)
+        stable_boundary = f'----CrawleeFormBoundary{content_hash}'
+        return (
+            {**headers, 'content-type': f'{content_type}{separator}{stable_boundary}'},
+            payload.replace(boundary.encode(), stable_boundary.encode()),
+        )
 
     def _add_navigation(
         self, url: str, method: str = 'GET', headers: dict[str, str] | None = None, payload: bytes | None = None

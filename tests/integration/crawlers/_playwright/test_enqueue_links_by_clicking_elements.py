@@ -150,6 +150,64 @@ async def test_enqueues_form_submissions(server_url: URL, target: str, monkeypat
         assert not [name for name in request.headers if name.startswith('sec-ch-')]
 
 
+async def test_deduplicates_multipart_form_of_several_pages(server_url: URL) -> None:
+    """Test that a multipart form which is on several pages is enqueued once for each content."""
+    crawler = PlaywrightCrawler()
+    requests = list[Request]()
+
+    @crawler.router.default_handler
+    async def click_handler(context: PlaywrightCrawlingContext) -> None:
+        await context.enqueue_links_by_clicking_elements(selector='.link', label='CLICKED')
+
+    @crawler.router.handler('CLICKED')
+    async def clicked_handler(context: PlaywrightCrawlingContext) -> None:
+        requests.append(context.request)
+
+    forms = ''.join(
+        f'<form method="post" action="/post" enctype="multipart/form-data"><input name="id" value="{i}">'
+        '<button class="link"></button></form>'
+        for i in range(2)
+    )
+    stats = await crawler.run([_page_url(server_url, f'{forms}{page}') for page in range(3)])
+
+    assert stats.requests_failed == 0
+    assert len(requests) == 2
+    payloads = list[bytes]()
+    for request in requests:
+        boundary = request.headers['content-type'].removeprefix('multipart/form-data; boundary=').encode()
+        assert request.payload is not None
+        assert request.payload.startswith(b'--' + boundary + b'\r\n')
+        assert request.payload.rstrip().endswith(b'--' + boundary + b'--')
+        payloads.append(request.payload.split(b'\r\n')[3])
+    assert sorted(payloads) == [b'0', b'1']
+
+
+async def test_deduplicates_form_by_url_only(server_url: URL) -> None:
+    """Test that a form with a different payload on each page can be deduplicated by its URL."""
+    crawler = PlaywrightCrawler()
+    clicked = Mock()
+
+    def transform(options: RequestOptions) -> RequestOptions:
+        options['use_extended_unique_key'] = False
+        return options
+
+    @crawler.router.default_handler
+    async def click_handler(context: PlaywrightCrawlingContext) -> None:
+        await context.enqueue_links_by_clicking_elements(
+            selector='.link', label='CLICKED', transform_request_function=transform
+        )
+
+    @crawler.router.handler('CLICKED')
+    async def clicked_handler(_: PlaywrightCrawlingContext) -> None:
+        clicked()
+
+    form = '<form method="post" action="/post"><input name="token" value="{}"><button class="link"></button></form>'
+    stats = await crawler.run([_page_url(server_url, form.format(page)) for page in range(3)])
+
+    assert stats.requests_failed == 0
+    clicked.assert_called_once_with()
+
+
 async def test_filters_and_request_options(server_url: URL) -> None:
     """Test that the clicked links can be filtered and customized in the same way as with `enqueue_links`."""
     links = [f'<div class="link" onclick="location.href = `{url}`"></div>' for url in ('/a/1', '/a/2', '/a/3', '/a/4')]

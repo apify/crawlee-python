@@ -124,6 +124,8 @@ After the last click, the helper waits until the page is idle for `wait_for_page
 
 The helper moves and restyles the clicked elements, and the clicks can change the page, so call it as the last operation on the page. Clicking takes time, so use a `selector` that matches only the elements that navigate.
 
+Submitted forms are deduplicated by their payload too, not only by their URL. A form whose payload is different on each page, for example because of a CSRF token, is enqueued from every page. To deduplicate it by its URL only, set `use_extended_unique_key` to `False` in `transform_request_function`.
+
 :::
 
 ## Enqueue strategies

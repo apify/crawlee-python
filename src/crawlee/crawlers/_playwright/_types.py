@@ -9,7 +9,7 @@ from crawlee._utils.docs import docs_group
 from crawlee.http_clients import HttpResponse
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Callable, Mapping
     from datetime import timedelta
     from typing import NotRequired, Self, Unpack
 
@@ -47,6 +47,11 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
     extract. This function clicks all the elements matching a selector, one by one. It enqueues the navigation requests
     of the page and of the opened popups, and the URLs passed to the History API. The method and the payload of a
     request are kept, and so are its headers unless it is a GET request. The page itself stays where it is.
+
+    Requests other than GET are deduplicated by their method, URL, payload and some of the headers, because forms often
+    share the URL and differ in the payload only. A form whose payload is different on each page, for example because of
+    a CSRF token, is therefore enqueued from every page. To deduplicate such a form by its URL only, set
+    `use_extended_unique_key` to `False` in `transform_request_function`.
 
     The navigation requests don't reach the server during the clicking, with the exception of popups that open after
     the page was considered idle. Such popups are not enqueued, and they are closed when the request ends. Navigations
@@ -192,9 +197,13 @@ class GotoOptions(TypedDict):
 
 
 class ClickOptions(TypedDict):
-    """Keyword arguments for Playwright's `ElementHandle.click()` method."""
+    """Keyword arguments for Playwright's `ElementHandle.click()` method.
 
-    button: NotRequired[Literal['left', 'middle', 'right']]
+    The middle button and the `modifiers` argument are not supported. Such clicks open a link in a new tab that the
+    browser doesn't report as a popup of the page, or download it, so the link would not be enqueued.
+    """
+
+    button: NotRequired[Literal['left', 'right']]
     """The mouse button to click with, defaults to 'left'."""
 
     click_count: NotRequired[int]
@@ -205,9 +214,6 @@ class ClickOptions(TypedDict):
 
     force: NotRequired[bool]
     """Whether to skip the checks that the element can be clicked, defaults to `False`."""
-
-    modifiers: NotRequired[Sequence[Literal['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift']]]
-    """Modifier keys to hold during the click."""
 
     position: NotRequired[Position]
     """A point to click, relative to the top-left corner of the element. Defaults to the center of the element."""
