@@ -25,7 +25,7 @@ from crawlee.storages import KeyValueStore
 from crawlee.storages._storage_instance_manager import StorageInstanceManager
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
     from pathlib import Path
 
     from fakeredis import FakeAsyncRedis
@@ -451,7 +451,8 @@ async def test_list_keys_with_exclusive_start_key(kvs: KeyValueStore) -> None:
 async def test_list_keys_cursor_pages(kvs: KeyValueStore, keys: list[str]) -> None:
     """Cursor pages visit every logical key once in sorted order."""
     for key in keys:
-        await kvs.set_value(key, {'key': key})
+        # Through the backend, since `set_value` rejects the keys of the unicode and path cases.
+        await kvs._backend.set_value(key=key, value=b'{}', content_type='application/json')
 
     first_page = await kvs.list_keys(limit=1)
     second_page = await kvs.list_keys(exclusive_start_key=first_page[-1].key, limit=1)
@@ -857,28 +858,61 @@ async def test_string_data(kvs: KeyValueStore) -> None:
     assert result == json_string
 
 
-async def test_key_with_special_characters(kvs: KeyValueStore) -> None:
-    """Test storing and retrieving values with keys containing special characters."""
-    # Key with spaces, slashes, and special characters
-    special_key = 'key with spaces/and/slashes!@#$%^&*()'
-    test_value = 'Special key value'
+@pytest.mark.parametrize(
+    'special_key',
+    [
+        pytest.param("key-with_all.allowed!(special)'characters", id='all-allowed-special-characters'),
+        pytest.param('.', id='single-dot'),
+        pytest.param('..', id='double-dot'),
+    ],
+)
+async def test_key_with_special_characters(kvs: KeyValueStore, special_key: str) -> None:
+    """A record under a key made of special characters is stored, listed and deleted like any other."""
+    await kvs.set_value(key=special_key, value='Special key value')
 
-    # Store the value with the special key
-    await kvs.set_value(key=special_key, value=test_value)
+    assert await kvs.get_value(key=special_key) == 'Special key value'
+    assert [item.key for item in await kvs.list_keys()] == [special_key]
 
-    # Retrieve the value and verify it matches
-    result = await kvs.get_value(key=special_key)
-    assert result is not None
-    assert result == test_value
-
-    # Make sure the key is properly listed
-    keys = await kvs.list_keys()
-    key_names = [k.key for k in keys]
-    assert special_key in key_names
-
-    # Test key deletion
     await kvs.delete_value(key=special_key)
     assert await kvs.get_value(key=special_key) is None
+
+
+async def test_invalid_key_stays_reachable(kvs: KeyValueStore) -> None:
+    """A record that the backend holds under a key `set_value` rejects can still be read and deleted."""
+    for key in ['a/b', 'a b']:
+        await kvs._backend.set_value(key=key, value=b'value', content_type='text/plain')
+
+    assert await kvs.get_value('a/b') == 'value'
+    record = await kvs.get_record('a/b')
+    assert record is not None
+    assert record.value == b'value'
+    assert await kvs.record_exists('a b') is True
+
+    await kvs.delete_value('a/b')
+    await kvs.set_value('a b', None)
+    assert await kvs.list_keys() == []
+
+
+@pytest.mark.parametrize(
+    ('call', 'match'),
+    [
+        pytest.param(lambda kvs: kvs.set_value('a/b', 'value'), 'must be at most 256', id='set-value'),
+        pytest.param(lambda kvs: kvs.get_auto_saved_value('a/b'), 'must be at most 256', id='get-auto-saved-value'),
+        pytest.param(lambda kvs: kvs.get_value(''), 'must not be empty', id='get-value'),
+        pytest.param(lambda kvs: kvs.get_record(''), 'must not be empty', id='get-record'),
+        pytest.param(lambda kvs: kvs.record_exists(''), 'must not be empty', id='record-exists'),
+        pytest.param(lambda kvs: kvs.delete_value(''), 'must not be empty', id='delete-value'),
+        pytest.param(lambda kvs: kvs.set_value('', None), 'must not be empty', id='set-value-none'),
+    ],
+)
+async def test_invalid_key_raises(
+    kvs: KeyValueStore,
+    call: Callable[[KeyValueStore], Awaitable[Any]],
+    match: str,
+) -> None:
+    """Storing a value under an invalid key, or reading or deleting a record under an empty one, raises `ValueError`."""
+    with pytest.raises(ValueError, match=f'A key-value store key {match}'):
+        await call(kvs)
 
 
 async def test_data_persistence_on_reopen() -> None:
@@ -1387,7 +1421,10 @@ async def test_multiple_alias_isolation(
         await kvs.drop()
 
 
-async def test_purge_on_start_enabled(storage_backend: StorageBackend) -> None:
+async def test_purge_on_start_enabled(
+    storage_backend: StorageBackend,
+    next_run_storage_backend: StorageBackend,
+) -> None:
     """Test purge behavior when purge_on_start=True: named storages retain data, unnamed storages are purged."""
 
     # Skip this test for memory storage since it doesn't persist data between backend instances.
@@ -1436,22 +1473,22 @@ async def test_purge_on_start_enabled(storage_backend: StorageBackend) -> None:
     assert alias_metadata.name is None
     assert named_metadata.name == 'purge-test-named'
 
-    # Clear storage cache to simulate "reopening" storages
+    # Clear the storage cache and reopen the storages through a new storage backend to simulate the next run.
     service_locator.storage_instance_manager.clear_cache()
 
     # Now "reopen" all storages
     default_kvs_2 = await KeyValueStore.open(
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
     alias_kvs_2 = await KeyValueStore.open(
         alias='purge-test-alias',
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
     named_kvs_2 = await KeyValueStore.open(
         name='purge-test-named',
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
 
@@ -1471,6 +1508,22 @@ async def test_purge_on_start_enabled(storage_backend: StorageBackend) -> None:
     await named_kvs_2.drop()
     await alias_kvs_2.drop()
     await default_kvs_2.drop()
+
+
+async def test_purge_on_start_purges_once(storage_backend: StorageBackend) -> None:
+    """Opening a store by alias after by ID keeps what was written to it in between."""
+    if isinstance(storage_backend, MemoryStorageBackend):
+        raise pytest.skip.Exception('Memory storage creates a new store on each open.')
+
+    configuration = Configuration(purge_on_start=True)
+    kvs = await KeyValueStore.open(storage_backend=storage_backend, configuration=configuration)
+    service_locator.storage_instance_manager.clear_cache()
+
+    kvs_by_id = await KeyValueStore.open(id=kvs.id, storage_backend=storage_backend, configuration=configuration)
+    await kvs_by_id.set_value('key', 'value')
+    kvs_by_alias = await KeyValueStore.open(storage_backend=storage_backend, configuration=configuration)
+
+    assert await kvs_by_alias.get_value('key') == 'value'
 
 
 async def test_purge_on_start_disabled(storage_backend: StorageBackend) -> None:

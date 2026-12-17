@@ -986,7 +986,10 @@ async def test_multiple_alias_isolation(
         await dataset.drop()
 
 
-async def test_purge_on_start_enabled(storage_backend: StorageBackend) -> None:
+async def test_purge_on_start_enabled(
+    storage_backend: StorageBackend,
+    next_run_storage_backend: StorageBackend,
+) -> None:
     """Test purge behavior when purge_on_start=True: named storages retain data, unnamed storages are purged."""
 
     # Skip this test for memory storage since it doesn't persist data between backend instances.
@@ -1035,22 +1038,22 @@ async def test_purge_on_start_enabled(storage_backend: StorageBackend) -> None:
     assert alias_metadata.name is None
     assert named_metadata.name == 'purge-test-named'
 
-    # Clear storage cache to simulate "reopening" storages
+    # Clear the storage cache and reopen the storages through a new storage backend to simulate the next run.
     service_locator.storage_instance_manager.clear_cache()
 
     # Now "reopen" all storages
     default_dataset_2 = await Dataset.open(
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
     alias_dataset_2 = await Dataset.open(
         alias='purge-test-alias',
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
     named_dataset_2 = await Dataset.open(
         name='purge-test-named',
-        storage_backend=storage_backend,
+        storage_backend=next_run_storage_backend,
         configuration=configuration,
     )
 

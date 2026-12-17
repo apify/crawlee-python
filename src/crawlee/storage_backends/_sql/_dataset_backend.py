@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from dataclasses import dataclass
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Self, cast
 
+from sqlalchemy import CursorResult, delete, insert, select
 from sqlalchemy import func as sql_func
-from sqlalchemy import insert, select
 from sqlalchemy.exc import SQLAlchemyError
 from typing_extensions import override
 
@@ -35,8 +35,27 @@ logger = getLogger(__name__)
 class _DatasetMetadataUpdateParams(MetadataUpdateParams):
     """Parameters for updating dataset metadata."""
 
-    new_item_count: NotRequired[int]
     delta_item_count: NotRequired[int]
+
+
+@dataclass(frozen=True)
+class _PageEnd:
+    """Where a page read from the dataset ended."""
+
+    desc: bool
+    """Whether the page was read in descending order."""
+
+    offset: int
+    """Offset of the page that follows."""
+
+    item_id: int
+    """ID of the last item of the page."""
+
+    total: int
+    """Number of items in the dataset when the page was read."""
+
+    first_item_id: int | None
+    """ID of the first item of the dataset when the page was read."""
 
 
 class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, DatasetMetadataBufferDb, DatasetItemDb]):
@@ -51,7 +70,9 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
     - `dataset_metadata_buffer` table: Buffers metadata updates for performance optimization
 
     Items are stored as a JSON object in SQLite and as JSONB in PostgreSQL. These objects must be JSON-serializable.
-    The `item_id` auto-increment primary key ensures insertion order is preserved.
+    The `item_id` auto-increment primary key ensures insertion order is preserved. A page skips `offset` entries of the
+    `(dataset_id, item_id)` index, and a read of the page after the previous one continues after its last item while
+    the number of items and the first item stay the same.
     All operations are wrapped in database transactions with CASCADE deletion support.
     """
 
@@ -84,6 +105,9 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
 
         self._logger_once = LoggerOnce(logger)
         """Logs the warning about each set of unsupported list options once for this dataset."""
+
+        self._last_page_end: _PageEnd | None = None
+        """Where the last page read ended, so that a read of the next page doesn't skip `offset` items again."""
 
     @classmethod
     async def open(
@@ -135,18 +159,16 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
     @retry_on_error(SQLAlchemyError)
     @override
     async def purge(self) -> None:
-        """Remove all items from this dataset while keeping the dataset structure.
+        """Remove all items from this dataset while keeping the dataset.
 
-        Resets item_count to 0 and deletes all records from dataset_records table.
+        Deletes this dataset's records from the `dataset_records` table and subtracts their number from the item count.
         """
-        now = datetime.now(UTC)
-        await self._purge(
-            metadata_kwargs=_DatasetMetadataUpdateParams(
-                new_item_count=0,
-                accessed_at=now,
-                modified_at=now,
-            )
-        )
+        async with self.get_session(with_simple_commit=True) as session:
+            result = await session.execute(delete(self._ITEM_TABLE).where(self._ITEM_TABLE.dataset_id == self._id))
+            result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
+            # A push commits its items together with the buffer record that counts them, so the count stays right also
+            # with pushes whose buffer records aren't applied yet.
+            await self._add_buffer_record(session, update_modified_at=True, delta_item_count=-result.rowcount)
 
     @retry_on_error(SQLAlchemyError)
     @override
@@ -197,30 +219,75 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
             .where(self._BUFFER_TABLE.storage_id == self._id)
             .scalar_subquery()
         )
-        total_stmt = select(self._METADATA_TABLE.item_count + pending_delta_stmt).where(
+        first_item_id_stmt = (
+            select(sql_func.min(self._ITEM_TABLE.item_id))
+            .where(self._ITEM_TABLE.dataset_id == self._id)
+            .scalar_subquery()
+        )
+        total_stmt = select(self._METADATA_TABLE.item_count + pending_delta_stmt, first_item_id_stmt).where(
             self._METADATA_TABLE.id == self._id
         )
 
         async with self.get_session(with_simple_commit=True) as session:
             total_result = await session.execute(total_stmt)
-            total = total_result.scalar_one_or_none()
+            total_row = total_result.one_or_none()
 
             # The dataset was dropped.
-            if total is None:
+            if total_row is None:
                 return DatasetItemsListPage(count=0, offset=offset, limit=limit or 0, total=0, desc=desc, items=[])
 
-            order_by = self._ITEM_TABLE.item_id.desc() if desc else self._ITEM_TABLE.item_id.asc()
-            items_stmt = (
-                select(self._ITEM_TABLE.item_id, self._ITEM_TABLE.data)
-                .where(self._ITEM_TABLE.dataset_id == self._id)
-                .order_by(order_by)
-                .offset(offset)
-                .limit(limit)
-            )
+            total, first_item_id = total_row
+            item_id_column = self._ITEM_TABLE.item_id
+            order_by = item_id_column.desc() if desc else item_id_column.asc()
+            page_end = self._last_page_end
+
+            # A push shifts the positions in descending order, and so does an earlier item committed late in ascending
+            # order. A purge and a push of as many items, by this or another client, change the first item ID, since an
+            # ID isn't given again. So the page continues only while the number of items and the first item ID stay the
+            # same.
+            if (
+                page_end is not None
+                and page_end.desc == desc
+                and page_end.offset == offset
+                and page_end.total == total
+                and page_end.first_item_id == first_item_id
+            ):
+                after_page_end = item_id_column < page_end.item_id if desc else item_id_column > page_end.item_id
+                items_stmt = (
+                    select(item_id_column, self._ITEM_TABLE.data)
+                    .where(self._ITEM_TABLE.dataset_id == self._id, after_page_end)
+                    .order_by(order_by)
+                    .limit(limit)
+                )
+            else:
+                # The offset skips entries of the index, and only the items of the page are read from the table.
+                page_item_ids = (
+                    select(item_id_column)
+                    .where(self._ITEM_TABLE.dataset_id == self._id)
+                    .order_by(order_by)
+                    .offset(offset)
+                    .limit(limit)
+                    .subquery()
+                )
+                items_stmt = (
+                    select(item_id_column, self._ITEM_TABLE.data)
+                    .join(page_item_ids, item_id_column == page_item_ids.c.item_id)
+                    .order_by(order_by)
+                )
+
             items_result = await session.execute(items_stmt)
             rows = items_result.all()
 
             await self._add_buffer_record(session)
+
+        if rows:
+            self._last_page_end = _PageEnd(
+                desc=desc,
+                offset=offset + len(rows),
+                item_id=rows[-1].item_id,
+                total=total,
+                first_item_id=first_item_id,
+            )
 
         items = list[Mapping[str, JsonSerializable]]()
         for row in rows:
@@ -241,7 +308,6 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
     @override
     def _specific_update_metadata(
         self,
-        new_item_count: int | None = None,
         delta_item_count: int | None = None,
         **_kwargs: dict[str, Any],
     ) -> dict[str, Any]:
@@ -249,14 +315,11 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
 
         Args:
             session: The SQLAlchemy AsyncSession to use for the update.
-            new_item_count: If provided, set item count to this value.
             delta_item_count: If provided, add this value to the current item count.
         """
         values_to_set: dict[str, Any] = {}
 
-        if new_item_count is not None:
-            values_to_set['item_count'] = new_item_count
-        elif delta_item_count:
+        if delta_item_count:
             # Use database-level for atomic updates
             values_to_set['item_count'] = self._METADATA_TABLE.item_count + delta_item_count
 
@@ -276,18 +339,17 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
         return buffer_data
 
     @override
-    async def _apply_buffer_updates(self, session: AsyncSession, max_buffer_id: int) -> None:
+    async def _apply_buffer_updates(self, session: AsyncSession) -> tuple[int, int | None]:
         aggregation_stmt = select(
+            sql_func.count().label('record_count'),
+            sql_func.max(self._BUFFER_TABLE.id).label('max_id'),
             sql_func.max(self._BUFFER_TABLE.accessed_at).label('max_accessed_at'),
             sql_func.max(self._BUFFER_TABLE.modified_at).label('max_modified_at'),
             sql_func.sum(self._BUFFER_TABLE.delta_item_count).label('delta_item_count'),
-        ).where(self._BUFFER_TABLE.storage_id == self._id, self._BUFFER_TABLE.id <= max_buffer_id)
+        ).where(self._BUFFER_TABLE.storage_id == self._id)
 
         result = await session.execute(aggregation_stmt)
-        row = result.first()
-
-        if not row:
-            return
+        row = result.one()
 
         await self._update_metadata(
             session,
@@ -297,3 +359,4 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
                 delta_item_count=row.delta_item_count,
             ),
         )
+        return row.record_count, row.max_id

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from datetime import timedelta
@@ -9,6 +10,7 @@ from unittest import mock
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from crawlee import (
     ConcurrencySettings,
@@ -24,7 +26,7 @@ from crawlee.crawlers import (
     PlaywrightCrawler,
     PlaywrightCrawlingContext,
 )
-from crawlee.errors import SessionError
+from crawlee.errors import ProxyError, SessionError
 from crawlee.fingerprint_suite import (
     DefaultFingerprintGenerator,
     FingerprintGenerator,
@@ -422,6 +424,95 @@ async def test_proxy_set() -> None:
     assert handler_data.get('proxy') == proxy_value
 
 
+@pytest.mark.parametrize(
+    ('browser_type', 'expected_error_code'),
+    [
+        pytest.param('chromium', 'ERR_TUNNEL_CONNECTION_FAILED', id='chromium'),
+        pytest.param('firefox', 'NS_ERROR_PROXY_BAD_GATEWAY', id='firefox'),
+    ],
+)
+async def test_proxy_error_rotates_session(browser_type: BrowserType, expected_error_code: str) -> None:
+    """A navigation that fails on the proxy raises `ProxyError` and retries with a new session."""
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # The proxy refuses every `CONNECT` tunnel.
+        with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError):
+            await reader.readuntil(b'\r\n\r\n')
+            writer.write(b'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    crawler = PlaywrightCrawler(
+        browser_type=browser_type,
+        proxy_configuration=ProxyConfiguration(proxy_urls=[f'http://127.0.0.1:{port}']),
+        max_request_retries=1,
+    )
+    request_handler = AsyncMock()
+    crawler.router.default_handler(request_handler)
+    session_ids: list[str] = []
+    failed = Mock()
+
+    @crawler.error_handler
+    async def error_handler(context: BasicCrawlingContext, _error: Exception) -> None:
+        session_ids.append(context.session.id)
+
+    @crawler.failed_request_handler
+    async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
+        session_ids.append(context.session.id)
+        failed(context.request.retry_count, error)
+
+    # An HTTPS target makes the browser open a `CONNECT` tunnel. The host isn't a loopback address, which the browser
+    # would reach without the proxy.
+    async with server:
+        await crawler.run(['https://crawlee.test/'])
+
+    request_handler.assert_not_called()
+    failed.assert_called_once()
+    retry_count, error = failed.call_args.args
+    assert isinstance(error, ProxyError)
+    assert expected_error_code in str(error)
+    assert retry_count == 1
+    assert len(session_ids) == 2
+    assert session_ids[0] != session_ids[1]
+
+
+@pytest.mark.parametrize(
+    'browser_type',
+    [
+        pytest.param('chromium', id='chromium'),
+        pytest.param('firefox', id='firefox'),
+    ],
+)
+async def test_navigation_error_without_proxy_is_not_proxy_error(browser_type: BrowserType) -> None:
+    """A navigation that fails without a proxy raises Playwright's `Error`, not `ProxyError`."""
+
+    async def handle(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # The server closes every connection without a response.
+        writer.close()
+
+    server = await asyncio.start_server(handle, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    crawler = PlaywrightCrawler(browser_type=browser_type, max_request_retries=1)
+    request_handler = AsyncMock()
+    crawler.router.default_handler(request_handler)
+    failed = Mock()
+
+    @crawler.failed_request_handler
+    async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
+        failed(context.request.retry_count, error)
+
+    async with server:
+        await crawler.run([f'http://127.0.0.1:{port}/'])
+
+    request_handler.assert_not_called()
+    failed.assert_called_once()
+    retry_count, error = failed.call_args.args
+    assert isinstance(error, PlaywrightError)
+    assert retry_count == 1
+
+
 @pytest.mark.run_alone
 @pytest.mark.parametrize(
     'use_incognito_pages',
@@ -451,7 +542,7 @@ async def test_isolation_cookies(*, use_incognito_pages: bool, server_url: URL) 
         @crawler.router.default_handler
         async def handler(context: PlaywrightCrawlingContext) -> None:
             sessions_ids.append(context.session.id)
-            sessions[context.session.id] = context.session
+            sessions[context.session.id] = cast('Session', context.session)
             response_data = json.loads(await context.response.text())
             response_cookies[context.session.id] = response_data.get('cookies')
 
@@ -683,7 +774,7 @@ async def test_session_cookie_without_domain_is_sent_on_navigation(server_url: U
 
         @crawler.router.default_handler
         async def request_handler(context: PlaywrightCrawlingContext) -> None:
-            sessions.append(context.session)
+            sessions.append(cast('Session', context.session))
             sent_cookies.append((await context.response.json())['cookies'])
 
         await crawler.run([str(server_url / 'cookies')])
@@ -1075,7 +1166,7 @@ async def test_send_request_cookie_update_survives_handler(server_url: URL) -> N
     @crawler.router.default_handler
     async def request_handler(context: PlaywrightCrawlingContext) -> None:
         assert context.session is not None
-        sessions.append(context.session)
+        sessions.append(cast('Session', context.session))
         await context.send_request(str(server_url.with_path('set_cookies').extend_query(token='B')))
 
     async with http_client:
@@ -1681,5 +1772,5 @@ async def test_throttled_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> Non
     failed_request_handler.assert_not_called()
     record_pacing_signal.assert_called_once()
     assert handled[0].request.retry_count == 0
-    session = handled[0].session
+    session = cast('Session', handled[0].session)
     assert session.error_score == 0

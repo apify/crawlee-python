@@ -253,9 +253,25 @@ In the error handler, `context.request.retry_count` is the number of retries bef
 
 The crawler gives the handling of a failed request `internal_timeout` to finish, which `context.extend_timeout()` extends. The handling covers the `error_handler`, the `failed_request_handler`, and giving the request back to the request manager or marking it as failed. When the time runs out for a request that can still be retried, the crawler now logs a warning and retries the request. The attempt counts towards `max_request_retries`, and a `SessionError` retires the session. When the time runs out in the `failed_request_handler`, the request stays failed, and the crawler logs a warning and goes on. In v1, both timeouts ended the crawl, and the handling of a `SessionError` had no time limit. Any other timeout for a request with no retries left, or one whose error handler has set `no_retry`, still ends the crawl, such as a timeout in marking it as failed.
 
-## The crawler doesn't retry request manager or session pool calls
+## The crawler makes fewer attempts at request manager and session pool calls
 
-The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, marking a request as handled, giving it back, and taking a session. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `SqlStorageBackend` and `RedisStorageBackend` make up to 3 attempts at a failed database call. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl.
+The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, giving it back, and taking a session. Marking a request as handled gets a second attempt, since a mark can take effect and still fail, such as a database call that commits and then times out. A mark of a failed request gets no second attempt when the time for handling that request runs out first. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `SqlStorageBackend` and `RedisStorageBackend` make up to 3 attempts at a failed database call. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, and so does a failure of both attempts at a mark. Only an error in taking a session or in adding the requests from the request handler fails just that request. A custom request manager or request queue backend should also accept marking a request that's already handled without raising, since the second attempt can repeat a mark that took effect.
+
+## An error in taking a session or storing the results retries the request
+
+An error in taking a session for a request or in storing the results of its request handler now fails only that request. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`, the same as Crawlee JS. In v1, such an error ended the crawl. A failure of both attempts at marking the request as handled after the handler succeeded still ends the crawl. The request manager then can't record finished requests, and a retry would run the handler and push its items again. Crawlee JS retries the request after a failed mark. The results are the records written to `context.get_key_value_store()`, the requests from `context.add_requests` and the items from `context.push_data`. Storing them now gets `internal_timeout` to finish, and a timeout retries the request like any other error.
+
+The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. When taking the session failed, its session is a retired one without a proxy, which isn't in the session pool, and `context.send_request` raises a `RuntimeError`. An error in storing the results doesn't mark the session as bad, since the session didn't cause it. Crawlee JS marks the session as bad for it. An error from a session pool that is no longer active, such as one exited during the run, still ends the crawl.
+
+The crawler now writes the key-value store records first, then adds the requests, and pushes the dataset items last. In v1, it wrote the records last. A retry after a failed commit runs the request handler again. Its records overwrite the ones already written, and the request queue doesn't add the same request twice. The dataset items go last, so they're pushed again only when pushing them failed after some of them were stored. Requests created with `always_enqueue=True` are added again, since each run of the handler gives them a new unique key.
+
+An outage of the session pool, the key-value store or the dataset now fails every request that needs it while the outage lasts. A failed request is marked as handled, so a later `run()` doesn't retry it. `run()` returns as usual, so check `requests_failed` in the statistics it returns. With `abort_on_error=True`, the crawler stops at the first such error.
+
+## An error in a middleware cleanup retries the request
+
+An error in the cleanup of a context pipeline middleware, the code after its `yield`, now fails only that request. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`. In v1, such an error ended the crawl, and in Crawlee JS it still does. The results of the request handler are stored only after the cleanups, so the failed attempt's results are dropped and the retry runs the handler again. The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. The error doesn't mark the session as bad, since the session didn't cause it. A middleware that yields again or interrupts the pipeline in its cleanup still ends the crawl, the same as one that never yields.
+
+The pipeline also runs the remaining cleanups after one fails, while Crawlee JS stops at the first failed cleanup. A cleanup error doesn't replace a cancellation or an error that the request handler or a middleware has already raised. The crawler handles the earlier error or cancellation as usual and logs the cleanup error as a warning. The same goes for every cleanup error after the first one. A cancellation, a second `yield`, an interruption of the pipeline, or a `BaseException` that isn't an `Exception` in a later cleanup also propagates in place of the cleanup error, which is then logged as a warning. In v1, the remaining cleanups didn't run, and the cleanup error replaced the earlier error or cancellation.
 
 ## `BasicCrawlingContext` requires `extend_timeout`
 
@@ -375,6 +391,18 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 
 `RequestQueueMetadata` no longer has the `had_multiple_clients` field, the same as in Crawlee JS. In v1, only `SqlStorageClient` set it to `True`, and the other built-in storage clients always reported `False`. A custom request queue backend can stop setting it. `SqlStorageBackend` no longer creates the `had_multiple_clients` column of the `request_queues` table and the `client_id` column of the `request_queue_metadata_buffer` table, so request queues don't work in a database created by v1. Datasets and key-value stores in such a database keep working.
 
+### SQL table changes
+
+`SqlStorageBackend` no longer creates the `buffer_locked_until` column of the `datasets`, `key_value_stores` and `request_queues` tables. A database created by v1 keeps the column, which v2 doesn't use. On MySQL and MariaDB, the `data` column of the `request_queue_records` table is now `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
+
+### `RedisStorageBackend` keeps the request queue in a sorted set
+
+`RedisStorageBackend` keeps the queued requests of each request queue in a sorted set, `request_queues:{name}:queue`. In v1, it kept them in a list. When v2 opens a request queue written by v1, it converts the list and keeps the order. Don't use the same request queue from v1 and v2 at the same time, since v1 can't read the sorted set.
+
+Adding a request that's already queued with `forefront=True` now moves it to the front of the queue, the same as with the other built-in storage backends. In v1, the Redis backend left it in place.
+
+When the connection to Redis keeps failing while the backend adds requests, `RequestQueue.add_requests` tries the requests it didn't add again up to 5 times, and logs a warning if they're still not added. For a request handler, the requests it added are then dropped, and its request is still marked as handled. In v1, the error was raised, even when part of the batch was already added.
+
 ### Metadata timestamps are approximate
 
 `FileSystemStorageBackend`, `SqlStorageBackend` and `RedisStorageBackend` now write `accessed_at` and `modified_at` to the storage metadata less often, so the stored timestamps can trail the last access or modification by a few seconds. In v1, they were written at once, and `MemoryStorageBackend` still writes them that way. A purge writes them at once on every backend.
@@ -473,6 +501,16 @@ A custom `DatasetBackend` no longer filters the items or iterates over them:
 ## Key-value stores
 
 `KeyValueStore` now serializes a value before passing it to the storage backend, and parses the stored bytes after reading them. In v1, each storage backend did both on its own. The rules are the same for every storage backend. Where this section describes the v1 behavior, it's that of the file-system, SQL and Redis backends. `MemoryStorageClient` kept each value as it was set and reported its `sys.getsizeof()` as the record size. Now the size of a memory record is the byte length of the stored value, as with the other backends.
+
+### Keys are checked
+
+`set_value` raises `ValueError` for a key that's empty, longer than 256 characters, or contains a character other than `a-zA-Z0-9!-_.'()`. In v1, any key was accepted, and whether a record could be stored under it depended on the storage backend. Reading and deleting, including `set_value` with `None`, accept any key except an empty one, so the records that v1 stored under other keys stay reachable. To build a key from a URL or a file name, use `sanitize_key` from `crawlee.storages`, which replaces every other character with `_`.
+
+`get_auto_saved_value` and the standalone `use_state` check the key the same way. In a request handler, `set_value` on the store from `context.get_key_value_store()` raises the error right away, and the request fails.
+
+The keys of persisted state are checked when the component is created. A `persist_state_key`, a `RequestList` `persist_requests_key` or a `PydanticAiSelectorExtractor` `kvs_cache_key` that isn't a valid key, or a `RequestList` `name` that makes one, raises `ValueError` from the constructor.
+
+`SqlStorageBackend` creates the `key` column of the `key_value_store_records` table for 256 characters. In a database that v1 created, the column holds only 255, so PostgreSQL, MySQL and MariaDB can't store a 256-character key there.
 
 ### `set_value` with `None` deletes the record
 
@@ -784,7 +822,7 @@ async def main() -> None:
 
 The `use_session_pool` option is removed from the crawlers. Every crawler processes its requests with sessions from its `SessionPool`, the same as Crawlee JS v4. To configure the pool, pass your own `SessionPool` as `session_pool`.
 
-`context.session` is now a `Session` instead of `Session | None`, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
+`context.session` is no longer optional, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
 
 Without the session pool, a 401, 403 or 429 response failed the request without a retry. Now it retires the session, and the request is retried with another one, up to `max_request_retries` times. A `ThrottlingRequestManager` still defers a 429 from a domain it paces. To fail the request without a retry, as in v1, pass `retry_on_blocked=False`. This option also turns off the check of the response content for blocking. With `proxy_urls`, a session keeps its proxy, so the proxy changes when the session does, not on every request.
 
@@ -920,7 +958,9 @@ async def main() -> None:
         await crawler.run(['https://crawlee.dev/'])
 ```
 
-A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler. A `context.send_request` call there goes without a proxy.
+A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler, and a `context.send_request` call there goes without a proxy. A request for which taking a session failed gets such a session in its `error_handler` and `failed_request_handler` too, but `context.send_request` raises a `RuntimeError` there.
+
+The crawler fetches robots.txt through the proxy of a session from its session pool, so a proxy from `create_session_settings` or `create_session_function` applies to it too. In v1, the crawler took the proxy from its own `proxy_configuration`. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
 
 ### `create_session_function` gets the session options
 
@@ -1003,11 +1043,36 @@ In v1, a new session silently replaced the session with its ID, so a pool with a
 
 `add_session()` raises a `ValueError` too when the function ignores the `id` in the options, so that the requests bound to this ID don't fail later.
 
-In a crawler, a `ValueError` from `get_session()` ends the crawl: `run()` raises it.
+In a crawler, a `ValueError` from `get_session()` fails only the request it was taken for, and the crawler retries it. For details, see [An error in taking a session or storing the results retries the request](#an-error-in-taking-a-session-or-storing-the-results-retries-the-request).
 
 ### Exiting the session pool waits for its entry
 
 When another task exits `SessionPool` while the pool is still being entered, the exit waits for the entry to finish, and raises a `RuntimeError` if the entry fails. In v1, it didn't wait. A `get_session()` or `add_session()` call that builds a session while the pool is exited raises a `RuntimeError` and doesn't add the session.
+
+### A crawler takes any session pool
+
+The `session_pool` option of a crawler takes any session pool that implements the `SessionPoolInterface` protocol from `crawlee.sessions`, not only a `SessionPool`. Its sessions implement the `SessionInterface` protocol. For what the crawler expects from them, see [Custom session pools](../concepts/session-management#custom-session-pools).
+
+`context.session` is typed by `SessionInterface`, so a type checker flags any other `Session` attribute read through it, such as `user_data` or `error_score`. With a `SessionPool`, `context.session` is a `Session`, so cast it:
+
+```python
+from typing import cast
+
+from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
+from crawlee.sessions import Session
+
+crawler = ParselCrawler()
+
+
+@crawler.router.default_handler
+async def request_handler(context: ParselCrawlingContext) -> None:
+    session = cast('Session', context.session)
+    session.user_data['logged_in'] = True
+```
+
+### `proxy_configuration` is typed by a protocol
+
+`BasicCrawlerOptions.proxy_configuration` is typed by the new `ProxyConfigurationInterface` protocol from `crawlee.proxy_configuration`, so a type checker flags any other `ProxyConfiguration` method called through it, such as `new_url()`, and a `new_proxy_info()` call without an argument.
 
 ### `max_session_rotations` is removed
 
@@ -1020,7 +1085,7 @@ A session error now goes through the same error handling as other errors:
 - The session is retired on the last attempt too, before the `failed_request_handler` runs.
 - A session error that leads to a retry is recorded in `statistics.error_tracker` instead of `statistics.error_tracker_retry`, which nothing records into anymore.
 - The crawler logs the same retry WARNING as for other errors. For the log changes, see [Log messages](#log-messages).
-- The message of a `SessionError` starts with `Detected a session error, retiring session...`, followed by the message it was raised with. A `ProxyError` raised by an HTTP client also includes the message of the original error.
+- The message of a `SessionError` starts with `Detected a session error, retiring session...`, followed by the message it was raised with. A `ProxyError` raised by an HTTP client or by `PlaywrightCrawler` also includes the message of the original error.
 - With `abort_on_error=True`, a session error aborts the crawler run. In v1, session errors didn't abort it.
 - `ContextPipeline` wraps a `SessionError` in `ContextPipelineInitializationError` or `RequestHandlerError`, like any other error. In v1, it passed the `SessionError` through unwrapped.
 
@@ -1041,6 +1106,12 @@ from crawlee.crawlers import ParselCrawler
 
 crawler = ParselCrawler(blocked_status_codes=[])
 ```
+
+### `PlaywrightCrawler` raises `ProxyError` on proxy errors in navigation
+
+When a navigation fails with a proxy error code of Chromium or Firefox, such as `net::ERR_PROXY_CONNECTION_FAILED` or `NS_ERROR_PROXY_CONNECTION_REFUSED`, `PlaywrightCrawler` raises a `ProxyError`, with Playwright's `Error` as its cause. Like other session errors, it retires the session and counts towards `max_request_retries`. The `error_handler` and the `failed_request_handler` get the `ProxyError`. In v1, the request failed with Playwright's `Error`, and the session was only marked bad.
+
+The proxy of the new session applies to the retry only with `use_incognito_pages=True`. For details, see [Sessions carry their proxy](#sessions-carry-their-proxy).
 
 ## HTTP clients
 
@@ -1220,6 +1291,10 @@ The `http_client` option of a crawler and the `http_client` argument of `Sitemap
 
 `BasicCrawlerOptions.http_client` is typed by `HttpClientInterface`, so a type checker flags any other `BaseHttpClient` method called through it, such as `cleanup()`.
 
+### `CurlImpersonateHttpClient` requires `curl-cffi` 0.17.1
+
+The `curl-impersonate` extra requires `curl-cffi` 0.17.1 or newer. In v1, it accepted 0.9.0 and newer. If you pin `curl-cffi` to an older version, raise the pin.
+
 ## URL filters and unique keys
 
 The `include` and `exclude` arguments of `enqueue_links`, `extract_links` and `context.add_requests` now match URLs the same way as in Crawlee JS. `SitemapRequestLoader` follows the same matching rules for its `include` and `exclude`.
@@ -1296,6 +1371,10 @@ To persist the requests, the list reads the whole iterator on first use and keep
 
 The requests record is a gzipped JSON array of the requests, the same as in Crawlee JS. A record that v1 stored under an explicit `persist_requests_key` as a JSON object is still read.
 
+### A `RequestList` that fails to load stays failed
+
+If the first use of a `RequestList` fails or is cancelled while it reads the source to persist the requests or to skip to a restored position, every later call raises `RuntimeError` and the list persists no requests. To try again, create a new list. A failure before the list reads the source, such as a storage error, lets the next call load again. In v1, later calls went on as if the load had succeeded and served whatever the source had left.
+
 ### Request counts
 
 `RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` without a `persist_requests_key` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
@@ -1315,6 +1394,14 @@ A request manager that wraps another one also forwards the new `set_expected_req
 ### `RequestQueue.purge` raises when the storage backend can't purge
 
 In v1, `RequestQueue.purge()` worked around a storage backend that didn't support purging. It dropped an unnamed queue and opened the default queue in its place, and it skipped a named queue with a warning. In v2, it raises the backend's `NotImplementedError`, the same as Crawlee JS. The Apify platform's storage backend doesn't support purging, so on the platform, call `drop()` or open a new queue instead.
+
+### `RequestQueue.add_requests` reports a failed batch
+
+`RequestQueue.add_requests()` adds the first batch before it returns and the rest in the background. With `wait_for_all_requests_to_be_added=True`, it now raises the error of the first background batch that fails, and the batches after it aren't added. In v1, it logged a warning and returned normally. A batch error that comes after the wait timed out or was cancelled is logged as an error. In v1, an error that the storage backend raised for the cancel came out of `add_requests()`, even in place of the caller's `CancelledError`. Without the wait, a batch that fails in the background is logged as an error, and the batches after it are still added. In v1, the first failed batch stopped the rest. `crawler.add_requests()` passes these options to the queue, so it behaves the same.
+
+### `RequestQueue.add_requests` rejects a `batch_size` below 1
+
+`RequestQueue.add_requests()` raises a `ValueError` for a `batch_size` below 1 before it adds any request. In v1, a `batch_size` of 0 added no request, and a negative one left out the last requests. `crawler.add_requests()` passes `batch_size` to the queue, so it raises too.
 
 ### `SitemapRequestLoader` and requests in progress
 
@@ -1402,7 +1489,7 @@ A `RequestThrottledError` you raise yourself now starts the domain's backoff and
 
 The `inner` argument of `ThrottlingRequestManager` is now optional, the same as in Crawlee JS. Without it, `request_manager_opener` opens the default store on first use, such as the default request queue for `RequestQueue.open`. Until then, and again after `drop()`, the `inner` property returns `None`, so its type is now `TRequestManager | None`. If you pass `inner`, the property returns it as before.
 
-Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Each throttler opens its per-domain queues under the alias `throttled-{id}-{domain}`, with both parts percent-encoded, where `{id}` is its new `id` argument or a per-process counter, so throttlers that list the same domain no longer share its queue. v2 doesn't open the `throttled-{domain}` queues that a v1 run left, so their requests are neither crawled nor purged. To keep them, add them to the new per-domain queues, or crawl them with a v1 run first.
+Every throttler without `inner` opens the process-wide default request queue. Crawlers with such a throttler share that queue and crawl each other's requests. So does the first crawler created in the process if it has no `request_manager`. Every later crawler without one opens a queue of its own, as described in [Only the first crawler uses the default request queue](#only-the-first-crawler-uses-the-default-request-queue). To keep crawlers apart, pass `inner`. Each throttler opens its per-domain queues under the alias `throttled-{id}-{domain}`, with the domain in its punycode form and both parts percent-encoded, where `{id}` is its new `id` argument or a per-process counter, so throttlers that list the same domain no longer share its queue. v2 doesn't open the `throttled-{domain}` queues that a v1 run left, so their requests are neither crawled nor purged. To keep them, add them to the new per-domain queues, or crawl them with a v1 run first.
 
 ## Events
 
@@ -1794,9 +1881,19 @@ Each dataset logs the warning about unsupported arguments once for each set of a
 
 `RequestQueue.purge()` no longer logs the `Storage client "..." does not support purging the request queue.` warnings. It raises `NotImplementedError` instead. For details, see [`RequestQueue.purge` raises when the storage backend can't purge](#requestqueuepurge-raises-when-the-storage-backend-cant-purge).
 
-The WARNING `<error>: retrying (<attempt>/3)` that the crawler logged before another attempt at fetching a request, taking a session or marking a request as handled is removed, since the crawler no longer retries these calls. For details, see [The crawler doesn't retry request manager or session pool calls](#the-crawler-doesnt-retry-request-manager-or-session-pool-calls).
+When the connection to Redis keeps failing while `RedisStorageBackend` adds requests, `RequestQueue.add_requests` logs the WARNING `Following requests were not processed even after 5 attempts:`, followed by the requests on the next line. In v1, the error was raised instead. For details, see [`RedisStorageBackend` keeps the request queue in a sorted set](#redisstoragebackend-keeps-the-request-queue-in-a-sorted-set).
+
+`RequestQueue.add_requests()` with `wait_for_all_requests_to_be_added=True` no longer logs the WARNING `Task raised an exception: <error>` when a batch fails. It raises the error instead. Without the wait, or after the wait timed out or was cancelled, a batch that fails in the background logs the new ERROR `Failed to add a batch of requests to the request queue in the background` with the traceback. For details, see [`RequestQueue.add_requests` reports a failed batch](#requestqueueadd_requests-reports-a-failed-batch).
+
+The WARNING `<error>: retrying (<attempt>/3)` that the crawler logged before another attempt at fetching a request, taking a session or marking a request as handled is removed. The crawler no longer retries fetching a request or taking a session, and a mark gets a second attempt after the new WARNING `Failed to mark request to <url> as handled, trying again: <error>`. For details, see [The crawler makes fewer attempts at request manager and session pool calls](#the-crawler-makes-fewer-attempts-at-request-manager-and-session-pool-calls).
 
 When the handling of a failed request that can still be retried times out, the crawler logs the WARNING `Retrying request to <url> due to: <error>` and retries the request. When the `failed_request_handler` times out, the crawler logs the WARNING `The failed request handler of <url> was cancelled: <error>`. In v1, the crawler logged the ERROR `An exception occurred during handling of failed request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` and ended the crawl. For details, see [A timeout in the error handling retries the request](#a-timeout-in-the-error-handling-retries-the-request).
+
+An error in taking a session or in storing the results of the request handler now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. In v1, an error in storing the results or in marking the request logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` A mark that fails on both attempts after the handler succeeded now ends the crawl without this ERROR, and `run()` raises its error. An error in storing the results also logs the new DEBUG message `Failed to store the request result` with the traceback. A commit that times out fails with `Committing the request handler result timed out after <seconds> seconds`. For details, see [An error in taking a session or storing the results retries the request](#an-error-in-taking-a-session-or-storing-the-results-retries-the-request).
+
+An error in a middleware cleanup now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. It also logs the new DEBUG message `An exception occurred during the finalization of crawling context` with the traceback. When another error or a cancellation takes the place of a cleanup error, the cleanup error is logged instead with the new WARNING `Failed to clean up a middleware for the request <url>` and its traceback. In v1, a cleanup error logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
+
+The SQL request queue no longer recounts its requests after a failed add, since the add leaves the counts right. It no longer logs the DEBUG message `Failed to recount requests after a failed add: ...`.
 
 A cancelled `run()` doesn't log `Final request statistics` or `Error analysis`. For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
 

@@ -45,6 +45,7 @@ class FileDownloadCrawler(AbstractHttpCrawler[FileDownloadCrawlingContext, bytes
     from yarl import URL
 
     from crawlee.crawlers import FileDownloadCrawler, FileDownloadCrawlingContext
+    from crawlee.storages import sanitize_key
 
     crawler = FileDownloadCrawler()
 
@@ -56,8 +57,10 @@ class FileDownloadCrawler(AbstractHttpCrawler[FileDownloadCrawlingContext, bytes
         # Read the whole file and save it to the key-value store.
         content = await context.http_response.read()
         kvs = await context.get_key_value_store()
+        # A URL that ends with a slash has no file name.
+        file_name = sanitize_key(URL(context.request.url).name) or 'index'
         await kvs.set_value(
-            key=URL(context.request.url).name,
+            key=file_name,
             value=content,
             content_type=context.http_response.headers.get('content-type'),
         )

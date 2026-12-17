@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import warnings
+from contextlib import asynccontextmanager, suppress
+from datetime import timedelta
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from sqlalchemy import event
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy import event, func
+from sqlalchemy.exc import IntegrityError, NotSupportedError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.sql import insert, select
 from typing_extensions import override
@@ -22,11 +24,11 @@ from ._key_value_store_backend import SqlKeyValueStoreBackend
 from ._request_queue_backend import SqlRequestQueueBackend
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable
+    from collections.abc import AsyncGenerator, Hashable
     from types import TracebackType
 
     from sqlalchemy.engine.interfaces import DBAPIConnection
-    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
     from sqlalchemy.pool import ConnectionPoolEntry
 
 
@@ -57,6 +59,14 @@ class SqlStorageBackend(StorageBackend):
     """Default database name if not specified in connection string."""
 
     _SUPPORTED_DIALECTS: ClassVar[set[str]] = {'sqlite', 'postgresql', 'mysql', 'mariadb'}
+
+    _CREATE_TABLES_LOCK_PREFIX = 'crawlee_create_tables:'
+    """Name of the lock that a client holds while it creates the tables, followed by a hash of the database name on
+    MySQL and MariaDB.
+    """
+
+    _CREATE_TABLES_LOCK_TIMEOUT = timedelta(minutes=1)
+    """How long a client on MySQL or MariaDB waits for another one to create the tables."""
 
     def __init__(
         self,
@@ -138,7 +148,7 @@ class SqlStorageBackend(StorageBackend):
 
             self._dialect_name = engine.dialect.name
 
-            async with engine.begin() as conn:
+            async with self._lock_table_creation(engine) as conn:
                 if self._dialect_name not in self._SUPPORTED_DIALECTS:
                     raise ValueError(
                         f'Unsupported database dialect: {self._dialect_name}. Supported: '
@@ -171,6 +181,45 @@ class SqlStorageBackend(StorageBackend):
                     await conn.rollback()
 
             self._initialized = True
+
+    @asynccontextmanager
+    async def _lock_table_creation(self, engine: AsyncEngine) -> AsyncGenerator[AsyncConnection]:
+        """Begin the transaction that creates the tables, holding a lock on PostgreSQL, MySQL and MariaDB until it ends.
+
+        Without the lock, another client can create a table after this client checked for it. On PostgreSQL the
+        `CREATE TABLE` then fails, and on MySQL and MariaDB, where every `CREATE TABLE` commits on its own, the client
+        could go on before all the tables exist. A client on MySQL or MariaDB that doesn't get the lock in time, or
+        whose server refuses it, creates the tables without it.
+        """
+        if self._dialect_name == 'postgresql':
+            # PostgreSQL keeps advisory locks per database.
+            lock_key = func.hashtext(self._CREATE_TABLES_LOCK_PREFIX)
+
+            async with engine.begin() as conn:
+                await conn.execute(select(func.pg_advisory_xact_lock(lock_key)))
+                yield conn
+            return
+
+        if self._dialect_name not in {'mysql', 'mariadb'}:
+            async with engine.begin() as conn:
+                yield conn
+            return
+
+        # A hash of the database name keeps the lock per database and its name within the 64 characters MySQL allows.
+        lock_name = func.concat(self._CREATE_TABLES_LOCK_PREFIX, func.md5(func.database()))
+        timeout = int(self._CREATE_TABLES_LOCK_TIMEOUT.total_seconds())
+
+        async with engine.connect() as conn:
+            try:
+                async with conn.begin():
+                    # Galera clusters of some MariaDB versions refuse `GET_LOCK`.
+                    with suppress(NotSupportedError):
+                        await conn.execute(select(func.get_lock(lock_name, timeout)))
+                    yield conn
+            finally:
+                # The lock belongs to the database session, so the connection is closed instead of going back to the
+                # pool with the lock held.
+                await conn.invalidate()
 
     @override
     async def close(self) -> None:

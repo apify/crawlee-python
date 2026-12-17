@@ -14,14 +14,14 @@ from yarl import URL
 
 from crawlee._request import Request, RequestOptions, RequestState
 from crawlee._types import BasicCrawlingContext, ConcurrencySettings
-from crawlee._utils.blocked import RETRY_CSS_SELECTORS
+from crawlee._utils.blocked import RETRY_CSS_SELECTORS, ROTATE_PROXY_ERRORS
 from crawlee._utils.docs import docs_group
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.time import SharedTimeout
 from crawlee._utils.urls import is_url_absolute, to_absolute_url_iterator
 from crawlee.browsers import BrowserPool
 from crawlee.crawlers._basic import BasicCrawler, BasicCrawlerOptions, ContextPipeline
-from crawlee.errors import RequestThrottledError, SessionError
+from crawlee.errors import ProxyError, RequestThrottledError, SessionError
 from crawlee.fingerprint_suite import DefaultFingerprintGenerator, FingerprintGenerator, HeaderGeneratorOptions
 from crawlee.fingerprint_suite._header_generator import fingerprint_browser_type_from_playwright_browser_type
 from crawlee.http_clients import ImpitHttpClient
@@ -59,6 +59,12 @@ TPostNavContext = TypeVar(
 )
 TCrawlingContext = TypeVar('TCrawlingContext', bound=PlaywrightCrawlingContext, default=PlaywrightCrawlingContext)
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
+
+_FIREFOX_PROXY_ERRORS = [
+    # Firefox reports proxy failures with its own error codes, such as `NS_ERROR_PROXY_CONNECTION_REFUSED`.
+    'NS_ERROR_PROXY_',
+    'NS_ERROR_UNKNOWN_PROXY_HOST',
+]
 
 
 @docs_group('Crawlers')
@@ -240,7 +246,9 @@ class PlaywrightCrawler(
 
         # `PlaywrightHttpClient` sends requests from a browser page, which is not available for robots.txt fetching.
         if isinstance(self._http_client, PlaywrightHttpClient):
-            self._robots_txt_http_client = self._own_or_borrow(None, ImpitHttpClient)
+            self._robots_txt_http_client = self._own_or_borrow(
+                None, lambda: ImpitHttpClient(client_cache_size=self._session_pool.max_pool_size)
+            )
 
     async def _manage_shared_navigation_timeout(
         self, context: BasicCrawlingContext
@@ -379,6 +387,7 @@ class PlaywrightCrawler(
         Raises:
             ValueError: If the browser pool is not initialized.
             SessionError: If the URL cannot be loaded by the browser.
+            ProxyError: If the navigation fails because of the proxy.
             TimeoutError: If navigation does not succeed within the navigation timeout.
 
         Yields:
@@ -428,6 +437,10 @@ class PlaywrightCrawler(
             context.request.state = RequestState.AFTER_NAV
         except playwright.async_api.TimeoutError as exc:
             raise TimeoutError from exc
+        except playwright.async_api.Error as exc:
+            if any(needle in exc.message for needle in (*ROTATE_PROXY_ERRORS, *_FIREFOX_PROXY_ERRORS)):
+                raise ProxyError(exc.message) from exc
+            raise
 
         if response is None:
             raise SessionError(f'Failed to load the URL: {context.request.url}')

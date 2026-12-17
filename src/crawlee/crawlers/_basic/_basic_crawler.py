@@ -59,14 +59,17 @@ from crawlee._utils.wait import as_error_unless_cancelled, wait_for, wait_for_al
 from crawlee._utils.web import is_status_code_client_error, is_status_code_server_error
 from crawlee.autoscaling import ConcurrencyConsumer, ConcurrencySystem
 from crawlee.errors import (
+    ContextPipelineFinalizationError,
     ContextPipelineInitializationError,
     ContextPipelineInterruptedError,
     HttpClientStatusCodeError,
     HttpStatusCodeError,
+    NonRetryableError,
     PersistentRateLimitError,
     RequestCollisionError,
     RequestHandlerError,
     RequestThrottledError,
+    RetryRequestError,
     SessionError,
     UserDefinedErrorHandlerError,
     UserHandlerTimeoutError,
@@ -105,9 +108,10 @@ if TYPE_CHECKING:
     from crawlee.configuration import Configuration
     from crawlee.http_clients import HttpResponse
     from crawlee.http_clients._types import HttpClientInterface
-    from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
+    from crawlee.proxy_configuration import ProxyConfigurationInterface, ProxyInfo
     from crawlee.request_loaders import RequestManager
     from crawlee.sessions import SessionCookies
+    from crawlee.sessions._types import SessionInterface, SessionPoolInterface
     from crawlee.statistics import FinalStatistics
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends.models import DatasetItemsListPage
@@ -135,13 +139,13 @@ class _BasicCrawlerOptions(TypedDict):
     request_manager: NotRequired[RequestManager]
     """Manager of requests that should be processed by the crawler."""
 
-    session_pool: NotRequired[SessionPool]
-    """A custom `SessionPool` instance, allowing the use of non-default configuration. Keep it open with `async with`
-    until every crawler using it has finished."""
+    session_pool: NotRequired[SessionPoolInterface]
+    """A custom `SessionPool` instance, allowing the use of non-default configuration, or another implementation of
+    `SessionPoolInterface`. Keep it open with `async with` until every crawler using it has finished."""
 
-    proxy_configuration: NotRequired[ProxyConfiguration | None]
-    """Assigns proxies to the sessions of the crawler's default session pool. With a custom `session_pool`, pass it to
-    the pool instead."""
+    proxy_configuration: NotRequired[ProxyConfigurationInterface | None]
+    """A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`, that assigns proxies to the
+    sessions of the crawler's default session pool. With a custom `session_pool`, pass it to the pool instead."""
 
     http_client: NotRequired[HttpClientInterface]
     """A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in HTTP crawlers, for
@@ -152,7 +156,8 @@ class _BasicCrawlerOptions(TypedDict):
     max_request_retries: NotRequired[int]
     """Specifies the maximum number of retries allowed for a request if its processing fails.
     This includes retries due to navigation errors, session and proxy errors, or errors thrown from user-supplied
-    functions (`request_handler`, `pre_navigation_hooks` etc.)."""
+    functions (`request_handler`, `pre_navigation_hooks` etc.). A `RetryRequestError` retries the request even past
+    this limit."""
 
     max_requests_per_crawl: NotRequired[int | None]
     """Maximum number of pages to open during a crawl. The crawl stops upon reaching this limit.
@@ -182,7 +187,9 @@ class _BasicCrawlerOptions(TypedDict):
     """Maximum duration allowed for a single request handler to run. A router handler can override it."""
 
     abort_on_error: NotRequired[bool]
-    """If True, the crawler stops immediately when any request handler error occurs."""
+    """If True, the crawler stops immediately when processing any request fails, such as with an error in the request
+    handler or in storing its results.
+    """
 
     configure_logging: NotRequired[bool]
     """If True, the crawler will set up logging infrastructure automatically, unless the root logger already has
@@ -298,7 +305,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     """
 
     _CRAWLEE_STATE_KEY = 'CRAWLEE_STATE'
-    # Limits the whole robots.txt fetch, including the proxy lookup. The fetch holds a lock that every robots.txt
+    # Limits the whole robots.txt fetch, including the session lookup. The fetch holds a lock that every robots.txt
     # lookup waits for, so a stalled origin must not hold it for long.
     _ROBOTS_TXT_TIMEOUT = timedelta(seconds=30)
     _ROBOTS_TXT_MAX_ATTEMPTS = 3
@@ -331,8 +338,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         configuration: Configuration | None = None,
         storage_backend: StorageBackend | None = None,
         request_manager: RequestManager | None = None,
-        session_pool: SessionPool | None = None,
-        proxy_configuration: ProxyConfiguration | None = None,
+        session_pool: SessionPoolInterface | None = None,
+        proxy_configuration: ProxyConfigurationInterface | None = None,
         http_client: HttpClientInterface | None = None,
         request_handler: Callable[[TCrawlingContext], Awaitable[None]] | None = None,
         max_request_retries: int = 3,
@@ -364,9 +371,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             configuration: The `Configuration` instance. Some of its properties are used as defaults for the crawler.
             storage_backend: The storage backend for managing storages for the crawler and all its components.
             request_manager: Manager of requests that should be processed by the crawler.
-            session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration. Keep it open
-                with `async with` until every crawler using it has finished.
-            proxy_configuration: Assigns proxies to the sessions of the crawler's default session pool. With a custom
+            session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration, or another
+                implementation of `SessionPoolInterface`. Keep it open with `async with` until every crawler using it
+                has finished.
+            proxy_configuration: A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`,
+                that assigns proxies to the sessions of the crawler's default session pool. With a custom
                 `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
             http_client: A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in
                 HTTP crawlers, for robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with`
@@ -375,7 +384,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             request_handler: A callable responsible for handling requests.
             max_request_retries: Specifies the maximum number of retries allowed for a request if its processing fails.
                 This includes retries due to navigation errors, session and proxy errors, or errors thrown from
-                user-supplied functions (`request_handler`, `pre_navigation_hooks` etc.).
+                user-supplied functions (`request_handler`, `pre_navigation_hooks` etc.). A `RetryRequestError` retries
+                the request even past this limit.
             max_requests_per_crawl: Maximum number of pages to open during a crawl. The crawl stops upon reaching
                 this limit. Setting this value can help avoid infinite loops in misconfigured crawlers. `None` means
                 no limit. Due to concurrency settings, the actual number of pages visited may slightly exceed
@@ -405,7 +415,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             statistics: A custom `Statistics` instance, allowing the use of non-default configuration. The crawler
                 enters it on every run, so don't enter it yourself. Crawlers can share it only when they run one after
                 another.
-            abort_on_error: If True, the crawler stops immediately when any request handler error occurs.
+            abort_on_error: If True, the crawler stops immediately when processing any request fails, such as with an
+                error in the request handler or in storing its results.
             keep_alive: If True, it will keep crawler alive even if there are no requests in queue.
                 Use `crawler.stop()` to exit the crawler.
             configure_logging: If True, the crawler will set up logging infrastructure automatically, unless the root
@@ -461,7 +472,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         # Core components
         self._request_manager = request_manager
-        self._session_pool = self._own_or_borrow(
+        self._session_pool: SessionPoolInterface = self._own_or_borrow(
             session_pool,
             lambda: SessionPool(
                 id=id, persist_state_kvs_factory=self.get_key_value_store, proxy_configuration=proxy_configuration
@@ -662,7 +673,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     @cached_property
     def _owned_collaborators(self) -> list[CollaboratorInterface]:
-        """The collaborators the crawler owns, which it enters and exits on every run."""
+        """The collaborators the crawler owns, which it enters and exits on every run.
+
+        A robots.txt check before the run can enter the session pool, which the next run exits.
+        """
         return []
 
     @cached_property
@@ -811,7 +825,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 reason=f'The crawler has reached its limit of {self._max_requests_per_crawl} requests per crawl. '
             )
 
-    async def _get_session(self) -> Session:
+    async def _get_session(self) -> SessionInterface:
         """Take a session from the session pool."""
         return await wait_for(
             self._session_pool.get_session,
@@ -820,7 +834,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             f'{self._internal_timeout.total_seconds()} seconds',
         )
 
-    async def _get_session_by_id(self, session_id: str) -> Session | None:
+    async def _get_session_by_id(self, session_id: str) -> SessionInterface | None:
         """Take the session with the given id from the session pool."""
         return await wait_for(
             partial(self._session_pool.get_session, session_id),
@@ -911,10 +925,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     def error_handler(
         self, handler: ErrorHandler[TCrawlingContext | BasicCrawlingContext]
     ) -> ErrorHandler[TCrawlingContext]:
-        """Register a function to handle errors occurring in request handlers.
+        """Register a function to handle errors occurring in processing a request.
 
-        The error handler is invoked after a request handler error occurs and before a retry attempt. To fail the
-        request without a retry, set `context.request.no_retry` in the error handler.
+        The error handler is invoked after processing a request fails, such as with an error in the request handler or
+        in storing its results, and before a retry attempt. To fail the request without a retry, set
+        `context.request.no_retry` in the error handler.
         """
         self._error_handler = self._wrap_handler_with_error_context(handler)
         return handler
@@ -1179,7 +1194,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         try:
             async with AsyncExitStack() as exit_stack:
                 for context in contexts_to_enter:
-                    await exit_stack.enter_async_context(context)
+                    # A robots.txt check before the run can enter the crawler's own session pool.
+                    if context is self._session_pool and self._session_pool.active:
+                        exit_stack.push_async_exit(context)
+                    else:
+                        await exit_stack.enter_async_context(context)
 
                 event_manager.on(event=Event.MIGRATING, listener=self._pause_by_event)
                 event_manager.on(event=Event.ABORTING, listener=self._pause_by_event)
@@ -1231,14 +1250,22 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     ) -> None:
         """Add requests to the underlying request manager in batches.
 
+        With `respect_robots_txt_file`, a call outside `run()` that has to fetch a robots.txt file enters the crawler's
+        default session pool, which stays entered until the next `run()` finishes.
+
         Args:
             requests: A list of requests to add to the queue.
             forefront: If True, add requests to the forefront of the queue.
-            batch_size: The number of requests to add in one batch.
+            batch_size: The number of requests to add in one batch, at least 1.
             wait_time_between_batches: Time to wait between adding batches.
-            wait_for_all_requests_to_be_added: If True, wait for all requests to be added before returning.
+            wait_for_all_requests_to_be_added: If True, wait for all requests to be added before returning, and raise
+                the error of the first batch that fails, without adding the batches after it. Otherwise, only the first
+                batch is awaited, and a later batch that fails is logged.
             wait_for_all_requests_to_be_added_timeout: Timeout for waiting for all requests to be added. `None` waits
                 without a limit, zero cancels the requests still being added right away.
+
+        Raises:
+            RuntimeError: If it has to fetch a robots.txt file while a session pool passed to the crawler isn't entered.
         """
         allowed_requests = []
         skipped = list[Request]()
@@ -1391,12 +1418,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         await dataset.push_data(data, **kwargs)
 
     def _should_retry_request(self, context: BasicCrawlingContext, error: Exception) -> bool:
-        if context.request.no_retry:
+        if context.request.no_retry or isinstance(error, NonRetryableError):
             return False
 
-        # Do not retry on client errors.
-        if isinstance(error, HttpClientStatusCodeError):
-            return False
+        # The user asked for this retry, so the retry limit doesn't apply.
+        if isinstance(error, RetryRequestError):
+            return True
 
         max_request_retries = context.request.max_retries
         if max_request_retries is None:
@@ -1578,7 +1605,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self._statistics.record_request_processing_failure(request.unique_key)
         await self._handle_failed_request(context, error)
 
-    async def _handle_request_error(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:
+    async def _handle_request_error(
+        self,
+        context: TCrawlingContext | BasicCrawlingContext,
+        error: Exception,
+        *,
+        mark_session_bad: bool = True,
+    ) -> None:
         request = context.request
         retry_count_before = request.retry_count
         can_retry = self._should_retry_request(context, error)
@@ -1610,7 +1643,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     )
                 elif can_retry and not request.no_retry:
                     self._logger.warning('Retrying request to %s due to: %s', request.url, timeout_error)
-                    # The retry is counted, so that an error handler that always times out can't retry it forever.
+                    # The retry is counted, so that an error handler that always times out can't retry it forever,
+                    # unless the error is a `RetryRequestError`.
                     if request.retry_count == retry_count_before:
                         request.retry_count += 1
                     if isinstance(error, SessionError):
@@ -1631,7 +1665,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             raise
 
         # A session error has already retired the session.
-        if not isinstance(error, SessionError):
+        if mark_session_bad and not isinstance(error, SessionError):
             context.session.mark_bad()
 
     async def _handle_failed_request(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:
@@ -1701,7 +1735,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     def _prepare_send_request_function(
         self,
-        session: Session,
+        session: SessionInterface,
         proxy_info: ProxyInfo | None,
         register_deferred_cleanup: Callable[[DeferredCleanupCallback], None],
     ) -> SendRequestFunction:
@@ -1731,6 +1765,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             return response
 
         return send_request
+
+    @staticmethod
+    async def _unavailable_send_request(*_args: Any, **_kwargs: Any) -> HttpResponse:
+        # A request sent without the session's proxy could expose the host's IP address.
+        raise RuntimeError('Taking a session for the request failed, so `send_request` is unavailable.')
 
     def _prepare_extend_timeout_function(self, request: Request) -> ExtendTimeoutFunction:
         loop = asyncio.get_running_loop()
@@ -1813,13 +1852,15 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         """Commit request handler result for the input `context`. Result is taken from `_context_result_map`."""
         result = self._context_result_map[context]
 
+        # A retry after a failed commit overwrites the records and the request queue skips the requests it already has,
+        # but the items would be pushed again. So the items go last.
+        await self._commit_key_value_store_changes(result, get_kvs=self.get_key_value_store)
+
         for add_requests_call in result.add_requests_calls:
             await self._add_requests(context, **add_requests_call)
 
         for push_data_call in result.push_data_calls:
             await self._push_data(**push_data_call)
-
-        await self._commit_key_value_store_changes(result, get_kvs=self.get_key_value_store)
 
         self._logger.debug(
             'Committed the request handler result',
@@ -1965,24 +2006,40 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         # https://github.com/apify/crawlee-python/issues/1739
         # https://github.com/apify/crawlee-python/issues/2135
         bound_session_unusable = False
-        if request.session_id:
-            session = await self._get_session_by_id(request.session_id)
-            if session is None:
-                bound_session_unusable = True
-                # The failed request handler gets the pool's unusable session, or a retired stand-in once it's dropped.
-                session = self._session_pool._state.current_value.sessions.get(request.session_id)  # noqa: SLF001
+        session_error: Exception | None = None
+        try:
+            if request.session_id:
+                session = await self._get_session_by_id(request.session_id)
                 if session is None:
-                    session = Session(id=request.session_id, retired=True)
-        else:
-            session = await self._get_session()
+                    bound_session_unusable = True
+                    # The failed request handler gets the unusable session from the built-in pool, or a retired
+                    # stand-in.
+                    if isinstance(self._session_pool, SessionPool):
+                        session = self._session_pool._state.current_value.sessions.get(request.session_id)  # noqa: SLF001
+                    if session is None:
+                        session = Session(id=request.session_id, retired=True)
+            else:
+                session = await self._get_session()
+        except Exception as error:
+            # A session pool that is no longer active can't serve any other request either.
+            if not self._session_pool.active:
+                raise
+            # The request fails with the error, and its handlers get a retired stand-in without a proxy.
+            session_error = error
+            session = Session(id=request.session_id, retired=True)
         proxy_info = session.proxy_info
         result = RequestHandlerRunResult(key_value_store_getter=self.get_key_value_store)
+        send_request = (
+            self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append)
+            if session_error is None
+            else self._unavailable_send_request
+        )
 
         context = BasicCrawlingContext(
             request=request,
             session=session,
             proxy_info=proxy_info,
-            send_request=self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append),
+            send_request=send_request,
             add_requests=result.add_requests,
             push_data=result.push_data,
             get_key_value_store=result.get_key_value_store,
@@ -1995,6 +2052,10 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         self._statistics.record_request_processing_start(request.unique_key)
 
+        if session_error is not None:
+            await self._handle_request_error(context, session_error, mark_session_bad=False)
+            return
+
         try:
             request.state = RequestState.REQUEST_HANDLER
 
@@ -2006,18 +2067,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 await self._run_request_handler(context=context)
             except TimeoutError as e:
                 raise RequestHandlerError(e, context) from e
-
-            await self._commit_request_handler_result(context)
-
-            request.state = RequestState.DONE
-
-            await self._mark_request_as_handled(request)
-
-            if session.is_usable:
-                session.mark_good()
-
-            self._statistics.record_request_processing_success(request.unique_key)
-            self._logger.debug('Request handled', extra=request_log_extra(request))
 
         except RequestCollisionError as request_error:
             request.no_retry = True
@@ -2057,6 +2106,15 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             )
             await self._handle_request_error(context, initialization_error.wrapped_exception)
 
+        except ContextPipelineFinalizationError as finalization_error:
+            self._logger.debug(
+                'An exception occurred during the finalization of crawling context',
+                exc_info=finalization_error,
+                extra=request_log_extra(request),
+            )
+            # A middleware cleanup error isn't the session's fault.
+            await self._handle_request_error(context, finalization_error.wrapped_exception, mark_session_bad=False)
+
         except Exception as internal_error:
             self._logger.exception(
                 'An exception occurred during handling of a request. This places the crawler '
@@ -2064,6 +2122,33 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 exc_info=internal_error,
             )
             raise
+
+        else:
+            try:
+                await wait_for(
+                    partial(self._commit_request_handler_result, context),
+                    timeout=self._internal_timeout,
+                    timeout_message='Committing the request handler result timed out after '
+                    f'{self._internal_timeout.total_seconds()} seconds',
+                )
+            except Exception as storage_error:
+                self._logger.debug(
+                    'Failed to store the request result', exc_info=storage_error, extra=request_log_extra(request)
+                )
+                # A storage error isn't the session's fault.
+                await self._handle_request_error(context, storage_error, mark_session_bad=False)
+                return
+
+            request.state = RequestState.DONE
+            # A mark that fails twice ends the crawl. The request manager then can't record finished requests, and a
+            # retry would run the handler and push its items again.
+            await self._mark_request_as_handled(request)
+
+            if session.is_usable:
+                session.mark_good()
+
+            self._statistics.record_request_processing_success(request.unique_key)
+            self._logger.debug('Request handled', extra=request_log_extra(request))
 
     async def _report_rate_limit(self, request: Request, error: RequestThrottledError) -> bool:
         """Report a rate limit for the request's URL and check whether the request manager took responsibility for it.
@@ -2295,6 +2380,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             if robots_txt_file:
                 return robots_txt_file
 
+            # `add_requests()` checks robots.txt before `run()` enters the session pool. The crawler enters its own pool
+            # here, and a passed pool has to be entered by then, as for `run()`.
+            if not self._session_pool.active:
+                if self._session_pool not in self._owned_collaborators:
+                    raise RuntimeError(
+                        f'The {type(self._session_pool).__name__} passed to the crawler is not active. Enter it with '
+                        '`async with` before adding requests to the crawler.'
+                    )
+                await self._session_pool.__aenter__()
+
             # If not cached, fetch the robots.txt file
             try:
                 robots_txt_file = await asyncio.wait_for(
@@ -2313,24 +2408,16 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     async def _find_txt_file_for_url(self, url: str) -> RobotsTxtFile:
         """Find the robots.txt file for a given URL.
 
-        A failed attempt is repeated with a new proxy. When all attempts fail, the error of the last one is raised.
+        Every attempt fetches the file through the proxy of a session from the session pool. When all attempts fail,
+        the error of the last one is raised.
 
         Args:
             url: The URL whose domain will be used to locate and fetch the corresponding robots.txt file.
         """
         for attempt in range(1, self._ROBOTS_TXT_MAX_ATTEMPTS + 1):
             try:
-                # The proxy comes from the configuration of the session pool rather than from a session, since `run()`
-                # checks its requests before it enters the pool.
-                # TODO: Decide how to guarantee that `self._session_pool` is usable here, so that robots.txt is fetched
-                # with a session, as in Crawlee JS. Until then, a proxy from `create_session_settings` or from
-                # `create_session_function` of the pool isn't used for robots.txt. The access to the private
-                # `_proxy_configuration` also has to go once the session pool becomes a protocol.
-                # https://github.com/apify/crawlee-python/issues/2137
-                proxy_configuration = self._session_pool._proxy_configuration  # noqa: SLF001
-                proxy_info = await proxy_configuration.new_proxy_info() if proxy_configuration else None
-
-                return await RobotsTxtFile.find(url, self._robots_txt_http_client, proxy_info=proxy_info)
+                session = await self._session_pool.get_session()
+                return await RobotsTxtFile.find(url, self._robots_txt_http_client, proxy_info=session.proxy_info)
             except Exception:
                 if attempt == self._ROBOTS_TXT_MAX_ATTEMPTS:
                     raise
@@ -2418,12 +2505,22 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     async def _mark_request_as_handled(self, request: Request) -> None:
         request_manager = await self.get_request_manager()
-        await wait_for(
-            lambda: request_manager.mark_request_as_handled(request),
-            timeout=self._internal_timeout,
-            timeout_message='Marking request as handled timed out after '
-            f'{self._internal_timeout.total_seconds()} seconds',
-        )
+
+        async def mark() -> None:
+            await wait_for(
+                lambda: request_manager.mark_request_as_handled(request),
+                timeout=self._internal_timeout,
+                timeout_message='Marking request as handled timed out after '
+                f'{self._internal_timeout.total_seconds()} seconds',
+            )
+
+        try:
+            await mark()
+        except Exception as error:
+            # A mark can take effect and still fail, such as a database call that commits and then times out. A request
+            # manager doesn't fail on a request that is already handled, so a second attempt is safe either way.
+            self._logger.warning('Failed to mark request to %s as handled, trying again: %s', request.url, error)
+            await mark()
         self._run.handled_request = True
 
     async def _reclaim_request(self, request: Request, *, forefront: bool = False) -> None:

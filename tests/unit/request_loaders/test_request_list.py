@@ -1,10 +1,13 @@
 import asyncio
+import gc
 import gzip
 import json
 import logging
-from collections.abc import AsyncGenerator
+import threading
+import weakref
+from collections.abc import AsyncGenerator, AsyncIterable, Callable, Iterable, Iterator
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -22,6 +25,23 @@ async def _read_persisted_requests(key: str) -> list[dict[str, Any]]:
     value = await kvs.get_value(key)
     assert isinstance(value, bytes)
     return json.loads(gzip.decompress(value))
+
+
+def _gated_sync_source(reached: threading.Event, release: threading.Event, *, before_gate: int = 1) -> Iterator[str]:
+    """Yield `before_gate` URLs, then signal `reached` and block until `release` before yielding the rest."""
+    yield from URLS[:before_gate]
+    reached.set()
+    release.wait()
+    yield from URLS[before_gate:]
+
+
+async def _gated_async_source(reached: threading.Event, release: threading.Event) -> AsyncGenerator[str]:
+    """Yield the first URL, then signal `reached` and wait for `release` before yielding the rest."""
+    yield URLS[0]
+    reached.set()
+    await asyncio.to_thread(release.wait)
+    for url in URLS[1:]:
+        yield url
 
 
 async def test_sync_traversal() -> None:
@@ -86,6 +106,232 @@ async def test_readiness_during_traversal() -> None:
         await request_list.mark_request_as_handled(item)
 
     assert (await request_list.check_readiness()).status == 'finished'
+
+
+@pytest.mark.parametrize(
+    'requests_before_error',
+    [
+        pytest.param(1, id='error-after-one-request'),
+        pytest.param(2, id='error-after-two-requests'),
+    ],
+)
+async def test_source_error_loses_no_request(requests_before_error: int) -> None:
+    """Test that a source error loses none of the requests read before it."""
+
+    async def generator() -> AsyncGenerator[str]:
+        for url in URLS[:requests_before_error]:
+            yield url
+        raise RuntimeError('The source failed.')
+
+    request_list = RequestList(generator())
+    served = list[str]()
+
+    # The fetch of the last request before the error reads ahead into the error and raises it.
+    for _ in range(requests_before_error - 1):
+        request = await request_list.fetch_next_request()
+        assert request is not None
+        served.append(request.url)
+        await request_list.mark_request_as_handled(request)
+
+    with pytest.raises(RuntimeError, match=r'The source failed\.'):
+        await request_list.fetch_next_request()
+
+    served.extend(await drain(request_list))
+
+    assert served == URLS[:requests_before_error]
+
+
+@pytest.mark.parametrize(
+    'create_source',
+    [
+        pytest.param(_gated_sync_source, id='sync-source'),
+        pytest.param(_gated_async_source, id='async-source'),
+    ],
+)
+async def test_cancelled_read_loses_no_request(
+    create_source: Callable[[threading.Event, threading.Event], Iterator[str] | AsyncGenerator[str]],
+) -> None:
+    """Test that a fetch cancelled while the source is read loses no request."""
+    reached = threading.Event()
+    release = threading.Event()
+    request_list = RequestList(create_source(reached, release))
+
+    fetch = asyncio.create_task(request_list.fetch_next_request())
+    try:
+        assert await asyncio.to_thread(reached.wait, 5)
+        fetch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fetch
+    finally:
+        release.set()
+
+    assert await drain(request_list) == URLS
+
+
+async def test_abandoned_read_error_not_logged() -> None:
+    """Test that a source error in a read left behind by a cancelled fetch isn't logged as never retrieved."""
+    reached = asyncio.Event()
+    release = asyncio.Event()
+
+    async def generator() -> AsyncGenerator[str]:
+        yield URLS[0]
+        reached.set()
+        await release.wait()
+        raise RuntimeError('The source failed.')
+
+    loop = asyncio.get_running_loop()
+    original_handler = loop.get_exception_handler()
+    exception_handler = Mock()
+    loop.set_exception_handler(exception_handler)
+    try:
+        request_list = RequestList(generator())
+        fetch = asyncio.create_task(request_list.fetch_next_request())
+        await reached.wait()
+        pending_read = request_list._pending_read
+        assert pending_read is not None
+        fetch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fetch
+
+        release.set()
+        await asyncio.wait([pending_read], timeout=5)
+        pending_read_ref = weakref.ref(pending_read)
+
+        # The loop reports a never retrieved exception when the task that holds it is collected.
+        del fetch, pending_read, request_list
+        gc.collect()
+    finally:
+        loop.set_exception_handler(original_handler)
+
+    exception_handler.assert_not_called()
+    assert pending_read_ref() is None
+
+
+@pytest.mark.parametrize(
+    'cancel_fetch',
+    [
+        pytest.param(True, id='fetch-cancelled'),
+        pytest.param(False, id='fetch-waiting'),
+    ],
+)
+async def test_close_cancels_pending_read(*, cancel_fetch: bool) -> None:
+    """Test that closing the list stops a pending read of the source and keeps the request read before it."""
+    reached = asyncio.Event()
+    source_closed = asyncio.Event()
+
+    async def generator() -> AsyncGenerator[str]:
+        try:
+            yield URLS[0]
+            reached.set()
+            await asyncio.Event().wait()
+        finally:
+            source_closed.set()
+
+    request_list = RequestList(generator())
+    fetch = asyncio.create_task(request_list.fetch_next_request())
+    await reached.wait()
+    if cancel_fetch:
+        fetch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fetch
+
+    assert not source_closed.is_set()
+    await asyncio.wait_for(request_list.close(), timeout=5)
+    assert source_closed.is_set()
+
+    served = list[str]()
+    if not cancel_fetch:
+        request = await fetch
+        assert request is not None
+        served.append(request.url)
+    served.extend(await drain(request_list))
+
+    assert served == URLS[:1]
+
+
+async def test_close_persists_before_read_ends() -> None:
+    """Test that closing the list persists the position before it waits for a pending read that ignores the cancel."""
+    reached = asyncio.Event()
+    cancel_received = asyncio.Event()
+    release = asyncio.Event()
+
+    async def generator() -> AsyncGenerator[str]:
+        yield URLS[0]
+        yield URLS[1]
+        reached.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancel_received.set()
+            await release.wait()
+
+    request_list = RequestList(generator(), persist_state_key='state')
+    assert await request_list.fetch_next_request() is not None
+    fetch = asyncio.create_task(request_list.fetch_next_request())
+    await reached.wait()
+    fetch.cancel()
+    # The source ignores the cancel, so a fetch that awaited it directly would never end.
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(fetch, timeout=5)
+
+    close = asyncio.create_task(request_list.close())
+    try:
+        await asyncio.wait_for(cancel_received.wait(), timeout=5)
+        kvs = await KeyValueStore.open()
+        state = await kvs.get_value('state')
+    finally:
+        release.set()
+        await asyncio.wait_for(close, timeout=5)
+
+    assert state is not None
+    assert state['nextIndex'] == 1
+
+
+def test_close_in_new_event_loop() -> None:
+    """Test that a list whose read was cut off by the end of its event loop closes in a new event loop."""
+
+    async def leave_read_behind() -> RequestList:
+        reached = asyncio.Event()
+
+        async def generator() -> AsyncGenerator[str]:
+            reached.set()
+            await asyncio.Event().wait()
+            yield URLS[0]
+
+        request_list = RequestList(generator())
+        fetch = asyncio.create_task(request_list.fetch_next_request())
+        await reached.wait()
+        fetch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fetch
+        return request_list
+
+    request_list = asyncio.run(leave_read_behind())
+    asyncio.run(request_list.close())
+
+
+@pytest.mark.parametrize(
+    ('before_gate', 'expected_status'),
+    [
+        pytest.param(1, 'ready', id='request-buffered'),
+        pytest.param(0, 'waiting', id='nothing-buffered'),
+    ],
+)
+async def test_readiness_while_source_is_read(before_gate: int, expected_status: str) -> None:
+    """Test that the list answers readiness from what's buffered, without waiting for a read in flight."""
+    reached = threading.Event()
+    release = threading.Event()
+    request_list = RequestList(_gated_sync_source(reached, release, before_gate=before_gate))
+
+    fetch = asyncio.create_task(request_list.fetch_next_request())
+    try:
+        assert await asyncio.to_thread(reached.wait, 5)
+        status = await asyncio.wait_for(request_list.check_readiness(), timeout=1)
+    finally:
+        release.set()
+        await fetch
+
+    assert status.status == expected_status
 
 
 async def test_persist_requests_key_with_sync_iterable() -> None:
@@ -378,21 +624,6 @@ async def test_restore_skips_invalid_requests_before_position() -> None:
     assert await drain(restored_list) == ['https://c.placeholder.com']
 
 
-async def test_mismatch_keeps_persisted_in_progress_keys() -> None:
-    """A list that doesn't match the persisted position raises and leaves the persisted in-progress keys intact."""
-    first_list = RequestList(URLS, persist_state_key='state')
-    await first_list.fetch_next_request()
-    await first_list._state.persist_state()
-
-    changed_list = RequestList([URLS[1], URLS[0], URLS[2]], persist_state_key='state')
-    with pytest.raises(RuntimeError, match='Mismatch at index 1'):
-        await changed_list.check_readiness()
-    await changed_list._state.persist_state()
-
-    kvs = await KeyValueStore.open()
-    assert (await kvs.get_value('state'))['inProgress'] == [URLS[0]]
-
-
 async def test_mismatch_leaves_no_persisted_requests() -> None:
     """A position mismatch doesn't persist the requests, so the list restores once the source is right again."""
     first_list = RequestList(URLS, persist_state_key='state')
@@ -410,6 +641,94 @@ async def test_mismatch_leaves_no_persisted_requests() -> None:
     assert await kvs.get_value('requests') is None
     restored_list = RequestList(URLS, persist_state_key='state', persist_requests_key='requests')
     assert await drain(restored_list) == ['https://b.placeholder.com', 'https://c.placeholder.com']
+
+
+@pytest.mark.parametrize(
+    'cancel_load',
+    [
+        pytest.param(False, id='source-error'),
+        pytest.param(True, id='load-cancelled'),
+    ],
+)
+async def test_failed_load_persists_no_requests(*, cancel_load: bool) -> None:
+    """Test that a named list whose first load fails persists no requests and raises on later calls."""
+    reached = asyncio.Event()
+
+    async def generator() -> AsyncGenerator[str]:
+        yield URLS[0]
+        reached.set()
+        if not cancel_load:
+            raise RuntimeError('The source failed.')
+        await asyncio.Event().wait()
+
+    async with RequestList(generator(), name='my-list') as request_list:
+        fetch = asyncio.create_task(request_list.fetch_next_request())
+        await reached.wait()
+        if cancel_load:
+            fetch.cancel()
+        load_error = asyncio.CancelledError if cancel_load else RuntimeError
+        with pytest.raises(load_error):
+            await fetch
+
+        with pytest.raises(RuntimeError, match='failed to load') as exc_info:
+            await request_list.fetch_next_request()
+        assert isinstance(exc_info.value.__cause__, load_error)
+
+    kvs = await KeyValueStore.open()
+    assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is None
+
+
+async def _source_failing_after_first() -> AsyncGenerator[str]:
+    """Yield the first URL, then raise."""
+    yield URLS[0]
+    raise RuntimeError('The source failed.')
+
+
+@pytest.mark.parametrize(
+    ('create_source', 'position', 'match'),
+    [
+        pytest.param(
+            lambda: [URLS[1], URLS[0], URLS[2]],
+            RequestListState(next_index=1, next_unique_key=URLS[1], in_progress={URLS[0]}),
+            'Mismatch at index 1',
+            id='mismatch',
+        ),
+        pytest.param(
+            _source_failing_after_first,
+            RequestListState(next_index=2, in_progress={URLS[0]}),
+            r'The source failed\.',
+            id='source-error',
+        ),
+    ],
+)
+async def test_failed_restore_keeps_in_progress_keys(
+    create_source: Callable[[], Iterable[str] | AsyncIterable[str]],
+    position: RequestListState,
+    match: str,
+) -> None:
+    """Test that a list whose restore fails raises on later calls and keeps the saved in-progress keys."""
+    await persist_position(position)
+
+    async with RequestList(create_source(), persist_state_key='state') as request_list:
+        with pytest.raises(RuntimeError, match=match):
+            await request_list.check_readiness()
+        with pytest.raises(RuntimeError, match='failed to load'):
+            await request_list.check_readiness()
+
+    kvs = await KeyValueStore.open()
+    assert (await kvs.get_value('state'))['inProgress'] == [URLS[0]]
+
+
+async def test_failed_load_before_read_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a first load that fails before it reads the source loads again on the next call."""
+    kvs = await KeyValueStore.open()
+    monkeypatch.setattr(kvs, 'get_value', AsyncMock(side_effect=[RuntimeError('The store failed.'), None]))
+    request_list = RequestList(URLS, persist_requests_key='requests')
+
+    with pytest.raises(RuntimeError, match=r'The store failed\.'):
+        await request_list.fetch_next_request()
+
+    assert await drain(request_list) == URLS
 
 
 async def test_concurrent_first_calls_restore_position_once() -> None:
@@ -525,6 +844,19 @@ async def test_name_derives_persistence_keys() -> None:
     kvs = await KeyValueStore.open()
     assert (await kvs.get_value('CRAWLEE_REQUEST_LIST_STATE_my-list'))['nextIndex'] == 1
     assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is not None
+
+
+@pytest.mark.parametrize(
+    ('name', 'persist_requests_key'),
+    [
+        pytest.param('my list', None, id='name'),
+        pytest.param(None, 'a/b', id='persist-requests-key'),
+    ],
+)
+def test_invalid_persist_key_raises(name: str | None, persist_requests_key: str | None) -> None:
+    """A persistence key that isn't a valid key-value store key, also one built from `name`, raises `ValueError`."""
+    with pytest.raises(ValueError, match='A key-value store key must'):
+        RequestList(URLS, name=name, persist_requests_key=persist_requests_key)
 
 
 async def test_named_list_restores_persisted_requests_on_restart(caplog: pytest.LogCaptureFixture) -> None:

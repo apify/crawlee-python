@@ -30,7 +30,6 @@ _METADATA_TIMESTAMP_MODULES = [
     'crawlee.storage_backends._file_system._key_value_store_backend',
     'crawlee.storage_backends._file_system._request_queue_backend',
     'crawlee.storage_backends._sql._backend_mixin',
-    'crawlee.storage_backends._sql._dataset_backend',
     'crawlee.storage_backends._sql._key_value_store_backend',
     'crawlee.storage_backends._sql._request_queue_backend',
     'crawlee.storage_backends._redis._backend_mixin',
@@ -78,6 +77,23 @@ async def storage_backend(
 
     if isinstance(storage_backend, SqlStorageBackend):
         await storage_backend.close()
+
+
+@pytest.fixture
+async def next_run_storage_backend(
+    storage_backend: StorageBackend,
+    redis_client: FakeAsyncRedis,
+) -> AsyncGenerator[StorageBackend, None]:
+    """Another storage backend of the same kind over the same data, as the next run opens it."""
+    next_run_backend: StorageBackend
+    if isinstance(storage_backend, RedisStorageBackend):
+        next_run_backend = RedisStorageBackend(redis=redis_client)
+    else:
+        next_run_backend = type(storage_backend)()
+    yield next_run_backend
+
+    if isinstance(next_run_backend, SqlStorageBackend):
+        await next_run_backend.close()
 
 
 @pytest.fixture

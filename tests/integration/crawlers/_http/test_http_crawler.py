@@ -202,16 +202,6 @@ async def test_stores_cookies(http_client: BaseHttpClient, server_url: URL) -> N
         }
 
 
-async def test_do_not_retry_on_client_errors(crawler: HttpCrawler, server_url: URL) -> None:
-    await crawler.add_requests([str(server_url / 'status/400')])
-    stats = await crawler.run()
-
-    # by default, client errors are not retried
-    assert stats.requests_failed == 1
-    assert stats.retry_histogram == [1]
-    assert stats.requests_total == 1
-
-
 @pytest.mark.flaky(
     reruns=3,
     reason='Transient transport errors in CI can consume retry budget without registering a status code.',
@@ -410,7 +400,9 @@ async def test_extension_reaches_slow_body(http_client: BaseHttpClient, server_u
     crawler = HttpCrawler(
         http_client=http_client,
         request_handler=AsyncMock(),
-        navigation_timeout=timedelta(seconds=1),
+        # The hook can extend the budget only after the response headers arrive, so the budget leaves room for a slow
+        # connection on a loaded runner. The body takes 4 seconds, which is still longer than the budget.
+        navigation_timeout=timedelta(seconds=3),
         max_request_retries=0,
     )
 
@@ -419,7 +411,7 @@ async def test_extension_reaches_slow_body(http_client: BaseHttpClient, server_u
         await context.extend_timeout(timedelta(seconds=10))
 
     # `curl_cffi` returns the response only with the first chunk of the body, so it arrives within the timeout.
-    stats = await crawler.run([str((server_url / 'slow_body').with_query(chunks=3, delay=0.5))])
+    stats = await crawler.run([str((server_url / 'slow_body').with_query(chunks=8, delay=0.5))])
 
     assert stats.requests_succeeded == 1
 

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Coroutine
     from types import TracebackType
 
-    from crawlee.proxy_configuration import ProxyConfiguration
+    from crawlee.proxy_configuration import ProxyConfigurationInterface
     from crawlee.storages import KeyValueStore
 
 logger = getLogger(__name__)
@@ -46,7 +46,7 @@ class SessionPool:
         max_pool_size: int = 1000,
         create_session_settings: SessionOptions | None = None,
         create_session_function: CreateSessionFunctionType | None = None,
-        proxy_configuration: ProxyConfiguration | None = None,
+        proxy_configuration: ProxyConfigurationInterface | None = None,
         persistence_enabled: bool = True,
         persist_state_kvs_name: str | None = None,
         persist_state_key: str | None = None,
@@ -69,13 +69,14 @@ class SessionPool:
                 options, so that a restored session keeps its state. The persisted state doesn't store proxy passwords,
                 so put the password back into both `url` and `password` of a restored `proxy_info` that still
                 `has_redacted_password`, or the pool drops the restored session. Defaults to `Session(**options)`.
-            proxy_configuration: Assigns proxies to the sessions that the pool creates or restores. Before calling
+            proxy_configuration: A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`,
+                that assigns proxies to the sessions that the pool creates or restores. Before calling
                 `create_session_function`, the pool sets `proxy_info` in the options to the result of
                 `proxy_configuration.new_proxy_info()`, called with the proxy of a restored session or of the options
-                passed to `add_session`. A `Session` passed to `add_session` keeps its own `proxy_info`. A restored
-                session without a proxy, for example because `new_url_function` returned `None` for it, gets a new one,
-                and so does one whose password `new_proxy_info()` can't recover, since the persisted state doesn't store
-                it. The cookies of such a session then go out through a new IP.
+                passed to `add_session`. A `Session` passed to `add_session` keeps its own `proxy_info`. With a
+                `ProxyConfiguration`, a restored session without a proxy, for example because `new_url_function`
+                returned `None` for it, gets a new one, and so does one whose password `new_proxy_info()` can't recover,
+                since the persisted state doesn't store it. The cookies of such a session then go out through a new IP.
             persistence_enabled: Flag to enable or disable state persistence of the pool.
             persist_state_kvs_name: The name of the `KeyValueStore` used for state persistence.
             persist_state_key: The key under which the session pool's state is stored in the `KeyValueStore`.
@@ -104,11 +105,7 @@ class SessionPool:
         if id is not None:
             validate_id(id, type(self).__name__)
 
-        # A generated ID is taken only after the calls that can raise, so a failed construction doesn't skip one.
-        if id is None:
-            id = str(SessionPool.__next_id)
-            SessionPool.__next_id += 1
-        self._id = id
+        self._id = str(SessionPool.__next_id) if id is None else id
 
         self._state = RecoverableState(
             default_state=SessionPoolModel(
@@ -121,6 +118,10 @@ class SessionPool:
             persist_state_key=persist_state_key or f'CRAWLEE_SESSION_POOL_STATE_{self._id}',
             persist_state_kvs_factory=persist_state_kvs_factory,
         )
+
+        # A generated ID is counted only after the calls that can raise, so a failed construction doesn't skip one.
+        if id is None:
+            SessionPool.__next_id += 1
 
         self._max_pool_size = max_pool_size
         self._session_settings = create_session_settings or SessionOptions()
@@ -212,8 +213,9 @@ class SessionPool:
                         if dropped_session_count:
                             logger.warning(
                                 'Dropped %s restored session(s) whose proxy passwords could not be recovered, since '
-                                'the persisted state does not store them. Pass a `proxy_configuration` with their '
-                                'proxy URLs to the session pool to keep them.',
+                                'the persisted state does not store them. To keep them, pass the session pool a '
+                                '`proxy_configuration` that restores the passwords, such as a `ProxyConfiguration` '
+                                'with their proxy URLs.',
                                 dropped_session_count,
                             )
                         if unusable_session_count:
@@ -419,7 +421,7 @@ class SessionPool:
         merged_options = self._session_settings.copy()
         merged_options.update(options)
 
-        if self._proxy_configuration:
+        if self._proxy_configuration is not None:
             merged_options['proxy_info'] = await self._proxy_configuration.new_proxy_info(
                 merged_options.get('proxy_info')
             )

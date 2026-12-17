@@ -46,6 +46,9 @@ async def use_state(
 
     Returns:
         The persisted state dictionary.
+
+    Raises:
+        ValueError: If `key` isn't a valid key-value store key.
     """
     kvs = await KeyValueStore.open(
         name=key_value_store_name,

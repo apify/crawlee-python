@@ -4,10 +4,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, text
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
 from sqlalchemy.types import DateTime, TypeDecorator
 from typing_extensions import override
+
+from crawlee._utils.ids import MAX_KEY_LENGTH
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
@@ -66,9 +69,6 @@ class StorageMetadataDb:
 
     modified_at: Mapped[datetime] = mapped_column(AwareDateTime, nullable=False)
     """Last modification datetime."""
-
-    buffer_locked_until: Mapped[datetime | None] = mapped_column(AwareDateTime, nullable=True)
-    """Timestamp until which buffer processing is locked for this storage. NULL = unlocked."""
 
 
 class DatasetMetadataDb(StorageMetadataDb, Base):
@@ -152,7 +152,7 @@ class KeyValueStoreRecordDb(Base):
     )
     """Foreign key to metadata key-value store record."""
 
-    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    key: Mapped[str] = mapped_column(String(MAX_KEY_LENGTH), primary_key=True)
     """The key part of the key-value pair."""
 
     value: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
@@ -175,14 +175,14 @@ class DatasetItemDb(Base):
     """Items table for datasets."""
 
     __tablename__ = 'dataset_records'
+    __table_args__ = (Index('idx_dataset_item_order', 'dataset_id', 'item_id'), {'sqlite_autoincrement': True})
 
     item_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    """Auto-increment primary key preserving insertion order."""
+    """Auto-increment primary key preserving insertion order. An ID isn't given to a new item again."""
 
     dataset_id: Mapped[str] = mapped_column(
         String(20),
         ForeignKey('datasets.dataset_id', ondelete='CASCADE'),
-        index=True,
     )
     """Foreign key to metadata dataset record."""
 
@@ -223,7 +223,7 @@ class RequestDb(Base):
     )
     """Foreign key to metadata request queue record."""
 
-    data: Mapped[str] = mapped_column(Text, nullable=False)
+    data: Mapped[str] = mapped_column(Text().with_variant(LONGTEXT(), 'mysql', 'mariadb'), nullable=False)
     """JSON-serialized Request object."""
 
     sequence_number: Mapped[int] = mapped_column(Integer, nullable=False)

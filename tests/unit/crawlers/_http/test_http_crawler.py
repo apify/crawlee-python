@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, Mock, call
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import ANY, AsyncMock, Mock, call
 
 import pytest
 
 from crawlee.crawlers import HttpCrawler, HttpCrawlingContext
-from crawlee.errors import HttpClientStatusCodeError, SessionError
+from crawlee.errors import HttpClientStatusCodeError, NonRetryableError, SessionError
 from crawlee.http_clients import HttpResponse
 from crawlee.http_clients._types import HttpClientInterface
 from crawlee.request_loaders import RateLimitedSignal, RequestList, RequestManagerTandem
@@ -129,7 +129,7 @@ async def test_blocked_code_rotates_session(
     ],
 )
 async def test_non_blocked_code_fails(blocked_status_codes: list[int]) -> None:
-    """Test that a 403 missing from `blocked_status_codes` fails the request as a client error."""
+    """Test that a 403 missing from `blocked_status_codes` fails the request without a retry as a client error."""
     url = 'https://a.placeholder.com'
     http_client = AsyncMock(spec=HttpClientInterface, active=True)
     http_client.send_request.return_value = mock_response(403, url)
@@ -142,8 +142,27 @@ async def test_non_blocked_code_fails(blocked_status_codes: list[int]) -> None:
     await crawler.run([url])
 
     handler.assert_not_called()
+    http_client.send_request.assert_awaited_once()
     error = failed_request_handler.call_args.args[1]
     assert isinstance(error, HttpClientStatusCodeError)
+
+
+async def test_hook_non_retryable_error_fails() -> None:
+    """A `NonRetryableError` from a pre-navigation hook fails the request at once, without the error handler."""
+    error = NonRetryableError('Arbitrary crash for testing purposes')
+    hook = AsyncMock(side_effect=error)
+    error_handler = AsyncMock()
+    failed_request_handler = AsyncMock()
+    crawler = HttpCrawler(http_client=AsyncMock(spec=HttpClientInterface, active=True))
+    crawler.pre_navigation_hook(hook)
+    crawler.error_handler(error_handler)
+    crawler.failed_request_handler(failed_request_handler)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    hook.assert_awaited_once()
+    error_handler.assert_not_awaited()
+    failed_request_handler.assert_awaited_once_with(ANY, error)
 
 
 @pytest.mark.parametrize(
@@ -183,7 +202,7 @@ async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeyp
     failed_request_handler.assert_not_called()
     request = handled[0].request
     assert request.retry_count == 0
-    session = handled[0].session
+    session = cast('Session', handled[0].session)
     assert session.error_score == 0
     assert session.is_usable
 

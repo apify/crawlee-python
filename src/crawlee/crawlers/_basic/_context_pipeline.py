@@ -22,6 +22,12 @@ TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, defau
 TMiddlewareCrawlingContext = TypeVar('TMiddlewareCrawlingContext', bound=BasicCrawlingContext)
 
 
+def _log_cleanup_error(crawling_context: BasicCrawlingContext, error: Exception) -> None:
+    crawling_context.log.warning(
+        'Failed to clean up a middleware for the request %s', crawling_context.request.url, exc_info=error
+    )
+
+
 class _Middleware(Generic[TMiddlewareCrawlingContext, TCrawlingContext]):
     """Helper wrapper class to make the middleware easily observable by open telemetry instrumentation."""
 
@@ -50,6 +56,10 @@ class _Middleware(Generic[TMiddlewareCrawlingContext, TCrawlingContext]):
             raise RuntimeError('Invalid state - pipeline interrupted in the finalization step') from e
         except Exception as e:
             raise ContextPipelineFinalizationError(e, self.output_context or self.input_context) from e
+        except asyncio.CancelledError as e:
+            if (error := as_error_unless_cancelled(e)) is None:
+                raise
+            raise ContextPipelineFinalizationError(error, self.output_context or self.input_context) from error
         else:
             raise RuntimeError('The middleware yielded more than once')
 
@@ -87,11 +97,14 @@ class ContextPipeline(Generic[TCrawlingContext]):
     ) -> None:
         """Run a crawling context through the middleware chain and pipe it into a consumer function.
 
-        Exceptions from the consumer function are wrapped together with the final crawling context.
+        Exceptions from the consumer function are wrapped together with the final crawling context. A cleanup error
+        doesn't stop the remaining cleanups. The first one is raised only when no other exception propagates, and every
+        cleanup error that isn't raised is logged.
         """
         chain = list(self._middleware_chain())
         cleanup_stack: list[_Middleware[Any]] = []
         final_consumer_exception: Exception | None = None
+        consumer_succeeded = False
 
         try:
             for member in reversed(chain):
@@ -123,9 +136,27 @@ class ContextPipeline(Generic[TCrawlingContext]):
                     raise
                 final_consumer_exception = error
                 raise RequestHandlerError(error, crawling_context) from error
+
+            consumer_succeeded = True
         finally:
+            cleanup_error: Exception | None = None
             for middleware_instance in reversed(cleanup_stack):
-                await middleware_instance.cleanup(final_consumer_exception)
+                try:
+                    await middleware_instance.cleanup(final_consumer_exception)
+                except ContextPipelineFinalizationError as e:
+                    if consumer_succeeded and cleanup_error is None:
+                        cleanup_error = e
+                    else:
+                        _log_cleanup_error(crawling_context, e)
+                except BaseException:
+                    # Another exception, such as a cancellation or a broken middleware protocol, propagates in place of
+                    # the held cleanup error, so the held error is only logged.
+                    if cleanup_error is not None:
+                        _log_cleanup_error(crawling_context, cleanup_error)
+                    raise
+
+            if cleanup_error is not None:
+                raise cleanup_error
 
     def compose(
         self,
