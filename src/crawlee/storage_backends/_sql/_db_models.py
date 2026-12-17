@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, text
 from sqlalchemy.dialects.mysql import DATETIME, LONGBLOB, LONGTEXT, VARCHAR
+from sqlalchemy.dialects.mysql.base import MySQLDialect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
 from sqlalchemy.types import DateTime, TypeDecorator
@@ -55,20 +56,29 @@ class JsonField(TypeDecorator):
         return dialect.type_descriptor(JSON())
 
 
-_GROWING_ID = BigInteger().with_variant(Integer, 'sqlite')
-"""A 64-bit type for IDs that only grow. SQLite auto-increments only an `INTEGER` primary key, which is 64-bit there."""
-
-
-def _code_point_string(length: int) -> TypeEngine[str]:
-    """Build a string type that compares and orders by code point, the same as Python, on every database.
+class CodePointString(TypeDecorator):
+    """String type that compares and orders by code point, the same as Python, on every database.
 
     MySQL and MariaDB ignore the case by default, and PostgreSQL follows the collation of the database.
     """
-    return (
-        String(length)
-        .with_variant(String(length, collation='C'), 'postgresql')
-        .with_variant(VARCHAR(length, charset='utf8mb4', collation='utf8mb4_bin'), 'mysql', 'mariadb')
-    )
+
+    impl = String
+    cache_ok = True
+
+    @override
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[str]:
+        """Load the string type with the binary collation of the database."""
+        if dialect.name == 'postgresql':
+            return dialect.type_descriptor(String(self.length, collation='C'))
+        if isinstance(dialect, MySQLDialect):
+            # `utf8mb4_bin` ignores trailing spaces, and the servers name the collation that counts them differently.
+            collation = 'utf8mb4_nopad_bin' if dialect.is_mariadb else 'utf8mb4_0900_bin'
+            return dialect.type_descriptor(VARCHAR(self.length, charset='utf8mb4', collation=collation))
+        return super().load_dialect_impl(dialect)
+
+
+_GROWING_ID = BigInteger().with_variant(Integer, 'sqlite')
+"""A 64-bit type for IDs that only grow. SQLite auto-increments only an `INTEGER` primary key, which is 64-bit there."""
 
 
 class Base(DeclarativeBase):
@@ -78,10 +88,10 @@ class Base(DeclarativeBase):
 class StorageMetadataDb:
     """Base database model for storage metadata."""
 
-    internal_name: Mapped[str] = mapped_column(_code_point_string(255), nullable=False, index=True, unique=True)
+    internal_name: Mapped[str] = mapped_column(CodePointString(255), nullable=False, index=True, unique=True)
     """Internal unique name for a storage instance based on a name or alias."""
 
-    name: Mapped[str | None] = mapped_column(_code_point_string(255), nullable=True, unique=True)
+    name: Mapped[str | None] = mapped_column(CodePointString(255), nullable=True, unique=True)
     """Human-readable name. None becomes 'default' in database to enforce uniqueness."""
 
     accessed_at: Mapped[datetime] = mapped_column(AwareDateTime, nullable=False)
@@ -175,7 +185,7 @@ class KeyValueStoreRecordDb(Base):
     )
     """Foreign key to metadata key-value store record."""
 
-    key: Mapped[str] = mapped_column(_code_point_string(MAX_KEY_LENGTH), primary_key=True)
+    key: Mapped[str] = mapped_column(CodePointString(MAX_KEY_LENGTH), primary_key=True)
     """The key part of the key-value pair."""
 
     value: Mapped[bytes] = mapped_column(LargeBinary().with_variant(LONGBLOB(), 'mysql', 'mariadb'), nullable=False)
