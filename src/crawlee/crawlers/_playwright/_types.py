@@ -213,4 +213,4 @@ class ClickOptions(TypedDict):
     """A point to click, relative to the top-left corner of the element. Defaults to the center of the element."""
 
     timeout: NotRequired[float]
-    """Maximum time in milliseconds to wait until the element can be clicked, defaults to the timeout of the page."""
+    """Maximum time in milliseconds to wait until the element can be clicked."""
