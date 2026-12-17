@@ -133,6 +133,8 @@ The <ApiLink to="class/MemoryStorageBackend">`MemoryStorageBackend`</ApiLink> st
 
 Each `MemoryStorageBackend` instance opens its own storages. To read what a crawler stored, open the storage through the backend instance you passed to the crawler.
 
+The storages stay in memory until you drop them or call the backend's `close()`. In a process that creates many backends, such as one per HTTP request, close each backend once you've read the results. A closed backend can't open storages.
+
 :::warning Persistence limitation
 The `MemoryStorageBackend` does not persist data between runs. All data is lost when the program terminates.
 :::

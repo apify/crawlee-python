@@ -7,7 +7,6 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 
 from crawlee.crawlers import BeautifulSoupCrawler, BeautifulSoupCrawlingContext
 from crawlee.storage_backends import MemoryStorageBackend
-from crawlee.storages import Dataset, RequestQueue
 
 
 async def main() -> str:
@@ -15,10 +14,6 @@ async def main() -> str:
     # Disable writing storage data to the file system
     storage_backend = MemoryStorageBackend()
     # highlight-end
-
-    # Initialize storages
-    dataset = await Dataset.open(storage_backend=storage_backend)
-    request_queue = await RequestQueue.open(storage_backend=storage_backend)
 
     crawler = BeautifulSoupCrawler(
         storage_backend=storage_backend,
@@ -48,8 +43,7 @@ async def main() -> str:
     data = await crawler.get_data()
 
     # Clean up storages after the crawl
-    await dataset.drop()
-    await request_queue.drop()
+    await storage_backend.close()
 
     # Serialize the list of scraped items to JSON string
     return json.dumps(data.items)

@@ -32,8 +32,10 @@ class MemoryStorageBackend(StorageBackend):
     The memory storage backend is useful for testing and development environments, or short-lived crawler
     operations where persistence is not required.
 
-    Each instance opens its own storages.
+    Each instance opens its own storages. They stay in memory until they are dropped or the instance is closed.
     """
+
+    closes_storages = True
 
     _instance_cache_key: str | None = None
     """Random part of the cache key of this instance. Created on the first use, so subclasses don't need
@@ -57,6 +59,7 @@ class MemoryStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> MemoryDatasetBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
         backend = await MemoryDatasetBackend.open(id=id, name=name, alias=alias)
         await self._purge_if_needed(backend, configuration)
@@ -71,6 +74,7 @@ class MemoryStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> MemoryKeyValueStoreBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
         backend = await MemoryKeyValueStoreBackend.open(id=id, name=name, alias=alias)
         await self._purge_if_needed(backend, configuration)
@@ -85,6 +89,7 @@ class MemoryStorageBackend(StorageBackend):
         alias: str | None = None,
         configuration: Configuration | None = None,
     ) -> MemoryRequestQueueBackend:
+        self._raise_if_closing()
         configuration = configuration or Configuration.get_global_configuration()
         backend = await MemoryRequestQueueBackend.open(id=id, name=name, alias=alias)
         await self._purge_if_needed(backend, configuration)

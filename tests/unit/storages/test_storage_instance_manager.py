@@ -245,13 +245,22 @@ async def test_drop_only_evicts_own_cache_entry(
         assert await storage_type.open(name=name, storage_backend=fs_backend, configuration=config) is not storage_fs
 
 
-async def test_close_evicts_backend_storages(storage_type: type[Storage]) -> None:
+@pytest.mark.parametrize(
+    'backend_type',
+    [
+        pytest.param(MemoryStorageBackend, id='memory'),
+        pytest.param(SqlStorageBackend, id='sql'),
+    ],
+)
+async def test_close_evicts_backend_storages(
+    storage_type: type[Storage], backend_type: type[MemoryStorageBackend | SqlStorageBackend]
+) -> None:
     """Closing a storage backend removes its storages from the cache, so opening one through it again fails."""
-    storage_backend = SqlStorageBackend()
+    storage_backend = backend_type()
     await storage_type.open(storage_backend=storage_backend)
     await storage_backend.close()
 
-    with pytest.raises(RuntimeError, match=r'SqlStorageBackend is closed'):
+    with pytest.raises(RuntimeError, match=rf'{backend_type.__name__} is closed'):
         await storage_type.open(storage_backend=storage_backend)
 
 
