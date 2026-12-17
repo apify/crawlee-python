@@ -305,16 +305,6 @@ def _get_parser(content_type: str = '', url: str | None = None) -> _XmlSitemapPa
     return _XmlSitemapParser()
 
 
-def _get_origin_url(source: SitemapSource) -> str:
-    """Determine the origin URL for a sitemap source."""
-    if url := source.get('url'):
-        return url
-    if source['type'] == 'raw' and 'content' in source:
-        # Raw sources without a known URL get a consistent content-derived identifier.
-        return f'raw://{sha256(source["content"].encode()).hexdigest()}'
-    return ''
-
-
 async def _process_sitemap_item(
     item: _SitemapItem,
     source: SitemapSource,
@@ -322,6 +312,7 @@ async def _process_sitemap_item(
     visited_sitemap_urls: set[str],
     sources: list[SitemapSource],
     *,
+    origin_url: str,
     emit_nested_sitemaps: bool,
     enqueue_strategy: EnqueueStrategy,
 ) -> AsyncGenerator[SitemapUrl | NestedSitemap | None, None]:
@@ -353,9 +344,6 @@ async def _process_sitemap_item(
 
     # Handle individual URL entries
     elif item_type == 'url' and 'loc' in item_copy:
-        # Determine the origin sitemap URL for tracking purposes
-        origin_url = _get_origin_url(source)
-
         loc = item_copy['loc']
         parent_url = source.get('url')
         if parent_url and loc:
@@ -392,6 +380,9 @@ async def _process_raw_source(
     parser = _get_parser('text/xml')
 
     try:
+        # A raw source without a known URL gets a consistent content-derived identifier, the same for every item.
+        origin_url = source.get('url') or f'raw://{sha256(content.encode()).hexdigest()}'
+
         # Process the content
         async for item in parser.process_chunk(content):
             async for result in _process_sitemap_item(
@@ -400,6 +391,7 @@ async def _process_raw_source(
                 depth,
                 visited_sitemap_urls,
                 sources,
+                origin_url=origin_url,
                 emit_nested_sitemaps=emit_nested_sitemaps,
                 enqueue_strategy=enqueue_strategy,
             ):
@@ -414,6 +406,7 @@ async def _process_raw_source(
                 depth,
                 visited_sitemap_urls,
                 sources,
+                origin_url=origin_url,
                 emit_nested_sitemaps=emit_nested_sitemaps,
                 enqueue_strategy=enqueue_strategy,
             ):
@@ -503,6 +496,7 @@ async def _fetch_and_process_sitemap(
                                     depth,
                                     visited_sitemap_urls,
                                     sources,
+                                    origin_url=sitemap_url,
                                     emit_nested_sitemaps=emit_nested_sitemaps,
                                     enqueue_strategy=enqueue_strategy,
                                 ):
@@ -533,6 +527,7 @@ async def _fetch_and_process_sitemap(
                             depth,
                             visited_sitemap_urls,
                             sources,
+                            origin_url=sitemap_url,
                             emit_nested_sitemaps=emit_nested_sitemaps,
                             enqueue_strategy=enqueue_strategy,
                         ):

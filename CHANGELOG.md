@@ -4,7 +4,16 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
-## 1.11.7 - **not yet released**
+## 1.11.8 - **not yet released**
+
+### 🐛 Bug Fixes
+
+- **browsers:** Stop opening pages in crashed browsers ([#2740](https://github.com/apify/crawlee-python/pull/2740)) ([39612a2](https://github.com/apify/crawlee-python/commit/39612a2649ac4f0251ac8b53b0d4b4e138d1a71f)) by [@exdne](https://github.com/exdne), closes [#2712](https://github.com/apify/crawlee-python/issues/2712)
+- **adaptive-crawler:** Ignore transient failures in detection ([#2438](https://github.com/apify/crawlee-python/pull/2438)) ([cbdec9c](https://github.com/apify/crawlee-python/commit/cbdec9cbb70dbef34d39747f73e5fc95014458da)) by [@chalakbilla](https://github.com/chalakbilla), closes [#2096](https://github.com/apify/crawlee-python/issues/2096)
+
+<!-- git-cliff-unreleased-end -->
+
+## [1.11.7](https://github.com/apify/crawlee-python/releases/tag/v1.11.7) (2026-12-16)
 
 ### 🐛 Bug Fixes
 
@@ -14,7 +23,9 @@ All notable changes to this project will be documented in this file.
 - **statistics:** Save error snapshots of non-UTF-8 pages ([#2729](https://github.com/apify/crawlee-python/pull/2729)) ([890ab05](https://github.com/apify/crawlee-python/commit/890ab050fa7b40e96c68db88fa0f19a7d1279804)) by [@LStar977](https://github.com/LStar977), closes [#2660](https://github.com/apify/crawlee-python/issues/2660)
 - **sitemap:** Parse XML sitemaps that use namespace prefixes ([#2631](https://github.com/apify/crawlee-python/pull/2631)) ([1cd5f11](https://github.com/apify/crawlee-python/commit/1cd5f11546f572a7ec15c4bba5d7a32abfba9466)) by [@ThanhNguyxn07](https://github.com/ThanhNguyxn07), closes [#2630](https://github.com/apify/crawlee-python/issues/2630)
 
-<!-- git-cliff-unreleased-end -->
+### ⚡ Performance
+
+- **sitemap:** Hash raw sitemap content once per source ([#2730](https://github.com/apify/crawlee-python/pull/2730)) ([17ac44c](https://github.com/apify/crawlee-python/commit/17ac44c9a7a154ba065db55005b078c9e4a93be0)) by [@rohan4naik](https://github.com/rohan4naik), closes [#2699](https://github.com/apify/crawlee-python/issues/2699)
 
 ## [1.11.6](https://github.com/apify/crawlee-python/releases/tag/v1.11.6) (2026-12-11)
 
