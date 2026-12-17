@@ -11,7 +11,7 @@ import pytest
 from crawlee import service_locator
 from crawlee.configuration import Configuration
 from crawlee.events import EventManager
-from crawlee.events._types import Event, EventPersistStateData
+from crawlee.events._types import Event
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend, SqlStorageBackend
 from crawlee.storage_backends._file_system import FileSystemRequestQueueBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
@@ -327,29 +327,19 @@ async def test_open_fs_rq_by_id_then_alias_keeps_single_persist_state_listener(t
         listeners = event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})
         assert len(listeners) == 1
 
-        # Persist a newer request so we can verify the discarded duplicate backend neither stays registered nor
-        # overwrites the KVS record with its older snapshot.
-        await rq_by_id.add_request('https://example.com/live')
-        event_manager.emit(event=Event.PERSIST_STATE, event_data=EventPersistStateData(is_migrating=False))
-        await event_manager.wait_for_all_listeners_to_complete()
-
-        with patch.object(
-            FileSystemRequestQueueBackend, 'close', autospec=True, wraps=FileSystemRequestQueueBackend.close
-        ) as discarded_close:
+        # Verify the discarded duplicate backend closes without saving state or keeping a duplicate listener.
+        with (
+            patch.object(
+                FileSystemRequestQueueBackend, 'close', autospec=True, wraps=FileSystemRequestQueueBackend.close
+            ) as discarded_close,
+            patch.object(KeyValueStore, 'set_value', autospec=True, wraps=KeyValueStore.set_value) as kvs_set_value,
+        ):
             rq_by_alias = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
 
         assert rq_by_alias is rq_by_id
         discarded_close.assert_awaited_once()
+        kvs_set_value.assert_not_awaited()
         assert len(event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})) == 1
-
-        # A subsequent PERSIST_STATE event must keep the live state intact and still only have one listener.
-        event_manager.emit(event=Event.PERSIST_STATE, event_data=EventPersistStateData(is_migrating=False))
-        await event_manager.wait_for_all_listeners_to_complete()
-
-        kvs = await KeyValueStore.open(storage_backend=storage_backend, configuration=config)
-        persisted = await kvs.get_value(f'CRAWLEE_REQUEST_QUEUE_STATE_{rq_id}')
-        assert persisted is not None
-        assert 'https://example.com/live' in persisted['regular_requests']
 
         await rq_by_id._backend.close()
 

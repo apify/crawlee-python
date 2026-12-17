@@ -194,8 +194,6 @@ class StorageInstanceManager:
                         id=metadata.id,
                         storage_backend_cache_key=storage_backend_cache_key,
                     ):
-                        close_backend = False
-                        await backend.close()
                         if alias is not None:
                             self._cache.by_alias[cls][alias][storage_backend_cache_key] = cached_instance
                         return cached_instance
