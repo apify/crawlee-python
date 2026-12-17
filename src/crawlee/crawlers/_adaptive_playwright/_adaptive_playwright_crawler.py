@@ -68,7 +68,7 @@ class _StaticCrawlerAdditionalOptions(TypedDict):
     """Timeout for the HTTP request."""
 
     http_client: NotRequired[HttpClient]
-    """HTTP client used for static HTTP requests."""
+    """HTTP client the static sub-crawler uses to fetch pages. `context.send_request` uses the shared `http_client`."""
 
     ignore_http_error_status_codes: NotRequired[Iterable[int]]
     """HTTP status codes that are typically considered errors but should be treated as successful responses."""
