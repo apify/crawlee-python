@@ -498,8 +498,8 @@ async def test_detection_run_static_fetch_failure(
 
 
 async def test_detection_run_error_in_static_handler_is_stored_as_client_only(test_urls: list[str]) -> None:
-    """Test that a static handler failing on its own, e.g. on a missing element, is still a `client only` signal."""
     """Test that a static handler failing on its own, e.g. on a missing element, is a `client only` signal."""
+    predictor = _SimpleRenderingTypePredictor()
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(rendering_type_predictor=predictor)
 
     @crawler.router.default_handler
