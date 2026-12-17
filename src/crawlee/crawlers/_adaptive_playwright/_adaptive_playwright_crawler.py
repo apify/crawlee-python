@@ -440,8 +440,8 @@ class AdaptivePlaywrightCrawler(
         original `request` is shared, so its mutations persist. Only the storage writes and the skipped requests are
         isolated per sub crawler.
         """
-        # Each sub crawler run records its storage writes, the added requests included, in a transaction of its own.
-        # The caller hands the writes of the run it picks over to the transaction of the request.
+        # Each sub crawler run records its storage writes, the added requests included, in a transaction of its own. The
+        # caller hands the writes of the run it picks over to the transaction of the request.
         transaction = StorageTransaction(defer_request_queue_adds=True)
         run_context = dataclasses.replace(context, use_state=use_state or context.use_state)
         skipped_requests: list[tuple[Request, SkippedReason]] = []

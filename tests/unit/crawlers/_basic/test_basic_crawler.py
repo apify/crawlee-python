@@ -1162,8 +1162,9 @@ async def test_context_add_requests_without_pause(monkeypatch: pytest.MonkeyPatc
 
     await crawler.run(['https://a.placeholder.com'])
 
-    # The last call comes from the request handler, after the start requests were added.
     assert add_requests.await_args is not None
+    added_urls = [request.url for request in add_requests.await_args.args[0]]
+    assert added_urls == ['https://b.placeholder.com']
     assert add_requests.await_args.kwargs['wait_time_between_batches'] == timedelta(0)
 
 

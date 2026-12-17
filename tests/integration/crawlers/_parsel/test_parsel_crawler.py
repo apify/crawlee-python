@@ -360,6 +360,26 @@ async def test_on_skipped_request_writes_stay(server_url: URL, http_client: Base
     assert stored_urls == [str(server_url / f'page_{index}') for index in range(1, 5)]
 
 
+async def test_navigation_hook_writes_dropped(server_url: URL, http_client: BaseHttpClient) -> None:
+    """Storage writes of a pre-navigation hook are stored when the request succeeds and dropped when it fails."""
+    crawler = ParselCrawler(http_client=http_client, max_request_retries=0)
+    succeeding_url = str(server_url / 'page_1')
+    failing_url = str(server_url / 'page_2')
+
+    @crawler.pre_navigation_hook
+    async def pre_nav_hook(context: BasicCrawlingContext) -> None:
+        await context.push_data({'url': context.request.url})
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        if context.request.url == failing_url:
+            raise RuntimeError('Request handler failed')
+
+    await crawler.run([succeeding_url, failing_url])
+
+    assert (await crawler.get_data()).items == [{'url': succeeding_url}]
+
+
 async def test_enqueue_links_in_failed_handler(server_url: URL, http_client: BaseHttpClient) -> None:
     """`enqueue_links` in the failed request handler adds the links of the failed page."""
     crawler = ParselCrawler(http_client=http_client, max_request_retries=0)

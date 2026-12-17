@@ -191,7 +191,7 @@ class RequestQueue(Storage, RequestManager):
             )
 
         # Route through `_process_batch` so a single add retries unprocessed requests just like a batched one.
-        response = await self._process_batch([request], base_retry_wait=_BASE_RETRY_WAIT, forefront=forefront)
+        response = await self._process_batch([request], forefront=forefront)
 
         if response.processed_requests:
             return response.processed_requests[0]
@@ -235,7 +235,6 @@ class RequestQueue(Storage, RequestManager):
         if first_batch:
             await self._process_batch(
                 first_batch,
-                base_retry_wait=_BASE_RETRY_WAIT,
                 forefront=forefront,
             )
 
@@ -248,7 +247,6 @@ class RequestQueue(Storage, RequestManager):
                     try:
                         await self._process_batch(
                             batch,
-                            base_retry_wait=_BASE_RETRY_WAIT,
                             forefront=forefront,
                         )
                     except asyncio.CancelledError as exc:
@@ -462,7 +460,6 @@ class RequestQueue(Storage, RequestManager):
         self,
         batch: Sequence[Request],
         *,
-        base_retry_wait: timedelta,
         attempt: int = 1,
         forefront: bool = False,
     ) -> AddRequestsResponse:
@@ -496,10 +493,9 @@ class RequestQueue(Storage, RequestManager):
         logger.debug('Retry to add requests.')
         unprocessed_requests_unique_keys = {request.unique_key for request in response.unprocessed_requests}
         retry_batch = [request for request in batch if request.unique_key in unprocessed_requests_unique_keys]
-        await asyncio.sleep((base_retry_wait * attempt).total_seconds())
+        await asyncio.sleep((_BASE_RETRY_WAIT * attempt).total_seconds())
         retry_response = await self._process_batch(
             retry_batch,
-            base_retry_wait=base_retry_wait,
             attempt=attempt + 1,
             forefront=forefront,
         )

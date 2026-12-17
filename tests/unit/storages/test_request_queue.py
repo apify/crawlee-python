@@ -296,7 +296,7 @@ async def test_add_requests_retry_preserves_forefront(
         )
 
     monkeypatch.setattr(rq._backend, 'add_batch_of_requests', patched_add_batch)
-    monkeypatch.setattr('crawlee.storages._request_queue.asyncio.sleep', _no_sleep)
+    monkeypatch.setattr('crawlee.storages._request_queue.asyncio.sleep', AsyncMock())
 
     try:
         await rq.add_requests(['https://example.com/a', 'https://example.com/b'], forefront=forefront)
@@ -306,10 +306,6 @@ async def test_add_requests_retry_preserves_forefront(
     assert forefront_calls == [forefront, forefront], (
         f'retry must propagate the original forefront={forefront} flag, got: {forefront_calls}'
     )
-
-
-async def _no_sleep(_seconds: float) -> None:
-    """Drop-in replacement for `asyncio.sleep` that returns immediately, to keep retry tests fast."""
 
 
 @pytest.mark.parametrize('failing_batch', [pytest.param(0, id='first-batch'), pytest.param(1, id='later-batch')])
@@ -346,6 +342,10 @@ async def test_add_requests_retry_waits_without_pause(monkeypatch: pytest.Monkey
         await rq.drop()
 
     sleep.assert_awaited_once_with(1)
+
+
+async def _no_sleep(_seconds: float) -> None:
+    """Drop-in replacement for `asyncio.sleep` that returns immediately, to keep retry tests fast."""
 
 
 async def test_add_request_retries_unprocessed(monkeypatch: pytest.MonkeyPatch) -> None:

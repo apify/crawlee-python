@@ -120,14 +120,37 @@ async def test_invalid_key_records_nothing(key: str, value: str | None) -> None:
     assert transaction.view().key_value_store_changes == {}
 
 
+async def test_view_holds_recorded_writes() -> None:
+    """The view holds the pushed items, the last record of each key or `None` for a deletion, and the deferred adds."""
+    dataset = await Dataset.open()
+    kvs = await KeyValueStore.open()
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        await dataset.push_data({'n': 1})
+        await kvs.set_value('key', 'first')
+        await kvs.set_value('key', 'last')
+        await kvs.set_value('deleted', None)
+        await rq.add_request('https://example.com')
+
+    view = transaction.view()
+    assert view.dataset_items == {dataset.id: [{'n': 1}]}
+    record = view.key_value_store_changes[kvs.id]['key']
+    assert record is not None
+    assert record.value == b'last'
+    assert view.key_value_store_changes[kvs.id]['deleted'] is None
+    assert [request.url for request in view.enqueued_requests[rq.id]] == ['https://example.com']
+
+
 async def test_reopened_store_shares_writes() -> None:
     """A store opened by ID and by name inside a transaction reads and commits the same writes."""
-    by_name = await KeyValueStore.open(name='shared')
-    by_id = await KeyValueStore.open(id=by_name.id)
     transaction = StorageTransaction()
 
     with transaction.activate():
+        by_name = await KeyValueStore.open(name='shared')
         await by_name.set_value('first', 1)
+        by_id = await KeyValueStore.open(id=by_name.id)
         await by_id.set_value('second', 2)
         assert await by_id.get_value('first') == 1
 
@@ -293,7 +316,9 @@ async def test_deferred_adds_applied_on_commit() -> None:
         assert not first.was_already_present
         assert duplicate is not None
         assert duplicate.was_already_present
-        assert await rq.get_request(request.unique_key) is not None
+        fetched = await rq.get_request(request.unique_key)
+        assert fetched is not None
+        fetched.user_data['fetched'] = True
         assert await rq.get_total_count() == 0
 
         await transaction.commit()
@@ -302,6 +327,7 @@ async def test_deferred_adds_applied_on_commit() -> None:
     stored = await rq.get_request(request.unique_key)
     assert stored is not None
     assert 'changed' not in stored.user_data
+    assert 'fetched' not in stored.user_data
     next_request = await rq.fetch_next_request()
     assert next_request is not None
     assert next_request.url == 'https://example.com/4'

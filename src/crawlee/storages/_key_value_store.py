@@ -26,7 +26,10 @@ if TYPE_CHECKING:
     from crawlee.configuration import Configuration
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends._base import KeyValueStoreBackend
-    from crawlee.storage_backends.models import KeyValueStoreMetadata, KeyValueStoreRecordMetadata
+    from crawlee.storage_backends.models import (
+        KeyValueStoreMetadata,
+        KeyValueStoreRecordMetadata,
+    )
 else:
     from crawlee._utils.recoverable_state import RecoverableState
 

@@ -291,7 +291,7 @@ The crawler now makes one attempt at each call to its request manager and its se
 
 ## Storage writes of a failed request are dropped
 
-The crawler runs each request in a storage transaction. Items pushed to a `Dataset` and records set or deleted in a `KeyValueStore` are stored only once the request handler succeeds, and dropped when the request fails. The transaction covers every storage that the handler or a navigation hook writes to, also one it opens itself, such as with `Dataset.open()`. In v1, only `context.push_data` and the key-value store from `context.get_key_value_store()` waited for the handler, and a storage opened in the handler was written right away. Error handlers, failed request handlers, the `on_skipped_request` callback, event listeners and the state from `use_state` write right away, as in v1. `enqueue_links` in an error handler or a failed request handler now adds its links. In v1, it added nothing.
+The crawler runs each request in a storage transaction. Items pushed to a `Dataset` and records set or deleted in a `KeyValueStore` are stored only once the request handler succeeds, and dropped when the request fails. The transaction covers every storage that the handler or a navigation hook writes to, also one it opens itself, such as with `Dataset.open()`. In v1, only `context.push_data` and the key-value store from `context.get_key_value_store()` waited for the handler, and a storage opened in the handler was written right away. Error handlers, failed request handlers, the `on_skipped_request` callback and event listeners write right away, and changes to the state from `use_state` stay when the request fails, as in v1. `enqueue_links` in an error handler or a failed request handler now adds its links. In v1, it added nothing.
 
 In the handler, `get_value`, `get_record` and `record_exists` see the records that the handler has set or deleted. Listing the keys of a key-value store and reading the items of a dataset, such as with `iterate_keys`, `get_data` or `export_to`, return only the stored data, without the writes of the handler. `context.get_key_value_store()` now returns a `KeyValueStore`, so all of its methods are available.
 
@@ -323,7 +323,7 @@ async def handler(context: BasicCrawlingContext) -> None:
 
 To make an operation of your own raise the same way in a request handler, call the new `reject_in_storage_transaction()` from `crawlee.storages` at its start.
 
-A crawler run from the request handler of another crawler isn't part of that request, so its writes are stored right away.
+A crawler run from the request handler of another crawler isn't part of that request, so its writes stay when that request fails.
 
 ### `result_checker` and `result_comparator` get the storage writes
 

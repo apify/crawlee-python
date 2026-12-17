@@ -133,8 +133,8 @@ class StorageTransaction:
 
         for request_queue, requests in other._request_queue_adds.items():
             recorded = self._request_queue_adds.setdefault(request_queue, {})
-            for unique_key, request in requests.items():
-                recorded.setdefault(unique_key, request)
+            for unique_key, request_add in requests.items():
+                recorded.setdefault(unique_key, request_add)
 
     def view(self) -> StorageTransactionView:
         """Return the recorded writes."""
@@ -207,8 +207,8 @@ def active_storage_transaction() -> StorageTransaction | None:
 def reject_in_storage_transaction(operation: str) -> None:
     """Raise a `RuntimeError` inside a storage transaction, such as in a request handler.
 
-    Call it at the start of an operation that can't be rolled back with the storage writes of the request. In a
-    request handler, the error fails the request like any other error, so its storage writes are dropped. Inside
+    Call it at the start of an operation that can't be rolled back with the storage writes of the request. In a request
+    handler, the error fails the request like any other error, so its storage writes are dropped. Inside
     `direct_storage_access()`, it doesn't raise.
 
     ### Usage

@@ -1833,7 +1833,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
     ) -> None:
-        """Add requests found while processing the `origin` request, and wait until all of them are added."""
+        """Add requests found while processing the `origin` request, and wait until every batch is processed."""
         if rq_id or rq_name or rq_alias:
             request_manager: RequestManager = await RequestQueue.open(
                 id=rq_id,
