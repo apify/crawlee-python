@@ -934,44 +934,36 @@ async def test_critical_error_ends_crawl(
     assert [record.levelno for record in critical_logs] == [logging.ERROR]
     assert 'unknown state' not in caplog.text
     assert 'Final request statistics' in caplog.text
-    # The error handlers run only for the `RuntimeError` of the request handler, and the error tracker counts only that
-    # error, not a `CriticalError`.
+    # The error tracker doesn't count a `CriticalError`, only the `RuntimeError` that reached the error handlers.
+    assert ('Error analysis' in caplog.text) == (error_handler_calls > 0)
+    # The error handlers run only for the `RuntimeError` of the request handler.
     assert error_handler.await_count == error_handler_calls
     assert failed_request_handler.await_count == failed_request_handler_calls
-    assert ('Error analysis' in caplog.text) == (error_handler_calls > 0)
 
     request_manager = await crawler.get_request_manager()
     next_request = await request_manager.fetch_next_request()
     assert (next_request is not None) == requeued
 
 
-async def test_critical_error_waits_for_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_critical_error_waits_for_requests() -> None:
     """A `CriticalError` lets the requests in progress finish and leaves the unstarted ones in the request manager."""
     critical_url, slow_url, unstarted_url = (f'https://placeholder.com/{i}' for i in range(3))
     crawler = BasicCrawler(
         configure_logging=False,
         concurrency_settings=ConcurrencySettings(min_concurrency=2, desired_concurrency=2, max_concurrency=2),
     )
-    request_manager = await crawler.get_request_manager()
-    reclaim_request = request_manager.reclaim_request
     slow_request_started = asyncio.Event()
-    critical_request_reclaimed = asyncio.Event()
-
-    async def reclaim_and_signal(request: Request, **kwargs: Any) -> ProcessedRequest | None:
-        processed_request = await reclaim_request(request, **kwargs)
-        critical_request_reclaimed.set()
-        return processed_request
-
-    monkeypatch.setattr(request_manager, 'reclaim_request', reclaim_and_signal)
+    critical_request_cleaned_up = asyncio.Event()
 
     async def handler(context: BasicCrawlingContext) -> None:
         if context.request.url == critical_url:
+            context.register_deferred_cleanup(AsyncMock(side_effect=critical_request_cleaned_up.set))
             await slow_request_started.wait()
             raise CriticalError('Out of credits')
         slow_request_started.set()
-        # The crawler takes no new requests by the time it reclaims the failed one.
+        # The crawler takes no new requests by the time it runs the deferred cleanups of the failed one.
         async with asyncio.timeout(10):
-            await critical_request_reclaimed.wait()
+            await critical_request_cleaned_up.wait()
         await context.push_data({'url': context.request.url})
 
     crawler.router.default_handler(handler)
@@ -981,6 +973,7 @@ async def test_critical_error_waits_for_requests(monkeypatch: pytest.MonkeyPatch
 
     data = await crawler.get_data()
     assert data.items == [{'url': slow_url}]
+    request_manager = await crawler.get_request_manager()
     pending_urls = set()
     while (request := await request_manager.fetch_next_request()) is not None:
         pending_urls.add(request.url)
@@ -988,7 +981,7 @@ async def test_critical_error_waits_for_requests(monkeypatch: pytest.MonkeyPatch
 
 
 async def test_critical_error_logged_once(caplog: pytest.LogCaptureFixture) -> None:
-    """Only the `CriticalError` that ends the run logs that it ends the crawl."""
+    """Concurrent `CriticalError`s log the critical line once."""
     crawler = BasicCrawler(
         configure_logging=False,
         concurrency_settings=ConcurrencySettings(min_concurrency=2, desired_concurrency=2, max_concurrency=2),

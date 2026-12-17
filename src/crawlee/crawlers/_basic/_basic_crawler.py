@@ -1991,8 +1991,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             if ends_run:
                 self._run.fail()
 
-            # Only the error that ends the run logs this line. It keeps to one line, since `run()` raises the error or
-            # the pool logs it, both with its traceback.
+            # Only the error that fails the run first logs this line. It keeps to one line, since `run()` raises the
+            # error or the pool logs it, both with its traceback.
             if ends_run and isinstance(error, CriticalError):
                 self._logger.error(  # noqa: TRY400
                     'A critical error in %s ends the crawl once the requests in progress finish: %s', request.url, error
