@@ -78,7 +78,7 @@ from crawlee.events._types import Event, EventPersistStateData, EventStatusMessa
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.request_loaders import MinIntervalSignal, RateLimitedSignal
 from crawlee.router import Router
-from crawlee.sessions import Session, SessionPool
+from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import Statistics, StatisticsState
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
 
@@ -110,7 +110,6 @@ if TYPE_CHECKING:
     from crawlee.http_clients._types import HttpClientInterface
     from crawlee.proxy_configuration import ProxyConfigurationInterface, ProxyInfo
     from crawlee.request_loaders import RequestManager
-    from crawlee.sessions import SessionCookies
     from crawlee.sessions._types import SessionInterface, SessionPoolInterface
     from crawlee.statistics import FinalStatistics
     from crawlee.storage_backends import StorageBackend
@@ -309,6 +308,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     # lookup waits for, so a stalled origin must not hold it for long.
     _ROBOTS_TXT_TIMEOUT = timedelta(seconds=30)
     _ROBOTS_TXT_MAX_ATTEMPTS = 3
+
+    _save_response_cookies = True
+    """Whether a robots.txt fetch saves the response cookies to the session. Crawlers with the `save_response_cookies`
+    option set it to the value of the option."""
+
     _request_handler_timeout_text = 'Request handler timed out after'
     __next_id = 0
     __ids_in_use: ClassVar[dict[str, _CrawlerIdentity]] = {}
@@ -2417,7 +2421,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         for attempt in range(1, self._ROBOTS_TXT_MAX_ATTEMPTS + 1):
             try:
                 session = await self._session_pool.get_session()
-                return await RobotsTxtFile.find(url, self._robots_txt_http_client, session=session)
+                # Without saving, the session cookies are still sent, but the response cookies go to a copy.
+                cookies = None if self._save_response_cookies else SessionCookies(session.cookies)
+                return await RobotsTxtFile.find(url, self._robots_txt_http_client, session=session, cookies=cookies)
             except Exception:
                 if attempt == self._ROBOTS_TXT_MAX_ATTEMPTS:
                     raise
