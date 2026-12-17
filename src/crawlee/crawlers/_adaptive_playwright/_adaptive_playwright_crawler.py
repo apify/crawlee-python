@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
@@ -33,6 +34,8 @@ from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.crawlers._playwright._playwright_crawler import _PlaywrightCrawlerAdditionalOptions
 from crawlee.errors import (
     ContextPipelineInitializationError,
+    HttpStatusCodeError,
+    ProxyError,
     RequestHandlerError,
     RequestThrottledError,
     UserDefinedErrorHandlerError,
@@ -41,6 +44,7 @@ from crawlee.statistics import Statistics, StatisticsState
 
 from ._adaptive_playwright_crawler_statistics import AdaptivePlaywrightCrawlerStatisticState
 from ._adaptive_playwright_crawling_context import (
+    AdaptiveContextError,
     AdaptivePlaywrightCrawlingContext,
     AdaptivePlaywrightPostNavCrawlingContext,
     AdaptivePlaywrightPreNavCrawlingContext,
@@ -472,15 +476,22 @@ class AdaptivePlaywrightCrawler(
 
         if pw_run.result:
             if should_detect_rendering_type:
-                detection_result: RenderingType
                 static_run = await self._crawl_one('static', context=context, use_state=use_initial_state_copy)
-                if static_run.result and self.result_comparator(static_run.result, pw_run.result):
-                    detection_result = 'static'
+                if static_run.exception is not None and _is_inconclusive_static_failure(static_run.exception):
+                    context.log.warning(
+                        f'Static crawler failed during rendering type detection for {context.request.url}, '
+                        'the rendering type is not stored',
+                        exc_info=static_run.exception,
+                    )
                 else:
-                    detection_result = 'client only'
+                    detection_result: RenderingType
+                    if static_run.result and self.result_comparator(static_run.result, pw_run.result):
+                        detection_result = 'static'
+                    else:
+                        detection_result = 'client only'
 
-                context.log.debug(f'Detected rendering type {detection_result} for {context.request.url}')
-                self.rendering_type_predictor.store_result(context.request, detection_result)
+                    context.log.debug(f'Detected rendering type {detection_result} for {context.request.url}')
+                    self.rendering_type_predictor.store_result(context.request, detection_result)
 
             self._context_result_map[context] = pw_run.result
             await self._report_skipped_requests(context, pw_run.skipped_requests)
@@ -544,6 +555,20 @@ class AdaptivePlaywrightCrawler(
 
     def track_rendering_type_mispredictions(self) -> None:
         self.statistics.state.rendering_type_mispredictions += 1
+
+
+def _is_inconclusive_static_failure(exception: Exception) -> bool:
+    """Tell whether a failed static run says nothing about whether the page needs a browser.
+
+    A static run that could not fetch or prepare the page (a connection error, a proxy error, a 429 recorded by a
+    `ThrottlingRequestManager`) or that timed out is inconclusive. A blocked session (including a 429 without a
+    `ThrottlingRequestManager`, which the browser may get past on a retry), an error status code, a hook accessing the
+    browser, or an exception raised by the request handler is evidence that the page needs a browser.
+    """
+    if isinstance(exception, ContextPipelineInitializationError):
+        return not isinstance(exception.wrapped_exception, (HttpStatusCodeError, AdaptiveContextError))
+
+    return isinstance(exception, (ProxyError, asyncio.TimeoutError))
 
 
 @dataclass(frozen=True)
