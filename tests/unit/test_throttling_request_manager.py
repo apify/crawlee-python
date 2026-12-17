@@ -2779,6 +2779,27 @@ async def test_processing_time_reaches_new_domain(
     sub_manager.set_expected_request_processing_time.assert_awaited_once_with(timedelta(minutes=10))
 
 
+async def test_processing_time_reaches_new_domain_after_purge(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+) -> None:
+    """A sub-manager opened after `purge()` and a later hint still gets the hint."""
+    sub_manager = AsyncMock(spec=RequestQueue)
+    manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        request_manager_opener=AsyncMock(return_value=sub_manager),
+        service_locator=service_locator,
+    )
+
+    await manager.set_expected_request_processing_time(timedelta(minutes=10))
+    await manager.purge()
+    await manager.set_expected_request_processing_time(timedelta(minutes=1))
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+
+    sub_manager.set_expected_request_processing_time.assert_awaited_once_with(timedelta(minutes=1))
+
+
 async def test_failed_domain_persist_adds_nothing(
     all_domains_manager: ThrottlingRequestManager[RequestQueue],
     monkeypatch: pytest.MonkeyPatch,
