@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, MutableMapping
+from collections.abc import MutableMapping  # noqa: TC003
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, TypeVar, overload
 
@@ -214,11 +214,16 @@ class KeyValueStore(Storage):
     ) -> None:
         """Set a value in the KVS.
 
+        If `key` has a value returned by `get_auto_saved_value`, a value stored as a JSON object replaces the content of
+        that mapping in place, so the next persist keeps the written record. Any other value leaves the mapping as it
+        is, and the mapping isn't saved over the record until it changes.
+
         Args:
             key: Key of the record to set, at most 256 characters long and made of the characters `a-zA-Z0-9!-_.'()`.
             value: Value to set. `bytes`, `bytearray`, `memoryview` and `str` values are stored as they are, and any
                 other value is stored as JSON. Objects JSON doesn't support, such as a `datetime` or a Pydantic
-                model, are converted with `pydantic_core.to_jsonable_python`. `None` deletes the record.
+                model, are converted with `pydantic_core.to_jsonable_python`. `None` deletes the record, like
+                `delete_value`.
             content_type: The MIME content type string. If not provided, it's `application/octet-stream` for bytes,
                 `text/plain` for `str` and `application/json` for other values.
 
@@ -232,26 +237,34 @@ class KeyValueStore(Storage):
         """
         if value is None:
             validate_key_not_empty(key)
-            self._update_autosaved_value(key, None)
             await self._backend.delete_value(key=key)
+            self._clear_autosaved_value(key)
             return
 
         validate_key(key)
 
         value_bytes, content_type = await serialize_value(value, content_type)
-        self._update_autosaved_value(key, value)
-        await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
+
+        recoverable_state = self._get_autosaved_state(key)
+        if recoverable_state is None:
+            await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
+            return
+
+        await self._set_autosaved_record(recoverable_state, key, value, value_bytes, content_type)
 
     async def delete_value(self, key: str) -> None:
         """Delete a value from the KVS.
+
+        If `key` has a value returned by `get_auto_saved_value`, that mapping is emptied in place, so the next persist
+        writes the record back as `{}`.
 
         Args:
             key: Key of the record to delete.
         """
         validate_key_not_empty(key)
 
-        self._update_autosaved_value(key, None)
         await self._backend.delete_value(key=key)
+        self._clear_autosaved_value(key)
 
     async def iterate_keys(
         self,
@@ -444,6 +457,12 @@ class KeyValueStore(Storage):
     ) -> MutableMapping[str, JsonSerializable]:
         """Get a value from KVS that will be automatically saved on changes.
 
+        Each call for the same key returns the same mapping, which is saved on `PERSIST_STATE` events, by
+        `persist_autosaved_values` and when the store is closed. A `set_value` on the key replaces the content of the
+        mapping in place with a written JSON object, so the next persist keeps the record. After a `set_value` of any
+        other value, the mapping is kept as it is, and it isn't saved over that record until it changes. A
+        `delete_value` empties the mapping, so the next persist writes the record back as `{}`.
+
         Args:
             key: Key of the record, to store the value.
             default_value: Value to be used if the record does not exist yet. Should be a dictionary.
@@ -483,27 +502,61 @@ class KeyValueStore(Storage):
             for value in self._autosaved_values.values():
                 await value.persist_state()
 
-    def _update_autosaved_value(self, key: str, value: Any) -> None:
-        """Copy `value` into the cached auto-saved mapping for `key`, or clear it when `value` is `None`."""
+    def _get_autosaved_state(self, key: str) -> RecoverableState[AutosavedValue] | None:
+        """Get the loaded auto-saved value for `key` that a write to its record changes.
+
+        A write by the auto-saved value's own persist doesn't change it, so that it keeps the objects nested in it.
+        """
         recoverable_state = self._autosaved_values.get(key)
         if recoverable_state is None or not recoverable_state.is_initialized:
-            return
+            return None
 
+        if recoverable_state._is_persisting:  # noqa: SLF001
+            return None
+
+        return recoverable_state
+
+    async def _set_autosaved_record(
+        self,
+        recoverable_state: RecoverableState[AutosavedValue],
+        key: str,
+        value: Any,
+        value_bytes: bytes,
+        content_type: str,
+    ) -> None:
+        """Write the record of an auto-saved value, and update the value to it once the write succeeds.
+
+        A JSON object replaces the content of the auto-saved mapping in place. Any other value keeps the mapping, which
+        isn't persisted over the record until it changes.
+        """
         cached_value = recoverable_state.current_value.root
-        if cached_value is value:
+        new_value = cached_value if value is cached_value else _parse_json_object(value_bytes, content_type)
+
+        # Taken before the write, so that a change of the mapping during the write counts as a later change.
+        replaced_state_digest = None
+        if new_value is None:
+            replaced_state_digest = await recoverable_state._get_current_digest()  # noqa: SLF001
+
+        await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
+
+        # The value may have been dropped by a purge during the write.
+        if self._get_autosaved_state(key) is not recoverable_state:
             return
 
-        if value is None:
+        if new_value is not None and new_value is not cached_value:
             cached_value.clear()
+            cached_value.update(new_value)
+
+        recoverable_state._mark_record_changed(replaced_state_digest=replaced_state_digest)  # noqa: SLF001
+
+    def _clear_autosaved_value(self, key: str) -> None:
+        """Empty the auto-saved mapping for `key` in place after its record was deleted."""
+        recoverable_state = self._get_autosaved_state(key)
+        if recoverable_state is None:
             return
 
-        if not isinstance(value, Mapping):
-            return
-
-        for cached_key in list(cached_value):
-            if cached_key not in value:
-                del cached_value[cached_key]
-        cached_value.update(value)
+        recoverable_state.current_value.root.clear()
+        recoverable_state._mark_record_changed()  # noqa: SLF001
 
     async def _iterate_key_pages(
         self,
@@ -577,3 +630,13 @@ class KeyValueStore(Storage):
                     await value.teardown()
 
             self._autosaved_values.clear()
+
+
+def _parse_json_object(value_bytes: bytes, content_type: str) -> dict[str, JsonSerializable] | None:
+    """Parse the stored bytes of a record, or return `None` if they aren't a JSON object."""
+    try:
+        value = parse_value(value_bytes, content_type)
+    except ValueError:
+        return None
+
+    return value if isinstance(value, dict) else None
