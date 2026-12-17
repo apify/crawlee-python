@@ -75,7 +75,10 @@ class ClickNavigationInterceptor:
         - URLs passed to the History API, whose methods are replaced while the elements are clicked.
 
     The first navigation request of a popup is sent before the popup exists, so only a route of the whole browser
-    context can handle it. Other pages of the crawler can share the context, and their requests are passed on.
+    context can handle it. Other pages of the crawler can share the context, and their requests are passed on, except
+    for the first request of a popup that this page could have opened: one without a `referer`, or with a `referer`
+    equal to a URL of this page or to its origin. While the elements are clicked, such a popup of another page gets an
+    empty page.
 
     A popup that opens after the clicking is done is closed by a deferred cleanup, when the request ends.
     """

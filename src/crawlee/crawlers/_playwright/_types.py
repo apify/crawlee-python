@@ -51,6 +51,9 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
     The navigation requests don't reach the server during the clicking, with the exception of popups that open after
     the page was considered idle. Such popups are not enqueued, and they are closed when the request ends.
 
+    Pages of a crawler can share a browser context. While the elements are clicked, a popup that another page of the
+    context opens can get an empty page, when it sends no `referer` or only the origin of the clicked page.
+
     The clicked elements are moved and restyled so that the mouse can reach them, and the click handlers can change
     the page too. Call this function as the last operation on the page.
 
