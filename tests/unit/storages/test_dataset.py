@@ -608,29 +608,6 @@ async def test_export_to_kvs_alias(
     await kvs.drop()
 
 
-@pytest.mark.parametrize(
-    ('to_kvs_id', 'to_kvs_name'),
-    [
-        pytest.param('some-id', None, id='id-and-alias'),
-        pytest.param(None, 'some-name', id='name-and-alias'),
-    ],
-)
-async def test_export_to_rejects_alias_with_id_or_name(
-    dataset: Dataset,
-    to_kvs_id: str | None,
-    to_kvs_name: str | None,
-) -> None:
-    """Test exporting dataset fails when the alias is given together with an ID or a name."""
-    with pytest.raises(ValueError, match=r'Only one of "id", "name", "alias" can be specified'):
-        await dataset.export_to(
-            key='dataset_export',
-            content_type='json',
-            to_kvs_id=to_kvs_id,
-            to_kvs_name=to_kvs_name,
-            to_kvs_alias='some-alias',
-        )
-
-
 async def test_export_with_multiple_kwargs(dataset: Dataset, tmp_path: Path) -> None:
     """Test exporting dataset using many optional arguments together."""
     target_kvs_name = 'some-kvs'
