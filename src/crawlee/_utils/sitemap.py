@@ -35,7 +35,7 @@ logger = getLogger(__name__)
 
 VALID_CHANGE_FREQS = {'always', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'never'}
 SITEMAP_HEADERS = {'accept': 'text/plain, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8'}
-SITEMAP_URL_PATTERN = re.compile(r'\/sitemap\.(?:xml|txt)(?:\.gz)?$', re.IGNORECASE)
+SITEMAP_URL_PATTERN = re.compile(r'\/sitemap(?:_index)?\.(?:xml|txt)(?:\.gz)?$', re.IGNORECASE)
 COMMON_SITEMAP_PATHS = ['/sitemap.xml', '/sitemap.txt', '/sitemap_index.xml']
 
 MAX_SITEMAP_SIZE = 50 * 1024 * 1024
@@ -755,12 +755,18 @@ async def _discover_for_hostname(
 
     # Try getting sitemaps from robots.txt first
     try:
-        robots = await RobotsTxtFile.find(url=hostname_urls[0], http_client=http_client, proxy_info=proxy_info)
+        robots = await RobotsTxtFile.find(
+            url=hostname_urls[0],
+            http_client=http_client,
+            proxy_info=proxy_info,
+            timeout=request_timeout,
+        )
     except Exception:  # noqa: S110
         # `RobotsTxtFile.load` already logged the error, and discovery goes on with the other sources.
         pass
     else:
-        for sitemap_url in robots.get_sitemaps(enqueue_strategy='same-hostname'):
+        # Surface all referenced sitemaps, including cross-host; scoping happens at load time.
+        for sitemap_url in robots.get_sitemaps(enqueue_strategy='all'):
             if _check_and_add(sitemap_url):
                 yield sitemap_url
 
@@ -772,20 +778,24 @@ async def _discover_for_hostname(
             if _check_and_add(sitemap_url):
                 yield sitemap_url
     else:
-        # Check common sitemap locations
+        # Probe common sitemap locations concurrently, yielding hits in COMMON_SITEMAP_PATHS order.
         base_url = URL(hostname_urls[0])
-        for path in COMMON_SITEMAP_PATHS:
-            candidate = str(base_url.with_path(path))
-            if candidate in domain_seen:
-                continue
+        candidates = [
+            candidate
+            for path in COMMON_SITEMAP_PATHS
+            if (candidate := str(base_url.with_path(path))) not in domain_seen
+        ]
+
+        async def _check_candidate(candidate: str) -> bool:
             try:
                 response = await http_client.send_request(
                     candidate, method=method_for_checking, proxy_info=proxy_info, timeout=request_timeout
                 )
-                # Only the status code is checked, the body is never read.
-                await response.aclose()
-                if is_status_code_successful(response.status_code) and _check_and_add(candidate):
-                    yield candidate
+                try:
+                    return is_status_code_successful(response.status_code)
+                finally:
+                    # Only the status code is checked, the body is never read.
+                    await response.aclose()
             except ProxyError:
                 logger.warning('Proxy error when checking %s with sitemap discovery for %s', candidate, hostname)
             except TimeoutError:
@@ -794,6 +804,13 @@ async def _discover_for_hostname(
                 logger.warning(
                     'Error when checking %s with sitemap discovery for %s', candidate, hostname, exc_info=True
                 )
+            return False
+
+        if candidates:
+            results = await asyncio.gather(*(_check_candidate(candidate) for candidate in candidates))
+            for candidate, found in zip(candidates, results, strict=True):
+                if found and _check_and_add(candidate):
+                    yield candidate
 
 
 async def discover_valid_sitemaps(
@@ -801,6 +818,7 @@ async def discover_valid_sitemaps(
     *,
     http_client: HttpClientInterface,
     proxy_info: ProxyInfo | None = None,
+    timeout: timedelta | None = timedelta(seconds=60),
     request_timeout: timedelta = timedelta(seconds=20),
     method_for_checking: Literal['HEAD', 'GET'] = 'HEAD',
 ) -> AsyncGenerator[str, None]:
@@ -810,7 +828,8 @@ async def discover_valid_sitemaps(
         urls: List of URLs to discover sitemaps for.
         http_client: The HTTP client to use for making requests.
         proxy_info: Proxy configuration to use for requests.
-        request_timeout: Timeout for each request when checking for sitemaps.
+        timeout: Overall timeout for sitemap discovery across all domains, or None for no overall limit.
+        request_timeout: Timeout for each request when checking for sitemaps or fetching robots.txt.
         method_for_checking: HTTP method to use when checking for sitemap existence (HEAD or GET).
     """
     # Use a set to track seen sitemap URLs and avoid duplicates
@@ -842,7 +861,11 @@ async def discover_valid_sitemaps(
         for hostname, hostname_urls in grouped_urls.items()
     ]
 
-    async for sitemap_url in _merge_async_generators(*generators):
-        if sitemap_url not in seen:
-            seen.add(sitemap_url)
-            yield sitemap_url
+    try:
+        async with asyncio.timeout(timeout.total_seconds() if timeout is not None else None):
+            async for sitemap_url in _merge_async_generators(*generators):
+                if sitemap_url not in seen:
+                    seen.add(sitemap_url)
+                    yield sitemap_url
+    except TimeoutError:
+        logger.warning('Sitemap discovery timed out after %s', timeout)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -161,3 +162,22 @@ async def test_load_closes_response(status_code: int) -> None:
     await RobotsTxtFile.load('http://example.com/robots.txt', http_client)
 
     response.__aexit__.assert_awaited_once()
+
+
+async def test_find_forwards_timeout_when_provided() -> None:
+    """`RobotsTxtFile.find` passes `timeout` through only when explicitly supplied."""
+    response = MagicMock(spec=HttpResponse)
+    response.status_code = 200
+    response.read = AsyncMock(return_value=b'User-agent: *\nAllow: /')
+    http_client = AsyncMock(spec=HttpClientInterface)
+    http_client.send_request.return_value = response
+
+    await RobotsTxtFile.find('https://example.com/page', http_client)
+    http_client.send_request.assert_awaited_once_with('https://example.com/robots.txt', proxy_info=None)
+
+    http_client.send_request.reset_mock()
+    req_timeout = timedelta(seconds=7)
+    await RobotsTxtFile.find('https://example.com/page', http_client, timeout=req_timeout)
+    http_client.send_request.assert_awaited_once_with(
+        'https://example.com/robots.txt', proxy_info=None, timeout=req_timeout
+    )
