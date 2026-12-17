@@ -1983,16 +1983,17 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         try:
             await self.__process_request(request, deferred_cleanup)
         except BaseException as error:
-            # The error ends the run. Failing it first keeps the pool from starting new requests while the reclaim and
-            # the deferred cleanups, such as closing a page, still run. A task that is being cancelled doesn't end the
-            # run, so it doesn't fail it.
+            # The error ends the run, unless another one has ended it already. Failing it first keeps the pool from
+            # starting new requests while the reclaim and the deferred cleanups, such as closing a page, still run. A
+            # task that is being cancelled doesn't end the run, so it doesn't fail it.
             current_task = asyncio.current_task()
-            if current_task is not None and current_task.cancelling() == 0:
+            ends_run = not self._run.failed and current_task is not None and current_task.cancelling() == 0
+            if ends_run:
                 self._run.fail()
 
-            # The log keeps to one line, since `run()` raises the error with its traceback. When another error has ended
-            # the run first, `run()` raises that one instead.
-            if isinstance(error, CriticalError):
+            # Only the error that ends the run logs this line. It keeps to one line, since `run()` raises the error or
+            # the pool logs it, both with its traceback.
+            if ends_run and isinstance(error, CriticalError):
                 self._logger.error(  # noqa: TRY400
                     'A critical error in %s ends the crawl once the requests in progress finish: %s', request.url, error
                 )
