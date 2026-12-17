@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug Fixes
 
 - **browsers:** Stop opening pages in crashed browsers ([#2740](https://github.com/apify/crawlee-python/pull/2740)) ([39612a2](https://github.com/apify/crawlee-python/commit/39612a2649ac4f0251ac8b53b0d4b4e138d1a71f)) by [@exdne](https://github.com/exdne), closes [#2712](https://github.com/apify/crawlee-python/issues/2712)
+- **adaptive-crawler:** Ignore transient failures in detection ([#2438](https://github.com/apify/crawlee-python/pull/2438)) ([cbdec9c](https://github.com/apify/crawlee-python/commit/cbdec9cbb70dbef34d39747f73e5fc95014458da)) by [@chalakbilla](https://github.com/chalakbilla), closes [#2096](https://github.com/apify/crawlee-python/issues/2096)
 
 <!-- git-cliff-unreleased-end -->
 
