@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Generic, get_args
 
 from bs4 import BeautifulSoup, Tag
 from parsel import Selector
-from typing_extensions import Self, TypeVar, override
+from typing_extensions import NotRequired, Self, TypedDict, TypeVar, override
 
 from crawlee._types import BasicCrawlingContext, ConcurrencySettings, JsonSerializable, RequestHandlerRunResult
 from crawlee._utils.docs import docs_group
@@ -53,13 +53,40 @@ from ._rendering_type_predictor import DefaultRenderingTypePredictor, RenderingT
 from ._result_comparator import create_default_comparator
 
 if TYPE_CHECKING:
-    from collections.abc import MutableMapping
+    from collections.abc import Iterable, MutableMapping
+    from datetime import timedelta
     from types import TracebackType
 
     from typing_extensions import Unpack
 
     from crawlee._types import SkippedReason, UseStateFunction
+    from crawlee.crawlers._abstract_http._abstract_http_crawler import HttpCrawlerOptions
     from crawlee.crawlers._basic._basic_crawler import _BasicCrawlerOptions
+    from crawlee.http_clients import HttpClient
+
+
+class _StaticCrawlerAdditionalOptions(TypedDict):
+    """Additional arguments for the static `AbstractHttpCrawler` sub-crawler.
+
+    A value set here replaces the shared value of the same option for the static sub-crawler, and the two are not
+    merged. For example, a shared `ignore_http_error_status_codes=[500]` and a static `[404]` make the static
+    sub-crawler ignore only `404`.
+    """
+
+    navigation_timeout: NotRequired[timedelta | None]
+    """Timeout for the HTTP request."""
+
+    http_client: NotRequired[HttpClient]
+    """HTTP client the static sub-crawler uses to fetch pages. `context.send_request` uses the shared `http_client`."""
+
+    ignore_http_error_status_codes: NotRequired[Iterable[int]]
+    """HTTP status codes that are typically considered errors but should be treated as successful responses."""
+
+    additional_http_error_status_codes: NotRequired[Iterable[int]]
+    """Additional HTTP status codes treated as errors on static attempts, triggering browser fallback."""
+
+    retry_on_blocked: NotRequired[bool]
+    """If True, the static sub-crawler attempts to detect blocked requests and fall back to the browser."""
 
 
 TStaticParseResult = TypeVar('TStaticParseResult')
@@ -143,6 +170,7 @@ class AdaptivePlaywrightCrawler(
         rendering_type_predictor: RenderingTypePredictor | None = None,
         result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
+        static_crawler_specific_kwargs: _StaticCrawlerAdditionalOptions | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         statistics: Statistics[AdaptivePlaywrightCrawlerStatisticState] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
@@ -157,7 +185,7 @@ class AdaptivePlaywrightCrawler(
             result_checker: Function that evaluates whether crawling result is valid or not.
             result_comparator: Function that compares two crawling results and decides whether they are equivalent.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
-            static_crawler_specific_kwargs: `AbstractHttpCrawler` only kwargs that are passed to the sub crawler.
+            static_crawler_specific_kwargs: `AbstractHttpCrawler` kwargs passed only to the static sub crawler.
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
             statistics: A custom `Statistics[AdaptivePlaywrightCrawlerStatisticState]` instance, allowing the use of
                 non-default configuration.
@@ -177,12 +205,18 @@ class AdaptivePlaywrightCrawler(
         super().__init__(statistics=adaptive_statistics, **kwargs)
 
         # Sub crawlers related.
+        static_crawler_specific_kwargs = static_crawler_specific_kwargs or _StaticCrawlerAdditionalOptions()
         playwright_crawler_specific_kwargs = playwright_crawler_specific_kwargs or _PlaywrightCrawlerAdditionalOptions()
 
         # Each sub crawler will use custom logger .
         static_logger = getLogger('Subcrawler_static')
         static_logger.setLevel(logging.ERROR)
-        basic_crawler_kwargs_for_static_crawler: _BasicCrawlerOptions = {'_logger': static_logger, **kwargs}
+        static_crawler_kwargs: HttpCrawlerOptions[ParsedHttpCrawlingContext[TStaticParseResult]] = {
+            '_logger': static_logger,
+            'statistics': _NonPersistentStatistics(),
+            **kwargs,
+            **static_crawler_specific_kwargs,
+        }
 
         pw_logger = getLogger('Subcrawler_playwright')
         pw_logger.setLevel(logging.ERROR)
@@ -193,8 +227,7 @@ class AdaptivePlaywrightCrawler(
 
         static_crawler = static_crawler_class(
             parser=static_parser,
-            statistics=_NonPersistentStatistics(),
-            **basic_crawler_kwargs_for_static_crawler,
+            **static_crawler_kwargs,
         )
         playwright_crawler = PlaywrightCrawler(
             statistics=_NonPersistentStatistics(),
@@ -252,6 +285,8 @@ class AdaptivePlaywrightCrawler(
             playwright_crawler.statistics,
             playwright_crawler._browser_pool,  # noqa: SLF001 # Intentional access to private member.
         ]
+        if static_crawler._http_client is not self._http_client:  # noqa: SLF001
+            self._additional_context_managers.append(static_crawler._http_client)  # noqa: SLF001
 
         # Sub crawler pipeline related
         self._pw_context_pipeline = playwright_crawler._context_pipeline  # noqa:SLF001  # Intentional access to private member.
@@ -267,6 +302,8 @@ class AdaptivePlaywrightCrawler(
         parser_type: BeautifulSoupParserType = 'lxml',
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         statistics: Statistics[StatisticsState] | None = None,
+        *,
+        static_crawler_specific_kwargs: _StaticCrawlerAdditionalOptions | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag]:
         """Create `AdaptivePlaywrightCrawler` that uses `BeautifulSoup` for parsing static content."""
@@ -279,6 +316,7 @@ class AdaptivePlaywrightCrawler(
             result_checker=result_checker,
             result_comparator=result_comparator,
             static_parser=BeautifulSoupParser(parser=parser_type),
+            static_crawler_specific_kwargs=static_crawler_specific_kwargs,
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             statistics=adaptive_statistics,
             **kwargs,
@@ -292,6 +330,8 @@ class AdaptivePlaywrightCrawler(
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         statistics: Statistics[StatisticsState] | None = None,
+        *,
+        static_crawler_specific_kwargs: _StaticCrawlerAdditionalOptions | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector]:
         """Create `AdaptivePlaywrightCrawler` that uses `Parcel` for parsing static content."""
@@ -304,6 +344,7 @@ class AdaptivePlaywrightCrawler(
             result_checker=result_checker,
             result_comparator=result_comparator,
             static_parser=ParselParser(),
+            static_crawler_specific_kwargs=static_crawler_specific_kwargs,
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             statistics=adaptive_statistics,
             **kwargs,

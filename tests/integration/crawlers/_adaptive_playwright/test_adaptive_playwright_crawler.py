@@ -6,7 +6,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import cycle
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import impit
@@ -23,6 +23,7 @@ from crawlee.crawlers import (
     AdaptivePlaywrightPostNavCrawlingContext,
     AdaptivePlaywrightPreNavCrawlingContext,
     BasicCrawler,
+    PlaywrightCrawler,
     RenderingType,
     RenderingTypePrediction,
     RenderingTypePredictor,
@@ -31,6 +32,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
     AdaptivePlaywrightCrawlerStatisticState,
 )
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
+from crawlee.crawlers._beautifulsoup._beautifulsoup_parser import BeautifulSoupParser
 from crawlee.errors import ProxyError, RequestThrottledError
 from crawlee.http_clients import HttpClient, HttpCrawlingResult
 from crawlee.sessions import SessionPool
@@ -40,12 +42,13 @@ from crawlee.storages import KeyValueStore, RequestQueue
 from tests._utils import open_throttler_held_until_reclaim
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Iterator
+    from collections.abc import AsyncGenerator, Callable, Iterator
     from pathlib import Path
 
     from yarl import URL
 
     from crawlee._types import SkippedReason
+    from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler import _StaticCrawlerAdditionalOptions
 
 
 _H1_TEXT = 'Static'
@@ -1297,3 +1300,85 @@ async def test_static_throttled_error_without_backoff_falls_back_to_browser(test
     await crawler.run(test_urls[:1])
 
     assert [c.args[0] for c in rendering_types.call_args_list] == ['static', 'client only']
+
+
+@pytest.mark.parametrize(
+    'crawler_factory',
+    [
+        pytest.param(
+            lambda static_kwargs, **kwargs: AdaptivePlaywrightCrawler(
+                static_parser=BeautifulSoupParser(),
+                static_crawler_specific_kwargs=static_kwargs,
+                **kwargs,
+            ),
+            id='init',
+        ),
+        pytest.param(
+            lambda static_kwargs, **kwargs: AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+                static_crawler_specific_kwargs=static_kwargs,
+                **kwargs,
+            ),
+            id='beautifulsoup-factory',
+        ),
+        pytest.param(
+            lambda static_kwargs, **kwargs: AdaptivePlaywrightCrawler.with_parsel_static_parser(
+                static_crawler_specific_kwargs=static_kwargs,
+                **kwargs,
+            ),
+            id='parsel-factory',
+        ),
+    ],
+)
+async def test_static_crawler_specific_kwargs_applied(
+    crawler_factory: Callable[..., AdaptivePlaywrightCrawler[Any, Any, Any]],
+) -> None:
+    """Apply `static_crawler_specific_kwargs` only to the static sub crawler without overriding shared settings."""
+    shared_http_client = AsyncMock(spec=HttpClient)
+    shared_http_client.active = False
+    static_http_client = AsyncMock(spec=HttpClient)
+    static_http_client.active = False
+    static_http_client.crawl.return_value = HttpCrawlingResult(
+        http_response=Mock(status_code=404, headers={}, read=AsyncMock(return_value=b'<h1>Static page</h1>'))
+    )
+    static_navigation_timeout = timedelta(seconds=17)
+
+    static_kwargs: _StaticCrawlerAdditionalOptions = {
+        'http_client': static_http_client,
+        'navigation_timeout': static_navigation_timeout,
+        'ignore_http_error_status_codes': [404],
+    }
+
+    with patch(
+        'crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler.PlaywrightCrawler',
+        wraps=PlaywrightCrawler,
+    ) as pw_crawler_cls:
+        crawler = crawler_factory(
+            static_kwargs,
+            rendering_type_predictor=_SimpleRenderingTypePredictor(
+                rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+            ),
+            http_client=shared_http_client,
+            ignore_http_error_status_codes=[500],
+        )
+
+    pw_crawler_cls.assert_called_once()
+    pw_kwargs = pw_crawler_cls.call_args.kwargs
+    assert pw_kwargs['http_client'] is shared_http_client
+    assert pw_kwargs['ignore_http_error_status_codes'] == [500]
+    assert 'navigation_timeout' not in pw_kwargs
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        await context.push_data({'url': context.request.url})
+
+    await crawler.run(['https://example.com'])
+
+    static_http_client.crawl.assert_awaited_once()
+    call_timeout = static_http_client.crawl.call_args.kwargs['timeout']
+    assert timedelta(0) < call_timeout <= static_navigation_timeout
+    shared_http_client.crawl.assert_not_awaited()
+    static_http_client.__aenter__.assert_awaited_once()
+    static_http_client.__aexit__.assert_awaited_once()
+    assert crawler.statistics.state.http_only_request_handler_runs == 1
+    assert crawler.statistics.state.browser_request_handler_runs == 0
+    assert (await crawler.get_data()).items == [{'url': 'https://example.com'}]
