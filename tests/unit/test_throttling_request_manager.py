@@ -774,6 +774,41 @@ async def test_backoff_escalates_under_a_long_crawl_delay(manager: ThrottlingReq
         assert state.backoff_until == clock.now.return_value + manager._base_delay * 2**4
 
 
+@pytest.mark.parametrize(
+    ('raised_after', 'expected_count'),
+    [
+        pytest.param(timedelta(milliseconds=100), 2, id='raised-during-backoff'),
+        pytest.param(timedelta(seconds=2.8), 2, id='raised-after-backoff-ends'),
+        pytest.param(timedelta(seconds=5), 1, id='raised-after-decay'),
+    ],
+)
+async def test_raised_crawl_delay_keeps_backoff_run(
+    manager: ThrottlingRequestManager[RequestQueue],
+    raised_after: timedelta,
+    expected_count: int,
+) -> None:
+    """A crawl-delay raised before a 429 run decays keeps the run going, and one raised later doesn't revive it."""
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+    manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=1), scope='hostname'))
+    state = manager._domain_states[THROTTLED_DOMAIN]
+    latency = timedelta(milliseconds=200)
+
+    with _frozen_clock() as clock:
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        clock.now.return_value += latency
+        manager.record_pacing_signal(RateLimitedSignal(url))
+        clock.now.return_value += raised_after
+        manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=10), scope='hostname'))
+
+        # The retry goes out once the raised crawl-delay allows it and comes back 429 too.
+        clock.now.return_value = max(clock.now.return_value, state.throttled_until)
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        clock.now.return_value += latency
+        manager.record_pacing_signal(RateLimitedSignal(url))
+
+        assert state.consecutive_429_count == expected_count
+
+
 async def test_min_crawl_delay_paces_dispatch(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
     """`min_crawl_delay` holds a domain back after a dispatch without a robots.txt crawl-delay."""
     manager = ThrottlingRequestManager(

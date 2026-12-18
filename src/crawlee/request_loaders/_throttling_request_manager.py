@@ -451,7 +451,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 # crawl-delay raised during the fetch still holds from the last dispatch.
                 if request is None and state.crawl_delay_until == armed_crawl_delay_until:
                     state.crawl_delay_until = previous_crawl_delay_until
-                    state.extend_crawl_delay(self._min_crawl_delay)
+                    state.extend_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
             if request is not None:
                 # Completions are routed by the request's domain, so a request in the store of another domain could
                 # never be marked as handled.
@@ -749,7 +749,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         if state.crawl_delay is None or interval > state.crawl_delay:
             state.crawl_delay = interval
-            state.extend_crawl_delay(self._min_crawl_delay)
+            state.extend_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
             logger.debug('Set crawl-delay for domain "%s" to %.1fs', state.domain, interval.total_seconds())
 
         return True
@@ -1071,6 +1071,9 @@ class _DomainState:
     backoff_decays_at: datetime = _NEVER_THROTTLED
     """Time after which an incoming 429 is treated as a fresh burst rather than a continuation of the current one."""
 
+    backoff_delay: timedelta = timedelta(0)
+    """Delay of the most recent 429 backoff, which is also the quiet period that ends its run."""
+
     consecutive_429_count: int = 0
     """Number of consecutive 429 responses (for exponential backoff)."""
 
@@ -1097,6 +1100,7 @@ class _DomainState:
         If no 429 arrives for another `delay` after the domain becomes dispatchable again, the exponent resets.
         """
         self.backoff_until = now + delay
+        self.backoff_delay = delay
         # The quiet period runs from the moment the domain becomes dispatchable again, not from `backoff_until`. A
         # crawl-delay longer than `delay` sets the retry cadence, and measuring from `backoff_until` would expire the
         # window before the domain is even retried, making every 429 look like a fresh burst.
@@ -1114,11 +1118,17 @@ class _DomainState:
         if delay > timedelta(0):
             self.crawl_delay_until = now + delay
 
-    def extend_crawl_delay(self, min_crawl_delay: timedelta) -> None:
-        """Block the domain for its crawl-delay or `min_crawl_delay` from the last dispatch, if that ends later."""
+    def extend_crawl_delay(self, now: datetime, min_crawl_delay: timedelta) -> None:
+        """Block the domain for its crawl-delay or `min_crawl_delay` from the last dispatch, if that ends later.
+
+        A 429 run that hasn't decayed yet then lasts for another backoff delay after that hold ends.
+        """
         delay = max(self.crawl_delay or timedelta(0), min_crawl_delay)
         if self.last_dispatched_at is not None and delay > timedelta(0):
-            self.crawl_delay_until = max(self.crawl_delay_until, self.last_dispatched_at + delay)
+            held_until = self.last_dispatched_at + delay
+            self.crawl_delay_until = max(self.crawl_delay_until, held_until)
+            if now < self.backoff_decays_at:
+                self.backoff_decays_at = max(self.backoff_decays_at, held_until + self.backoff_delay)
 
     def reset_throttling(self) -> None:
         """Clear the transient throttle state."""
@@ -1127,5 +1137,6 @@ class _DomainState:
         self.crawl_delay_until = _NEVER_THROTTLED
         self.last_dispatched_at = None
         self.backoff_decays_at = _NEVER_THROTTLED
+        self.backoff_delay = timedelta(0)
         self.rate_limited_since = None
         self.last_rate_limited_at = None
