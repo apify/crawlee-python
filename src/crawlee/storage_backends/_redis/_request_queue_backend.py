@@ -12,6 +12,7 @@ from typing_extensions import override
 
 from crawlee import Request
 from crawlee._utils.crypto import crypto_random_object_id
+from crawlee._utils.log import request_log_extra
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import RequestQueueBackend
 from crawlee.storage_backends.models import (
@@ -440,7 +441,10 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         )
 
         if not reclaimed:
-            logger.info('Reclaiming request %s that is not in progress.', request.unique_key)
+            logger.debug(
+                "Skipping the reclaim of a request that isn't in progress in this client",
+                extra=request_log_extra(request),
+            )
             return None
 
         # Cache the request only after the script has run, so a retried call doesn't cache it twice.
