@@ -1902,3 +1902,9 @@ The `Retrying request to ...` WARNING is now logged after the `error_handler` ru
 The error of an `AdaptivePlaywrightCrawler` sub crawler that timed out now reads `rendering_type=static timed out after 60.0 seconds`, with a space before `seconds`.
 
 Most log records hold the message template and its arguments separately. `record.msg` is the template, such as `Retrying request to %s due to: %s. %s`, and `record.args` holds the values. To read the final text, use `record.getMessage()`, which formatters and handlers already do.
+
+## Adaptive crawler parses the rendered page in browser mode
+
+For HTML and XHTML pages, browser mode now builds `parsed_content` from `page.content()`. The browser can normalize markup even without JavaScript. For example, it can insert a `tbody` element, so change `table > tr` to `table > tbody > tr` where appropriate.
+
+Use `await context.http_response.read()` for the original response bytes or `await context.parse_with_static_parser()` to parse the current DOM. JSON responses, including JSON served as `text/html`, still use the response body.

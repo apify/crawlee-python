@@ -212,7 +212,9 @@ class AdaptivePlaywrightCrawlingContext(
         context_kwargs.pop('block_requests')
         context_kwargs.pop('goto_options')
         content_type = (http_response.headers.get('content-type') or '').split(';')[0].strip().lower()
-        if content_type in {'text/html', 'application/xhtml+xml'}:
+        body = await http_response.read()
+        may_be_json = body.lstrip()[:1] in (b'{', b'[')
+        if content_type in {'text/html', 'application/xhtml+xml'} and not may_be_json:
             parsed_content = await parser.parse_text(await context.page.content())
         else:
             parsed_content = await parser.parse(http_response)
