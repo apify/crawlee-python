@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from crawlee._utils.context import Collaborator
+from crawlee._utils.context import ICollaborator
 from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
@@ -12,11 +12,11 @@ if TYPE_CHECKING:
     from crawlee.http_clients._base import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
     from crawlee.sessions import SessionCookies
-    from crawlee.sessions._types import SessionInterface
+    from crawlee.sessions._types import ISession
 
 
 @docs_group('HTTP clients')
-class HttpClientInterface(Collaborator, Protocol):
+class IHttpClient(ICollaborator, Protocol):
     """The contract between a crawler and the HTTP client it sends requests with.
 
     `BaseHttpClient` is the base class of the built-in clients and handles redirects and cookies for its subclasses.
@@ -31,7 +31,7 @@ class HttpClientInterface(Collaborator, Protocol):
         method: HttpMethod = 'GET',
         headers: HttpHeaders | dict[str, str] | None = None,
         payload: HttpPayload | None = None,
-        session: SessionInterface | None = None,
+        session: ISession | None = None,
         cookies: SessionCookies | None = None,
         proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from crawlee.http_clients import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
     from crawlee.sessions import SessionCookies
-    from crawlee.sessions._types import SessionInterface
+    from crawlee.sessions._types import ISession
     from crawlee.storage_backends import StorageBackend
     from crawlee.storages import KeyValueStore
     from crawlee.storages._utils import DatasetItemSnapshots
@@ -218,7 +218,8 @@ class PushDataFunctionCall(PushDataKwargs):
     dataset_alias: str | None
 
 
-class KeyValueStoreInterface(Protocol):
+@docs_group('Storages')
+class IRequestHandlerKeyValueStore(Protocol):
     """The (limited) part of the `KeyValueStore` interface that should be accessible from a request handler."""
 
     @overload
@@ -230,7 +231,13 @@ class KeyValueStoreInterface(Protocol):
     @overload
     async def get_value(self, key: str, default_value: T | None = None) -> T | None: ...
 
-    async def get_value(self, key: str, default_value: T | None = None) -> T | None: ...
+    async def get_value(self, key: str, default_value: T | None = None) -> T | None:
+        """Get a value from the key-value store.
+
+        Args:
+            key: Key of the record to retrieve.
+            default_value: Default value returned in case the record does not exist.
+        """
 
     async def set_value(
         self,
@@ -238,7 +245,14 @@ class KeyValueStoreInterface(Protocol):
         value: Any,
         *,
         content_type: str | None = None,
-    ) -> None: ...
+    ) -> None:
+        """Set a value in the key-value store.
+
+        Args:
+            key: Key of the record to set.
+            value: Value to set. `None` deletes the record.
+            content_type: The MIME content type of the value. If not provided, it's derived from the value.
+        """
 
 
 @dataclass()
@@ -369,7 +383,7 @@ class RequestHandlerRunResult:
         id: str | None = None,
         name: str | None = None,
         alias: str | None = None,
-    ) -> KeyValueStoreInterface:
+    ) -> IRequestHandlerKeyValueStore:
         if (id, name, alias) not in self.key_value_store_changes:
             self.key_value_store_changes[id, name, alias] = KeyValueStoreChangeRecords(
                 await self._key_value_store_getter(id=id, name=name, alias=alias)
@@ -559,7 +573,6 @@ class ExtractLinksFunction(Protocol):
         """
 
 
-@docs_group('Functions')
 class GetKeyValueStoreFunction(Protocol):
     """A function for accessing a `KeyValueStore`.
 
@@ -582,10 +595,11 @@ class GetKeyValueStoreFunction(Protocol):
         """
 
 
+@docs_group('Functions')
 class GetKeyValueStoreFromRequestHandlerFunction(Protocol):
-    """A function for accessing a `KeyValueStore`.
+    """A function for accessing a `KeyValueStore` from a request handler.
 
-    It retrieves an instance of a `KeyValueStore` based on its ID or name.
+    It retrieves the `KeyValueStore` with the given ID, name or alias, as an `IRequestHandlerKeyValueStore`.
     """
 
     def __call__(
@@ -594,7 +608,7 @@ class GetKeyValueStoreFromRequestHandlerFunction(Protocol):
         id: str | None = None,
         name: str | None = None,
         alias: str | None = None,
-    ) -> Coroutine[None, None, KeyValueStoreInterface]:
+    ) -> Coroutine[None, None, IRequestHandlerKeyValueStore]:
         """Call dunder method.
 
         Args:
@@ -724,7 +738,7 @@ class BasicCrawlingContext:
     request: Request
     """Request object for the current page being processed."""
 
-    session: SessionInterface
+    session: ISession
     """Session object for the current page being processed."""
 
     proxy_info: ProxyInfo | None

@@ -25,8 +25,8 @@ from crawlee._utils.sitemap import (
     parse_sitemap,
 )
 from crawlee._utils.urls import filter_url
+from crawlee.http_clients import IHttpClient
 from crawlee.http_clients._base import HttpResponse
-from crawlee.http_clients._types import HttpClientInterface
 from tests._utils import (
     DEFAULT_URL,
     get_basic_results,
@@ -50,7 +50,7 @@ def _make_mock_client(url_map: dict[str, tuple[int, bytes]]) -> AsyncMock:
         response.read = AsyncMock(return_value=body)
         return response
 
-    client = AsyncMock(spec=HttpClientInterface)
+    client = AsyncMock(spec=IHttpClient)
     client.send_request.side_effect = send_request
     return client
 
@@ -74,7 +74,7 @@ def _make_flaky_stream_client(body: bytes, *, fail_times: int) -> tuple[AsyncMoc
         response.read_stream = read_stream
         return cast('HttpResponse', response)
 
-    client = AsyncMock(spec=HttpClientInterface)
+    client = AsyncMock(spec=IHttpClient)
     client.send_request.side_effect = send_request
     return client, attempts
 
@@ -105,7 +105,7 @@ def _make_stream_client(
         response.read_stream = read_stream
         return cast('HttpResponse', response)
 
-    client = AsyncMock(spec=HttpClientInterface)
+    client = AsyncMock(spec=IHttpClient)
     client.send_request.side_effect = send_request
     return client, fetched
 
@@ -441,7 +441,7 @@ async def test_gzip_sitemap_stops_reading_after_member_end() -> None:
         response.read_stream = read_stream
         return cast('HttpResponse', response)
 
-    client = AsyncMock(spec=HttpClientInterface)
+    client = AsyncMock(spec=IHttpClient)
     client.send_request.side_effect = send_request
 
     items = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.xml.gz'}], client)]
@@ -466,7 +466,7 @@ async def test_gzip_text_sitemap_parsed_by_extension_when_served_as_gzip() -> No
         response.read_stream = read_stream
         return cast('HttpResponse', response)
 
-    client = AsyncMock(spec=HttpClientInterface)
+    client = AsyncMock(spec=IHttpClient)
     client.send_request.side_effect = send_request
 
     items = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.txt.gz'}], client)]
@@ -514,7 +514,7 @@ async def test_sitemap_response_closed(status_code: int) -> None:
     response.status_code = status_code
     response.headers = {'content-type': 'application/xml; charset=utf-8'}
     response.read_stream = read_stream
-    client = AsyncMock(spec=HttpClientInterface)
+    client = AsyncMock(spec=IHttpClient)
     client.send_request.return_value = response
 
     [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.xml'}], client)]
@@ -965,7 +965,7 @@ async def test_discover_closes_checked_responses() -> None:
     """Test that sitemap discovery closes the response of every common path it checks."""
     response = MagicMock(spec=HttpResponse)
     response.status_code = 404
-    http_client = AsyncMock(spec=HttpClientInterface)
+    http_client = AsyncMock(spec=IHttpClient)
     http_client.send_request.return_value = response
 
     urls = [url async for url in discover_valid_sitemaps(['http://example.com/page'], http_client=http_client)]

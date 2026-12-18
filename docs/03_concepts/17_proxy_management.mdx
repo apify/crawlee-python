@@ -86,7 +86,7 @@ For more details on session management, check out the [Session management](./ses
 
 ### Custom proxy configuration
 
-Besides a `ProxyConfiguration`, the crawler and the <ApiLink to="class/SessionPool">`SessionPool`</ApiLink> take any proxy configuration that implements the <ApiLink to="class/ProxyConfigurationInterface">`ProxyConfigurationInterface`</ApiLink> protocol, such as a client of your proxy provider. It needs an async `new_proxy_info()` method, which takes the current proxy of the session or `None`, and returns a <ApiLink to="class/ProxyInfo">`ProxyInfo`</ApiLink>, or `None` for no proxy. The pool calls it for every session it creates or restores.
+Besides a `ProxyConfiguration`, the crawler and the <ApiLink to="class/SessionPool">`SessionPool`</ApiLink> take any proxy configuration that implements the <ApiLink to="class/IProxyConfiguration">`IProxyConfiguration`</ApiLink> protocol, such as a client of your proxy provider. It needs an async `new_proxy_info()` method, which takes the current proxy of the session or `None`, and returns a <ApiLink to="class/ProxyInfo">`ProxyInfo`</ApiLink>, or `None` for no proxy. The pool calls it for every session it creates or restores.
 
 A restored session passes its saved proxy. Return it, so that the session keeps its IP address. The persisted state doesn't store proxy passwords, so if the proxy <ApiLink to="class/ProxyInfo#has_redacted_password">`has_redacted_password`</ApiLink>, put the password back into its `url` and `password`, or return another proxy. Otherwise, the pool drops the session.
 

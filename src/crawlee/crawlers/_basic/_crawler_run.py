@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from crawlee.autoscaling import ConcurrencyConsumer
-    from crawlee.autoscaling._types import ConcurrencySystemInterface
+    from crawlee.autoscaling._types import IConcurrencySystem
 
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
 
@@ -36,7 +36,7 @@ class CrawlerRun(Generic[TStatisticsState]):
         self,
         *,
         logger: logging.Logger,
-        concurrency_system: ConcurrencySystemInterface,
+        concurrency_system: IConcurrencySystem,
         consumer: ConcurrencyConsumer,
         run_task_function: Callable[[str], Awaitable],
         is_task_ready_function: Callable[[], Awaitable[bool]],

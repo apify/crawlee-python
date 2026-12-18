@@ -14,10 +14,10 @@ if TYPE_CHECKING:
     from typing import Self
 
     from crawlee._types import EnqueueStrategy
-    from crawlee.http_clients._types import HttpClientInterface
+    from crawlee.http_clients._types import IHttpClient
     from crawlee.proxy_configuration import ProxyInfo
     from crawlee.sessions import SessionCookies
-    from crawlee.sessions._types import SessionInterface
+    from crawlee.sessions._types import ISession
 
 
 logger = getLogger(__name__)
@@ -28,7 +28,7 @@ class RobotsTxtFile:
         self,
         url: str,
         robots: Protego,
-        http_client: HttpClientInterface | None = None,
+        http_client: IHttpClient | None = None,
         proxy_info: ProxyInfo | None = None,
     ) -> None:
         self._robots = robots
@@ -51,10 +51,10 @@ class RobotsTxtFile:
     async def load(
         cls,
         url: str,
-        http_client: HttpClientInterface,
+        http_client: IHttpClient,
         proxy_info: ProxyInfo | None = None,
         *,
-        session: SessionInterface | None = None,
+        session: ISession | None = None,
         cookies: SessionCookies | None = None,
     ) -> Self:
         """Load the robots.txt file for a given URL.
@@ -101,10 +101,10 @@ class RobotsTxtFile:
     async def find(
         cls,
         url: str,
-        http_client: HttpClientInterface,
+        http_client: IHttpClient,
         proxy_info: ProxyInfo | None = None,
         *,
-        session: SessionInterface | None = None,
+        session: ISession | None = None,
         cookies: SessionCookies | None = None,
     ) -> Self:
         """Determine the location of a robots.txt file for a URL and fetch it.

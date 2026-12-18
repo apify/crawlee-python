@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from yarl import URL
 
     from crawlee._types import HttpMethod
-    from crawlee.http_clients import HttpClientInterface, HttpResponse
+    from crawlee.http_clients import HttpResponse, IHttpClient
     from crawlee.proxy_configuration import ProxyInfo
 
 
@@ -41,7 +41,7 @@ async def read_json(response: HttpResponse) -> dict:
     return json.loads((await response.read()).decode())
 
 
-async def warm_up(http_client: HttpClientInterface, server_url: URL) -> None:
+async def warm_up(http_client: IHttpClient, server_url: URL) -> None:
     """Send one request, so a timed request that follows does not include the client's one-time setup.
 
     The first request creates the underlying client, which can take over a second on a loaded CI runner. The

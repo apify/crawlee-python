@@ -14,8 +14,8 @@ from crawlee._utils.sitemap import DEFAULT_MAX_DEPTH
 from crawlee.crawlers import BasicCrawler
 from crawlee.events import EventManager
 from crawlee.events._types import Event, EventPersistStateData
+from crawlee.http_clients import IHttpClient
 from crawlee.http_clients._base import HttpResponse
-from crawlee.http_clients._types import HttpClientInterface
 from crawlee.request_loaders._sitemap_request_loader import SitemapRequestLoader, SitemapRequestLoaderState
 from crawlee.storages import KeyValueStore
 from tests._utils import (
@@ -165,9 +165,7 @@ async def test_sitemap_timeout_defaults_to_30_seconds(monkeypatch: pytest.Monkey
 async def test_negative_sitemap_retries_raises() -> None:
     """A negative `sitemap_retries` is rejected."""
     with pytest.raises(ValueError, match='sitemap_retries must not be negative'):
-        SitemapRequestLoader(
-            [f'{DEFAULT_URL}sitemap.xml'], http_client=AsyncMock(spec=HttpClientInterface), sitemap_retries=-1
-        )
+        SitemapRequestLoader([f'{DEFAULT_URL}sitemap.xml'], http_client=AsyncMock(spec=IHttpClient), sitemap_retries=-1)
 
 
 async def test_sitemap_loader_drains_requests_after_later_source_fails(monkeypatch: pytest.MonkeyPatch) -> None:
