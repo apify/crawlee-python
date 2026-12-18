@@ -95,7 +95,7 @@ def create_site_crawler(
 async def open_storage_client(
     storage_client_type: StorageClientType, tmp_path: Path
 ) -> AsyncGenerator[StorageClient, None]:
-    """Open a storage client that keeps its data in `tmp_path`, so a later client of the same type sees it."""
+    """Open a storage client of the given type. The SQL client keeps its database in `tmp_path`."""
     if storage_client_type == 'sql':
         async with SqlStorageClient(connection_string=f'sqlite+aiosqlite:///{tmp_path / "crawlee.db"}') as client:
             yield client

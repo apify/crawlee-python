@@ -184,7 +184,7 @@ async def site_app(scope: dict[str, Any], _receive: Receive, send: Send) -> None
     """ASGI application that serves a small linked site with its own robots.txt and sitemap.
 
     The site has the pages `/`, `/products`, `/products/<number>`, `/about` and `/private/terms`. Its robots.txt
-    disallows `/private/` and declares `/sitemap.xml`, which lists every page. Any other path responds with 404.
+    disallows `/private/` and declares `/sitemap.xml`, which lists every linked page. Any other path responds with 404.
     """
     assert scope['type'] == 'http'
     host = f'http://{get_headers_dict(scope).get("host", "localhost")}'
