@@ -302,6 +302,9 @@ class AutoscaledPool:
                         )
                         worker_task.add_done_callback(partial(self._reap_worker_task, run=run, task_id=task_id))
                         run.worker_tasks.append(worker_task)
+                        # Let the booked task take its work before the next readiness check, which would otherwise
+                        # still see that work as ready and book another task for it.
+                        await asyncio.sleep(0)
                         continue
 
                 with suppress(TimeoutError):

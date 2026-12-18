@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING
@@ -24,6 +25,33 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 
+class _InFlight:
+    """Counts the `with` blocks being executed, so that others can wait until none is."""
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._idle = asyncio.Event()
+
+    def __enter__(self) -> None:
+        if self._count == 0:
+            # An event stays bound to the event loop it was waited for in, so it isn't reused.
+            self._idle = asyncio.Event()
+        self._count += 1
+
+    def __exit__(self, *_: object) -> None:
+        self._count -= 1
+        if self._count == 0:
+            self._idle.set()
+
+    @property
+    def is_idle(self) -> bool:
+        return self._count == 0
+
+    async def wait_until_idle(self) -> None:
+        if not self.is_idle:
+            await self._idle.wait()
+
+
 @docs_group('Request loaders')
 class RequestManagerTandem(RequestManager):
     """Implements a tandem behaviour for a pair of `RequestLoader` and `RequestManager`.
@@ -35,6 +63,14 @@ class RequestManagerTandem(RequestManager):
     def __init__(self, request_loader: RequestLoader, request_manager: RequestManager) -> None:
         self._read_only_loader = request_loader
         self._read_write_manager = request_manager
+
+        self._loader_reads = _InFlight()
+        """Fetches taking a request from the loader, which still reports that request as ready."""
+
+        self._transfers = _InFlight()
+        """Fetches moving requests to the manager. Each ends by taking a request, which the manager reports as ready
+        until then.
+        """
 
     @override
     async def get_handled_count(self) -> int:
@@ -54,9 +90,17 @@ class RequestManagerTandem(RequestManager):
     @override
     async def check_readiness(self) -> RequestSourceStatus:
         loader_readiness = await self._read_only_loader.check_readiness()
+
+        # The ready request may be the one a concurrent fetch is taking. A loader that isn't ready has no such request,
+        # and a fetch can wait in it for long, so the manager's requests don't wait for that fetch.
+        if loader_readiness.status == 'ready' and not self._loader_reads.is_idle:
+            await self._loader_reads.wait_until_idle()
+            loader_readiness = await self._read_only_loader.check_readiness()
+
         if loader_readiness.status == 'ready':
             return loader_readiness
 
+        await self._transfers.wait_until_idle()
         manager_readiness = await self._read_write_manager.check_readiness()
         return join_request_source_statuses(loader_readiness, manager_readiness)
 
@@ -86,29 +130,43 @@ class RequestManagerTandem(RequestManager):
 
     @override
     async def fetch_next_request(self) -> Request | None:
-        # Only the loader's own readiness decides the transfer, so a loader that's still loading doesn't block the
-        # manager's requests.
-        if (await self._read_only_loader.check_readiness()).status != 'ready':
-            return await self._read_write_manager.fetch_next_request()
-
-        request = await self._read_only_loader.fetch_next_request()
+        request = await self._fetch_from_loader()
 
         if not request:
             return await self._read_write_manager.fetch_next_request()
 
-        try:
-            await self._read_write_manager.add_request(request, forefront=True)
-        except Exception:
-            logger.exception(
-                'Adding request from the RequestLoader to the RequestManager failed, the request has been dropped',
-                extra={'url': request.url, 'unique_key': request.unique_key},
-            )
-        finally:
-            # Mark it as processed so that the `request` doesn't get stuck in the `in_progress` status
-            # in `RequestLoader`
-            await self._read_only_loader.mark_request_as_handled(request)
+        with self._transfers:
+            while request:
+                processed: ProcessedRequest | None = None
+                try:
+                    processed = await self._read_write_manager.add_request(request, forefront=True)
+                except Exception:
+                    logger.exception(
+                        'Adding request from the RequestLoader to the RequestManager failed, '
+                        'the request has been dropped',
+                        extra={'url': request.url, 'unique_key': request.unique_key},
+                    )
+                finally:
+                    # Mark it as processed so that the `request` doesn't get stuck in the `in_progress` status
+                    # in `RequestLoader`
+                    await self._read_only_loader.mark_request_as_handled(request)
 
-        return await self._read_write_manager.fetch_next_request()
+                if processed is None or not processed.was_already_handled:
+                    break
+
+                # The manager doesn't return a request it has already handled, so the loader's next one takes its place.
+                request = await self._fetch_from_loader()
+
+            return await self._read_write_manager.fetch_next_request()
+
+    async def _fetch_from_loader(self) -> Request | None:
+        with self._loader_reads:
+            # Only the loader's own readiness decides the transfer, so a loader that's still loading doesn't block the
+            # manager's requests.
+            if (await self._read_only_loader.check_readiness()).status == 'ready':
+                return await self._read_only_loader.fetch_next_request()
+
+        return None
 
     @override
     async def reclaim_request(self, request: Request, *, forefront: bool = False) -> None:
