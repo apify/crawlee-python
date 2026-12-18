@@ -57,7 +57,7 @@ workflows:
     '.github/workflows/publish_to_pypi.yaml':
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
         - 'pypa/gh-action-pypi-publish@release/v1'
     '.github/workflows/update_playwright_version.yaml':
         - 'actions/checkout@v7.0.1'
@@ -199,6 +199,16 @@ dependencies:
         commit: 'sha1-fdcde7e606040a4668377b94402d43f37acd5b19'
         owner_id: 24586296
         repo_id: 1238646352
+    'apify/actions@v1.18.0':
+        ref: 'v1.18.0'
+        commit: 'sha1-3192e818574a9ae8fda096a986d44f22da78a17b'
+        owner_id: 24586296
+        repo_id: 1238646352
+        uses:
+            - 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803'
+            - 'actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1'
+            - 'astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b'
+            - 'astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78'
     'apify/actions@v1.9.0':
         ref: 'v1.9.0'
         commit: 'sha1-994a3e5ec79a5575ac4d81365bab7549c9687c32'
