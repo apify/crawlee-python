@@ -54,7 +54,7 @@ A protocol starts with `I`, a callable protocol ends with `Function`, and an abs
 The protocols that public signatures use are now exported, so you can type your own code against them without importing from private modules:
 
 - `crawlee.crawlers` exports the protocols of the crawling context helpers: `AddRequestsFunction`, `EnqueueLinksFunction`, `ExtendTimeoutFunction`, `ExtractLinksFunction`, `GetKeyValueStoreFromRequestHandlerFunction`, `PushDataFunction`, `SendRequestFunction` and `UseStateFunction`, plus `BlockRequestsFunction` of `PlaywrightPreNavCrawlingContext` and `ExtractFunction` of `PydanticAiCrawlingContext`.
-- `crawlee.storages` exports `IKeyValueStore`, the key-value store that `context.get_key_value_store()` returns. In v1, it was `KeyValueStoreInterface` in the private `crawlee._types` module.
+- `crawlee.storages` exports `IRequestHandlerKeyValueStore`, the key-value store that `context.get_key_value_store()` returns. In v1, it was `KeyValueStoreInterface` in the private `crawlee._types` module.
 - `crawlee.request_loaders` exports `OpenRequestManagerFunction`, the type of the `request_manager_opener` argument of `ThrottlingRequestManager`.
 - `crawlee.proxy_configuration` exports `NewUrlFunction`, the type of the `new_url_function` argument of `ProxyConfiguration`. In v1, it was the private `_NewUrlFunction`.
 

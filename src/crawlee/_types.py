@@ -219,7 +219,7 @@ class PushDataFunctionCall(PushDataKwargs):
 
 
 @docs_group('Storages')
-class IKeyValueStore(Protocol):
+class IRequestHandlerKeyValueStore(Protocol):
     """The (limited) part of the `KeyValueStore` interface that should be accessible from a request handler."""
 
     @overload
@@ -383,7 +383,7 @@ class RequestHandlerRunResult:
         id: str | None = None,
         name: str | None = None,
         alias: str | None = None,
-    ) -> IKeyValueStore:
+    ) -> IRequestHandlerKeyValueStore:
         if (id, name, alias) not in self.key_value_store_changes:
             self.key_value_store_changes[id, name, alias] = KeyValueStoreChangeRecords(
                 await self._key_value_store_getter(id=id, name=name, alias=alias)
@@ -599,7 +599,7 @@ class GetKeyValueStoreFunction(Protocol):
 class GetKeyValueStoreFromRequestHandlerFunction(Protocol):
     """A function for accessing a `KeyValueStore` from a request handler.
 
-    It retrieves the `KeyValueStore` with the given ID, name or alias, as an `IKeyValueStore`.
+    It retrieves the `KeyValueStore` with the given ID, name or alias, as an `IRequestHandlerKeyValueStore`.
     """
 
     def __call__(
@@ -608,7 +608,7 @@ class GetKeyValueStoreFromRequestHandlerFunction(Protocol):
         id: str | None = None,
         name: str | None = None,
         alias: str | None = None,
-    ) -> Coroutine[None, None, IKeyValueStore]:
+    ) -> Coroutine[None, None, IRequestHandlerKeyValueStore]:
         """Call dunder method.
 
         Args:

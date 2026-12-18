@@ -64,7 +64,7 @@ uv run poe e2e-templates-tests
 
 ### Naming
 
-- A protocol starts with `I`, such as `IConcurrencySystem`. A callable protocol ends with `Function`, such as `PushDataFunction`.
+- A protocol starts with `I`, such as `IConcurrencySystem`. A callable protocol ends with `Function` and has no `I` prefix, such as `PushDataFunction`.
 - An abstract class that only helps implement a protocol starts with `Base`, such as `BaseHttpClient` for `IHttpClient`. Public signatures take the protocol, not the base class.
 - Any other abstract class has a plain name that says what it is, such as `StorageBackend` or `RequestLoader`. `AbstractHttpCrawler` and `AbstractHttpParser` keep their prefix, because `HttpCrawler` is a concrete crawler.
 - Export every protocol that a public signature uses from a public package, so users can type their own code against it.
