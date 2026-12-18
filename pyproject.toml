@@ -315,6 +315,9 @@ include = [
 import-not-found = "ignore"
 missing-module-member = "ignore"
 
+[tool.coverage.run]
+branch = true
+
 [tool.coverage.report]
 exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "assert_never()"]
 
@@ -367,7 +370,7 @@ uv run pytest \
 help = "Run unit tests (`run_alone` tests first, then the rest in parallel)"
 
 [tool.poe.tasks.unit-tests-cov]
-# Falls back to the default core with a warning on Python < 3.12.
+# Falls back to the default core with a warning on Python < 3.14, where `sys.monitoring` can't measure branches.
 env = { COVERAGE_CORE = "sysmon" }
 shell = """
 uv run pytest \
@@ -398,7 +401,7 @@ uv run pytest \
 help = "Run integration tests (`run_alone` tests first, then the rest in parallel)"
 
 [tool.poe.tasks.integration-tests-cov]
-# Falls back to the default core with a warning on Python < 3.12.
+# Falls back to the default core with a warning on Python < 3.14, where `sys.monitoring` can't measure branches.
 env = { COVERAGE_CORE = "sysmon" }
 shell = """
 uv run pytest \
