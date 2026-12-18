@@ -946,7 +946,7 @@ async def main() -> None:
 
 A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler, and a `context.send_request` call there goes without a proxy. A request for which taking a session failed gets such a session in its `error_handler` and `failed_request_handler` too, but `context.send_request` raises a `RuntimeError` there.
 
-The crawler fetches robots.txt through the proxy of a session from its session pool, so a proxy from `create_session_settings` or `create_session_function` applies to it too. In v1, the crawler took the proxy from its own `proxy_configuration`. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
+The crawler fetches robots.txt with a session from its session pool, through the proxy and with the cookies of the session. So a proxy from `create_session_settings` or `create_session_function` applies to it too. The cookies of the robots.txt response are saved to the session, unless you pass `save_response_cookies=False`. In v1, the crawler took the proxy from its own `proxy_configuration` and sent no cookies. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
 
 ### `create_session_function` gets the session options
 
@@ -1159,6 +1159,10 @@ The `headers` argument of a client still applies to every request. Its `Authoriz
 
 `HttpHeaders` keeps the headers in the order they were passed. In v1, it sorted them by name. `HttpxHttpClient` sends the generated browser headers, then the headers of the client, then the headers passed with a request. `CurlImpersonateHttpClient` does the same with the headers of the impersonated browser in place of the generated ones. A header that overrides an earlier one keeps the earlier one's position. `ImpitHttpClient` sends the passed headers in an order of its own.
 
+### `send_request` goes through the proxy of the session
+
+`send_request` with a `session` sends the request through the proxy of the session, unless you pass another one in `proxy_info`. In v1, it took the proxy only from `proxy_info`. To send the cookies of a session without its proxy, pass `cookies=session.cookies` instead of `session`.
+
 ### A `Cookie` header is merged with the session cookies
 
 A `Cookie` header passed with a request or set on the client is merged with the session cookies while the redirect chain stays on its origin. A cookie in the header wins over a session cookie of the same name and isn't stored in the session. In v1, a `Cookie` header passed with a request replaced the session cookies with `ImpitHttpClient`, `HttpxHttpClient` and `context.send_request` of `PlaywrightCrawler`, so an empty `Cookie` header kept them out. `CurlImpersonateHttpClient` sent the session cookies in a second `Cookie` header.
@@ -1273,7 +1277,7 @@ class MyHttpClient(BaseHttpClient):
 
 ### A crawler takes any HTTP client
 
-The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client that implements the `HttpClientInterface` protocol from `crawlee.http_clients`: an async context manager with an `active` property and an async `send_request()` method with the arguments of `BaseHttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the session cookies and the redirects in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
+The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client that implements the `HttpClientInterface` protocol from `crawlee.http_clients`: an async context manager with an `active` property and an async `send_request()` method with the arguments of `BaseHttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the redirects and the cookies and proxy of the session in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
 
 `BasicCrawlerOptions.http_client` is typed by `HttpClientInterface`, so a type checker flags any other `BaseHttpClient` method called through it, such as `cleanup()`.
 
