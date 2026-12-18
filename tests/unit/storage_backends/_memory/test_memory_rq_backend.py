@@ -251,6 +251,20 @@ async def test_reclaim_of_unserializable_request_keeps_it_in_progress(rq_backend
     assert await rq_backend.get_request(fetched.unique_key) is not None
 
 
+async def test_batch_with_unserializable_request_leaves_queue_unchanged(rq_backend: MemoryRequestQueueBackend) -> None:
+    """Test that a batch with a request that fails to serialize adds none of its requests."""
+    valid = Request.from_url('https://example.com/valid')
+    unserializable = Request.from_url('https://example.com/binary', method='POST', payload=b'\xff\x00\x81')
+
+    with pytest.raises(PydanticSerializationError):
+        await rq_backend.add_batch_of_requests([valid, unserializable])
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.total_request_count == 0
+    assert metadata.pending_request_count == 0
+    assert await rq_backend.is_empty() is True
+
+
 async def test_reclaim_to_forefront_moves_request_to_the_front(rq_backend: MemoryRequestQueueBackend) -> None:
     """Test that a request reclaimed with `forefront` is fetched again ahead of the requests waiting behind it."""
     requests = [Request.from_url(f'https://example.com/{i}') for i in range(3)]

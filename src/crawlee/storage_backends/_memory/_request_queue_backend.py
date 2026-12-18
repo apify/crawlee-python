@@ -159,6 +159,19 @@ class MemoryRequestQueueBackend(RequestQueueBackend):
         new_total_request_count = self._metadata.total_request_count
         new_pending_request_count = self._metadata.pending_request_count
 
+        # Snapshot the new requests before changing any store, so a batch with a request that fails to serialize
+        # leaves the queue unchanged.
+        snapshots = dict[str, Request]()
+        for request in requests:
+            unique_key = request.unique_key
+            is_known = (
+                unique_key in self._pending_requests
+                or unique_key in self._in_progress_requests
+                or unique_key in self._handled_requests
+            )
+            if not is_known and unique_key not in snapshots:
+                snapshots[unique_key] = _snapshot(request)
+
         for request in requests:
             # Check which of the stores, if any, the request is already in.
             was_already_handled = request.unique_key in self._handled_requests
@@ -191,7 +204,7 @@ class MemoryRequestQueueBackend(RequestQueueBackend):
             # originally enqueued request: the incoming duplicate is typically a freshly built one that lost the
             # state accumulated so far (e.g. `retry_count`).
             if not was_already_present:
-                self._pending_requests[request.unique_key] = _snapshot(request)
+                self._pending_requests[request.unique_key] = snapshots[request.unique_key]
                 new_total_request_count += 1
                 new_pending_request_count += 1
 

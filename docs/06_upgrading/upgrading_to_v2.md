@@ -416,7 +416,7 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 
 ### `MemoryStorageBackend` stores copies of requests
 
-The request queue of `MemoryStorageBackend` stores a copy of each request it gets, and `fetch_next_request` and `get_request` return a new copy, the same way as its datasets and key-value stores. Changing a request after you add it, fetch it or give it back doesn't change the stored request. In v1, `MemoryStorageClient` kept the request objects themselves. The copies are made through JSON, the same way as `SqlStorageBackend` and `RedisStorageBackend` store requests, so a `user_data` value that JSON doesn't support behaves the same as on those backends.
+The request queue of `MemoryStorageBackend` stores a copy of each request it gets, and `fetch_next_request` and `get_request` return a new copy, the same way as its datasets and key-value stores. Changing a request after you add it, fetch it or give it back doesn't change the stored request. In v1, `MemoryStorageClient` kept the request objects themselves. The copies are made through JSON, the same way as `SqlStorageBackend` and `RedisStorageBackend` store requests, so a request that JSON can't hold behaves the same as on those backends. Adding a request with a `user_data` value that JSON doesn't support, or with a binary `payload` that isn't valid UTF-8, raises an error, and the queue doesn't change.
 
 ### `RequestQueueBackend.is_finished` is abstract
 
