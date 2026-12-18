@@ -363,11 +363,11 @@ class AdaptivePlaywrightCrawler(
         rendering_type_predictor: RenderingTypePredictor | None = None,
         result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
+        should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         parser_type: BeautifulSoupParserType = 'lxml',
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
-        should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[
         ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag, TFactoryStatisticsState
@@ -394,10 +394,10 @@ class AdaptivePlaywrightCrawler(
         rendering_type_predictor: RenderingTypePredictor | None = None,
         result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
+        should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
-        should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector, TFactoryStatisticsState]:
         """Create `AdaptivePlaywrightCrawler` that uses `Parsel` for parsing static content."""
