@@ -774,6 +774,41 @@ async def test_backoff_escalates_under_a_long_crawl_delay(manager: ThrottlingReq
         assert state.backoff_until == clock.now.return_value + manager._base_delay * 2**4
 
 
+@pytest.mark.parametrize(
+    ('raised_after', 'expected_count'),
+    [
+        pytest.param(timedelta(milliseconds=100), 2, id='raised-during-backoff'),
+        pytest.param(timedelta(seconds=2.8), 2, id='raised-after-backoff-ends'),
+        pytest.param(timedelta(seconds=5), 1, id='raised-after-decay'),
+    ],
+)
+async def test_raised_crawl_delay_keeps_backoff_run(
+    manager: ThrottlingRequestManager[RequestQueue],
+    raised_after: timedelta,
+    expected_count: int,
+) -> None:
+    """A crawl-delay raised before a 429 run decays keeps the run going, and one raised later doesn't revive it."""
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+    manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=1), scope='hostname'))
+    state = manager._domain_states[THROTTLED_DOMAIN]
+    latency = timedelta(milliseconds=200)
+
+    with _frozen_clock() as clock:
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        clock.now.return_value += latency
+        manager.record_pacing_signal(RateLimitedSignal(url))
+        clock.now.return_value += raised_after
+        manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=10), scope='hostname'))
+
+        # The retry goes out once the raised crawl-delay allows it and comes back 429 too.
+        clock.now.return_value = max(clock.now.return_value, state.throttled_until)
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        clock.now.return_value += latency
+        manager.record_pacing_signal(RateLimitedSignal(url))
+
+        assert state.consecutive_429_count == expected_count
+
+
 async def test_min_crawl_delay_paces_dispatch(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
     """`min_crawl_delay` holds a domain back after a dispatch without a robots.txt crawl-delay."""
     manager = ThrottlingRequestManager(
@@ -1035,6 +1070,111 @@ async def test_crawl_delay_runs_from_dispatch(manager: ThrottlingRequestManager[
         assert state.crawl_delay_until == clock.now.return_value + timedelta(seconds=30)
 
 
+@pytest.mark.parametrize(
+    'earlier',
+    [
+        pytest.param(timedelta(seconds=5), id='shorter-delay-before'),
+        pytest.param(None, id='no-delay-before'),
+    ],
+)
+async def test_raised_crawl_delay_runs_from_dispatch(
+    site_manager: ThrottlingRequestManager[RequestQueue],
+    earlier: timedelta | None,
+) -> None:
+    """A crawl-delay raised after a dispatch holds the domain for the new interval from that dispatch."""
+    if earlier is not None:
+        site_manager.record_pacing_signal(
+            MinIntervalSignal('https://www.example.com/', interval=earlier, scope='hostname')
+        )
+    await site_manager.add_requests(['https://www.example.com/page1', 'https://api.example.com/page1'])
+
+    with _frozen_clock() as clock:
+        assert await site_manager.fetch_next_request() is not None
+        clock.now.return_value += timedelta(seconds=1)
+        site_manager.record_pacing_signal(
+            MinIntervalSignal('https://api.example.com/', interval=timedelta(seconds=9), scope='hostname')
+        )
+        status = await site_manager.check_readiness()
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=9))
+
+
+async def test_empty_fetch_keeps_raised_crawl_delay(
+    site_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty fetch gives back its arm, but keeps a crawl-delay raised meanwhile from the last dispatch."""
+    site_manager.record_pacing_signal(
+        MinIntervalSignal('https://www.example.com/', interval=timedelta(seconds=5), scope='hostname')
+    )
+    await site_manager.add_request('https://www.example.com/page1')
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def empty_fetch() -> Request | None:
+        entered.set()
+        await release.wait()
+        return None
+
+    with _frozen_clock() as clock:
+        assert await site_manager.fetch_next_request() is not None
+        clock.now.return_value += timedelta(seconds=6)
+
+        sub_manager = site_manager._sub_managers['example.com']
+        monkeypatch.setattr(sub_manager, 'fetch_next_request', AsyncMock(side_effect=empty_fetch))
+        slow_fetch = asyncio.create_task(site_manager.fetch_next_request())
+        await entered.wait()
+        site_manager.record_pacing_signal(
+            MinIntervalSignal('https://api.example.com/', interval=timedelta(seconds=9), scope='hostname')
+        )
+        release.set()
+        assert await slow_fetch is None
+
+        await site_manager.add_request('https://api.example.com/page1')
+        status = await site_manager.check_readiness()
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=9))
+
+
+async def test_raised_crawl_delay_keeps_fetch_arm(
+    site_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A crawl-delay raised while a fetch is in flight doesn't shorten the window that fetch armed."""
+    site_manager.record_pacing_signal(
+        MinIntervalSignal('https://www.example.com/', interval=timedelta(seconds=5), scope='hostname')
+    )
+    await site_manager.add_requests(['https://www.example.com/page1', 'https://www.example.com/page2'])
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    with _frozen_clock() as clock:
+        assert await site_manager.fetch_next_request() is not None
+        clock.now.return_value += timedelta(seconds=6)
+
+        sub_manager = site_manager._sub_managers['example.com']
+        fetch = sub_manager.fetch_next_request
+
+        async def held_fetch() -> Request | None:
+            entered.set()
+            await release.wait()
+            return await fetch()
+
+        monkeypatch.setattr(sub_manager, 'fetch_next_request', AsyncMock(side_effect=held_fetch))
+        pending_fetch = asyncio.create_task(site_manager.fetch_next_request())
+        await entered.wait()
+        site_manager.record_pacing_signal(
+            MinIntervalSignal('https://api.example.com/', interval=timedelta(seconds=9), scope='hostname')
+        )
+        clock.now.return_value += timedelta(seconds=4)
+        status = await site_manager.check_readiness()
+
+        release.set()
+        assert await pending_fetch is not None
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=11))
+
+
 async def test_inner_dispatch_arms_crawl_delay(
     manager: ThrottlingRequestManager[RequestQueue],
     inner_queue: RequestQueue,
@@ -1048,6 +1188,27 @@ async def test_inner_dispatch_arms_crawl_delay(
 
     assert await manager.fetch_next_request() is not None
     assert await manager.fetch_next_request() is None
+
+
+async def test_raised_crawl_delay_runs_from_inner(
+    manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+) -> None:
+    """A crawl-delay raised after a dispatch from inner holds the domain from that dispatch."""
+    # Requests stored in inner before their domain was configured.
+    await inner_queue.add_requests([f'https://{THROTTLED_DOMAIN}/page1', f'https://{THROTTLED_DOMAIN}/page2'])
+
+    with _frozen_clock() as clock:
+        assert await manager.fetch_next_request() is not None
+        clock.now.return_value += timedelta(seconds=1)
+        manager.record_pacing_signal(
+            MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
+        )
+
+        assert await manager.fetch_next_request() is None
+        status = await manager.check_readiness()
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=30))
 
 
 async def test_expired_throttle_makes_the_domain_fetchable_again(
@@ -1397,6 +1558,20 @@ async def test_purge_clears_requests_and_resets_throttle_state(
     # Transient backoff state is reset.
     assert state.consecutive_429_count == 0
     assert state.throttled_until <= datetime.now(UTC)
+
+
+async def test_purge_forgets_last_dispatch(site_manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """After `purge()`, a raised crawl-delay doesn't hold the domain from a dispatch made before it."""
+    await site_manager.add_request('https://www.example.com/page1')
+    assert await site_manager.fetch_next_request() is not None
+
+    await site_manager.purge()
+    site_manager.record_pacing_signal(
+        MinIntervalSignal('https://api.example.com/', interval=timedelta(seconds=9), scope='hostname')
+    )
+    await site_manager.add_request('https://api.example.com/page1')
+
+    assert await site_manager.fetch_next_request() is not None
 
 
 async def test_processing_time_reaches_every_queue(
