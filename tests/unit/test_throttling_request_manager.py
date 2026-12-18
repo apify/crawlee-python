@@ -1587,6 +1587,28 @@ async def test_drop_keeps_passed_inner(manager: ThrottlingRequestManager[Request
     assert manager.inner is inner
 
 
+async def test_drop_resets_migrations(service_locator: ServiceLocator) -> None:
+    """Test that `drop()` clears the migration count, so requests added after it are counted right."""
+    manager = ThrottlingRequestManager(
+        domains=TEST_DOMAINS,
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+    )
+    await manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page1')
+    assert manager.inner is not None
+    # Stored in inner as if before the domain was configured, so a fetch in the cooldown moves it to the domain's RQ.
+    await manager.inner.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+    manager.record_pacing_signal(RateLimitedSignal(f'https://{THROTTLED_DOMAIN}/', wait=timedelta(seconds=60)))
+    assert await manager.fetch_next_request() is not None
+    assert await manager.fetch_next_request() is None
+
+    await manager.drop()
+    await manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page2')
+
+    assert await manager.get_total_count() == 1
+    assert await manager.get_handled_count() == 0
+
+
 async def test_processing_time_reaches_default_inner(service_locator: ServiceLocator) -> None:
     """Test that an expected processing time set before the default `inner` opens is applied to it."""
     manager = ThrottlingRequestManager(

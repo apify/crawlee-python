@@ -277,6 +277,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._sub_managers.clear()
         self._sub_managers_ready = False
         self._in_flight_from_inner.clear()
+        self._migrated_from_inner = 0
         self._domain_limit_message = None
         if self._owns_inner:
             self._inner = None
