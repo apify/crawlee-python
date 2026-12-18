@@ -41,6 +41,9 @@ async def main() -> str:
 
     data = await crawler.get_data()
 
+    # Clean up storages after the crawl
+    await storage_backend.close()
+
     # Return the results as JSON to the client
     return json.dumps(data.items)
 
