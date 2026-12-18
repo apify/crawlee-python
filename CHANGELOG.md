@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - **adaptive-crawler:** Ignore transient failures in detection ([#2438](https://github.com/apify/crawlee-python/pull/2438)) ([cbdec9c](https://github.com/apify/crawlee-python/commit/cbdec9cbb70dbef34d39747f73e5fc95014458da)) by [@chalakbilla](https://github.com/chalakbilla), closes [#2096](https://github.com/apify/crawlee-python/issues/2096)
 - **adaptive-crawler:** Allow configuration of the static sub-crawler ([#2746](https://github.com/apify/crawlee-python/pull/2746)) ([34abe1c](https://github.com/apify/crawlee-python/commit/34abe1cf92be4e5b98440d724af2c8b988d062cf)) by [@Yash0030](https://github.com/Yash0030), closes [#2724](https://github.com/apify/crawlee-python/issues/2724)
 - Treat empty environment variables as unset in `Configuration` ([#2731](https://github.com/apify/crawlee-python/pull/2731)) ([e8c9dd2](https://github.com/apify/crawlee-python/commit/e8c9dd22f8dd20804eb8075d538ddb1f12242c0d)) by [@luxiaoyu070](https://github.com/luxiaoyu070), closes [#2673](https://github.com/apify/crawlee-python/issues/2673)
+- **deps:** Pin `browserforge` below 2.0 to fix Playwright ([#2771](https://github.com/apify/crawlee-python/pull/2771)) ([11da3e1](https://github.com/apify/crawlee-python/commit/11da3e15bb3fe6d9e09432a9a67fac954c7e4d03)) by [@vdusek](https://github.com/vdusek)
 
 <!-- git-cliff-unreleased-end -->
 
