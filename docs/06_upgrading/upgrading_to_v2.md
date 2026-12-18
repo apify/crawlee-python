@@ -208,6 +208,38 @@ A session now gets its proxy once, when it's created, as described in [Sessions 
 
 The `Request.forefront` property is removed. In v1, only proxy tiers set it, and a request on which you set it yourself was retried at the front of the queue. The crawler now reclaims a failed request for a retry at the back of the queue, and a request deferred by a `RequestThrottledError` at the front. To enqueue a request at the front, pass `forefront=True` to `crawler.add_requests()`, or to `add_requests` or `reclaim_request` of the request manager.
 
+## Crawler properties move to `CrawlingRequest`
+
+`Request` is the request that request loaders and storages keep. Its crawler properties move to a new subclass, `CrawlingRequest`: `crawl_depth`, `state`, `max_retries`, `session_id`, `enqueue_strategy` and `crawlee_data`. In request handlers, hooks and error handlers, `context.request` is a `CrawlingRequest`, so code that reads these properties there needs no change.
+
+The change affects code that reads the properties from a `Request` it created itself or fetched from a request manager:
+
+- To read the properties, use `CrawlingRequest.from_request(request)`. It returns a copy.
+- To set them on a new request, create it with `CrawlingRequest.from_url()`.
+- `Request.from_url()` takes the same arguments as before. It stores `max_retries`, `session_id` and `enqueue_strategy` under the `__crawlee` key of `user_data`, and the stored format doesn't change.
+
+**Before (v1):**
+
+```python
+request = await request_queue.fetch_next_request()
+print(request.crawl_depth)
+```
+
+**Now (v2):**
+
+```python
+from crawlee import CrawlingRequest
+
+request = await request_queue.fetch_next_request()
+print(CrawlingRequest.from_request(request).crawl_depth)
+```
+
+The crawler makes a `CrawlingRequest` copy of every request it fetches from its request manager. A custom request manager gets that copy back in `reclaim_request` and `mark_request_as_handled`, so it has to match requests by `unique_key`, not by identity. The crawler also copies the `Request` objects that you pass to `context.add_requests`. It sets the crawl depth and the enqueue strategy on the copies, and your objects stay unchanged. A `CrawlingRequest` that you pass is not copied, so the crawler sets these properties on your object.
+
+A crawling context that you build yourself, such as in a test of a router, needs a `CrawlingRequest` as its `request`. The router sets `request.state`, so with a plain `Request` it raises `ValueError`. A `Request` and a `CrawlingRequest` with the same data are equal. The crawler changes the crawler data of `context.request`, such as `state`, so to check whether `context.request` is a request that you added, compare their `unique_key` values.
+
+`RequestOptions` no longer has the `id` key. `Request` has no `id` field, and `Request.from_url()` ignored the value.
+
 ## `on_skipped_request` receives the `Request`
 
 The callback registered with `on_skipped_request` gets the skipped `Request` as its first argument, so it can read the request's `user_data` and `label`. In v1, it got only the URL string. Update the callback's signature and read the URL from `request.url`.
@@ -395,6 +427,10 @@ The storages stay in memory until you drop them or call the backend's `close()`.
 `SqlStorageBackend` and `RedisStorageBackend` now lock a fetched request for 3 minutes by default, the same as Crawlee JS. In v1, the lock lasted 5 minutes. When a lock expires before the request is handled or reclaimed, another client sharing the queue can fetch the request and process it again.
 
 A crawler keeps the lock at least as long as its longest request handler timeout, counting the timeouts of its router handlers, plus 1 minute for the error handling. HTTP and Playwright crawlers add their navigation timeout, and `AdaptivePlaywrightCrawler` counts the request handler timeout twice, since it can run both sub crawlers on one request. The crawler caps this lock time at a day and logs a warning when its timeouts add up to more. Both backends lock up to 10 requests at once when they fetch them from the database, so the lock of a request starts when its batch is fetched, not when the crawler starts processing it. If processing a request can take longer, call `RequestQueue.set_expected_request_processing_time()` with the longest time you expect. Every request locked after that call stays locked at least that long. To give a single request that's still being processed more time, await `context.extend_timeout()` from the request handler. Outside a crawler, call `RequestQueue.extend_request_processing_time()`. A custom request queue backend that locks fetched requests gets the crawler's lock time and these extensions through the new `set_expected_request_processing_time` and `extend_request_processing_time` methods, which do nothing by default.
+
+### `MemoryStorageBackend` stores copies of requests
+
+The request queue of `MemoryStorageBackend` stores a copy of each request it gets, and `fetch_next_request` and `get_request` return a new copy, the same way as its datasets and key-value stores. Changing a request after you add it, fetch it or give it back doesn't change the stored request. In v1, `MemoryStorageClient` kept the request objects themselves. The copies are made through JSON, the same way as `SqlStorageBackend` and `RedisStorageBackend` store requests, so a request that JSON can't hold behaves the same as on those backends. Adding a request with a `user_data` value that JSON doesn't support, or with a binary `payload` that isn't valid UTF-8, raises an error, and the queue doesn't change.
 
 ### `RequestQueueBackend.is_finished` is abstract
 

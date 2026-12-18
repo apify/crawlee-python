@@ -1,11 +1,21 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, MutableMapping
+from copy import deepcopy
 from datetime import datetime
 from enum import IntEnum
 from typing import TYPE_CHECKING, Annotated, Any, TypedDict, cast
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, PlainValidator, TypeAdapter
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    TypeAdapter,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 from yarl import URL
 
@@ -33,7 +43,11 @@ class RequestState(IntEnum):
 
 
 class CrawleeRequestData(BaseModel):
-    """Crawlee-specific configuration stored in the `user_data`."""
+    """The crawler data of a request, stored under the `__crawlee` key of its `user_data`.
+
+    `Request.from_url` writes the options a crawler reads, and a running crawler writes `state`, `crawl_depth` and
+    `enqueue_strategy`. `CrawlingRequest` exposes the fields other than `skip_navigation` as properties.
+    """
 
     model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, validate_by_alias=True)
 
@@ -48,6 +62,7 @@ class CrawleeRequestData(BaseModel):
     """Describes the request's current lifecycle state."""
 
     skip_navigation: bool = False
+    """Whether the crawler skips the navigation for this request. Crawlee JS reads it, no Python crawler does."""
 
     crawl_depth: int = 0
     """The depth of the request in the crawl tree."""
@@ -73,6 +88,13 @@ class UserData(BaseModel, MutableMapping[str, JsonSerializable]):
 
     label: Annotated[str | None, Field()] = None
     """Label used for request routing."""
+
+    @model_validator(mode='after')
+    def _expose_label_as_item(self) -> Self:
+        """Make the validated `label` readable as `user_data['label']`, the same as one set through `__setitem__`."""
+        if self.label is not None:
+            self.__pydantic_extra__['label'] = self.label
+        return self
 
     def __getitem__(self, key: str) -> JsonSerializable:
         return self.__pydantic_extra__[key]
@@ -127,7 +149,6 @@ class RequestOptions(TypedDict):
     label: NotRequired[str | None]
     session_id: NotRequired[str | None]
     unique_key: NotRequired[str | None]
-    id: NotRequired[str | None]
     keep_url_fragment: NotRequired[bool]
     use_extended_unique_key: NotRequired[bool]
     always_enqueue: NotRequired[bool]
@@ -139,19 +160,17 @@ class RequestOptions(TypedDict):
 
 @docs_group('Storage data')
 class Request(BaseModel):
-    """Represents a request in the Crawlee framework, containing the necessary information for crawling operations.
+    """A request as request loaders and storages keep it.
 
-    The `Request` class is one of the core components in Crawlee, utilized by various components such as request
-    providers, HTTP clients, crawlers, and more. It encapsulates the essential data for executing web requests,
-    including the URL, HTTP method, headers, payload, and user data. The user data allows custom information
-    to be stored and persisted throughout the request lifecycle, including its retries.
+    It holds the data for executing a web request (the URL, HTTP method, headers, payload and user data) and the
+    processing data a request queue keeps (the retry count, the loaded URL and when the request was handled). The user
+    data stores custom information that is kept through the request lifecycle, including its retries.
 
-    Key functionalities include managing the request's identifier (`id`), unique key (`unique_key`) that is used
-    for request deduplication, controlling retries, handling state management, and enabling configuration for session
-    rotation and proxy handling.
+    The unique key (`unique_key`) is used for request deduplication. The crawler options of `Request.from_url`, such as
+    `max_retries` and `session_id`, are stored in the user data, and only `CrawlingRequest` exposes them as properties.
 
     The recommended way to create a new instance is by using the `Request.from_url` constructor, which automatically
-    generates a unique key and identifier based on the URL and request parameters.
+    generates a unique key based on the URL and request parameters.
 
     ### Usage
 
@@ -262,8 +281,8 @@ class Request(BaseModel):
 
         This is recommended constructor for creating new `Request` instances. It generates a `Request` object from
         a given URL with additional options to customize HTTP method, payload, unique key, and other request
-        properties. If no `unique_key` or `id` is provided, they are computed automatically based on the URL,
-        method and payload. It depends on the `keep_url_fragment` and `use_extended_unique_key` flags.
+        properties. If no `unique_key` is provided, it is computed automatically based on the URL, method and payload.
+        It depends on the `keep_url_fragment` and `use_extended_unique_key` flags.
 
         Args:
             url: The URL of the request.
@@ -319,6 +338,9 @@ class Request(BaseModel):
         if enqueue_strategy is not None:
             crawlee_data_dict['enqueueStrategy'] = enqueue_strategy
 
+        if session_id is not None:
+            crawlee_data_dict['session_id'] = session_id
+
         if crawlee_data_dict:
             user_data_dict['__crawlee'] = CrawleeRequestData(**crawlee_data_dict)
 
@@ -335,9 +357,6 @@ class Request(BaseModel):
         if label is not None:
             request.user_data['label'] = label
 
-        if session_id is not None:
-            request.crawlee_data.session_id = session_id
-
         return request
 
     def get_query_param_from_url(self, param: str, *, default: str | None = None) -> str | None:
@@ -351,13 +370,44 @@ class Request(BaseModel):
         return cast('UserData', self.user_data).label
 
     @property
+    def was_already_handled(self) -> bool:
+        """Indicates whether the request was handled."""
+        return self.handled_at is not None
+
+    __hash__ = None
+
+    def __eq__(self, other: object) -> bool:
+        """Compare the request data. A `Request` and a `CrawlingRequest` with the same data are equal."""
+        if not isinstance(other, Request):
+            return NotImplemented
+
+        return self.__dict__ == other.__dict__
+
+
+@docs_group('Crawling contexts')
+class CrawlingRequest(Request):
+    """A `Request` as a crawler sees it, with the crawler data of the `user_data` exposed as properties.
+
+    The crawler data is stored under the `__crawlee` key of the `user_data`, so storages persist it as plain user data.
+    This is the type of `request` in the crawling contexts, the hooks and the error handlers. The crawler makes a copy
+    of every request it fetches from its request manager with `CrawlingRequest.from_request`, so the object it passes
+    back to `reclaim_request` and `mark_request_as_handled` is that copy, matched by `unique_key`.
+    """
+
+    @classmethod
+    def from_request(cls, request: Request) -> Self:
+        """Create a `CrawlingRequest` from a copy of the data of `request`."""
+        fields = {name: deepcopy(getattr(request, name)) for name in Request.model_fields}
+        return cls.model_construct(_fields_set=set(request.model_fields_set) & set(fields), **fields)
+
+    @property
     def session_id(self) -> str | None:
         """The ID of the bound session, if there is any."""
         return self.crawlee_data.session_id
 
     @property
     def crawlee_data(self) -> CrawleeRequestData:
-        """Crawlee-specific configuration stored in the `user_data`."""
+        """The crawler data stored under the `__crawlee` key of the `user_data`."""
         user_data = cast('UserData', self.user_data)
         if user_data.crawlee_data is None:
             user_data.crawlee_data = CrawleeRequestData()
@@ -396,14 +446,9 @@ class Request(BaseModel):
     def enqueue_strategy(self, new_enqueue_strategy: EnqueueStrategy) -> None:
         self.crawlee_data.enqueue_strategy = new_enqueue_strategy
 
-    @property
-    def was_already_handled(self) -> bool:
-        """Indicates whether the request was handled."""
-        return self.handled_at is not None
-
 
 class RequestWithLock(Request):
-    """A crawling request with information about locks."""
+    """A request with information about locks."""
 
     lock_expires_at: datetime
     """The timestamp when the lock expires."""

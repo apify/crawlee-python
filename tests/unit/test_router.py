@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from crawlee import Request
+from crawlee import CrawlingRequest
 from crawlee._types import BasicCrawlingContext
 from crawlee.router import Router
 from crawlee.sessions import Session
@@ -15,7 +15,7 @@ from crawlee.sessions import Session
 class MockContext(BasicCrawlingContext):
     def __init__(self, *, label: str | None) -> None:
         super().__init__(
-            request=Request.from_url(url='https://example.com/', user_data={'label': label}),
+            request=CrawlingRequest.from_url(url='https://example.com/', user_data={'label': label}),
             session=Session(),
             send_request=AsyncMock(),
             add_requests=AsyncMock(),

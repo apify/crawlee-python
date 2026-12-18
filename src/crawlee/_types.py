@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from typing import NotRequired, Required, Self, Unpack
 
     from crawlee import Glob, Request
-    from crawlee._request import RequestOptions
+    from crawlee._request import CrawlingRequest, RequestOptions
     from crawlee.configuration import Configuration
     from crawlee.http_clients import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
@@ -735,7 +735,7 @@ class BasicCrawlingContext:
     specific crawlers to provide additional functionality.
     """
 
-    request: Request
+    request: CrawlingRequest
     """Request object for the current page being processed."""
 
     session: ISession

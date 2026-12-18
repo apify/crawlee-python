@@ -282,6 +282,8 @@ class AdaptivePlaywrightCrawler(
         static_crawler_kwargs: HttpCrawlerOptions[ParsedHttpCrawlingContext[TStaticParseResult]] = {
             **kwargs,
             'logger': static_logger,
+            'save_response_cookies': save_response_cookies,
+            'statistics': self._own_or_borrow(None, _NonPersistentStatistics),
             **static_crawler_specific_kwargs,
         }
 
@@ -298,8 +300,6 @@ class AdaptivePlaywrightCrawler(
         try:
             static_crawler = static_crawler_class(
                 parser=static_parser,
-                save_response_cookies=save_response_cookies,
-                statistics=self._own_or_borrow(None, _NonPersistentStatistics),
                 **static_crawler_kwargs,
             )
             sub_crawlers.append(static_crawler)

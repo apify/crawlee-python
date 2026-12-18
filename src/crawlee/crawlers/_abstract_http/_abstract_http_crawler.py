@@ -9,7 +9,7 @@ from more_itertools import partition
 from pydantic import ValidationError
 from typing_extensions import TypeVar, override
 
-from crawlee._request import Request, RequestOptions, RequestState
+from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestState
 from crawlee._utils.docs import docs_group
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.time import SharedTimeout
@@ -267,7 +267,7 @@ class AbstractHttpCrawler(
                         request_options = transform_request_options
 
                 try:
-                    request = Request.from_url(**request_options)
+                    request = CrawlingRequest.from_url(**request_options)
                 except ValidationError as exc:
                     context.log.debug(
                         (

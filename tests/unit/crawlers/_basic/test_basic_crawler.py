@@ -23,7 +23,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, create_autospec
 
 import pytest
 
-from crawlee import ConcurrencySettings, Glob, service_locator
+from crawlee import ConcurrencySettings, CrawlingRequest, Glob, service_locator
 from crawlee._log_config import CrawleeLogFormatter
 from crawlee._request import Request, RequestState
 from crawlee._types import BasicCrawlingContext, EnqueueLinksKwargs
@@ -461,7 +461,7 @@ async def test_error_handler_return_ignored(error: Exception) -> None:
     assert await queue.get_request(returned_request.unique_key) is None
     stored_request = await queue.get_request(request.unique_key)
     assert stored_request is not None
-    assert stored_request.state == RequestState.ERROR
+    assert CrawlingRequest.from_request(stored_request).state == RequestState.ERROR
 
 
 @pytest.mark.parametrize(
@@ -653,6 +653,21 @@ async def test_error_handler_crash_reclaims_request() -> None:
     request = await request_manager.fetch_next_request()
     assert request is not None
     handler_calls.assert_called_once()
+
+
+async def test_failed_request_copy_reclaims_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetched request that can't be copied ends the crawl and goes back to the request manager unprocessed."""
+    request_handler = AsyncMock()
+    crawler = BasicCrawler(configure_logging=False, request_handler=request_handler)
+    monkeypatch.setattr(CrawlingRequest, 'from_request', Mock(side_effect=TypeError('Copy failed')))
+
+    with pytest.raises(TypeError, match='Copy failed'):
+        async with asyncio.timeout(10):
+            await crawler.run(['https://a.placeholder.com'])
+
+    request_handler.assert_not_awaited()
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.fetch_next_request() is not None
 
 
 async def test_failed_mark_ends_crawl() -> None:
@@ -1569,7 +1584,9 @@ async def test_handlers_use_context_helpers(tmp_path: Path, handler: str) -> Non
 
     assert test_value == await kvs.get_value(test_key)
     assert [test_data] == (await dataset.get_data()).items
-    assert test_request == await rq.fetch_next_request()
+    fetched_request = await rq.fetch_next_request()
+    assert fetched_request is not None
+    assert fetched_request.unique_key == test_request.unique_key
 
 
 async def test_error_while_handling_failed_request_ends_crawl(
@@ -2893,7 +2910,7 @@ async def test_max_crawl_depth() -> None:
     async def handler(context: BasicCrawlingContext) -> None:
         processed_urls.append(context.request.url)
 
-    start_request = Request.from_url('https://someplace.com/', label='start')
+    start_request = CrawlingRequest.from_url('https://someplace.com/', label='start')
     start_request.crawl_depth = 2
 
     stats = await crawler.run([start_request])
@@ -5280,10 +5297,44 @@ async def test_add_requests_with_rq_param(queue_name: str | None, queue_alias: s
     while request := await rq.fetch_next_request():
         requests_from_queue.append(request)
 
-    assert requests_from_queue == check_requests
+    assert [request.unique_key for request in requests_from_queue] == [request.unique_key for request in check_requests]
     assert visit_urls == {'https://start.placeholder.com'}
 
     await rq.drop()
+
+
+async def test_add_requests_copies_caller_requests() -> None:
+    """`context.add_requests` sets the crawl depth and enqueue strategy on copies of the `Request` objects it gets."""
+    requests = [Request.from_url('https://a.placeholder.com'), Request.from_url('https://b.placeholder.com')]
+    original_dumps = [request.model_dump() for request in requests]
+    added_requests = dict[str, tuple[int, str | None]]()
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        if context.request.crawl_depth == 0:
+            await context.add_requests(requests, strategy='all')
+        else:
+            added_requests[context.request.url] = (context.request.crawl_depth, context.request.enqueue_strategy)
+
+    crawler = BasicCrawler(request_handler=handler)
+    await crawler.run(['https://start.placeholder.com'])
+
+    assert added_requests == {'https://a.placeholder.com': (1, 'all'), 'https://b.placeholder.com': (1, 'all')}
+    assert [request.model_dump() for request in requests] == original_dumps
+
+
+async def test_add_requests_updates_crawling_request() -> None:
+    """`context.add_requests` sets the crawl depth and enqueue strategy on a `CrawlingRequest` it gets."""
+    request = CrawlingRequest.from_url('https://a.placeholder.com')
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        if context.request.crawl_depth == 0:
+            await context.add_requests([request], strategy='all')
+
+    crawler = BasicCrawler(request_handler=handler)
+    await crawler.run(['https://start.placeholder.com'])
+
+    assert request.crawl_depth == 1
+    assert request.enqueue_strategy == 'all'
 
 
 @pytest.mark.parametrize(
