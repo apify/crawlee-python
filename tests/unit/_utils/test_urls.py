@@ -53,11 +53,19 @@ def test_convert_to_absolute_url() -> None:
         pytest.param('http://tel:+911234567890', [], id='port-out-of-range'),
         pytest.param('http://[::1', [], id='unclosed-ipv6-bracket'),
         pytest.param('http://xn--a.com/', [], id='invalid-idna-host'),
+        pytest.param('http://[]@', [], id='empty-host-after-bracketed-userinfo'),
+        pytest.param('//[]@', [], id='protocol-relative-empty-host-after-bracketed-userinfo'),
     ],
 )
 def test_to_absolute_url_iterator(url: str, expected: list[str]) -> None:
     """Relative URLs are resolved against the base URL, and URLs that cannot be used are skipped."""
     assert list(to_absolute_url_iterator('https://base.com/dir/', iter([url]))) == expected
+
+
+def test_convert_to_absolute_url_rejects_unparsable_url() -> None:
+    """A relative URL that cannot be parsed raises `ValueError`."""
+    with pytest.raises(ValueError, match='Invalid URL'):
+        convert_to_absolute_url('https://base.com/', '//[]@')
 
 
 def test_validate_http_url() -> None:
@@ -174,6 +182,7 @@ def test_filter_url_same_domain(origin: str, target: str, *, expected: bool) -> 
         pytest.param('http://example.com:99999/', id='port-out-of-range'),
         pytest.param('http://[::1', id='unclosed-ipv6-bracket'),
         pytest.param('http://xn--a.com/', id='invalid-idna-host'),
+        pytest.param('http://[]@', id='empty-host-after-bracketed-userinfo'),
     ],
 )
 def test_filter_url_rejects_unparsable_target(strategy: EnqueueStrategy, target: str) -> None:
