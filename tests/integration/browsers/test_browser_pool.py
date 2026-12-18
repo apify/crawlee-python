@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
 from crawlee.browsers import BrowserPool, PlaywrightBrowserController, PlaywrightBrowserPlugin
@@ -261,6 +263,38 @@ async def test_browser_pool_retire_browser_after_page_count(
             assert first_browser is second_browser
         else:
             assert first_browser is not second_browser
+
+
+@pytest.mark.parametrize(
+    'use_incognito_pages',
+    [
+        pytest.param(True, id='incognito-pages'),
+        pytest.param(False, id='persistent-context'),
+    ],
+)
+async def test_crashed_browser_is_retired(*, use_incognito_pages: bool) -> None:
+    """After a browser crashes, the next page opens in a new browser and the crashed one is retired."""
+    async with BrowserPool.with_default_plugin(use_incognito_pages=use_incognito_pages) as browser_pool:
+        crawlee_page = await browser_pool.new_page()
+        crashed_browser = browser_pool.active_browsers[0]
+        cdp_session = await crawlee_page.page.context.new_cdp_session(crawlee_page.page)
+
+        # The browser dies before it answers, so the command itself fails.
+        with contextlib.suppress(PlaywrightError):
+            await cdp_session.send('Browser.crash')
+
+        # Each mode flips the flag in a different Playwright listener, so poll the flag itself.
+        async def wait_for_disconnect() -> None:
+            while crashed_browser.is_browser_connected:  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+
+        await asyncio.wait_for(wait_for_disconnect(), timeout=10)
+
+        new_page = await browser_pool.new_page()
+
+        assert crashed_browser not in browser_pool.active_browsers
+        assert crashed_browser in browser_pool.inactive_browsers
+        assert new_page.page.context is not crawlee_page.page.context
 
 
 async def test_pre_page_create_hook_is_called() -> None:

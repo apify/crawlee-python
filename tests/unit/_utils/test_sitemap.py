@@ -1,9 +1,10 @@
 import gzip
 import logging
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from xml.sax.expatreader import ExpatParser
 
 import pytest
@@ -177,6 +178,17 @@ async def test_raw_source_without_url_uses_content_hash_as_origin() -> None:
     assert origin is not None
     assert origin.startswith('raw://')
     assert all(item.origin_sitemap_url == origin for item in items)
+
+
+async def test_raw_source_content_hashed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `raw://` origin of a raw source is computed once per source."""
+    sha256_mock = Mock(wraps=sha256)
+    monkeypatch.setattr('crawlee._utils.sitemap.sha256', sha256_mock)
+
+    items = [item async for item in parse_sitemap([{'type': 'raw', 'content': get_basic_sitemap()}])]
+
+    assert len(items) == 5
+    assert sha256_mock.call_count == 1
 
 
 async def test_malformed_sitemap_keeps_urls() -> None:
@@ -691,6 +703,126 @@ async def test_sitemap_with_entity_declaration_is_rejected(caplog: pytest.LogCap
 
     assert sitemap.urls == []
     assert 'Entity declarations are not allowed in sitemaps' in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('content', 'expected_urls'),
+    [
+        pytest.param(
+            '<ns0:urlset xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            '<ns0:url><ns0:loc>https://example.com/a</ns0:loc></ns0:url>'
+            '</ns0:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-urlset',
+        ),
+        pytest.param(
+            '<s:urlset xmlns:s="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            '<url><loc>https://example.com/a</loc></url>'
+            '</s:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-root-unprefixed-children',
+        ),
+        pytest.param(
+            '<s:urlset xmlns:s="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            '<url><loc>https://example.com/a</loc></url>'
+            '</s:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-root-without-default-namespace',
+        ),
+        pytest.param(
+            '<s:urlset xmlns:s="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns="">'
+            '<url><loc>https://example.com/a</loc></url>'
+            '</s:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-root-empty-default-namespace',
+        ),
+        pytest.param(
+            '<ns0:urlset xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">'
+            '<ns0:url><ns0:loc>https://example.com/a</ns0:loc>'
+            '<image:image><image:loc>https://example.com/a.png</image:loc></image:image></ns0:url>'
+            '</ns0:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-urlset-extension-namespace-ignored',
+        ),
+        pytest.param(
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">'
+            '<url><loc>https://example.com/a</loc>'
+            '<image:image><image:loc>https://example.com/a.png</image:loc></image:image></url>'
+            '</urlset>',
+            ['https://example.com/a'],
+            id='extension-namespace-ignored',
+        ),
+        pytest.param(
+            '<ns0:urlset xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns="http://www.google.com/schemas/sitemap-image/1.1">'
+            '<ns0:url><ns0:loc>https://example.com/a</ns0:loc>'
+            '<image><loc>https://example.com/a.png</loc></image></ns0:url>'
+            '</ns0:urlset>',
+            ['https://example.com/a'],
+            id='prefixed-root-extension-default-namespace-ignored',
+        ),
+        pytest.param(
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns:sm="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            '<sm:url><sm:loc>https://example.com/a</sm:loc></sm:url>'
+            '</urlset>',
+            ['https://example.com/a'],
+            id='unprefixed-root-prefixed-children',
+        ),
+        pytest.param(
+            '<x:urlset xmlns:x="http://example.com/other"><x:url><x:loc>https://example.com/a</x:loc></x:url></x:urlset>',
+            [],
+            id='prefix-of-another-namespace-ignored',
+        ),
+    ],
+)
+async def test_sitemap_with_namespace_prefix(content: str, expected_urls: list[str]) -> None:
+    """Unprefixed tags and tags with a prefix bound to the sitemap namespace are parsed, other tags are ignored."""
+    sitemap = await Sitemap.from_xml_string(content)
+
+    assert sitemap.urls == expected_urls
+
+
+async def test_xml_parser_reads_prefixed_sitemap_index() -> None:
+    """A sitemap index whose tags have a namespace prefix yields its nested sitemaps."""
+    parser = _XmlSitemapParser()
+    content = (
+        '<ns0:sitemapindex xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        '<ns0:sitemap><ns0:loc>https://example.com/sitemap-1.xml</ns0:loc></ns0:sitemap>'
+        '</ns0:sitemapindex>'
+    )
+
+    items = [item async for item in parser.process_chunk(content)]
+    items += [item async for item in parser.flush()]
+
+    assert items == [{'type': 'sitemap_url', 'url': 'https://example.com/sitemap-1.xml'}]
+
+
+def test_xml_handler_reads_metadata_from_prefixed_url() -> None:
+    """All tags of a <url> block with a namespace prefix are read."""
+    handler = _XMLSaxSitemapHandler()
+    parser = ExpatParser()
+    parser.setContentHandler(handler)
+    parser.feed(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<ns0:urlset xmlns:ns0="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        '<ns0:url><ns0:loc>https://example.com/a</ns0:loc><ns0:lastmod>2005-01-01</ns0:lastmod>'
+        '<ns0:changefreq>daily</ns0:changefreq><ns0:priority>0.4</ns0:priority></ns0:url>'
+        '</ns0:urlset>'
+    )
+
+    assert handler.items == [
+        {
+            'type': 'url',
+            'loc': 'https://example.com/a',
+            'lastmod': datetime(2005, 1, 1),  # noqa: DTZ001
+            'changefreq': 'daily',
+            'priority': 0.4,
+        }
+    ]
 
 
 def test_xml_handler_discards_metadata_from_url_without_loc() -> None:

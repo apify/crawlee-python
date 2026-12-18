@@ -8,6 +8,7 @@ from typing_extensions import override
 
 from crawlee._utils.docs import docs_group
 from crawlee._utils.html import decode_html_body, get_declared_html_encoding
+from crawlee._utils.http import parse_content_type_media_type
 from crawlee.crawlers._abstract_http import AbstractHttpParser
 
 if TYPE_CHECKING:
@@ -61,7 +62,7 @@ class ParselParser(AbstractHttpParser[Selector, Selector]):
         may_be_json = body.lstrip()[:1] in (b'{', b'[') if text is None else text.lstrip()[:1] in ('{', '[')
 
         # Parsel reads a page starting with an XML declaration as XML, where CSS selectors miss XHTML elements.
-        media_type = (content_type or '').split(';')[0].strip().lower()
+        media_type = parse_content_type_media_type(content_type)
         selector_type = 'html' if media_type in {'text/html', 'application/xhtml+xml'} and not may_be_json else None
 
         if text is None:

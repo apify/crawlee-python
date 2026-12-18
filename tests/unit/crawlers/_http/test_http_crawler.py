@@ -76,3 +76,42 @@ async def test_throttled_429_is_deferred(crawler_kwargs: dict[str, Any], monkeyp
     assert session is not None
     assert session.error_score == 0
     assert session.is_usable
+
+
+@pytest.mark.parametrize(
+    ('body', 'content_type', 'expected_html'),
+    [
+        pytest.param(b'<p>\xc3\xa9t\xc3\xa9</p>', 'text/html', '<p>\u00e9t\u00e9</p>', id='undeclared-utf-8'),
+        pytest.param(
+            b'<p>\xe9t\xe9</p>', 'text/html; charset=iso-8859-1', '<p>\u00e9t\u00e9</p>', id='charset-in-header'
+        ),
+        pytest.param(
+            b'<meta charset="windows-1252"><p>\xe9t\xe9</p>',
+            'text/html',
+            '<meta charset="windows-1252"><p>\u00e9t\u00e9</p>',
+            id='charset-in-meta',
+        ),
+        pytest.param(b'\xef\xbb\xbf<p>hi</p>', 'text/html', '<p>hi</p>', id='utf-8-bom'),
+        pytest.param(b'<p>\xe9t\xe9</p>', 'text/html', '<p>\ufffdt\ufffd</p>', id='undeclared-latin-1-html'),
+        pytest.param(b'<a>\xe9t\xe9</a>', 'application/xml', '<a>\ufffdt\ufffd</a>', id='undeclared-latin-1-xml'),
+        pytest.param(b'\x89PNG\r\n\x1a\n\x00\xff\xfe', 'image/png', None, id='binary'),
+        pytest.param(b'%PDF-1.7\n\xe2\xe3\xcf\xd3', 'application/pdf; charset=utf-8', None, id='binary-with-charset'),
+        pytest.param(b'\xff\xfe\x00\xd8\x00\xdc', 'application/octet-stream', None, id='binary-with-bom-bytes'),
+    ],
+)
+async def test_get_snapshot_decodes_the_page_charset(body: bytes, content_type: str, expected_html: str | None) -> None:
+    """The HTML snapshot is decoded with the page charset, and a non-markup body that is not text gives no HTML."""
+    http_client = AsyncMock(spec=HttpClient)
+    http_client.crawl.return_value = HttpCrawlingResult(
+        http_response=Mock(status_code=200, headers={'content-type': content_type}, read=AsyncMock(return_value=body))
+    )
+    snapshots = []
+
+    async def request_handler(context: HttpCrawlingContext) -> None:
+        snapshots.append(await context.get_snapshot())
+
+    crawler = HttpCrawler(http_client=http_client, request_handler=request_handler)
+    await crawler.run(['https://example.com/'])
+
+    assert len(snapshots) == 1
+    assert snapshots[0].html == expected_html
