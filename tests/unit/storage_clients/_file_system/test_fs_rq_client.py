@@ -433,9 +433,9 @@ async def test_reclaim_request_without_request_file(
 @pytest.mark.parametrize(
     ('request_file_content', 'expected_warning'),
     [
-        pytest.param(None, 'not found.', id='missing-file'),
-        pytest.param('{', 'Failed to parse request file', id='invalid-json'),
-        pytest.param('{}', 'Failed to validate request file', id='invalid-schema'),
+        pytest.param(None, 'Request file "{path}" not found.', id='missing-file'),
+        pytest.param('{', 'Failed to parse request file {path}', id='invalid-json'),
+        pytest.param('{}', 'Failed to validate request file {path}', id='invalid-schema'),
     ],
 )
 async def test_broken_request_file_is_skipped(
@@ -460,7 +460,7 @@ async def test_broken_request_file_is_skipped(
     assert fetched_request.unique_key == valid_request.unique_key
     assert await rq_client.get_request(broken_request.unique_key) is None
 
-    assert expected_warning in caplog.text
+    assert expected_warning.format(path=request_path) in caplog.text
     assert f'Request file for "{broken_request.unique_key}" is missing or invalid, skipping.' in caplog.text
     assert f'Request with unique key "{broken_request.unique_key}" not found in the queue.' in caplog.text
 
@@ -481,3 +481,5 @@ async def test_reopen_skips_broken_request_files(
     assert fetched_request.unique_key == request.unique_key
     assert await reopened_client.fetch_next_request() is None
     assert 'Failed to parse request file' in caplog.text
+
+    await reopened_client.drop()

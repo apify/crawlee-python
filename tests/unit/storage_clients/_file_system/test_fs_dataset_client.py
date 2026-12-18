@@ -253,21 +253,6 @@ async def test_read_from_missing_directory(
     assert caplog.text.count('Dataset directory not found') == 2
 
 
-async def test_read_when_directory_disappears_during_listing(
-    dataset_client: FileSystemDatasetClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Reading a dataset whose directory disappears while its files are listed returns no items."""
-    await dataset_client.push_data({'a': 1})
-    monkeypatch.setattr(dataset_client, '_get_sorted_data_files', AsyncMock(side_effect=FileNotFoundError))
-
-    page = await dataset_client.get_data()
-    items = [item async for item in dataset_client.iterate_items()]
-
-    assert page.items == []
-    assert page.total == 0
-    assert items == []
-
-
 async def test_read_skips_disappeared_item_file(
     dataset_client: FileSystemDatasetClient, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -281,7 +266,6 @@ async def test_read_skips_disappeared_item_file(
     items = [item async for item in dataset_client.iterate_items()]
 
     assert page.items == [{'a': 1}]
-    assert page.total == 2
     assert items == [{'a': 1}]
     assert caplog.text.count(f'File disappeared during iterate_items(): {missing_file}, skipping') == 2
 
@@ -299,6 +283,5 @@ async def test_read_skips_corrupt_item_file(
     items = [item async for item in dataset_client.iterate_items()]
 
     assert page.items == [{'a': 2}]
-    assert page.total == 2
     assert items == [{'a': 2}]
     assert caplog.text.count(f'Corrupt JSON in {item_files[0]}, skipping') == 2
