@@ -64,6 +64,11 @@ def test_empty_environment_alias_falls_through_to_next_value(monkeypatch: pytest
     assert Configuration().headless is False
 
 
+def test_empty_constructor_argument_is_kept() -> None:
+    """An explicit empty string should not fall back to the default."""
+    assert Configuration(storage_dir='').storage_dir == ''
+
+
 def test_global_configuration_works() -> None:
     assert (
         Configuration.get_global_configuration()

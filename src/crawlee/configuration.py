@@ -25,7 +25,7 @@ class Configuration(BaseSettings):
     such as changing the default storage directory, the default storage IDs, the timeout for internal
     operations, and more.
 
-    Settings can also be configured via environment variables, prefixed with `CRAWLEE_`. Empty values are ignored.
+    Settings can also be configured via environment variables, prefixed with `CRAWLEE_`. Empty ones are ignored.
     """
 
     # TODO: https://github.com/pydantic/pydantic-settings/issues/706
