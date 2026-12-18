@@ -2783,7 +2783,7 @@ async def test_processing_time_reaches_new_domain_after_purge(
     inner_queue: RequestQueue,
     service_locator: ServiceLocator,
 ) -> None:
-    """A sub-manager opened after `purge()` and a later hint still gets the hint."""
+    """A sub-manager opened after `purge()` gets the hint set after the purge."""
     sub_manager = AsyncMock(spec=RequestQueue)
     manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
         inner_queue,
