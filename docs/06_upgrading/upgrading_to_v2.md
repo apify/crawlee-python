@@ -1361,7 +1361,7 @@ The requests record is a gzipped JSON array of the requests, the same as in Craw
 
 If the first use of a `RequestList` fails or is cancelled while it reads the source to persist the requests or to skip to a restored position, every later call raises `RuntimeError` and the list persists no requests. To try again, create a new list. A failure before the list reads the source, such as a storage error, lets the next call load again. In v1, later calls went on as if the load had succeeded and served whatever the source had left.
 
-A position past the end of the list, such as a restored one after the source got shorter, raises `RuntimeError` too. In v1, the list skipped to the end without an error.
+A position past the end of the list, such as a restored one after the source got shorter, raises `RuntimeError` too. In v1, a position saved at the end of the list restored without an error.
 
 ### Request counts
 
