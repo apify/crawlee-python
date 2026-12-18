@@ -218,7 +218,7 @@ class FileSystemRequestQueueClient(RequestQueueClient):
                             break
                     finally:
                         await asyncio.to_thread(file.close)
-                except (json.JSONDecodeError, ValidationError):
+                except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
                     continue
 
             if not found:
@@ -777,17 +777,14 @@ class FileSystemRequestQueueClient(RequestQueueClient):
         Returns:
             The parsed `Request` object or `None` if the file could not be read or parsed.
         """
-        # Read the request file in a thread to avoid blocking the event loop.
+        # Read the request file in a thread to avoid blocking the event loop, then parse it as JSON.
         try:
             file_content = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
+            parsed = json.loads(file_content)
         except FileNotFoundError:
             logger.warning(f'Request file "{file_path}" not found.')
             return None
-
-        # Parse the file content as JSON.
-        try:
-            parsed = json.loads(file_content)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             logger.warning(f'Failed to parse request file {file_path}: {exc!s}')
             return None
 

@@ -149,7 +149,7 @@ class FileSystemKeyValueStoreClient(KeyValueStoreClient):
                             break
                     finally:
                         await asyncio.to_thread(file.close)
-                except (json.JSONDecodeError, ValidationError):
+                except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
                     continue
 
             if not found:
@@ -248,7 +248,7 @@ class FileSystemKeyValueStoreClient(KeyValueStoreClient):
 
             try:
                 metadata_content = json.load(file)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 logger.warning(f'Invalid metadata file for key "{key}"')
                 return None
             finally:
@@ -466,7 +466,7 @@ class FileSystemKeyValueStoreClient(KeyValueStoreClient):
                 continue
 
             # Only process metadata files for records
-            if not file_path.name.endswith(f'.{METADATA_FILENAME}'):
+            if not file_path.name.endswith(f'.{METADATA_FILENAME}') or not file_path.is_file():
                 continue
 
             # Extract the base key name from the metadata filename
@@ -475,13 +475,11 @@ class FileSystemKeyValueStoreClient(KeyValueStoreClient):
             # Try to read and parse the metadata file
             try:
                 metadata_content = file_path.read_text(encoding='utf-8')
+                metadata_dict = json.loads(metadata_content)
             except FileNotFoundError:
                 logger.warning(f'Metadata file disappeared for key "{key_name}", skipping it.')
                 continue
-
-            try:
-                metadata_dict = json.loads(metadata_content)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 logger.warning(f'Failed to decode metadata file for key "{key_name}", skipping it.')
                 continue
 

@@ -151,7 +151,7 @@ class FileSystemDatasetClient(DatasetClient):
                             break
                     finally:
                         await asyncio.to_thread(file.close)
-                except (json.JSONDecodeError, ValidationError):
+                except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
                     continue
 
             if not found:
@@ -306,13 +306,11 @@ class FileSystemDatasetClient(DatasetClient):
         for file_path in selected_files:
             try:
                 file_content = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
+                item = json.loads(file_content)
             except FileNotFoundError:
                 logger.warning(f'File disappeared during iterate_items(): {file_path}, skipping')
                 continue
-
-            try:
-                item = json.loads(file_content)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 logger.exception(f'Corrupt JSON in {file_path}, skipping')
                 continue
 
@@ -390,13 +388,11 @@ class FileSystemDatasetClient(DatasetClient):
         for file_path in selected_files:
             try:
                 file_content = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
+                item = json.loads(file_content)
             except FileNotFoundError:
                 logger.warning(f'File disappeared during iterate_items(): {file_path}, skipping')
                 continue
-
-            try:
-                item = json.loads(file_content)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 logger.exception(f'Corrupt JSON in {file_path}, skipping')
                 continue
 
@@ -472,7 +468,7 @@ class FileSystemDatasetClient(DatasetClient):
         # Retrieve and sort all JSON files in the dataset directory numerically.
         files = await asyncio.to_thread(
             lambda: sorted(
-                self.path_to_dataset.glob('*.json'),
+                filter(Path.is_file, self.path_to_dataset.glob('*.json')),
                 key=lambda f: int(f.stem) if f.stem.isdigit() else 0,
             )
         )
