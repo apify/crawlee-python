@@ -231,6 +231,78 @@ async def test_redirect_response_closed_on_invalid_location(monkeypatch: pytest.
     redirect.aclose.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    'location',
+    [
+        pytest.param('ftp://files.example.com/data.csv', id='ftp'),
+        pytest.param('file:///etc/passwd', id='file'),
+        pytest.param('gopher://127.0.0.1:6379/_PING', id='gopher'),
+        pytest.param('javascript:alert(1)', id='javascript'),
+    ],
+)
+async def test_redirect_to_non_http_scheme_raises_and_closes_response(
+    monkeypatch: pytest.MonkeyPatch, location: str
+) -> None:
+    """Test that redirecting to a non-HTTP(S) scheme fails and closes the redirect response."""
+    url = 'https://example.com/'
+    redirect = Mock(spec=HttpResponse, status_code=302, headers={'location': location}, url=url, headers_set_cookie=[])
+    fetch = AsyncMock(return_value=redirect)
+    client = ImpitHttpClient()
+    monkeypatch.setattr(client, '_fetch', fetch)
+
+    with pytest.raises(ValidationError):
+        await client.send_request(url)
+
+    redirect.aclose.assert_awaited_once()
+    fetch.assert_awaited_once()
+
+
+async def test_multi_hop_redirect_to_non_http_scheme_raises_and_closes_responses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that a non-HTTP(S) scheme on a later redirect hop fails and closes every response in the chain."""
+    url = 'https://example.com/'
+    hop1 = Mock(spec=HttpResponse, status_code=302, headers={'location': '/hop1'}, url=url, headers_set_cookie=[])
+    hop2 = Mock(
+        spec=HttpResponse,
+        status_code=302,
+        headers={'location': 'ftp://files.example.com/data.csv'},
+        url=f'{url}hop1',
+        headers_set_cookie=[],
+    )
+    fetch = AsyncMock(side_effect=[hop1, hop2])
+    client = ImpitHttpClient()
+    monkeypatch.setattr(client, '_fetch', fetch)
+
+    with pytest.raises(ValidationError):
+        await client.send_request(url)
+
+    hop1.aclose.assert_awaited_once()
+    hop2.aclose.assert_awaited_once()
+    assert fetch.await_count == 2
+
+
+async def test_redirect_to_non_http_scheme_returned_when_follow_redirects_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that `follow_redirects=False` returns a 3xx redirect to a non-HTTP scheme as-is."""
+    url = 'https://example.com/'
+    redirect = Mock(
+        spec=HttpResponse,
+        status_code=302,
+        headers={'location': 'ftp://files.example.com/data.csv'},
+        url=url,
+        headers_set_cookie=[],
+    )
+    client = ImpitHttpClient(follow_redirects=False)
+    monkeypatch.setattr(client, '_fetch', AsyncMock(return_value=redirect))
+
+    response = await client.send_request(url)
+
+    assert response is redirect
+    redirect.aclose.assert_not_awaited()
+
+
 def test_see_other_keeps_head() -> None:
     """Test that a `303` redirect of a `HEAD` request is followed with `HEAD`."""
     assert _redirect_method(303, 'HEAD') == 'HEAD'
