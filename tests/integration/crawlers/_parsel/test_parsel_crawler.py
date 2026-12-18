@@ -356,7 +356,8 @@ async def test_on_skipped_request_writes_stay(server_url: URL, http_client: Base
 
     await crawler.run([str(server_url / 'start_enqueue')])
 
-    stored_urls = sorted(str(item['url']) for item in (await crawler.get_data()).items)
+    data = await crawler.get_data()
+    stored_urls = sorted(str(item['url']) for item in data.items)
     assert stored_urls == [str(server_url / f'page_{index}') for index in range(1, 5)]
 
 

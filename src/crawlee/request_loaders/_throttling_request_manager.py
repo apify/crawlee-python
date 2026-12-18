@@ -167,6 +167,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             max_throttled_domains: How many domains `domains='all'` throttles before it refuses new ones, since each of
                 them holds a sub-manager of its own. Adding a request for a domain beyond this limit raises
                 `RuntimeError`, and from then on so do `fetch_next_request` and `check_readiness`, so a crawler stops.
+                A domain counts from the first request added for it, also when an `AdaptivePlaywrightCrawler` run that
+                added it is then dropped.
             persist_state_key: Key under which `domains='all'` keeps the domains it throttles in the default key-value
                 store, so a restart with `purge_on_start=False` reopens their sub-managers. Defaults to
                 `CRAWLEE_THROTTLED_DOMAINS_{id}`.

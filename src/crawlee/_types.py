@@ -370,10 +370,11 @@ class ExtractLinksFunction(Protocol):
         """
 
 
+@docs_group('Functions')
 class GetKeyValueStoreFunction(Protocol):
     """A function for accessing a `KeyValueStore`.
 
-    It retrieves an instance of a `KeyValueStore` based on its ID or name.
+    It retrieves the `KeyValueStore` with the given ID, name or alias.
     """
 
     def __call__(

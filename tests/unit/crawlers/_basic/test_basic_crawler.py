@@ -845,7 +845,8 @@ async def test_failed_commit_retried(
         stats = await crawler.run(['https://a.placeholder.com'])
 
     assert (await crawler.get_data()).items == [{'n': 1}, {'n': 2}]
-    assert await (await crawler.get_key_value_store(name='results')).get_value('key') == 'value'
+    kvs = await crawler.get_key_value_store(name='results')
+    assert await kvs.get_value('key') == 'value'
     assert stats.retry_histogram == [0, 1]
     mark_bad_mock.assert_not_called()
 

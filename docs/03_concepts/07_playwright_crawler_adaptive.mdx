@@ -55,7 +55,7 @@ See the following example about how to create request handler and use context he
     {AdaptivePlaywrightCrawlerHandler}
 </RunnableCodeBlock>
 
-The request handler can run once with each sub crawler for the same request. Each run records its storage writes, and the crawler commits only those of the run it keeps. The requests that a run adds to a request queue are recorded too, so they're added only with the writes of the kept run. For how the writes are committed, see [Crawling context](./crawling-context#results-are-committed-after-the-handler-succeeds).
+The request handler can run once with each sub crawler for the same request. Each run records its storage writes, and the crawler commits only those of the run it keeps. The requests that a run adds to a request queue are recorded too, so they're added only with the writes of the kept run. For a recorded request, <ApiLink to="class/RequestQueue#add_request">`RequestQueue.add_request`</ApiLink> doesn't check the queue. Its result says `was_already_present` only for a request that the run has already added, and `was_already_handled` is always `False`. For how the writes are committed, see [Crawling context](./crawling-context#results-are-committed-after-the-handler-succeeds).
 
 ## Crawler configuration
 

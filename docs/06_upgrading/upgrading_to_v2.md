@@ -53,8 +53,7 @@ A protocol starts with `I`, a callable protocol ends with `Function`, and an abs
 
 The protocols that public signatures use are now exported, so you can type your own code against them without importing from private modules:
 
-- `crawlee.crawlers` exports the protocols of the crawling context helpers: `AddRequestsFunction`, `EnqueueLinksFunction`, `ExtendTimeoutFunction`, `ExtractLinksFunction`, `GetKeyValueStoreFromRequestHandlerFunction`, `PushDataFunction`, `SendRequestFunction` and `UseStateFunction`, plus `BlockRequestsFunction` of `PlaywrightPreNavCrawlingContext` and `ExtractFunction` of `PydanticAiCrawlingContext`.
-- `crawlee.storages` exports `IRequestHandlerKeyValueStore`, the key-value store that `context.get_key_value_store()` returns. In v1, it was `KeyValueStoreInterface` in the private `crawlee._types` module.
+- `crawlee.crawlers` exports the protocols of the crawling context helpers: `AddRequestsFunction`, `EnqueueLinksFunction`, `ExtendTimeoutFunction`, `ExtractLinksFunction`, `GetKeyValueStoreFunction`, `PushDataFunction`, `SendRequestFunction` and `UseStateFunction`, plus `BlockRequestsFunction` of `PlaywrightPreNavCrawlingContext` and `ExtractFunction` of `PydanticAiCrawlingContext`.
 - `crawlee.request_loaders` exports `OpenRequestManagerFunction`, the type of the `request_manager_opener` argument of `ThrottlingRequestManager`.
 - `crawlee.proxy_configuration` exports `NewUrlFunction`, the type of the `new_url_function` argument of `ProxyConfiguration`. In v1, it was the private `_NewUrlFunction`.
 
@@ -295,6 +294,8 @@ The crawler runs each request in a storage transaction. Items pushed to a `Datas
 
 In the handler, `get_value`, `get_record` and `record_exists` see the records that the handler has set or deleted. Listing the keys of a key-value store and reading the items of a dataset, such as with `iterate_keys`, `get_data` or `export_to`, return only the stored data, without the writes of the handler. `context.get_key_value_store()` now returns a `KeyValueStore`, so all of its methods are available.
 
+For a storage that the handler opens itself, an error of the storage backend, such as a size limit, now comes when the writes are stored after the handler. A `try`/`except` around `push_data` or `set_value` no longer catches it, and the request is retried. Invalid data still raises at the call. The recorded items and records also stay in memory until the handler succeeds. To store a large amount of data, or to handle the error of the backend yourself, write inside `direct_storage_access()`. For details, see [Operations that can't be rolled back raise](#operations-that-cant-be-rolled-back-raise).
+
 ### Requests are added right away
 
 `context.add_requests`, `enqueue_links` and `RequestQueue.add_requests` add the requests when you call them, and the requests stay in the queue when the request fails. In v1, the crawler added the requests from the context helpers after the handler succeeded. A retry adds the requests again, and the queue skips the ones it already has. Requests created with `always_enqueue=True` get a new unique key on each attempt, so each failed attempt leaves its own copies in the queue.
@@ -354,7 +355,7 @@ def result_comparator(
 
 ### The result buffer types are removed
 
-`RequestHandlerRunResult`, `KeyValueStoreInterface`, `GetKeyValueStoreFromRequestHandlerFunction` and the other types of the result buffer are removed from `crawlee._types`, and so is `BasicCrawlingContext.create_modified_copy()`. To create a context with other fields, use `dataclasses.replace()`.
+`RequestHandlerRunResult`, `KeyValueStoreInterface`, `GetKeyValueStoreFromRequestHandlerFunction` and the other types of the result buffer are removed from `crawlee._types`, and so is `BasicCrawlingContext.create_modified_copy()`. To type `context.get_key_value_store`, use `GetKeyValueStoreFunction` from `crawlee.crawlers`. To create a context with other fields, use `dataclasses.replace()`.
 
 ## An error in taking a session or storing the results retries the request
 

@@ -12,6 +12,7 @@ from crawlee.storages import (
     Dataset,
     KeyValueStore,
     RequestQueue,
+    StorageTransactionView,
     direct_storage_access,
     reject_in_storage_transaction,
 )
@@ -143,6 +144,34 @@ async def test_view_holds_recorded_writes() -> None:
     assert [request.url for request in view.enqueued_requests[rq.id]] == ['https://example.com']
 
 
+@pytest.mark.parametrize(
+    'close',
+    [
+        pytest.param(lambda _transaction: None, id='committed'),
+        pytest.param(lambda transaction: transaction.rollback(), id='rolled-back'),
+        pytest.param(lambda transaction: StorageTransaction().absorb(transaction), id='taken-over'),
+    ],
+)
+async def test_closed_transaction_drops_writes(close: Callable[[StorageTransaction], None]) -> None:
+    """A committed, rolled back or taken over transaction no longer holds the writes it recorded."""
+    dataset = await Dataset.open()
+    kvs = await KeyValueStore.open()
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        await dataset.push_data({'n': 1})
+        await kvs.set_value('key', 'value')
+        await rq.add_request('https://example.com')
+
+    close(transaction)
+    await transaction.commit()
+
+    assert transaction.view() == StorageTransactionView(
+        dataset_items={}, enqueued_requests={}, key_value_store_changes={}
+    )
+
+
 async def test_reopened_store_shares_writes() -> None:
     """A store opened by ID and by name inside a transaction reads and commits the same writes."""
     transaction = StorageTransaction()
@@ -185,7 +214,7 @@ async def test_commit_writes_kvs_first(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_failed_commit_writes_pass_through(monkeypatch: pytest.MonkeyPatch) -> None:
-    """After a failed commit, the transaction no longer records, and writes go straight to the storage."""
+    """After a failed commit, the transaction drops its writes, and later writes go straight to the storage."""
     dataset = await Dataset.open()
     kvs = await KeyValueStore.open()
     error = RuntimeError('storage unavailable')
@@ -199,6 +228,7 @@ async def test_failed_commit_writes_pass_through(monkeypatch: pytest.MonkeyPatch
         with pytest.raises(RuntimeError) as exc_info:
             await transaction.commit()
         assert exc_info.value is error
+        assert transaction.view().dataset_items == {}
 
         await dataset.push_data({'n': 2})
         assert (await dataset.get_data()).items == [{'n': 2}]
@@ -334,20 +364,22 @@ async def test_deferred_adds_applied_on_commit() -> None:
 
 
 async def test_deferred_readd_moves_to_front() -> None:
-    """A deferred forefront add of a request that the transaction holds puts the request at the front."""
+    """A deferred forefront add of a request that the transaction holds puts it before the earlier forefront adds."""
     rq = await RequestQueue.open()
     transaction = StorageTransaction(defer_request_queue_adds=True)
 
     with transaction.activate():
-        await rq.add_request('https://example.com/a')
         await rq.add_request('https://example.com/b')
+        await rq.add_request('https://example.com/a', forefront=True)
         await rq.add_request('https://example.com/b', forefront=True)
 
         await transaction.commit()
 
-    next_request = await rq.fetch_next_request()
-    assert next_request is not None
-    assert next_request.url == 'https://example.com/b'
+    first = await rq.fetch_next_request()
+    second = await rq.fetch_next_request()
+    assert first is not None
+    assert second is not None
+    assert [first.url, second.url] == ['https://example.com/b', 'https://example.com/a']
 
 
 async def test_rq_adds_right_away_by_default() -> None:

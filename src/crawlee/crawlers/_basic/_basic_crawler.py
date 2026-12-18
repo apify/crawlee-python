@@ -1825,7 +1825,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     async def _add_requests(
         self,
-        origin: Request,
+        origin: CrawlingRequest,
         requests: Sequence[str | Request],
         *,
         rq_id: str | None = None,

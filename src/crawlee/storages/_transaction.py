@@ -136,6 +136,8 @@ class StorageTransaction:
             for unique_key, request_add in requests.items():
                 recorded.setdefault(unique_key, request_add)
 
+        other._drop_records()
+
     def view(self) -> StorageTransactionView:
         """Return the recorded writes."""
         return StorageTransactionView(
@@ -186,6 +188,8 @@ class StorageTransaction:
         except BaseException:
             self._state = 'failed'
             raise
+        finally:
+            self._drop_records()
 
         self._state = 'committed'
 
@@ -193,6 +197,13 @@ class StorageTransaction:
         """Drop the recorded writes, unless the transaction is no longer open."""
         if self._state == 'open':
             self._state = 'rolled_back'
+            self._drop_records()
+
+    def _drop_records(self) -> None:
+        """Drop the recorded writes once the transaction is closed, since a task started in it keeps it alive."""
+        self._dataset_items.clear()
+        self._key_value_store_changes.clear()
+        self._request_queue_adds.clear()
 
 
 def active_storage_transaction() -> StorageTransaction | None:

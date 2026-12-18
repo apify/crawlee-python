@@ -8,7 +8,7 @@ from crawlee._utils.docs import docs_group
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from crawlee import Request
+    from crawlee import CrawlingRequest
     from crawlee.storages import StorageTransactionView
 
 
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 class AdaptiveResultContext:
     """Passed to the `result_checker` and `result_comparator` of `AdaptivePlaywrightCrawler` along with the results."""
 
-    request: Request
+    request: CrawlingRequest
     """The request whose handler produced the results."""
 
 
