@@ -114,6 +114,17 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
 
     @property
     @override
+    def _persistent_profile(self) -> str | Path | None:
+        # A custom launcher may ignore the directory, and its subclass may skip the base `__init__()`. It can opt in by
+        # overriding this property.
+        if type(self).new_browser is not PlaywrightBrowserPlugin.new_browser:
+            return None
+        if self._use_incognito_pages:
+            return None
+        return self._user_data_dir
+
+    @property
+    @override
     def active(self) -> bool:
         return self._active
 

@@ -355,3 +355,68 @@ async def test_fingerprint_headers_set_on_new_page(controller: StagehandBrowserC
     response_json = await response.json()
 
     assert 'Headless' not in response_json['user-agent']
+
+
+async def test_fixed_profile_session_end_failure_can_be_retried(
+    controller: StagehandBrowserController, session_mock: MagicMock
+) -> None:
+    """Keep the session handle when its profile has not been released."""
+    controller._uses_fixed_profile = True
+    page = await controller.new_page(browser_new_context_options={'user_data_dir': 'profile'})
+    await page.close()
+    session_mock.end.side_effect = [OSError('session still running'), None]
+
+    with pytest.raises(OSError, match='session still running'):
+        await controller.close()
+
+    assert controller.is_browser_connected
+    await controller.close()
+    assert session_mock.end.await_count == 2
+    assert not controller.is_browser_connected
+
+
+async def test_fixed_profile_session_end_failure_after_disconnect_closes(
+    controller: StagehandBrowserController, session_mock: MagicMock, browser: Browser
+) -> None:
+    """A failed session end doesn't block closing once the browser is disconnected."""
+    controller._uses_fixed_profile = True
+    page = await controller.new_page(browser_new_context_options={'user_data_dir': 'profile'})
+    await page.close()
+    await browser.close()
+    session_mock.end.side_effect = OSError('session server is gone')
+
+    await controller.close()
+
+    assert session_mock.end.await_count == 1
+    assert not controller.is_browser_connected
+
+
+async def test_fixed_profile_session_end_failure_before_cdp_attach_blocks_new_session(
+    playwright: Playwright,
+    browser: Browser,
+    stagehand_client_mock: MagicMock,
+    session_mock: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session that never got a CDP connection keeps the profile until it ends, so no second session starts."""
+    controller = StagehandBrowserController(
+        playwright=playwright,
+        stagehand_client=stagehand_client_mock,
+        stagehand_options=StagehandOptions(),
+    )
+    controller._uses_fixed_profile = True
+    connect_over_cdp = AsyncMock(side_effect=[RuntimeError('CDP attach failed'), browser])
+    monkeypatch.setattr(playwright.chromium, 'connect_over_cdp', connect_over_cdp)
+    session_mock.end.side_effect = [OSError('session still running'), None, None]
+    options = {'user_data_dir': 'profile'}
+
+    with pytest.raises(RuntimeError, match='CDP attach failed'):
+        await controller.new_page(browser_new_context_options=options)
+    with pytest.raises(OSError, match='session still running'):
+        await controller.new_page(browser_new_context_options=options)
+    assert stagehand_client_mock.sessions.start.await_count == 1
+
+    page = await controller.new_page(browser_new_context_options=options)
+    assert stagehand_client_mock.sessions.start.await_count == 2
+    await page.close()
+    await controller.close()

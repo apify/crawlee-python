@@ -47,6 +47,7 @@ def _make_plugin(controllers: Sequence[BrowserController | Mock]) -> Mock:
     plugin.AUTOMATION_LIBRARY = 'playwright'
     plugin.browser_type = 'chromium'
     plugin.browser_new_context_options = {}
+    plugin._persistent_profile = None
     plugin.__aenter__ = AsyncMock(return_value=plugin)
     plugin.__aexit__ = AsyncMock(return_value=None)
     plugin.new_browser = AsyncMock(side_effect=list(controllers))

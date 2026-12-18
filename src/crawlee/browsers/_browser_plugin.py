@@ -9,6 +9,7 @@ from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
     from types import TracebackType
 
     from crawlee.browsers._browser_controller import BrowserController
@@ -25,6 +26,11 @@ class BrowserPlugin(ABC):
 
     AUTOMATION_LIBRARY: str | None = None
     """The name of the automation library that the plugin is managing."""
+
+    @property
+    def _persistent_profile(self) -> str | Path | None:
+        """Return a fixed local profile, if the plugin needs exclusive use of it."""
+        return None
 
     @property
     @abstractmethod

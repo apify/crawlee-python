@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from logging import getLogger
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from playwright.async_api import Playwright, async_playwright
@@ -17,7 +18,6 @@ from ._stagehand_types import StagehandOptions
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
     from types import TracebackType
 
     from ._browser_controller import BrowserController
@@ -117,6 +117,17 @@ class StagehandBrowserPlugin(BrowserPlugin):
 
     @property
     @override
+    def _persistent_profile(self) -> str | Path | None:
+        # A custom launcher may ignore the directory. It can opt in by overriding this property.
+        if type(self).new_browser is not StagehandBrowserPlugin.new_browser:
+            return None
+        if self._stagehand_options.env != 'LOCAL':
+            return None
+        path = self._browser_launch_options.get('user_data_dir')
+        return path if isinstance(path, (str, Path)) else None
+
+    @property
+    @override
     def active(self) -> bool:
         return self._active
 
@@ -204,9 +215,12 @@ class StagehandBrowserPlugin(BrowserPlugin):
         if not self._playwright or not self._stagehand_client:
             raise RuntimeError(f'{self.__class__.__name__} is not initialized.')
 
-        return StagehandBrowserController(
+        controller = StagehandBrowserController(
             playwright=self._playwright,
             stagehand_client=self._stagehand_client,
             stagehand_options=self._stagehand_options,
             max_open_pages_per_browser=self._max_open_pages_per_browser,
         )
+        # The pool hands the profile over only after this controller ends its session.
+        controller._uses_fixed_profile = self._persistent_profile is not None  # noqa: SLF001
+        return controller

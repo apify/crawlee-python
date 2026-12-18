@@ -54,6 +54,11 @@ class BrowserController(ABC):
     def has_free_capacity(self) -> bool:
         """Return if the browser has free capacity to open a new page."""
 
+    def _has_capacity_for_pending_pages(self, pending_pages: int) -> bool:
+        """Check pool reservations that may not have entered the controller yet."""
+        # The exact limit is unknown for custom controllers. Don't overbook a free slot.
+        return not pending_pages and self.has_free_capacity
+
     @property
     def is_opening_pages(self) -> bool:
         """Return if the browser has any `new_page` calls currently in flight."""

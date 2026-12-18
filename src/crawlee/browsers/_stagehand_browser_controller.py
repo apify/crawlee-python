@@ -65,6 +65,7 @@ class StagehandBrowserController(BrowserController):
         self._max_open_pages_per_browser = max_open_pages_per_browser
         self._header_generator = header_generator
 
+        self._uses_fixed_profile = False
         self._session: AsyncSession | None = None
         self._browser: Browser | None = None
         self._browser_context: BrowserContext | None = None
@@ -104,6 +105,12 @@ class StagehandBrowserController(BrowserController):
     @override
     def has_free_capacity(self) -> bool:
         return (self.pages_count + self._opening_pages_count) < self._max_open_pages_per_browser
+
+    @override
+    def _has_capacity_for_pending_pages(self, pending_pages: int) -> bool:
+        # The pool still counts its reservations once their controller calls are in flight.
+        occupied_slots = self.pages_count + max(pending_pages, self._opening_pages_count)
+        return self.has_free_capacity and occupied_slots < self._max_open_pages_per_browser
 
     @property
     @override
@@ -180,19 +187,23 @@ class StagehandBrowserController(BrowserController):
         if self._session is None and self._browser is None:
             return
 
-        try:
-            if self._session is not None:
-                try:
-                    await self._session.end()
-                except Exception:
-                    logger.warning('Failed to end Stagehand session gracefully.', exc_info=True)
+        if self._session is not None:
+            try:
+                await self._session.end()
+            except Exception:
+                # Only a browser that was attached and then disconnected has released the profile. A session whose
+                # CDP attachment failed may still run its browser.
+                profile_released = self._browser is not None and not self._browser.is_connected()
+                if self._uses_fixed_profile and not force and not profile_released:
+                    raise
+                logger.warning('Failed to end Stagehand session gracefully.', exc_info=True)
+            self._session = None
 
+        try:
             if self._browser is not None and self._browser.is_connected():
                 await self._browser.close()
         finally:
-            # `self._browser` is intentionally not reset, `None` means "not yet started" and
-            # `self._browser.is_connected() == False` means "closed" in `is_browser_connected` property.
-            self._session = None
+            # `self._browser` is left set: `None` means not yet started, a disconnected browser means closed.
             self._browser_context = None
 
     @override
@@ -280,7 +291,13 @@ class StagehandBrowserController(BrowserController):
             proxy_info=proxy_info,
         )
 
+        if self._uses_fixed_profile and self._session is not None:
+            await self.close()
+
         session: AsyncSession = await self._stagehand_client.sessions.start(**session_start_params)
+        if self._uses_fixed_profile:
+            # Keep the handle even if CDP attachment fails, so a retry can end this session first.
+            self._session = session
 
         cdp_url = session.data.cdp_url
         if not cdp_url:
