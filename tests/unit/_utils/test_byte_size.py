@@ -154,9 +154,11 @@ def test_comparison_and_arithmetic_follow_bytes(first: int, second: int) -> None
 
 @given(size=st.integers(min_value=0, max_value=2**60))
 def test_string_representation_within_shown_precision(size: int) -> None:
-    """The string form reads back to the byte count within the two decimal places it shows."""
+    """The string form uses the largest unit the size reaches and reads back within the two decimal places it shows."""
     match = FORMATTED_BYTE_SIZE.fullmatch(str(ByteSize(size)))
     assert match is not None
     bytes_per_unit = BYTES_PER_UNIT[match['unit']]
+    reached_units = [unit for unit, unit_bytes in BYTES_PER_UNIT.items() if unit_bytes <= max(size, 1)]
 
+    assert match['unit'] == reached_units[-1]
     assert abs(float(match['value']) * bytes_per_unit - size) <= 0.005 * bytes_per_unit * (1 + 1e-9)

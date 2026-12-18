@@ -947,7 +947,8 @@ SITEMAP_PAGE_URLS = st.lists(
 
 SITEMAP_BODY_ENCODINGS = ['utf-8', 'utf-8-sig', 'utf-16', 'latin-1', 'cp1252']
 
-# A gzip body is detected by its two-byte magic number at the start of the first chunk.
+# The gzip magic number is looked for only in the first chunk, so a gzip body whose first chunk has 1 byte is not
+# decompressed. Start at 2 until crawlee handles it.
 SITEMAP_CHUNK_SIZES = st.integers(min_value=2, max_value=64)
 
 

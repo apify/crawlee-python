@@ -49,37 +49,52 @@ FORMATTED_DURATION = re.compile(
     r'|(?P<hours>\d+)h(?: (?P<h_minutes>\d+)min(?: (?P<h_seconds>\d+\.\d)s)?)?'
 )
 
+UNIT_BOUNDARIES = [timedelta(milliseconds=1), timedelta(seconds=1), timedelta(minutes=1), timedelta(hours=1)]
+
+DURATIONS = st.one_of(
+    st.timedeltas(min_value=timedelta(microseconds=1), max_value=timedelta(hours=2)),
+    st.timedeltas(min_value=timedelta(microseconds=1)),
+    st.builds(
+        lambda boundary, offset: max(boundary + timedelta(microseconds=offset), timedelta(microseconds=1)),
+        st.sampled_from(UNIT_BOUNDARIES),
+        st.integers(min_value=-100_000, max_value=100_000),
+    ),
+)
+"""Positive durations, many of them just below or above the boundary between two units."""
+
 
 def parse_formatted_duration(text: str) -> tuple[float, float]:
     """Parse the output of `format_duration` into seconds and half of the precision it is shown with.
 
-    Fails the test if the text does not match the expected format or a unit reaches the boundary of the next one.
+    Fails the test if the text does not match the expected format, or a unit is shown below 1 or at the boundary of the
+    next unit.
     """
     match = FORMATTED_DURATION.fullmatch(text)
     assert match is not None, f'unexpected format: {text!r}'
     parts = {name: float(value) for name, value in match.groupdict().items() if value is not None}
 
     if 'microseconds' in parts:
-        assert parts['microseconds'] < 1000
+        assert 1 <= parts['microseconds'] < 1000
         return parts['microseconds'] / 1_000_000, 0.05 / 1_000_000
     if 'milliseconds' in parts:
-        assert parts['milliseconds'] < 1000
+        assert 1 <= parts['milliseconds'] < 1000
         return parts['milliseconds'] / 1000, 0.05 / 1000
     if 'seconds' in parts:
-        assert parts['seconds'] < 60
+        assert 1 <= parts['seconds'] < 60
         return parts['seconds'], 0.005
 
     hours = parts.get('hours', 0)
     minutes = parts.get('min_minutes', parts.get('h_minutes', 0))
     seconds = parts.get('min_seconds', parts.get('h_seconds', 0))
+    assert hours >= 1 if 'hours' in parts else minutes >= 1
     assert minutes < 60
     assert seconds < 60
     return hours * 3600 + minutes * 60 + seconds, 0.05
 
 
-@given(duration=st.timedeltas(min_value=timedelta(microseconds=1)))
+@given(duration=DURATIONS)
 def test_format_duration_stays_within_shown_precision(duration: timedelta) -> None:
-    """The output has no unit at the boundary of the next one and reads back within half the precision it shows."""
+    """The output uses the largest unit the duration reaches and reads back within half the precision it shows."""
     total_seconds = duration.total_seconds()
 
     value, tolerance = parse_formatted_duration(format_duration(duration))
@@ -88,10 +103,7 @@ def test_format_duration_stays_within_shown_precision(duration: timedelta) -> No
     assert abs(value - total_seconds) <= tolerance + total_seconds * 1e-15 + 1e-12
 
 
-@given(
-    first=st.timedeltas(min_value=timedelta(microseconds=1)),
-    second=st.timedeltas(min_value=timedelta(microseconds=1)),
-)
+@given(first=DURATIONS, second=DURATIONS)
 def test_format_duration_preserves_order(first: timedelta, second: timedelta) -> None:
     """A longer duration never formats to a smaller value than a shorter one."""
     shorter, longer = sorted([first, second])
