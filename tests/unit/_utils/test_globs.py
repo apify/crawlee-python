@@ -53,7 +53,13 @@ def test_double_asteritsk() -> None:
         pytest.param('[]', {'[]'}, id='empty-brackets-are-literal'),
         pytest.param('[^a]', {'a', '^'}, id='caret-is-literal'),
         pytest.param('[[a]', {'a', '['}, id='opening-bracket-in-set'),
-        pytest.param('[a&&b]', {'a', 'b', '&'}, id='set-operation-is-literal'),
+        pytest.param(
+            '[a&&b]',
+            {'a', 'b', '&'},
+            id='set-operation-is-literal',
+            # An unescaped `&&` matches the same names, but `re` warns that it may become a set operation.
+            marks=pytest.mark.filterwarnings('error::FutureWarning'),
+        ),
         pytest.param('[\\]', {'\\'}, id='backslash-is-literal', marks=NOT_ON_WINDOWS),
         pytest.param('[\\-a]', {'\\', ']', '^', '_', 'a'}, id='range-from-backslash', marks=NOT_ON_WINDOWS),
     ],

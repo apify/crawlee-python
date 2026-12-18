@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from crawlee._utils.globs import Glob
+from crawlee import Glob
 from crawlee._utils.sitemap import DEFAULT_MAX_DEPTH
 from crawlee.crawlers import BasicCrawler
 from crawlee.http_clients._base import HttpClient, HttpResponse
@@ -242,7 +242,7 @@ async def test_buffer_never_exceeds_max_buffer_size() -> None:
     client, _ = make_status_stream_client({sitemap_url: [(200, make_urlset(urls))]})
     loader = SitemapRequestLoader([sitemap_url], http_client=client, max_buffer_size=max_buffer_size)
 
-    assert await poll_until_condition(loader.get_total_count, lambda total: total >= max_buffer_size) == 3
+    assert await poll_until_condition(loader.get_total_count, lambda total: total >= max_buffer_size) == max_buffer_size
 
     fetched: list[str] = []
     while True:
@@ -264,7 +264,7 @@ async def test_buffer_never_exceeds_max_buffer_size() -> None:
 
 
 async def test_restored_loader_hands_out_in_progress_urls_first() -> None:
-    """A loader restored from persisted state re-delivers the in-progress URL first and loses or repeats none."""
+    """A loader restored from persisted state hands out the in-progress URL first and skips the handled one."""
     urls = [f'{DEFAULT_URL}page-{i}' for i in range(5)]
     sitemap_url = f'{DEFAULT_URL}sitemap.xml'
     client, _ = make_status_stream_client({sitemap_url: [(200, make_urlset(urls))]})
@@ -273,11 +273,13 @@ async def test_restored_loader_hands_out_in_progress_urls_first() -> None:
     loader = SitemapRequestLoader(
         [sitemap_url], http_client=client, max_buffer_size=2, persist_state_key=persist_state_key
     )
-    assert await poll_until_condition(loader.get_total_count, lambda total: total == 2) == 2
-    in_progress_request = await loader.fetch_next_request()
-    assert in_progress_request is not None
-    # The freed buffer slot lets the loader add one more URL before it blocks on a full buffer again.
-    assert await poll_until_condition(loader.get_total_count, lambda total: total == 3) == 3
+    handled_request = await loader.fetch_next_request()
+    assert handled_request is not None
+    await loader.mark_request_as_handled(handled_request)
+    # Leave `page-1` in progress.
+    assert await loader.fetch_next_request() is not None
+    # Each freed buffer slot lets the loader add one more URL before it blocks on a full buffer again.
+    assert await poll_until_condition(loader.get_total_count, lambda total: total == 4) == 4
     await loader.close()
 
     restored_loader = SitemapRequestLoader(
@@ -286,8 +288,8 @@ async def test_restored_loader_hands_out_in_progress_urls_first() -> None:
     fetched = await drain(restored_loader)
     await restored_loader.close()
 
-    assert fetched[0] == in_progress_request.url
-    assert fetched == urls
+    # The in-progress `page-1` comes first, and the handled `page-0` is not handed out again as after a fresh start.
+    assert fetched == urls[1:]
     assert await restored_loader.get_total_count() == len(urls)
     assert await restored_loader.get_handled_count() == len(urls)
 
@@ -313,6 +315,8 @@ async def test_context_manager_aborts_loading_and_persists_state() -> None:
     assert state['urlQueue'] == urls[:2]
     assert state['inProgressSitemapUrl'] == sitemap_url
     assert state['sitemapCompleted'] is False
+    # Loading without the abort would continue as soon as the buffer has room and hand out all URLs.
+    assert await drain(loader) == urls[:2]
 
 
 async def test_start_resumes_aborted_loading() -> None:
