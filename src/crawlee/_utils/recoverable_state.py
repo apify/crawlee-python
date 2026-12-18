@@ -281,11 +281,11 @@ class RecoverableState(Generic[TStateModel]):
             self._persisted_digest = digest
 
     @property
-    def _is_persisting(self) -> bool:
+    def is_persisting(self) -> bool:
         """Check if the current task is in the middle of writing this state to its key-value store."""
         return _persisting_state.get() is self
 
-    def _mark_record_changed(self, *, replaced_state_digest: bytes | None = None) -> None:
+    def mark_record_changed(self, *, replaced_state_digest: bytes | None = None) -> None:
         """Note that another writer changed the persisted record, so that the next persist writes the state.
 
         Without it, a persist on a PERSIST_STATE event skips a state that matches the one this object last wrote or
@@ -300,7 +300,7 @@ class RecoverableState(Generic[TStateModel]):
         self._replaced_record_digest = replaced_state_digest
         self._record_changes += 1
 
-    async def _get_current_digest(self) -> bytes:
+    async def get_current_digest(self) -> bytes:
         """Get the digest of the current state, as `_persist` would write it."""
         serialized_state = await self._serialize_state(self.current_value)
         return self._digest(serialized_state)

@@ -511,7 +511,7 @@ class KeyValueStore(Storage):
         if recoverable_state is None or not recoverable_state.is_initialized:
             return None
 
-        if recoverable_state._is_persisting:  # noqa: SLF001
+        if recoverable_state.is_persisting:
             return None
 
         return recoverable_state
@@ -535,7 +535,7 @@ class KeyValueStore(Storage):
         # Taken before the write, so that a change of the mapping during the write counts as a later change.
         replaced_state_digest = None
         if new_value is None:
-            replaced_state_digest = await recoverable_state._get_current_digest()  # noqa: SLF001
+            replaced_state_digest = await recoverable_state.get_current_digest()
 
         await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
 
@@ -547,7 +547,7 @@ class KeyValueStore(Storage):
             cached_value.clear()
             cached_value.update(new_value)
 
-        recoverable_state._mark_record_changed(replaced_state_digest=replaced_state_digest)  # noqa: SLF001
+        recoverable_state.mark_record_changed(replaced_state_digest=replaced_state_digest)
 
     def _clear_autosaved_value(self, key: str) -> None:
         """Empty the auto-saved mapping for `key` in place after its record was deleted."""
@@ -556,7 +556,7 @@ class KeyValueStore(Storage):
             return
 
         recoverable_state.current_value.root.clear()
-        recoverable_state._mark_record_changed()  # noqa: SLF001
+        recoverable_state.mark_record_changed()
 
     async def _iterate_key_pages(
         self,
