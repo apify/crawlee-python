@@ -36,6 +36,7 @@ from crawlee.crawlers import BasicCrawler, ContextPipeline, HttpCrawlingContext
 from crawlee.crawlers._basic._crawler_run import CrawlerRun
 from crawlee.errors import (
     ContextPipelineInterruptedError,
+    CriticalError,
     NonRetryableError,
     PersistentRateLimitError,
     RequestCollisionError,
@@ -888,6 +889,160 @@ async def test_failed_mark_gets_second_attempt(caplog: pytest.LogCaptureFixture,
     assert any('trying again' in record.message for record in caplog.records if record.levelno == logging.WARNING)
     request_handler.assert_awaited_once()
     assert stats.requests_succeeded == 1
+
+
+@pytest.mark.parametrize(
+    ('site', 'error_handler_calls', 'failed_request_handler_calls', 'requeued'),
+    [
+        pytest.param('request-handler', 0, 0, True, id='request-handler'),
+        pytest.param('middleware-initialization', 0, 0, True, id='middleware-initialization'),
+        pytest.param('middleware-cleanup', 0, 0, True, id='middleware-cleanup'),
+        pytest.param('error-handler', 1, 0, True, id='error-handler'),
+        pytest.param('failed-request-handler', 1, 1, False, id='failed-request-handler'),
+    ],
+)
+async def test_critical_error_ends_crawl(
+    caplog: pytest.LogCaptureFixture,
+    site: str,
+    error_handler_calls: int,
+    failed_request_handler_calls: int,
+    *,
+    requeued: bool,
+) -> None:
+    """A `CriticalError` ends the crawl unwrapped, skips the error handlers and requeues an unhandled request."""
+    caplog.set_level(logging.INFO)
+    critical_error = CriticalError('Out of credits')
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        if site == 'middleware-initialization':
+            raise critical_error
+        yield context
+        if site == 'middleware-cleanup':
+            raise critical_error
+
+    crawler = BasicCrawler(
+        configure_logging=False, max_request_retries=1, _context_pipeline=ContextPipeline().compose(step)
+    )
+    handler_error: Exception | None = RuntimeError('Arbitrary crash for testing purposes')
+    if site == 'request-handler':
+        handler_error = critical_error
+    elif site == 'middleware-cleanup':
+        handler_error = None
+    crawler.router.default_handler(AsyncMock(side_effect=handler_error))
+    error_handler = AsyncMock(side_effect=critical_error if site == 'error-handler' else None)
+    crawler.error_handler(error_handler)
+    failed_request_handler = AsyncMock(side_effect=critical_error if site == 'failed-request-handler' else None)
+    crawler.failed_request_handler(failed_request_handler)
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(['https://a.placeholder.com'])
+
+    assert exc_info.value is critical_error
+    critical_logs = [record for record in caplog.records if record.getMessage().startswith('A critical error in')]
+    assert [record.levelno for record in critical_logs] == [logging.ERROR]
+    assert 'unknown state' not in caplog.text
+    assert 'Final request statistics' in caplog.text
+    # The error tracker doesn't count a `CriticalError`, only the `RuntimeError` that reached the error handlers.
+    assert ('Error analysis' in caplog.text) == (error_handler_calls > 0)
+    # The error handlers run only for the `RuntimeError` of the request handler.
+    assert error_handler.await_count == error_handler_calls
+    assert failed_request_handler.await_count == failed_request_handler_calls
+
+    request_manager = await crawler.get_request_manager()
+    next_request = await request_manager.fetch_next_request()
+    assert (next_request is not None) == requeued
+
+
+async def test_critical_error_waits_for_requests() -> None:
+    """A `CriticalError` lets the requests in progress finish and leaves the unstarted ones in the request manager."""
+    critical_url, slow_url, unstarted_url = (f'https://placeholder.com/{i}' for i in range(3))
+    crawler = BasicCrawler(
+        configure_logging=False,
+        concurrency_settings=ConcurrencySettings(min_concurrency=2, desired_concurrency=2, max_concurrency=2),
+    )
+    slow_request_started = asyncio.Event()
+    critical_request_cleaned_up = asyncio.Event()
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        if context.request.url == critical_url:
+            context.register_deferred_cleanup(AsyncMock(side_effect=critical_request_cleaned_up.set))
+            await slow_request_started.wait()
+            raise CriticalError('Out of credits')
+        slow_request_started.set()
+        # The crawler takes no new requests by the time it runs the deferred cleanups of the failed one.
+        async with asyncio.timeout(10):
+            await critical_request_cleaned_up.wait()
+        await context.push_data({'url': context.request.url})
+
+    crawler.router.default_handler(handler)
+
+    with pytest.raises(CriticalError):
+        await crawler.run([critical_url, slow_url, unstarted_url])
+
+    data = await crawler.get_data()
+    assert data.items == [{'url': slow_url}]
+    request_manager = await crawler.get_request_manager()
+    pending_urls = set()
+    while (request := await request_manager.fetch_next_request()) is not None:
+        pending_urls.add(request.url)
+    assert pending_urls == {critical_url, unstarted_url}
+
+
+async def test_critical_error_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    """Concurrent `CriticalError`s log the critical line once."""
+    crawler = BasicCrawler(
+        configure_logging=False,
+        concurrency_settings=ConcurrencySettings(min_concurrency=2, desired_concurrency=2, max_concurrency=2),
+    )
+    both_handlers_started = asyncio.Barrier(2)
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        await both_handlers_started.wait()
+        raise CriticalError(f'Out of credits at {context.request.url}')
+
+    crawler.router.default_handler(handler)
+
+    with pytest.raises(CriticalError):
+        await crawler.run(['https://placeholder.com/0', 'https://placeholder.com/1'])
+
+    critical_logs = [record for record in caplog.records if record.getMessage().startswith('A critical error in')]
+    assert len(critical_logs) == 1
+
+
+async def test_critical_error_survives_failed_save(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed save of the crawler state is logged, and `run()` still logs the statistics and raises the error."""
+    caplog.set_level(logging.INFO)
+    critical_error = CriticalError('Out of credits')
+    save_error = RuntimeError('Storage failed')
+    crawler = BasicCrawler(configure_logging=False)
+    crawler.router.default_handler(AsyncMock(side_effect=critical_error))
+    monkeypatch.setattr(crawler, '_save_crawler_state', AsyncMock(side_effect=save_error))
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(['https://a.placeholder.com'])
+
+    assert exc_info.value is critical_error
+    [save_record] = [record for record in caplog.records if record.getMessage() == 'Failed to save the crawler state']
+    assert save_record.levelno == logging.ERROR
+    assert save_record.exc_info
+    assert save_record.exc_info[1] is save_error
+    assert 'Final request statistics' in caplog.text
+
+
+async def test_critical_error_keeps_its_context() -> None:
+    """A `CriticalError` from the request handler reaches `run()` with its original `__context__`."""
+    original_error = ValueError('Invalid API key')
+    critical_error = CriticalError('Out of credits')
+    critical_error.__context__ = original_error
+    crawler = BasicCrawler(configure_logging=False)
+    crawler.router.default_handler(AsyncMock(side_effect=critical_error))
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(['https://a.placeholder.com'])
+
+    assert exc_info.value.__context__ is original_error
 
 
 async def test_cleanup_error_retries_request() -> None:
@@ -6045,16 +6200,17 @@ async def test_stall_waits_for_paced_domain() -> None:
     assert set(paced_urls) <= set(visited)
 
 
-async def test_stall_behind_tandem_raises() -> None:
-    """Test that a stall reported through a `RequestManagerTandem` ends the crawl."""
+async def test_stall_behind_tandem_raises(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a stall reported through a `RequestManagerTandem` ends the crawl after the final statistics."""
+    caplog.set_level(logging.INFO)
     queue = await RequestQueue.open()
-    crawler = BasicCrawler(request_manager=RequestManagerTandem(RequestList([]), queue))
+    crawler = BasicCrawler(configure_logging=False, request_manager=RequestManagerTandem(RequestList([]), queue))
+    monkeypatch.setattr(queue, 'check_readiness', AsyncMock(return_value=StalledStatus('stuck')))
 
-    with (
-        patch.object(queue, 'check_readiness', return_value=StalledStatus('stuck')),
-        pytest.raises(PersistentRateLimitError, match='Giving up: stuck'),
-    ):
+    with pytest.raises(PersistentRateLimitError, match='Giving up: stuck'):
         await crawler.run()
+
+    assert 'Final request statistics' in caplog.text
 
 
 async def test_inner_held_429_is_deferred_and_stalls() -> None:
