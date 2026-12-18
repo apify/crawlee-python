@@ -111,7 +111,13 @@ async def test_stagehand_fixed_profile_relaunch_waits_for_session_end(tmp_path: 
     """A local Stagehand session gives up its fixed profile before a replacement starts."""
     profile = tmp_path / 'profile'
     profile.mkdir()
-    plugin = StagehandBrowserPlugin(user_data_dir=profile)
+    # The test starts the real Stagehand server and Chrome, which can take longer than Stagehand's default readiness
+    # limits on a loaded CI runner. Both limits stay below the pool's 60 s `operation_timeout`.
+    plugin = StagehandBrowserPlugin(
+        user_data_dir=profile,
+        stagehand_options=StagehandOptions(local_ready_timeout_s=30),
+        browser_launch_options={'connect_timeout_ms': 30_000},
+    )
     before_launch = AsyncMock()
     async with BrowserPool([plugin], retire_browser_after_page_count=1) as pool:
         pool.pre_launch_hook(before_launch)
