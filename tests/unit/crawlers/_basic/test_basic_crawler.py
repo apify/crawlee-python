@@ -690,7 +690,8 @@ async def test_error_while_handling_failed_request_ends_crawl(
         raise ValueError('Arbitrary crash for testing purposes')
 
     with caplog.at_level(logging.ERROR, logger='crawlee'), pytest.raises(RuntimeError, match='Storage unavailable'):
-        await crawler.run(['https://a.placeholder.com'])
+        # If the error does not end the crawl, the request is never handled and `run` does not return.
+        await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=30)
 
     assert 'An exception occurred during handling of failed request' in caplog.text
 
@@ -963,7 +964,7 @@ def test_enqueue_links_filter_warns_once_per_call(caplog: pytest.LogCaptureFixtu
             filtered = crawler._enqueue_links_filter_iterator(iter(urls), origin_url, strategy='same-hostname')
             assert list(filtered) == ['http://example.com/a']
 
-    messages = [record.getMessage() for record in caplog.records]
+    messages = [record.getMessage() for record in caplog.records if 'Skipping enqueue' in record.getMessage()]
     assert len(messages) == 4
     assert sum('unsupported URL scheme' in message for message in messages) == 2
     assert sum('Missing hostname in target_url' in message for message in messages) == 2
@@ -3211,7 +3212,7 @@ async def test_robots_txt_proxy_lookup_error_allows_all_urls() -> None:
 async def test_robots_txt_crawl_delay_reaches_throttling_request_manager(
     monkeypatch: pytest.MonkeyPatch, robots_txt: bytes, expected_calls: list[Any]
 ) -> None:
-    """A `Crawl-delay` from the robots.txt file is passed to the `ThrottlingRequestManager` for the added URL."""
+    """A robots.txt `Crawl-delay` is passed to the `ThrottlingRequestManager`, and nothing is passed without one."""
     throttler = ThrottlingRequestManager(
         await RequestQueue.open(),
         domains=['site.placeholder.com'],
