@@ -261,7 +261,7 @@ async def test_add_requests_with_forefront(rq: RequestQueue) -> None:
     assert next_request.url == 'https://example.com/priority'
 
 
-@pytest.mark.parametrize('forefront', [True, False])
+@pytest.mark.parametrize('forefront', [pytest.param(True, id='forefront'), pytest.param(False, id='not-forefront')])
 async def test_add_requests_retry_preserves_forefront(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -595,8 +595,8 @@ async def test_is_empty_and_is_finished(rq: RequestQueue) -> None:
 @pytest.mark.parametrize(
     ('wait_for_all'),
     [
-        pytest.param(True, id='wait for all'),
-        pytest.param(False, id='do not wait for all'),
+        pytest.param(True, id='wait-for-all'),
+        pytest.param(False, id='do-not-wait-for-all'),
     ],
 )
 async def test_add_requests_wait_for_all(
@@ -1564,15 +1564,15 @@ async def test_name_default_not_allowed(storage_client: StorageClient) -> None:
         pytest.param('125673450', True, id='all-digits'),
         pytest.param('Ft2134Sfe0O1hf', True, id='mixed-alphanumeric'),
         pytest.param('name-with-dashes', True, id='dashes'),
-        pytest.param('1-value', True, id='number start'),
-        pytest.param('value-1', True, id='number end'),
-        pytest.param('test-1-value', True, id='number middle'),
+        pytest.param('1-value', True, id='number-start'),
+        pytest.param('value-1', True, id='number-end'),
+        pytest.param('test-1-value', True, id='number-middle'),
         pytest.param('test-------value', True, id='multiple-dashes'),
         pytest.param('test-VALUES-test', True, id='multiple-cases'),
         pytest.param('name_with_underscores', False, id='underscores'),
         pytest.param('name with spaces', False, id='spaces'),
-        pytest.param('-test', False, id='dashes start'),
-        pytest.param('test-', False, id='dashes end'),
+        pytest.param('-test', False, id='dashes-start'),
+        pytest.param('test-', False, id='dashes-end'),
         pytest.param('../outside', False, id='parent-ref'),
         pytest.param('with/slash', False, id='slash'),
     ],

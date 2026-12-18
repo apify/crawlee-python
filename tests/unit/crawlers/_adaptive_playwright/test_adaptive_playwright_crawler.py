@@ -5,6 +5,9 @@ from unittest.mock import patch
 
 import pytest
 
+from crawlee.crawlers import AdaptivePlaywrightCrawler
+from crawlee.http_clients import ImpitHttpClient
+
 
 @pytest.mark.parametrize(
     'optional_module_name',
@@ -16,6 +19,7 @@ import pytest
 )
 @pytest.mark.usefixtures('_restore_crawlers_binding')
 def test_import_error_handled(optional_module_name: str) -> None:
+    """Verify missing optional adaptive dependencies raise ImportError."""
     # Block the package and all its cached submodules to prevent submodule cache entries
     # from bypassing the blocked top-level package.
     blocked = {
@@ -31,3 +35,21 @@ def test_import_error_handled(optional_module_name: str) -> None:
 
         with pytest.raises(ImportError):
             from crawlee.crawlers import AdaptivePlaywrightCrawler  # noqa: F401 PLC0415
+
+
+def test_static_crawler_http_client_lifecycle() -> None:
+    """Manage a distinct default static HTTP client without duplicating a shared client."""
+    shared_http_client = ImpitHttpClient()
+
+    crawler_with_shared_client = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        http_client=shared_http_client,
+    )
+    assert shared_http_client not in crawler_with_shared_client._additional_context_managers
+
+    crawler_with_default_client = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser()
+    static_default_clients = [
+        cm
+        for cm in crawler_with_default_client._additional_context_managers
+        if isinstance(cm, ImpitHttpClient) and cm is not crawler_with_default_client._http_client
+    ]
+    assert len(static_default_clients) == 1

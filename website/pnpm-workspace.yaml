@@ -13,6 +13,8 @@ allowBuilds:
   "@swc/core": true
   core-js: false
   unrs-resolver: true
+overrides:
+  websocket-driver: ^0.8.1
 patchedDependencies:
   "@docusaurus/core": patches/@docusaurus__core.patch
   "@signalwire/docusaurus-plugin-llms-txt@1.2.2": patches/@signalwire__docusaurus-plugin-llms-txt@1.2.2.patch

@@ -22,6 +22,11 @@ def parse_content_type_charset(value: str | None) -> str | None:
     return (match.group(1) or match.group(2) or '').strip() or None
 
 
+def parse_content_type_media_type(value: str | None) -> str:
+    """Get the lowercase media type of a `Content-Type` header value, or an empty string if there is none."""
+    return (value or '').split(';')[0].strip().lower()
+
+
 def parse_retry_after_header(value: str | None) -> timedelta | None:
     """Parse the Retry-After HTTP header value.
 

@@ -191,7 +191,10 @@ def test_get_system_info(snapshotter: Snapshotter, now: datetime) -> None:
     assert historical_system_info.is_system_idle is False
 
 
-@pytest.mark.parametrize(('client_overload_threshold', 'is_overloaded'), [(0.66, True), (0.67, False)])
+@pytest.mark.parametrize(
+    ('client_overload_threshold', 'is_overloaded'),
+    [pytest.param(0.66, True, id='below-threshold'), pytest.param(0.67, False, id='above-threshold')],
+)
 def test_client_overloaded(
     *, snapshotter: Snapshotter, now: datetime, client_overload_threshold: float, is_overloaded: bool
 ) -> None:

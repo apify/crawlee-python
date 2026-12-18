@@ -1189,15 +1189,15 @@ async def test_name_default_not_allowed(storage_client: StorageClient) -> None:
         pytest.param('125673450', True, id='all-digits'),
         pytest.param('Ft2134Sfe0O1hf', True, id='mixed-alphanumeric'),
         pytest.param('name-with-dashes', True, id='dashes'),
-        pytest.param('1-value', True, id='number start'),
-        pytest.param('value-1', True, id='number end'),
-        pytest.param('test-1-value', True, id='number middle'),
+        pytest.param('1-value', True, id='number-start'),
+        pytest.param('value-1', True, id='number-end'),
+        pytest.param('test-1-value', True, id='number-middle'),
         pytest.param('test-------value', True, id='multiple-dashes'),
         pytest.param('test-VALUES-test', True, id='multiple-cases'),
         pytest.param('name_with_underscores', False, id='underscores'),
         pytest.param('name with spaces', False, id='spaces'),
-        pytest.param('-test', False, id='dashes start'),
-        pytest.param('test-', False, id='dashes end'),
+        pytest.param('-test', False, id='dashes-start'),
+        pytest.param('test-', False, id='dashes-end'),
         pytest.param('../outside', False, id='parent-ref'),
         pytest.param('with/slash', False, id='slash'),
     ],
@@ -1242,17 +1242,17 @@ async def test_validate_alias(storage_client: StorageClient, alias: str, *, is_v
 @pytest.mark.parametrize(
     'tested_storage_client_class',
     [
-        pytest.param(MemoryStorageClient, id='tested=MemoryStorageClient'),
-        pytest.param(FileSystemStorageClient, id='tested=FileSystemStorageClient'),
-        pytest.param(SqlStorageClient, id='tested=SqlStorageClient'),
+        pytest.param(MemoryStorageClient, id='tested-memory-storage-client'),
+        pytest.param(FileSystemStorageClient, id='tested-file-system-storage-client'),
+        pytest.param(SqlStorageClient, id='tested-sql-storage-client'),
     ],
 )
 @pytest.mark.parametrize(
     'global_storage_client_class',
     [
-        pytest.param(MemoryStorageClient, id='global=MemoryStorageClient'),
-        pytest.param(FileSystemStorageClient, id='global=FileSystemStorageClient'),
-        pytest.param(SqlStorageClient, id='global=SqlStorageClient'),
+        pytest.param(MemoryStorageClient, id='global-memory-storage-client'),
+        pytest.param(FileSystemStorageClient, id='global-file-system-storage-client'),
+        pytest.param(SqlStorageClient, id='global-sql-storage-client'),
     ],
 )
 async def test_get_auto_saved_value_various_global_clients(

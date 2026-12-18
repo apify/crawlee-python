@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import os
 import signal
 import sys
 import threading
@@ -985,8 +986,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         if path.suffix == '.csv':
             dst = StringIO()
             csv_kwargs = cast('ExportDataCsvKwargs', additional_kwargs)
+            # Rows end with the platform line separator unless `lineterminator` or `dialect` is given. The file is
+            # written as bytes, because the newline translation of a text mode write on Windows would also change line
+            # breaks in values.
+            if 'dialect' not in csv_kwargs:
+                csv_kwargs.setdefault('lineterminator', os.linesep)
             await export_csv_to_stream(dataset.iterate_items(), dst, collect_all_keys=collect_all_keys, **csv_kwargs)
-            await atomic_write(path, dst.getvalue())
+            await atomic_write(path, dst.getvalue().encode('utf-8'))
         elif path.suffix == '.json':
             dst = StringIO()
             json_kwargs = cast('ExportDataJsonKwargs', additional_kwargs)
@@ -1144,7 +1150,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     if not scheme_warned:
                         self.log.warning(f'Skipping enqueue url {target_url!r}: {reason}')
                         scheme_warned = True
-                elif not parsed_target_url.host and not host_warned:
+                elif not parsed_target_url.raw_host and not host_warned:
                     self.log.warning(f'Skipping enqueue url: Missing hostname in target_url = {target_url}.')
                     host_warned = True
                 continue

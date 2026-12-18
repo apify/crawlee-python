@@ -34,6 +34,16 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 VALID_CHANGE_FREQS = {'always', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'never'}
+SITEMAP_NAMESPACES = frozenset(
+    {
+        'http://www.sitemaps.org/schemas/sitemap/0.9',
+        'https://www.sitemaps.org/schemas/sitemap/0.9',
+        'http://www.google.com/schemas/sitemap/0.9',
+        'http://www.google.com/schemas/sitemap/0.84',
+    }
+)
+"""Namespaces of the sitemap protocol (https://www.sitemaps.org/protocol.html), including Google's legacy ones."""
+
 SITEMAP_HEADERS = {'accept': 'text/plain, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8'}
 SITEMAP_URL_PATTERN = re.compile(r'\/sitemap\.(?:xml|txt)(?:\.gz)?$', re.IGNORECASE)
 COMMON_SITEMAP_PATHS = ['/sitemap.xml', '/sitemap.txt', '/sitemap_index.xml']
@@ -116,6 +126,9 @@ class _XMLSaxSitemapHandler(ContentHandler):
     def __init__(self) -> None:
         super().__init__()
         self._root_tag_name: str | None = None
+        # Prefixes bound to a sitemap namespace, e.g. `ns0` for `<ns0:urlset xmlns:ns0="...">`.
+        self._sitemap_prefixes: set[str] = set()
+        self._unprefixed_tags_are_sitemap_tags = True
         self._current_tag: str | None = None
         self._current_url: _SitemapItem = {}
         self._buffer: list[str] = []
@@ -125,13 +138,30 @@ class _XMLSaxSitemapHandler(ContentHandler):
     def items(self) -> list[_SitemapItem]:
         return self._items
 
+    def _sitemap_tag(self, name: str) -> str | None:
+        """Return the local name of a sitemap protocol tag, or `None` for a tag of another namespace."""
+        prefix, _, local_name = name.rpartition(':')
+        if not prefix:
+            return local_name if self._unprefixed_tags_are_sitemap_tags else None
+        return local_name if prefix in self._sitemap_prefixes else None
+
     @override
     def startElement(self, name: str, attrs: AttributesImpl) -> None:
-        if self._root_tag_name is None and name in ('urlset', 'sitemapindex'):
-            self._root_tag_name = name
+        for attribute, value in attrs.items():
+            if attribute.startswith('xmlns:') and value.strip() in SITEMAP_NAMESPACES:
+                self._sitemap_prefixes.add(attribute.removeprefix('xmlns:'))
 
-        if name in ('loc', 'lastmod', 'changefreq', 'priority'):
-            self._current_tag = name
+        tag = self._sitemap_tag(name)
+
+        if self._root_tag_name is None and tag in ('urlset', 'sitemapindex'):
+            self._root_tag_name = tag
+            # Under a prefixed root, unprefixed tags belong to the default namespace, which may be an extension's.
+            default_namespace = attrs.get('xmlns')
+            if ':' in name and default_namespace:
+                self._unprefixed_tags_are_sitemap_tags = default_namespace.strip() in SITEMAP_NAMESPACES
+
+        if tag in ('loc', 'lastmod', 'changefreq', 'priority'):
+            self._current_tag = tag
             self._buffer = []
 
     def characters(self, content: str) -> None:
@@ -141,29 +171,30 @@ class _XMLSaxSitemapHandler(ContentHandler):
 
     @override
     def endElement(self, name: str) -> None:
-        if name == self._current_tag:
+        tag = self._sitemap_tag(name)
+        if tag is not None and tag == self._current_tag:
             text = ''.join(self._buffer).strip()
 
-            if name == 'loc':
+            if tag == 'loc':
                 if self._root_tag_name == 'sitemapindex':
                     self._items.append({'type': 'sitemap_url', 'url': text})
                 elif text:
                     self._current_url['loc'] = text
 
-            elif name == 'lastmod' and text:
+            elif tag == 'lastmod' and text:
                 with suppress(ValueError):
                     self._current_url['lastmod'] = datetime.fromisoformat(text.replace('Z', '+00:00'))
 
-            elif name == 'priority' and text:
+            elif tag == 'priority' and text:
                 with suppress(ValueError):
                     self._current_url['priority'] = float(text)
 
-            elif name == 'changefreq' and text in VALID_CHANGE_FREQS:
+            elif tag == 'changefreq' and text in VALID_CHANGE_FREQS:
                 self._current_url['changefreq'] = text
 
             self._current_tag = None
 
-        if name == 'url':
+        if tag == 'url':
             if 'loc' in self._current_url:
                 self.items.append({'type': 'url', **self._current_url})
             self._current_url = {}
@@ -274,16 +305,6 @@ def _get_parser(content_type: str = '', url: str | None = None) -> _XmlSitemapPa
     return _XmlSitemapParser()
 
 
-def _get_origin_url(source: SitemapSource) -> str:
-    """Determine the origin URL for a sitemap source."""
-    if url := source.get('url'):
-        return url
-    if source['type'] == 'raw' and 'content' in source:
-        # Raw sources without a known URL get a consistent content-derived identifier.
-        return f'raw://{sha256(source["content"].encode()).hexdigest()}'
-    return ''
-
-
 async def _process_sitemap_item(
     item: _SitemapItem,
     source: SitemapSource,
@@ -291,6 +312,7 @@ async def _process_sitemap_item(
     visited_sitemap_urls: set[str],
     sources: list[SitemapSource],
     *,
+    origin_url: str,
     emit_nested_sitemaps: bool,
     enqueue_strategy: EnqueueStrategy,
 ) -> AsyncGenerator[SitemapUrl | NestedSitemap | None, None]:
@@ -322,9 +344,6 @@ async def _process_sitemap_item(
 
     # Handle individual URL entries
     elif item_type == 'url' and 'loc' in item_copy:
-        # Determine the origin sitemap URL for tracking purposes
-        origin_url = _get_origin_url(source)
-
         loc = item_copy['loc']
         parent_url = source.get('url')
         if parent_url and loc:
@@ -361,6 +380,9 @@ async def _process_raw_source(
     parser = _get_parser('text/xml')
 
     try:
+        # A raw source without a known URL gets a consistent content-derived identifier, the same for every item.
+        origin_url = source.get('url') or f'raw://{sha256(content.encode()).hexdigest()}'
+
         # Process the content
         async for item in parser.process_chunk(content):
             async for result in _process_sitemap_item(
@@ -369,6 +391,7 @@ async def _process_raw_source(
                 depth,
                 visited_sitemap_urls,
                 sources,
+                origin_url=origin_url,
                 emit_nested_sitemaps=emit_nested_sitemaps,
                 enqueue_strategy=enqueue_strategy,
             ):
@@ -383,6 +406,7 @@ async def _process_raw_source(
                 depth,
                 visited_sitemap_urls,
                 sources,
+                origin_url=origin_url,
                 emit_nested_sitemaps=emit_nested_sitemaps,
                 enqueue_strategy=enqueue_strategy,
             ):
@@ -472,6 +496,7 @@ async def _fetch_and_process_sitemap(
                                     depth,
                                     visited_sitemap_urls,
                                     sources,
+                                    origin_url=sitemap_url,
                                     emit_nested_sitemaps=emit_nested_sitemaps,
                                     enqueue_strategy=enqueue_strategy,
                                 ):
@@ -502,6 +527,7 @@ async def _fetch_and_process_sitemap(
                             depth,
                             visited_sitemap_urls,
                             sources,
+                            origin_url=sitemap_url,
                             emit_nested_sitemaps=emit_nested_sitemaps,
                             enqueue_strategy=enqueue_strategy,
                         ):

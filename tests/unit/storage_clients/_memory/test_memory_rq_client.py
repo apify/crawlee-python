@@ -243,8 +243,8 @@ async def test_readd_keeps_the_originally_enqueued_request(rq_client: MemoryRequ
 @pytest.mark.parametrize(
     'forefront',
     [
-        pytest.param(False, id='regular re-add'),
-        pytest.param(True, id='forefront re-add'),
+        pytest.param(False, id='regular-re-add'),
+        pytest.param(True, id='forefront-re-add'),
     ],
 )
 async def test_readd_does_not_reset_retry_count_of_reclaimed_request(

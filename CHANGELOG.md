@@ -4,14 +4,40 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
-## 1.11.6 - **not yet released**
+## 1.11.8 - **not yet released**
+
+### 🐛 Bug Fixes
+
+- **browsers:** Stop opening pages in crashed browsers ([#2740](https://github.com/apify/crawlee-python/pull/2740)) ([39612a2](https://github.com/apify/crawlee-python/commit/39612a2649ac4f0251ac8b53b0d4b4e138d1a71f)) by [@exdne](https://github.com/exdne), closes [#2712](https://github.com/apify/crawlee-python/issues/2712)
+- **adaptive-crawler:** Ignore transient failures in detection ([#2438](https://github.com/apify/crawlee-python/pull/2438)) ([cbdec9c](https://github.com/apify/crawlee-python/commit/cbdec9cbb70dbef34d39747f73e5fc95014458da)) by [@chalakbilla](https://github.com/chalakbilla), closes [#2096](https://github.com/apify/crawlee-python/issues/2096)
+- **adaptive-crawler:** Allow configuration of the static sub-crawler ([#2746](https://github.com/apify/crawlee-python/pull/2746)) ([34abe1c](https://github.com/apify/crawlee-python/commit/34abe1cf92be4e5b98440d724af2c8b988d062cf)) by [@Yash0030](https://github.com/Yash0030), closes [#2724](https://github.com/apify/crawlee-python/issues/2724)
+
+<!-- git-cliff-unreleased-end -->
+
+## [1.11.7](https://github.com/apify/crawlee-python/releases/tag/v1.11.7) (2026-12-16)
+
+### 🐛 Bug Fixes
+
+- **playwright:** Support session cookies without a domain ([#2593](https://github.com/apify/crawlee-python/pull/2593)) ([682a570](https://github.com/apify/crawlee-python/commit/682a5701c9d31c9a3f21d6a277c9e78ff49f1e56)) by [@Habibeyilmazz](https://github.com/Habibeyilmazz)
+- **sql:** Don't apply MySQL settings to SQLite or PostgreSQL ([#2637](https://github.com/apify/crawlee-python/pull/2637)) ([da16b6c](https://github.com/apify/crawlee-python/commit/da16b6cbf5d3216fc3193a530fad5e295c469940)) by [@Mantisus](https://github.com/Mantisus)
+- **playwright:** Don't leak custom headers to later navigations ([#2628](https://github.com/apify/crawlee-python/pull/2628)) ([7605629](https://github.com/apify/crawlee-python/commit/76056295d1ff7ba14e2c3651c98345f10f33a343)) by [@Pijukatel](https://github.com/Pijukatel)
+- **statistics:** Save error snapshots of non-UTF-8 pages ([#2729](https://github.com/apify/crawlee-python/pull/2729)) ([890ab05](https://github.com/apify/crawlee-python/commit/890ab050fa7b40e96c68db88fa0f19a7d1279804)) by [@LStar977](https://github.com/LStar977), closes [#2660](https://github.com/apify/crawlee-python/issues/2660)
+- **sitemap:** Parse XML sitemaps that use namespace prefixes ([#2631](https://github.com/apify/crawlee-python/pull/2631)) ([1cd5f11](https://github.com/apify/crawlee-python/commit/1cd5f11546f572a7ec15c4bba5d7a32abfba9466)) by [@ThanhNguyxn07](https://github.com/ThanhNguyxn07), closes [#2630](https://github.com/apify/crawlee-python/issues/2630)
+
+### ⚡ Performance
+
+- **sitemap:** Hash raw sitemap content once per source ([#2730](https://github.com/apify/crawlee-python/pull/2730)) ([17ac44c](https://github.com/apify/crawlee-python/commit/17ac44c9a7a154ba065db55005b078c9e4a93be0)) by [@rohan4naik](https://github.com/rohan4naik), closes [#2699](https://github.com/apify/crawlee-python/issues/2699)
+
+## [1.11.6](https://github.com/apify/crawlee-python/releases/tag/v1.11.6) (2026-12-11)
 
 ### 🐛 Bug Fixes
 
 - Require `yarl>=1.24.2` for consistent URL parsing ([#2561](https://github.com/apify/crawlee-python/pull/2561)) ([9a8727b](https://github.com/apify/crawlee-python/commit/9a8727b6a805dbd0af8bb9831be85334e3222856)) by [@B4nan](https://github.com/B4nan)
 - **sitemap:** Fetch each nested sitemap only once ([#2560](https://github.com/apify/crawlee-python/pull/2560)) ([0f74a9e](https://github.com/apify/crawlee-python/commit/0f74a9ef5724360e1d7c8b662185a50a42eb000c)) by [@B4nan](https://github.com/B4nan)
-
-<!-- git-cliff-unreleased-end -->
+- **adaptive-crawler:** Keep what `DefaultRenderingTypePredictor` learned across restarts ([#2536](https://github.com/apify/crawlee-python/pull/2536)) ([4a5d0f8](https://github.com/apify/crawlee-python/commit/4a5d0f8e2e3f6f712219a84a8a320073fc825703)) by [@Mantisus](https://github.com/Mantisus)
+- Skip unparsable URLs in sitemaps and `robots.txt` ([#2576](https://github.com/apify/crawlee-python/pull/2576)) ([8ab6899](https://github.com/apify/crawlee-python/commit/8ab68996459f4a907df33fa8e6b937fd02de1f04)) by [@shaurya703](https://github.com/shaurya703)
+- **http-clients:** Support `curl-cffi` 0.17.1 in `CurlImpersonateHttpClient` ([#2615](https://github.com/apify/crawlee-python/pull/2615)) ([282c339](https://github.com/apify/crawlee-python/commit/282c339e876e45fbad2da6a09ba795f156afc65e)) by [@Pijukatel](https://github.com/Pijukatel)
+- Keep line breaks in values when exporting CSV on Windows ([#2612](https://github.com/apify/crawlee-python/pull/2612)) ([4925b64](https://github.com/apify/crawlee-python/commit/4925b64111998ea0db9926f2ab9e3f612781229a)) by [@Gaja1595](https://github.com/Gaja1595)
 
 ## [1.11.5](https://github.com/apify/crawlee-python/releases/tag/v1.11.5) (2026-12-01)
 

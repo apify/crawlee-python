@@ -9,28 +9,29 @@ from crawlee._utils.requests import compute_unique_key, normalize_url
 @pytest.mark.parametrize(
     ('url', 'expected_output', 'keep_url_fragment'),
     [
-        ('https://example.com/?utm_source=test&utm_medium=test&key=value', 'https://example.com/?key=value', False),
-        (
+        pytest.param(
+            'https://example.com/?utm_source=test&utm_medium=test&key=value',
+            'https://example.com/?key=value',
+            False,
+            id='remove-utm-params',
+        ),
+        pytest.param(
             'http://example.com/?key=value&another_key=another_value',
             'http://example.com/?another_key=another_value&key=value',
             False,
+            id='retain-sort-non-utm-params',
         ),
-        ('HTTPS://EXAMPLE.COM/?KEY=VALUE', 'https://example.com/?key=value', False),
-        ('', '', False),
-        ('http://example.com/#fragment', 'http://example.com/#fragment', True),
-        ('http://example.com/#fragment', 'http://example.com', False),
-        ('  https://example.com/  ', 'https://example.com', False),
-        ('http://example.com/?b=2&a=1', 'http://example.com/?a=1&b=2', False),
-    ],
-    ids=[
-        'remove_utm_params',
-        'retain_sort_non_utm_params',
-        'convert_scheme_netloc_to_lowercase',
-        'handle_empty_url',
-        'retain_fragment',
-        'remove_fragment',
-        'trim_whitespace',
-        'sort_query_params',
+        pytest.param(
+            'HTTPS://EXAMPLE.COM/?KEY=VALUE',
+            'https://example.com/?key=value',
+            False,
+            id='convert-scheme-netloc-to-lowercase',
+        ),
+        pytest.param('', '', False, id='handle-empty-url'),
+        pytest.param('http://example.com/#fragment', 'http://example.com/#fragment', True, id='retain-fragment'),
+        pytest.param('http://example.com/#fragment', 'http://example.com', False, id='remove-fragment'),
+        pytest.param('  https://example.com/  ', 'https://example.com', False, id='trim-whitespace'),
+        pytest.param('http://example.com/?b=2&a=1', 'http://example.com/?a=1&b=2', False, id='sort-query-params'),
     ],
 )
 def test_normalize_url(url: str, expected_output: str, *, keep_url_fragment: bool) -> None:

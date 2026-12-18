@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize(
     ('method', 'path', 'payload'),
     [
-        pytest.param('GET', 'get', None, id='get send_request'),
-        pytest.param('POST', 'post', b'Hello, world!', id='post send_request'),
+        pytest.param('GET', 'get', None, id='get-send-request'),
+        pytest.param('POST', 'post', b'Hello, world!', id='post-send-request'),
     ],
 )
 async def test_send_request_works(server_url: URL, method: HttpMethod, path: str, payload: bytes | None) -> None:

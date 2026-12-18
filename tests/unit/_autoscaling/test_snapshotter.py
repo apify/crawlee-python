@@ -390,7 +390,9 @@ def test_sorted_snapshot_list_add_maintains_order() -> None:
             assert prev_time <= curr_time, f'Items at indices {i - 1} and {i} are not in chronological order'
 
 
-@pytest.mark.parametrize('dynamic_memory', [True, False])
+@pytest.mark.parametrize(
+    'dynamic_memory', [pytest.param(True, id='dynamic-memory'), pytest.param(False, id='fixed-memory')]
+)
 async def test_dynamic_memory(
     *,
     default_cpu_info: CpuInfo,
@@ -453,10 +455,10 @@ async def test_dynamic_memory(
 @pytest.mark.parametrize(
     ('config_options', 'limit_bytes', 'expected_warning'),
     [
-        pytest.param({}, 512 * 1024**2, True, id='default ratio under a limit'),
-        pytest.param({'available_memory_ratio': 0.25}, 512 * 1024**2, False, id='ratio set explicitly'),
-        pytest.param({'memory_mbytes': 1024}, 512 * 1024**2, False, id='memory_mbytes set'),
-        pytest.param({}, None, False, id='no limit'),
+        pytest.param({}, 512 * 1024**2, True, id='default-ratio-under-a-limit'),
+        pytest.param({'available_memory_ratio': 0.25}, 512 * 1024**2, False, id='ratio-set-explicitly'),
+        pytest.param({'memory_mbytes': 1024}, 512 * 1024**2, False, id='memory-mbytes-set'),
+        pytest.param({}, None, False, id='no-limit'),
     ],
 )
 def test_from_config_warns_on_default_ratio_under_limit(

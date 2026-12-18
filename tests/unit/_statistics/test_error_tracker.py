@@ -12,13 +12,21 @@ from crawlee.statistics._error_tracker import ErrorTracker
 @pytest.mark.parametrize(
     ('error_tracker', 'expected_unique_errors'),
     [
-        (ErrorTracker(), 5),
-        (ErrorTracker(show_file_and_line_number=False), 4),
-        (ErrorTracker(show_error_name=False), 4),
-        (ErrorTracker(show_error_message=False), 3),
-        (ErrorTracker(show_error_name=False, show_file_and_line_number=False), 3),
-        (ErrorTracker(show_file_and_line_number=False, show_error_message=False), 2),
-        (ErrorTracker(show_error_name=False, show_file_and_line_number=False, show_error_message=False), 1),
+        pytest.param(ErrorTracker(), 5, id='default'),
+        pytest.param(ErrorTracker(show_file_and_line_number=False), 4, id='no-file-and-line'),
+        pytest.param(ErrorTracker(show_error_name=False), 4, id='no-error-name'),
+        pytest.param(ErrorTracker(show_error_message=False), 3, id='no-error-message'),
+        pytest.param(
+            ErrorTracker(show_error_name=False, show_file_and_line_number=False), 3, id='no-error-name-and-file'
+        ),
+        pytest.param(
+            ErrorTracker(show_file_and_line_number=False, show_error_message=False), 2, id='no-file-and-message'
+        ),
+        pytest.param(
+            ErrorTracker(show_error_name=False, show_file_and_line_number=False, show_error_message=False),
+            1,
+            id='no-name-file-and-message',
+        ),
     ],
 )
 async def test_error_tracker_counts(error_tracker: ErrorTracker, expected_unique_errors: int) -> None:
@@ -50,9 +58,21 @@ async def test_error_tracker_counts(error_tracker: ErrorTracker, expected_unique
 @pytest.mark.parametrize(
     ('message_1', 'message_2', 'expected_generic_message'),
     [
-        ('Some error number 123', 'Some error number 456', 'Some error number ***'),
-        ('Some error number 123 456', 'Some error number 123 456 789', 'Some error number 123 456 ***'),
-        ('Some error number 0 0 0', 'Some error number 1 0 1', 'Some error number *** 0 ***'),
+        pytest.param(
+            'Some error number 123', 'Some error number 456', 'Some error number ***', id='different-last-number'
+        ),
+        pytest.param(
+            'Some error number 123 456',
+            'Some error number 123 456 789',
+            'Some error number 123 456 ***',
+            id='extra-word',
+        ),
+        pytest.param(
+            'Some error number 0 0 0',
+            'Some error number 1 0 1',
+            'Some error number *** 0 ***',
+            id='different-first-and-last-number',
+        ),
     ],
 )
 async def test_error_tracker_similar_messages_full_stack(
@@ -100,8 +120,8 @@ async def test_error_tracker_shows_file_name_without_directories() -> None:
 @pytest.mark.parametrize(
     ('show_full_message', 'expected_message'),
     [
-        (True, 'Error line 1\n Error line 2'),
-        (False, 'Error line 1'),
+        pytest.param(True, 'Error line 1\n Error line 2', id='full-message'),
+        pytest.param(False, 'Error line 1', id='first-line-only'),
     ],
 )
 async def test_show_full_message(*, show_full_message: bool, expected_message: str) -> None:

@@ -44,9 +44,7 @@ def to_absolute_url_iterator(base_url: str, urls: Iterator[str], logger: Logger 
     for url in urls:
         try:
             converted_url = url if is_url_absolute(url) else convert_to_absolute_url(base_url, url)
-            # Reading the host decodes an IDNA host such as `xn--a.com`, which raises for an invalid one, so the URL
-            # would fail later when it is filtered or enqueued.
-            _ = URL(converted_url).host
+            _parse_url(converted_url)
         except ValueError as error:
             # The URL cannot be parsed, for example because its port is out of range or its host is invalid.
             if logger:
@@ -84,10 +82,11 @@ def filter_url(
 ) -> tuple[bool, str | None]:
     """Check whether `target` is eligible to be enqueued under `strategy` relative to `origin`.
 
-    Combines the two checks every enqueue site needs: the URL must use a supported scheme
-    (`http` or `https`), and it must match `strategy` relative to `origin`. Callers that need to
-    distinguish a scheme rejection from a strategy mismatch (for different log levels or dedup)
-    can compare the returned reason against `UNSUPPORTED_SCHEME_MESSAGE`.
+    Combines the checks every enqueue site needs: the URL must be parsable, it must use a supported
+    scheme (`http` or `https`), and it must match `strategy` relative to `origin`. Callers that need to
+    distinguish a scheme rejection from the other reasons (for different log levels or dedup)
+    can compare the returned reason against `UNSUPPORTED_SCHEME_MESSAGE`. A URL that cannot be parsed
+    is rejected with a reason that starts with `cannot be parsed`.
 
     Args:
         target: The URL being evaluated.
@@ -98,7 +97,10 @@ def filter_url(
         `(True, None)` if `target` is eligible. Otherwise `(False, reason)` where `reason` is
         a human-readable rejection message suitable for log output.
     """
-    target_url = _to_url(target)
+    try:
+        target_url = _parse_url(target)
+    except ValueError as error:
+        return False, f'cannot be parsed ({error})'
 
     if not _is_supported_url_scheme(target_url):
         return False, UNSUPPORTED_SCHEME_MESSAGE
@@ -149,6 +151,16 @@ def _matches_enqueue_strategy(
 
 def _to_url(value: str | URL) -> URL:
     return URL(value) if isinstance(value, str) else value
+
+
+def _parse_url(value: str | URL) -> URL:
+    """Parse `value` and read its host, raising `ValueError` if either step fails.
+
+    Decoding an IDNA host such as `xn--a.com` happens only when the host is read, and raises for an invalid one.
+    """
+    url = _to_url(value)
+    _ = url.host
+    return url
 
 
 @lru_cache(maxsize=2048)

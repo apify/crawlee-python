@@ -25,12 +25,26 @@ jobs:
     environment:
       name: automation
       deployment: false
+    permissions:
+      contents: read
+      # For the Open Source Release Bot token.
+      id-token: write
 
     steps:
+      # Pushes the update branch, and opens the pull request and enables its auto-merge.
+      - name: Get Open Source Release Bot token
+        id: app-token
+        uses: apify/actions/get-github-app-token@v1.15.0
+        with:
+          app: apify-open-source-release-bot
+          permissions: |
+            contents: write
+            pull_requests: write
+
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
-          token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
           fetch-depth: 0
 
       # Continue an already-open update branch so the refresh lands on the existing PR (preserving
@@ -66,14 +80,14 @@ jobs:
         uses: apify/actions/signed-commit@v1.9.0
         with:
           message: "chore: Update public suffix list snapshot"
-          github-token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+          github-token: ${{ steps.app-token.outputs.token }}
           branch: ${{ env.BRANCH_NAME }}
           create-branch: "true"
 
       - name: Create or update Pull Request
         if: steps.commit-and-push.outputs.committed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           WORKFLOW_NAME: ${{ github.workflow }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |

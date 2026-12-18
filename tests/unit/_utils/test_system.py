@@ -128,9 +128,9 @@ def test_get_memory_info_returns_valid_values() -> None:
 @pytest.mark.parametrize(
     ('memory_full_info', 'expected_size', 'expected_warning', 'pss_stays_available'),
     [
-        pytest.param(raise_access_denied, 2048, True, True, id='access denied'),
-        pytest.param(lambda _process: SimpleNamespace(rss=1024, pss=0), 1024, False, True, id='pss reported as zero'),
-        pytest.param(lambda _process: SimpleNamespace(rss=1024), 1024, True, False, id='pss field missing'),
+        pytest.param(raise_access_denied, 2048, True, True, id='access-denied'),
+        pytest.param(lambda _process: SimpleNamespace(rss=1024, pss=0), 1024, False, True, id='pss-reported-as-zero'),
+        pytest.param(lambda _process: SimpleNamespace(rss=1024), 1024, True, False, id='pss-field-missing'),
     ],
 )
 def test_get_used_memory_falls_back_to_rss_when_pss_is_unavailable(
@@ -192,10 +192,10 @@ def test_get_used_memory_stops_asking_for_pss_once_it_is_known_to_be_missing(
 @pytest.mark.parametrize(
     ('error', 'expected_warning'),
     [
-        pytest.param(psutil.AccessDenied(pid=1001), True, id='access denied'),
-        pytest.param(psutil.NoSuchProcess(pid=1001), False, id='no such process'),
-        pytest.param(psutil.ZombieProcess(pid=1001), False, id='zombie process'),
-        pytest.param(FileNotFoundError('/proc/1001/smaps'), True, id='proc entry missing'),
+        pytest.param(psutil.AccessDenied(pid=1001), True, id='access-denied'),
+        pytest.param(psutil.NoSuchProcess(pid=1001), False, id='no-such-process'),
+        pytest.param(psutil.ZombieProcess(pid=1001), False, id='zombie-process'),
+        pytest.param(FileNotFoundError('/proc/1001/smaps'), True, id='proc-entry-missing'),
     ],
 )
 @pytest.mark.usefixtures('measured_current_process')
@@ -223,9 +223,9 @@ def test_get_memory_info_skips_children_that_cannot_be_measured(
 @pytest.mark.parametrize(
     'error',
     [
-        pytest.param(psutil.AccessDenied(), id='access denied'),
-        pytest.param(psutil.NoSuchProcess(pid=1), id='no such process'),
-        pytest.param(FileNotFoundError('/proc/1/stat'), id='proc entry missing'),
+        pytest.param(psutil.AccessDenied(), id='access-denied'),
+        pytest.param(psutil.NoSuchProcess(pid=1), id='no-such-process'),
+        pytest.param(FileNotFoundError('/proc/1/stat'), id='proc-entry-missing'),
     ],
 )
 @pytest.mark.usefixtures('measured_current_process')
@@ -321,7 +321,7 @@ def test_get_cpu_info_measures_a_window_without_a_sampler(monkeypatch: pytest.Mo
     ('sampled', 'measured'),
     [
         pytest.param(0.0, None, id='sampled'),
-        pytest.param(None, 0.0, id='measured over a window'),
+        pytest.param(None, 0.0, id='measured-over-a-window'),
     ],
 )
 @pytest.mark.usefixtures('cpu_limited')
@@ -365,14 +365,14 @@ def test_get_cpu_info_measures_the_host_without_a_limit(monkeypatch: pytest.Monk
             proclimits.MemoryBudget(limit=512 * 1024**2, used=100 * 1024**2, available=412 * 1024**2),
             1.0,
             'memory 512.00 MB, CPU 1 core.',
-            id='single core',
+            id='single-core',
         ),
-        pytest.param(None, 2.5, 'memory unrestricted, CPU 2.5 cores.', id='fractional cores'),
+        pytest.param(None, 2.5, 'memory unrestricted, CPU 2.5 cores.', id='fractional-cores'),
         pytest.param(
             proclimits.MemoryBudget(limit=512 * 1024**2, used=100 * 1024**2, available=412 * 1024**2),
             None,
             'memory 512.00 MB, CPU unrestricted.',
-            id='memory only',
+            id='memory-only',
         ),
     ],
 )

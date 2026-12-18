@@ -75,7 +75,7 @@ uv run poe e2e-templates-tests
 
 - Write flat `def test_*()` functions, never `class Test*`, and no section-header comments between tests.
 - Almost every test gets a one-line docstring stating what it verifies, without a `Regression test:`-style prefix.
-- In `@pytest.mark.parametrize`, wrap each case in `pytest.param(..., id='...')` with an id that describes the case.
+- In `@pytest.mark.parametrize` and `@pytest.fixture(params=...)`, wrap each case in `pytest.param(..., id='...')`, never a bare value or the `ids=` argument. The id describes the case in lowercase words separated by `-`, for example `id='missing-api-token'`.
 - Use `Mock` and the `monkeypatch` fixture for test doubles, not hand-rolled stubs, counters, or flags.
 - A test that changes process-wide or event-loop-wide state restores it. Prefer `monkeypatch`; for APIs it can't patch (`loop.set_exception_handler()`, `signal.signal()`, logging config, `os.chdir()`), capture the original value and restore it in a `finally`.
 - On Windows with Python 3.12 or older, `datetime.now()` ticks in 1-15 ms steps, so two timestamps taken a few milliseconds apart can be equal. A test that asserts one timestamp is later than another injects a `Mock` clock instead of sleeping.

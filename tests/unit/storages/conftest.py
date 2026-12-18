@@ -30,7 +30,14 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.skip(reason='`lupa` is not installed'))
 
 
-@pytest.fixture(params=['memory', 'file_system', 'sql', 'redis'])
+@pytest.fixture(
+    params=[
+        pytest.param('memory', id='memory'),
+        pytest.param('file_system', id='file-system'),
+        pytest.param('sql', id='sql'),
+        pytest.param('redis', id='redis'),
+    ]
+)
 async def storage_client(
     request: pytest.FixtureRequest,
     redis_client: FakeAsyncRedis,

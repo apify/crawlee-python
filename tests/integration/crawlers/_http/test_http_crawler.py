@@ -78,13 +78,13 @@ async def test_handles_redirects(crawler: HttpCrawler, mock_request_handler: Asy
     ('additional_http_error_status_codes', 'ignore_http_error_status_codes', 'expected_number_error'),
     [
         # error without retry for all 4xx statuses
-        pytest.param([], [], 1, id='default_behavior'),
+        pytest.param([], [], 1, id='default-behavior'),
         # make retry for codes in `additional_http_error_status_codes` list
-        pytest.param([402], [], 3, id='additional_status_codes'),
+        pytest.param([402], [], 3, id='additional-status-codes'),
         # take as successful status codes from the `ignore_http_error_status_codes` list
-        pytest.param([], [402], 0, id='ignore_error_status_codes'),
+        pytest.param([], [402], 0, id='ignore-error-status-codes'),
         # check precedence for `additional_http_error_status_codes`
-        pytest.param([402], [402], 3, id='additional_and_ignore'),
+        pytest.param([402], [402], 3, id='additional-and-ignore'),
     ],
 )
 async def test_handles_client_errors(
@@ -117,13 +117,13 @@ async def test_handles_client_errors(
     ('ignore_http_error_status_codes', 'use_session_pool', 'expected_session_rotate', 'expected_number_error'),
     [
         # change session and retry for no block 4xx statuses
-        pytest.param([], True, 4, 1, id='default_behavior'),
+        pytest.param([], True, 4, 1, id='default-behavior'),
         # error without retry for all 4xx statuses
-        pytest.param([], False, 0, 1, id='default_behavior_without_session_pool'),
+        pytest.param([], False, 0, 1, id='default-behavior-without-session-pool'),
         # take as successful status codes from the `ignore_http_error_status_codes` list with Session Pool
-        pytest.param([403], True, 0, 0, id='ignore_error_status_codes'),
+        pytest.param([403], True, 0, 0, id='ignore-error-status-codes'),
         # take as successful status codes from the `ignore_http_error_status_codes` list without Session Pool
-        pytest.param([403], False, 0, 0, id='ignore_error_status_codes_without_session_pool'),
+        pytest.param([403], False, 0, 0, id='ignore-error-status-codes-without-session-pool'),
     ],
 )
 async def test_handles_session_block_errors(
@@ -680,8 +680,8 @@ async def test_request_state(server_url: URL) -> None:
 @pytest.mark.parametrize(
     'retry_on_blocked',
     [
-        pytest.param(True, id='retry_on_blocked'),
-        pytest.param(False, id='no_retry_on_blocked'),
+        pytest.param(True, id='retry-on-blocked'),
+        pytest.param(False, id='no-retry-on-blocked'),
     ],
 )
 async def test_persistent_429_raises_after_stall(

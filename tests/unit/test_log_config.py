@@ -23,12 +23,22 @@ def get_log_record(level: int, msg: str, exc_info: logging._SysExcInfoType | Non
 @pytest.mark.parametrize(
     ('level', 'msg', 'expected'),
     [
-        (logging.DEBUG, 'Debug message', '\x1b[90m[test]\x1b[0m \x1b[34mDEBUG\x1b[0m Debug message'),
-        (logging.INFO, 'Info message', '\x1b[90m[test]\x1b[0m \x1b[32mINFO \x1b[0m Info message'),
-        (logging.WARNING, 'Warning message', '\x1b[90m[test]\x1b[0m \x1b[33mWARN \x1b[0m Warning message'),
-        (logging.ERROR, 'Error message', '\x1b[90m[test]\x1b[0m \x1b[31mERROR\x1b[0m Error message'),
+        pytest.param(
+            logging.DEBUG, 'Debug message', '\x1b[90m[test]\x1b[0m \x1b[34mDEBUG\x1b[0m Debug message', id='debug'
+        ),
+        pytest.param(
+            logging.INFO, 'Info message', '\x1b[90m[test]\x1b[0m \x1b[32mINFO \x1b[0m Info message', id='info'
+        ),
+        pytest.param(
+            logging.WARNING,
+            'Warning message',
+            '\x1b[90m[test]\x1b[0m \x1b[33mWARN \x1b[0m Warning message',
+            id='warning',
+        ),
+        pytest.param(
+            logging.ERROR, 'Error message', '\x1b[90m[test]\x1b[0m \x1b[31mERROR\x1b[0m Error message', id='error'
+        ),
     ],
-    ids=['debug', 'info', 'warning', 'error'],
 )
 def test_formatted_message(level: int, msg: str, expected: str) -> None:
     formatter = CrawleeLogFormatter()

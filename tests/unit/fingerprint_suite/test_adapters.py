@@ -103,9 +103,9 @@ def test_fingerprint_generator_all_options() -> None:
 @pytest.mark.parametrize(
     'browser',
     [
-        'firefox',
-        ['firefox'],
-        [Browser(name='firefox')],
+        pytest.param('firefox', id='str'),
+        pytest.param(['firefox'], id='list-of-str'),
+        pytest.param([Browser(name='firefox')], id='list-of-browser'),
     ],
 )
 def test_patched_header_generator_generate(browser: Iterable[str | Browser]) -> None:

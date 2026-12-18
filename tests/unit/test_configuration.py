@@ -7,24 +7,34 @@ from crawlee import service_locator
 from crawlee.configuration import Configuration
 
 
-@pytest.mark.parametrize('invalid_value', [-0.1, 0.0, 1.5])
+@pytest.mark.parametrize(
+    'invalid_value',
+    [pytest.param(-0.1, id='negative'), pytest.param(0.0, id='zero'), pytest.param(1.5, id='above-one')],
+)
 def test_configuration_rejects_out_of_range_max_used_cpu_ratio(invalid_value: float) -> None:
     with pytest.raises(ValidationError):
         Configuration(max_used_cpu_ratio=invalid_value)
 
 
-@pytest.mark.parametrize('invalid_value', [-0.1, 0.0, 1.5])
+@pytest.mark.parametrize(
+    'invalid_value',
+    [pytest.param(-0.1, id='negative'), pytest.param(0.0, id='zero'), pytest.param(1.5, id='above-one')],
+)
 def test_configuration_rejects_out_of_range_max_used_memory_ratio(invalid_value: float) -> None:
     with pytest.raises(ValidationError):
         Configuration(max_used_memory_ratio=invalid_value)
 
 
-@pytest.mark.parametrize('valid_value', [0.1, 0.9, 1.0])
+@pytest.mark.parametrize(
+    'valid_value', [pytest.param(0.1, id='low'), pytest.param(0.9, id='high'), pytest.param(1.0, id='max')]
+)
 def test_configuration_accepts_in_range_max_used_cpu_ratio(valid_value: float) -> None:
     assert Configuration(max_used_cpu_ratio=valid_value).max_used_cpu_ratio == valid_value
 
 
-@pytest.mark.parametrize('valid_value', [0.1, 0.9, 1.0])
+@pytest.mark.parametrize(
+    'valid_value', [pytest.param(0.1, id='low'), pytest.param(0.9, id='high'), pytest.param(1.0, id='max')]
+)
 def test_configuration_accepts_in_range_max_used_memory_ratio(valid_value: float) -> None:
     assert Configuration(max_used_memory_ratio=valid_value).max_used_memory_ratio == valid_value
 
