@@ -1,6 +1,19 @@
 from __future__ import annotations
 
-from crawlee._utils.globs import Glob
+import fnmatch
+import glob
+import re
+import sys
+from typing import Any
+
+import pytest
+
+from crawlee._utils.globs import Glob, _translate
+
+# Single-segment names without `/` or a leading `.`, so the path-aware `Glob` and plain `fnmatch` must agree on them.
+CANDIDATES = ['a', 'b', 'c', 'd', 'e', 'z', 'A', '-', ']', '[', '!', '^', '&', '_', '\\', 'ab', 'a[b', '[!]', '[]']
+
+NOT_ON_WINDOWS = pytest.mark.skipif(sys.platform == 'win32', reason='The backslash is a path separator on Windows.')
 
 
 def test_asterisk() -> None:
@@ -15,3 +28,138 @@ def test_double_asteritsk() -> None:
     assert glob.regexp.match('bar/') is None
     assert glob.regexp.match('foo/bar') is not None
     assert glob.regexp.match('foo/bar/baz') is not None
+
+
+@pytest.mark.parametrize(
+    ('pattern', 'expected'),
+    [
+        pytest.param('[abc]', {'a', 'b', 'c'}, id='set'),
+        pytest.param('[!abc]', set(CANDIDATES) - {'a', 'b', 'c', 'ab', 'a[b', '[!]', '[]'}, id='negated-set'),
+        pytest.param('[a-c]', {'a', 'b', 'c'}, id='range'),
+        pytest.param('[!a-c]', set(CANDIDATES) - {'a', 'b', 'c', 'ab', 'a[b', '[!]', '[]'}, id='negated-range'),
+        pytest.param('[a-c-e]', {'a', 'b', 'c', '-', 'e'}, id='range-then-literal-hyphen'),
+        pytest.param('[a--c]', {'c'}, id='empty-range-is-dropped'),
+        pytest.param('[z-a]', set(), id='reversed-range-matches-nothing'),
+        pytest.param(
+            '[!z-a]', set(CANDIDATES) - {'ab', 'a[b', '[!]', '[]'}, id='negated-reversed-range-matches-any-char'
+        ),
+        pytest.param('[a-]', {'a', '-'}, id='trailing-hyphen-is-literal'),
+        pytest.param('[-a]', {'a', '-'}, id='leading-hyphen-is-literal'),
+        pytest.param('[]]', {']'}, id='leading-closing-bracket-is-literal'),
+        pytest.param('[!]]', set(CANDIDATES) - {']', 'ab', 'a[b', '[!]', '[]'}, id='negated-leading-closing-bracket'),
+        pytest.param('[', {'['}, id='unclosed-bracket-is-literal'),
+        pytest.param('a[b', {'a[b'}, id='unclosed-bracket-inside-text-is-literal'),
+        pytest.param('[!]', {'[!]'}, id='unclosed-negated-bracket-is-literal'),
+        pytest.param('[]', {'[]'}, id='empty-brackets-are-literal'),
+        pytest.param('[^a]', {'a', '^'}, id='caret-is-literal'),
+        pytest.param('[[a]', {'a', '['}, id='opening-bracket-in-set'),
+        pytest.param('[a&&b]', {'a', 'b', '&'}, id='set-operation-is-literal'),
+        pytest.param('[\\]', {'\\'}, id='backslash-is-literal', marks=NOT_ON_WINDOWS),
+        pytest.param('[\\-a]', {'\\', ']', '^', '_', 'a'}, id='range-from-backslash', marks=NOT_ON_WINDOWS),
+    ],
+)
+def test_character_class_matches_like_fnmatch(pattern: str, expected: set[str]) -> None:
+    """A `[...]` character class in a glob matches the same names as in `fnmatch`."""
+    regexp = Glob(pattern).regexp
+
+    matched = {name for name in CANDIDATES if regexp.match(name) is not None}
+
+    assert matched == expected
+    assert matched == {name for name in CANDIDATES if fnmatch.fnmatchcase(name, pattern)}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason='`glob.translate` is available since Python 3.13.')
+@pytest.mark.parametrize(
+    'pattern',
+    [
+        pytest.param('*.html', id='leading-asterisk'),
+        pytest.param('docs/**/intro', id='double-asterisk-segment'),
+        pytest.param('docs/**/**/intro', id='repeated-double-asterisk'),
+        pytest.param('docs/**', id='trailing-double-asterisk'),
+        pytest.param('v[0-9]/?/[!.]*', id='character-classes-and-wildcards'),
+    ],
+)
+@pytest.mark.parametrize(
+    'kwargs',
+    [
+        pytest.param({}, id='defaults'),
+        pytest.param({'recursive': True}, id='recursive'),
+        pytest.param({'recursive': True, 'include_hidden': True}, id='recursive-include-hidden'),
+        pytest.param({'include_hidden': True, 'seps': ('/', '\\')}, id='include-hidden-custom-seps'),
+    ],
+)
+def test_translate_matches_stdlib(pattern: str, kwargs: dict[str, Any]) -> None:
+    """The copied `_translate` builds the same regular expression as `glob.translate` from the standard library."""
+    # Python 3.14 ends the expression with `\z`, an alias of `\Z`.
+    expected = re.sub(r'\\z$', r'\\Z', glob.translate(pattern, **kwargs))  # ty: ignore[missing-attribute]
+
+    assert _translate(pattern, **kwargs) == expected
+
+
+@pytest.mark.parametrize(
+    ('pattern', 'url', 'matches'),
+    [
+        pytest.param('https://crawlee.dev/docs/*', 'https://crawlee.dev/docs/intro', True, id='asterisk-one-segment'),
+        pytest.param(
+            'https://crawlee.dev/docs/*', 'https://crawlee.dev/docs/guides/proxy', False, id='asterisk-not-nested'
+        ),
+        pytest.param('https://crawlee.dev/docs/*', 'https://crawlee.dev/docs/', False, id='asterisk-not-empty'),
+        pytest.param(
+            'https://crawlee.dev/docs/**', 'https://crawlee.dev/docs/guides/proxy', True, id='double-asterisk-nested'
+        ),
+        pytest.param(
+            'https://crawlee.dev/**/proxy', 'https://crawlee.dev/docs/guides/proxy', True, id='double-asterisk-middle'
+        ),
+        pytest.param(
+            'https://crawlee.dev/**/proxy', 'https://crawlee.dev/proxy', True, id='double-asterisk-middle-zero-segments'
+        ),
+        pytest.param(
+            'https://crawlee.dev/**/**/proxy',
+            'https://crawlee.dev/docs/guides/proxy',
+            True,
+            id='repeated-double-asterisk',
+        ),
+        pytest.param(
+            'https://crawlee.dev/docs/*.html', 'https://crawlee.dev/docs/intro.html', True, id='asterisk-with-suffix'
+        ),
+        pytest.param(
+            'https://crawlee.dev/docs/*.html',
+            'https://crawlee.dev/docs/.intro.html',
+            False,
+            id='asterisk-skips-dot-segment',
+        ),
+        pytest.param(
+            'https://crawlee.dev/**',
+            'https://crawlee.dev/.well-known/security.txt',
+            False,
+            id='double-asterisk-skips-dot-segment',
+        ),
+        pytest.param('https://crawlee.dev/docs/page?', 'https://crawlee.dev/docs/page1', True, id='question-mark'),
+        pytest.param(
+            'https://crawlee.dev/docs/page?', 'https://crawlee.dev/docs/page12', False, id='question-mark-one-char'
+        ),
+        pytest.param('https://crawlee.dev/docs/v[0-9]/*', 'https://crawlee.dev/docs/v3/intro', True, id='range'),
+        pytest.param(
+            'https://crawlee.dev/docs/v[0-9]/*', 'https://crawlee.dev/docs/vx/intro', False, id='range-no-match'
+        ),
+        pytest.param(
+            'https://crawlee.dev/docs/page-[!0-9]', 'https://crawlee.dev/docs/page-a', True, id='negated-range'
+        ),
+        pytest.param(
+            'https://crawlee.dev/docs/page-[!0-9]',
+            'https://crawlee.dev/docs/page-1',
+            False,
+            id='negated-range-no-match',
+        ),
+        pytest.param(
+            'https://crawlee.dev/search?q=*',
+            'https://crawlee.dev/search?q=python',
+            True,
+            id='question-mark-matches-query-separator',
+        ),
+        pytest.param('http://crawlee.dev/**', 'https://crawlee.dev/docs', False, id='scheme-is-literal'),
+    ],
+)
+def test_glob_matches_urls(pattern: str, url: str, *, matches: bool) -> None:
+    """A `Glob` built from a URL pattern matches whole URLs segment by segment."""
+    assert (Glob(pattern).regexp.match(url) is not None) is matches
