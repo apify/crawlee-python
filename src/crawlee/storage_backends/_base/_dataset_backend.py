@@ -98,3 +98,11 @@ class DatasetBackend(ABC):
             The page, with `total` set to the number of items in the dataset, `count` to the number of stored items
             it covers, and `limit` to the passed `limit`, or to the number of the remaining items when it's `None`.
         """
+
+    async def close(self) -> None:  # noqa: B027
+        """Release resources held by a backend instance that was discarded before use.
+
+        Only called by `StorageInstanceManager` when a newly opened backend is discarded right after opening (for
+        example when the storage is already open under its ID, or when registering its close callback fails).
+        `StorageBackend.close()` and `drop()` never call it.
+        """

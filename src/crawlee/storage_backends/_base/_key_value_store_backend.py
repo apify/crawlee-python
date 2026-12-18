@@ -127,3 +127,11 @@ class KeyValueStoreBackend(ABC):
         Returns:
             True if a record with the given key exists, False otherwise.
         """
+
+    async def close(self) -> None:  # noqa: B027
+        """Release resources held by a backend instance that was discarded before use.
+
+        Only called by `StorageInstanceManager` when a newly opened backend is discarded right after opening (for
+        example when the storage is already open under its ID, or when registering its close callback fails).
+        `StorageBackend.close()` and `drop()` never call it.
+        """
