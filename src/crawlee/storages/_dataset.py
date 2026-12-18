@@ -374,6 +374,7 @@ class Dataset(Storage):
         content_type: Literal['json'],
         to_kvs_id: str | None = None,
         to_kvs_name: str | None = None,
+        to_kvs_alias: str | None = None,
         to_kvs_storage_backend: StorageBackend | None = None,
         to_kvs_configuration: Configuration | None = None,
         **kwargs: Unpack[ExportDataJsonKwargs],
@@ -387,6 +388,7 @@ class Dataset(Storage):
         content_type: Literal['csv'],
         to_kvs_id: str | None = None,
         to_kvs_name: str | None = None,
+        to_kvs_alias: str | None = None,
         to_kvs_storage_backend: StorageBackend | None = None,
         to_kvs_configuration: Configuration | None = None,
         collect_all_keys: bool = False,
@@ -400,6 +402,7 @@ class Dataset(Storage):
         content_type: Literal['json', 'csv'] = 'json',
         to_kvs_id: str | None = None,
         to_kvs_name: str | None = None,
+        to_kvs_alias: str | None = None,
         to_kvs_storage_backend: StorageBackend | None = None,
         to_kvs_configuration: Configuration | None = None,
         **kwargs: Any,
@@ -408,16 +411,17 @@ class Dataset(Storage):
 
         This method consolidates all entries from a specified dataset into one file, which is then saved under a
         given key in a key-value store. The format of the exported file is determined by the `content_type` parameter.
-        Either the dataset's ID or name should be specified, and similarly, either the target key-value store's ID or
-        name should be used.
+        The target key-value store is selected by at most one of its ID, name, or alias.
 
         Args:
             key: The key under which to save the data in the key-value store.
             content_type: The format in which to export the data.
             to_kvs_id: ID of the key-value store to save the exported file.
-                Specify only one of ID or name.
+                Specify only one of ID, name, or alias.
             to_kvs_name: Name of the key-value store to save the exported file.
-                Specify only one of ID or name.
+                Specify only one of ID, name, or alias.
+            to_kvs_alias: Alias of the key-value store to save the exported file.
+                Specify only one of ID, name, or alias.
             to_kvs_storage_backend: Storage backend to use for the key-value store.
             to_kvs_configuration: Configuration for the key-value store.
             collect_all_keys: CSV only. When True, the columns are the keys of all items combined, so no value is
@@ -428,6 +432,7 @@ class Dataset(Storage):
         kvs = await KeyValueStore.open(
             id=to_kvs_id,
             name=to_kvs_name,
+            alias=to_kvs_alias,
             configuration=to_kvs_configuration,
             storage_backend=to_kvs_storage_backend,
         )
