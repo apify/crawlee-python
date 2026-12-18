@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -20,6 +21,7 @@ from crawlee.storage_backends.models import RequestQueueMetadata
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
     from sqlalchemy import Connection
@@ -557,6 +559,44 @@ async def test_repeated_mark_stores_data(rq_backend: SqlRequestQueueBackend) -> 
     stored = await rq_backend.get_request(request.unique_key)
     assert stored is not None
     assert stored.user_data['note'] == 'marked again'
+
+
+async def test_concurrent_fetch_waits_for_batch(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fetch or `is_empty` made during a batch fetch waits for the batch, so each fetch gets a request."""
+    await rq_backend.add_batch_of_requests(
+        [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    )
+
+    get_session = rq_backend.get_session
+    released = asyncio.Event()
+
+    @asynccontextmanager
+    async def held_session(**kwargs: Any) -> AsyncGenerator[AsyncSession]:
+        await released.wait()
+        async with get_session(**kwargs) as session:
+            yield session
+
+    # Only the first session, the one of the first batch fetch, is held.
+    sessions = iter([held_session])
+
+    def open_session(**kwargs: Any) -> AbstractAsyncContextManager[AsyncSession]:
+        session_factory = next(sessions, get_session)
+        return session_factory(**kwargs)
+
+    monkeypatch.setattr(rq_backend, 'get_session', open_session)
+
+    fetches = asyncio.gather(rq_backend.fetch_next_request(), rq_backend.fetch_next_request())
+    is_empty = asyncio.create_task(rq_backend.is_empty())
+    # Gives `is_empty` time to answer before the batch lands if it doesn't wait for the batch.
+    await asyncio.wait([is_empty], timeout=0.1)
+    released.set()
+
+    first, second = await fetches
+    assert first is not None
+    assert second is not None
+    assert await is_empty is True
 
 
 async def test_late_buffer_record_kept(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:

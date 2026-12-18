@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from unittest.mock import create_autospec
 
 import pytest
@@ -176,6 +178,152 @@ async def test_failed_transfer_fetches_from_manager() -> None:
     assert request is not None
     assert request.url == 'https://a.placeholder.com'
     loader.mark_request_as_handled.assert_awaited_once_with(refused)
+
+
+async def test_fetch_skips_handled_requests() -> None:
+    """A fetch moves the loader's requests until one the manager hasn't handled, and returns that one."""
+    manager = await RequestQueue.open()
+    handled_urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
+    await manager.add_requests(handled_urls)
+    while handled := await manager.fetch_next_request():
+        await manager.mark_request_as_handled(handled)
+    tandem = RequestManagerTandem(RequestList([*handled_urls, 'https://c.placeholder.com']), manager)
+
+    request = await tandem.fetch_next_request()
+
+    assert request is not None
+    assert request.url == 'https://c.placeholder.com'
+
+
+def _hold_fetch(source: RequestLoader, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the fetches of `source`. Returns an event set once a fetch is held, and one that releases the fetches."""
+    held = asyncio.Event()
+    released = asyncio.Event()
+    fetch_next_request = source.fetch_next_request
+
+    async def held_fetch() -> Request | None:
+        held.set()
+        await released.wait()
+        return await fetch_next_request()
+
+    monkeypatch.setattr(source, 'fetch_next_request', held_fetch)
+    return held, released
+
+
+@pytest.mark.parametrize(
+    'held_source',
+    [
+        pytest.param('loader', id='leaving-loader'),
+        pytest.param('manager', id='moving-to-manager'),
+    ],
+)
+async def test_readiness_waits_for_transfer(
+    held_source: Literal['loader', 'manager'], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request that a concurrent fetch is moving from the loader to the manager isn't reported as ready."""
+    loader = RequestList(['https://a.placeholder.com', 'https://b.placeholder.com'])
+    manager = await RequestQueue.open()
+    tandem = RequestManagerTandem(loader, manager)
+    # A fetch that has ended doesn't affect the wait for the next one.
+    assert await tandem.fetch_next_request() is not None
+    held, released = _hold_fetch(loader if held_source == 'loader' else manager, monkeypatch)
+
+    fetch = asyncio.create_task(tandem.fetch_next_request())
+    await held.wait()
+    readiness = asyncio.create_task(tandem.check_readiness())
+    # Gives the check time to answer before the fetch ends if it doesn't wait for the fetch.
+    await asyncio.wait([readiness], timeout=0.1)
+    released.set()
+
+    assert await fetch is not None
+    assert (await readiness).status == 'waiting'
+
+
+async def test_readiness_waits_for_skipping_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch that skips a request the manager has handled is waited for until it takes the manager's next one."""
+    manager = await RequestQueue.open()
+    await manager.add_requests(['https://a.placeholder.com', 'https://b.placeholder.com'])
+    handled = await manager.fetch_next_request()
+    assert handled is not None
+    await manager.mark_request_as_handled(handled)
+    tandem = RequestManagerTandem(RequestList(['https://a.placeholder.com']), manager)
+    held, released = _hold_fetch(manager, monkeypatch)
+
+    fetch = asyncio.create_task(tandem.fetch_next_request())
+    await held.wait()
+    readiness = asyncio.create_task(tandem.check_readiness())
+    # Gives the check time to answer before the fetch ends if it doesn't wait for the fetch.
+    await asyncio.wait([readiness], timeout=0.1)
+    released.set()
+
+    request = await fetch
+    assert request is not None
+    assert request.url == 'https://b.placeholder.com'
+    assert (await readiness).status == 'waiting'
+
+
+async def test_fetch_waiting_in_loader_keeps_manager_ready() -> None:
+    """The manager's requests are reported as ready while a fetch waits in a loader that has none."""
+    waiting_in_loader = asyncio.Event()
+
+    async def wait_in_loader() -> None:
+        loader.check_readiness.return_value = WaitingStatus()
+        waiting_in_loader.set()
+        await asyncio.Event().wait()
+
+    loader = create_autospec(RequestLoader, instance=True, spec_set=True)
+    loader.check_readiness.return_value = ReadyStatus()
+    loader.fetch_next_request.side_effect = wait_in_loader
+    manager = create_autospec(RequestManager, instance=True, spec_set=True)
+    manager.check_readiness.return_value = ReadyStatus()
+    tandem = RequestManagerTandem(loader, manager)
+
+    fetch = asyncio.create_task(tandem.fetch_next_request())
+    await waiting_in_loader.wait()
+    readiness = await asyncio.wait_for(tandem.check_readiness(), timeout=5)
+    fetch.cancel()
+    await asyncio.wait([fetch])
+
+    assert readiness.status == 'ready'
+
+
+async def test_transfer_keeps_loader_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loader's next request is reported as ready while another one is still moving to the manager."""
+    manager = await RequestQueue.open()
+    tandem = RequestManagerTandem(RequestList(['https://a.placeholder.com', 'https://b.placeholder.com']), manager)
+    held, released = _hold_fetch(manager, monkeypatch)
+
+    fetch = asyncio.create_task(tandem.fetch_next_request())
+    await held.wait()
+    readiness = await asyncio.wait_for(tandem.check_readiness(), timeout=5)
+    released.set()
+    await fetch
+
+    assert readiness.status == 'ready'
+
+
+@pytest.mark.parametrize(
+    'held_source',
+    [
+        pytest.param('loader', id='leaving-loader'),
+        pytest.param('manager', id='moving-to-manager'),
+    ],
+)
+async def test_readiness_after_cancelled_fetch(
+    held_source: Literal['loader', 'manager'], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fetch cancelled on the way leaves its request ready, and the readiness check doesn't wait for that fetch."""
+    loader = RequestList(['https://a.placeholder.com'])
+    manager = await RequestQueue.open()
+    tandem = RequestManagerTandem(loader, manager)
+    held, _ = _hold_fetch(loader if held_source == 'loader' else manager, monkeypatch)
+
+    fetch = asyncio.create_task(tandem.fetch_next_request())
+    await held.wait()
+    fetch.cancel()
+    await asyncio.wait([fetch])
+
+    assert (await asyncio.wait_for(tandem.check_readiness(), timeout=5)).status == 'ready'
 
 
 async def test_total_count_counts_moved_once() -> None:
