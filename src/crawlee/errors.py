@@ -11,6 +11,7 @@ __all__ = [
     'ContextPipelineFinalizationError',
     'ContextPipelineInitializationError',
     'ContextPipelineInterruptedError',
+    'CriticalError',
     'HttpClientStatusCodeError',
     'HttpStatusCodeError',
     'NonRetryableError',
@@ -30,7 +31,10 @@ TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, defau
 
 @docs_group('Errors')
 class UserDefinedErrorHandlerError(Exception):
-    """Wraps an exception thrown from an user-defined error handler."""
+    """Wraps an exception thrown from a user-defined error handler or skipped request callback.
+
+    A `CriticalError` from an error handler propagates unwrapped.
+    """
 
 
 class UserHandlerTimeoutError(UserDefinedErrorHandlerError):
@@ -42,6 +46,15 @@ class NonRetryableError(Exception):
     """Raise it from the request handler to fail the request without a retry.
 
     The crawler skips the error handler and passes the request to the failed request handler right away.
+    """
+
+
+@docs_group('Errors')
+class CriticalError(NonRetryableError):
+    """Raise it from the request handler, a navigation hook or one of the error handlers to end the crawl.
+
+    The crawler doesn't retry the request or call the error handlers for it. It lets the requests in progress finish,
+    and then `run()` logs the final statistics and raises the error.
     """
 
 
@@ -170,7 +183,7 @@ class RequestThrottledError(Exception):
 
 
 @docs_group('Errors')
-class PersistentRateLimitError(Exception):
+class PersistentRateLimitError(CriticalError):
     """Raised when a domain has rate-limited every request for longer than `max_domain_stall`.
 
     Raised only once no other requests are left. The domain's requests stay queued.

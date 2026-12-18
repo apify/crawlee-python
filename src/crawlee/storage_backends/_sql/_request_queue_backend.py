@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -114,6 +115,11 @@ class SqlRequestQueueBackend(
 
         self._pending_fetch_cache: deque[Request] = deque()
         """Cache for requests: ordered by sequence number."""
+
+        self._fetch_lock = asyncio.Lock()
+        """Lets one batch fetch of this client run at a time, so that a concurrent fetch takes from the batch instead of
+        racing it for the same rows, and `is_empty` sees the requests the batch has taken.
+        """
 
         self.client_key = crypto_random_object_id(length=32)[:32]
         """Unique identifier for this client instance."""
@@ -429,6 +435,15 @@ class SqlRequestQueueBackend(
         if self._pending_fetch_cache:
             return self._pending_fetch_cache.popleft()
 
+        async with self._fetch_lock:
+            # The batch fetched while this call waited for the lock may have filled the cache.
+            if self._pending_fetch_cache:
+                return self._pending_fetch_cache.popleft()
+
+            return await self._fetch_batch()
+
+    async def _fetch_batch(self) -> Request | None:
+        """Block the next batch of requests for this client, cache all but the first one and return the first one."""
         now = datetime.now(UTC)
         block_until = now + self._block_request_time
         dialect = self._storage_backend.get_dialect_name()
@@ -619,22 +634,27 @@ class SqlRequestQueueBackend(
         if self._pending_fetch_cache:
             return False
 
-        now = datetime.now(UTC)
+        # A batch fetch in flight hasn't committed its block yet, so the query below would still count its requests.
+        async with self._fetch_lock:
+            if self._pending_fetch_cache:
+                return False
 
-        # Check if there are any unhandled requests that are not blocked.
-        async with self.get_session(with_simple_commit=True) as session:
-            stmt = select(
-                exists().where(
-                    self._ITEM_TABLE.request_queue_id == self._id,
-                    self._ITEM_TABLE.is_handled == False,  # noqa: E712
-                    or_(self._ITEM_TABLE.time_blocked_until.is_(None), self._ITEM_TABLE.time_blocked_until < now),
+            now = datetime.now(UTC)
+
+            # Check if there are any unhandled requests that are not blocked.
+            async with self.get_session(with_simple_commit=True) as session:
+                stmt = select(
+                    exists().where(
+                        self._ITEM_TABLE.request_queue_id == self._id,
+                        self._ITEM_TABLE.is_handled == False,  # noqa: E712
+                        or_(self._ITEM_TABLE.time_blocked_until.is_(None), self._ITEM_TABLE.time_blocked_until < now),
+                    )
                 )
-            )
-            result = await session.execute(stmt)
+                result = await session.execute(stmt)
 
-            await self._add_buffer_record(session)
+                await self._add_buffer_record(session)
 
-            return not result.scalar()
+                return not result.scalar()
 
     @retry_on_error(SQLAlchemyError)
     @override

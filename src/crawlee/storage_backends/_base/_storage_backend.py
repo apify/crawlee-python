@@ -36,7 +36,7 @@ class StorageBackend(ABC):
     """
 
     closes_storages: ClassVar[bool] = False
-    """Whether the storages opened through the storage backend stop working when it closes.
+    """Whether `close` also releases the storages opened through the storage backend.
 
     Only such a storage backend keeps the callbacks registered with `on_close`. Its `get_storage_backend_cache_key` has
     to differ between its instances, so that one instance never gets the storages of another from the cache.

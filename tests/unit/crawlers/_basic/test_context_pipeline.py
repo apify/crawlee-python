@@ -15,6 +15,7 @@ from crawlee.errors import (
     ContextPipelineFinalizationError,
     ContextPipelineInitializationError,
     ContextPipelineInterruptedError,
+    CriticalError,
     RequestHandlerError,
 )
 from crawlee.sessions._session import Session
@@ -187,24 +188,41 @@ async def test_handles_exceptions_in_middleware_initialization() -> None:
 
 
 @pytest.mark.parametrize(
-    ('failure', 'expected_error'),
+    ('failure', 'cleanup_error_type', 'expected_error'),
     [
-        pytest.param('consumer', RequestHandlerError, id='consumer-error'),
-        pytest.param('initialization', ContextPipelineInitializationError, id='initialization-error'),
-        pytest.param('interruption', ContextPipelineInterruptedError, id='pipeline-interrupted'),
-        pytest.param('cancellation', asyncio.CancelledError, id='task-cancelled'),
-        pytest.param('cleanup', ContextPipelineFinalizationError, id='earlier-cleanup-error'),
-        pytest.param('later-cancellation', asyncio.CancelledError, id='later-cancellation'),
-        pytest.param('later-second-yield', RuntimeError, id='later-second-yield'),
-        pytest.param('later-base-exception', _CustomBaseError, id='later-base-exception'),
+        pytest.param('consumer', RuntimeError, RequestHandlerError, id='consumer-error'),
+        pytest.param('initialization', RuntimeError, ContextPipelineInitializationError, id='initialization-error'),
+        pytest.param('interruption', RuntimeError, ContextPipelineInterruptedError, id='pipeline-interrupted'),
+        pytest.param('cancellation', RuntimeError, asyncio.CancelledError, id='task-cancelled'),
+        pytest.param('cleanup', RuntimeError, ContextPipelineFinalizationError, id='earlier-cleanup-error'),
+        pytest.param('later-cancellation', RuntimeError, asyncio.CancelledError, id='later-cancellation'),
+        pytest.param('later-second-yield', RuntimeError, RuntimeError, id='later-second-yield'),
+        pytest.param('later-base-exception', RuntimeError, _CustomBaseError, id='later-base-exception'),
+        pytest.param('cancellation', CriticalError, asyncio.CancelledError, id='critical-after-task-cancelled'),
+        pytest.param('no-yield', CriticalError, RuntimeError, id='critical-after-no-yield'),
+        pytest.param(
+            'initialization-critical',
+            CriticalError,
+            ContextPipelineInitializationError,
+            id='critical-after-critical-initialization-error',
+        ),
+        pytest.param(
+            'consumer-critical', CriticalError, RequestHandlerError, id='critical-after-critical-consumer-error'
+        ),
+        pytest.param(
+            'cleanup-critical', CriticalError, ContextPipelineFinalizationError, id='critical-after-critical-cleanup'
+        ),
     ],
 )
 async def test_shadowed_cleanup_error_logged(
-    caplog: pytest.LogCaptureFixture, failure: str, expected_error: type[BaseException]
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+    cleanup_error_type: type[Exception],
+    expected_error: type[BaseException],
 ) -> None:
-    """A cleanup error is only logged when an earlier error or a later cleanup's `BaseException` propagates."""
+    """A cleanup error is only logged when an earlier error or a later cleanup's `BaseException` takes precedence."""
     cleanup = AsyncMock()
-    cleanup_error = RuntimeError('Crash during middleware finalization')
+    cleanup_error = cleanup_error_type('Crash during middleware finalization')
 
     async def step_1(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
         yield context
@@ -226,13 +244,21 @@ async def test_shadowed_cleanup_error_logged(
             raise RuntimeError('Crash during middleware initialization')
         if failure == 'interruption':
             raise ContextPipelineInterruptedError
+        if failure == 'initialization-critical':
+            raise CriticalError('Critical error during middleware initialization')
+        if failure == 'no-yield':
+            return
         yield context
         if failure == 'cleanup':
             raise RuntimeError('Earlier crash during middleware finalization')
+        if failure == 'cleanup-critical':
+            raise CriticalError('Earlier critical error during middleware finalization')
 
     async def consumer(_context: BasicCrawlingContext) -> None:
         if failure == 'consumer':
             raise RuntimeError('Crash in the consumer')
+        if failure == 'consumer-critical':
+            raise CriticalError('Critical error in the consumer')
         if failure == 'cancellation':
             pipeline_task.cancel()
             await asyncio.sleep(0)
@@ -265,6 +291,81 @@ async def test_shadowed_cleanup_error_logged(
     logged_error = record.exc_info[1]
     assert isinstance(logged_error, ContextPipelineFinalizationError)
     assert logged_error.wrapped_exception is cleanup_error
+
+
+@pytest.mark.parametrize(
+    ('failure', 'replaced_error', 'message'),
+    [
+        pytest.param(
+            'consumer',
+            RequestHandlerError,
+            'A critical error in a middleware cleanup replaces the error of the request https://test.io/',
+            id='consumer-error',
+        ),
+        pytest.param(
+            'initialization',
+            ContextPipelineInitializationError,
+            'A critical error in a middleware cleanup replaces the error of the request https://test.io/',
+            id='initialization-error',
+        ),
+        pytest.param(
+            'interruption',
+            ContextPipelineInterruptedError,
+            'A critical error in a middleware cleanup replaces the error of the request https://test.io/',
+            id='pipeline-interrupted',
+        ),
+        pytest.param(
+            'cleanup',
+            ContextPipelineFinalizationError,
+            'Failed to clean up a middleware for the request https://test.io/',
+            id='earlier-cleanup-error',
+        ),
+    ],
+)
+async def test_critical_cleanup_error_raised(
+    caplog: pytest.LogCaptureFixture, failure: str, replaced_error: type[Exception], message: str
+) -> None:
+    """A `CriticalError` from a cleanup is raised in place of an earlier error, which is logged as a warning."""
+    critical_error = CriticalError('Out of credits')
+
+    async def step_1(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise critical_error
+
+    async def step_2(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        if failure == 'initialization':
+            raise RuntimeError('Crash during middleware initialization')
+        if failure == 'interruption':
+            raise ContextPipelineInterruptedError
+        yield context
+        if failure == 'cleanup':
+            raise RuntimeError('Earlier crash during middleware finalization')
+
+    consumer = AsyncMock(side_effect=RuntimeError('Crash in the consumer') if failure == 'consumer' else None)
+    pipeline = ContextPipeline().compose(step_1).compose(step_2)
+    context = BasicCrawlingContext(
+        request=Request.from_url(url='https://test.io/'),
+        send_request=AsyncMock(),
+        add_requests=AsyncMock(),
+        session=Session(),
+        proxy_info=AsyncMock(),
+        push_data=AsyncMock(),
+        use_state=AsyncMock(),
+        get_key_value_store=AsyncMock(),
+        log=logging.getLogger(),
+        register_deferred_cleanup=lambda _: None,
+        extend_timeout=AsyncMock(),
+    )
+
+    with pytest.raises(ContextPipelineFinalizationError) as exc_info:
+        await pipeline(context, consumer)
+
+    assert exc_info.value.wrapped_exception is critical_error
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == message
+    assert record.exc_info
+    assert isinstance(record.exc_info[1], replaced_error)
 
 
 @pytest.mark.parametrize(

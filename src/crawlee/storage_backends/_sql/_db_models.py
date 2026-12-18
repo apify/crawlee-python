@@ -4,7 +4,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, text
-from sqlalchemy.dialects.mysql import LONGTEXT
+from sqlalchemy.dialects.mysql import DATETIME, LONGBLOB, LONGTEXT, VARCHAR
+from sqlalchemy.dialects.mysql.base import MySQLDialect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
 from sqlalchemy.types import DateTime, TypeDecorator
@@ -28,6 +29,13 @@ class AwareDateTime(TypeDecorator):
     cache_ok = True
 
     @override
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[datetime]:
+        """Keep microseconds on MySQL and MariaDB, whose `DATETIME` keeps whole seconds by default."""
+        if dialect.name in {'mysql', 'mariadb'}:
+            return dialect.type_descriptor(DATETIME(fsp=6))
+        return super().load_dialect_impl(dialect)
+
+    @override
     def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
         """Add UTC timezone to naive datetime values."""
         if value is not None and value.tzinfo is None:
@@ -48,6 +56,31 @@ class JsonField(TypeDecorator):
         return dialect.type_descriptor(JSON())
 
 
+class CodePointString(TypeDecorator):
+    """String type that compares and orders by code point, the same as Python, on every database.
+
+    MySQL and MariaDB ignore the case by default, and PostgreSQL follows the collation of the database.
+    """
+
+    impl = String
+    cache_ok = True
+
+    @override
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[str]:
+        """Load the string type with the binary collation of the database."""
+        if dialect.name == 'postgresql':
+            return dialect.type_descriptor(String(self.length, collation='C'))
+        if isinstance(dialect, MySQLDialect):
+            # `utf8mb4_bin` ignores trailing spaces, and the servers name the collation that counts them differently.
+            collation = 'utf8mb4_nopad_bin' if dialect.is_mariadb else 'utf8mb4_0900_bin'
+            return dialect.type_descriptor(VARCHAR(self.length, charset='utf8mb4', collation=collation))
+        return super().load_dialect_impl(dialect)
+
+
+_GROWING_ID = BigInteger().with_variant(Integer, 'sqlite')
+"""A 64-bit type for IDs that only grow. SQLite auto-increments only an `INTEGER` primary key, which is 64-bit there."""
+
+
 class Base(DeclarativeBase):
     """Base class for all database models for correct type annotations."""
 
@@ -55,10 +88,10 @@ class Base(DeclarativeBase):
 class StorageMetadataDb:
     """Base database model for storage metadata."""
 
-    internal_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True, unique=True)
+    internal_name: Mapped[str] = mapped_column(CodePointString(255), nullable=False, index=True, unique=True)
     """Internal unique name for a storage instance based on a name or alias."""
 
-    name: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True)
+    name: Mapped[str | None] = mapped_column(CodePointString(255), nullable=True, unique=True)
     """Human-readable name. None becomes 'default' in database to enforce uniqueness."""
 
     accessed_at: Mapped[datetime] = mapped_column(AwareDateTime, nullable=False)
@@ -152,16 +185,16 @@ class KeyValueStoreRecordDb(Base):
     )
     """Foreign key to metadata key-value store record."""
 
-    key: Mapped[str] = mapped_column(String(MAX_KEY_LENGTH), primary_key=True)
+    key: Mapped[str] = mapped_column(CodePointString(MAX_KEY_LENGTH), primary_key=True)
     """The key part of the key-value pair."""
 
-    value: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    value: Mapped[bytes] = mapped_column(LargeBinary().with_variant(LONGBLOB(), 'mysql', 'mariadb'), nullable=False)
     """Value stored as binary data to support any content type."""
 
-    content_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(255), nullable=False)
     """MIME type for proper value deserialization."""
 
-    size: Mapped[int | None] = mapped_column(Integer, nullable=False, default=0)
+    size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     """Size of stored value in bytes."""
 
     # Relationship back to parent store
@@ -177,7 +210,7 @@ class DatasetItemDb(Base):
     __tablename__ = 'dataset_records'
     __table_args__ = (Index('idx_dataset_item_order', 'dataset_id', 'item_id'), {'sqlite_autoincrement': True})
 
-    item_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    item_id: Mapped[int] = mapped_column(_GROWING_ID, primary_key=True)
     """Auto-increment primary key preserving insertion order. An ID isn't given to a new item again."""
 
     dataset_id: Mapped[str] = mapped_column(
@@ -276,7 +309,7 @@ class VersionDb(Base):
 class MetadataBufferDb:
     """Base model for metadata update buffer tables."""
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_GROWING_ID, primary_key=True, autoincrement=True)
     """Auto-increment primary key for ordering."""
 
     # Timestamp fields - use max value when aggregating

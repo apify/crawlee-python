@@ -30,7 +30,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 )
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
-from crawlee.errors import RequestThrottledError
+from crawlee.errors import CriticalError, RequestThrottledError
 from crawlee.http_clients import HttpResponse, ImpitHttpClient
 from crawlee.http_clients._types import HttpClientInterface
 from crawlee.sessions import Session, SessionPool
@@ -575,13 +575,16 @@ async def test_adaptive_crawling_statistics(test_urls: list[str]) -> None:
 
 
 @pytest.mark.parametrize(
-    'error_in_pw_crawler',
+    ('error_in_pw_crawler', 'static_error_type'),
     [
-        pytest.param(False, id='error-only-in-static-sub-crawler'),
-        pytest.param(True, id='error-in-both-sub-crawlers'),
+        pytest.param(False, RuntimeError, id='error-only-in-static-sub-crawler'),
+        pytest.param(False, CriticalError, id='critical-error-only-in-static-sub-crawler'),
+        pytest.param(True, RuntimeError, id='error-in-both-sub-crawlers'),
     ],
 )
-async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawler: bool, test_urls: list[str]) -> None:
+async def test_adaptive_crawler_exceptions_in_sub_crawlers(
+    *, error_in_pw_crawler: bool, static_error_type: type[Exception], test_urls: list[str]
+) -> None:
     """Test that correct results are committed when exceptions are raised in sub crawlers.
 
     Exception in bs sub crawler will be logged and pw sub crawler used instead.
@@ -609,7 +612,7 @@ async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawle
 
         except AdaptiveContextError:
             await context.push_data({'this': 'data should not be saved'})
-            raise RuntimeError('Some bs sub crawler related error') from None
+            raise static_error_type('Some bs sub crawler related error') from None
 
     await crawler.run(test_urls[:1])
 
@@ -620,6 +623,27 @@ async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawle
         assert stored_results == []
     else:
         assert stored_results == [saved_data]
+
+
+async def test_critical_error_in_browser_run(test_urls: list[str]) -> None:
+    """A `CriticalError` from the browser run ends the crawl."""
+    browser_only_predictor_no_detection = _SimpleRenderingTypePredictor(
+        rendering_types=cycle(['client only']),
+        detection_probability_recommendation=cycle([0]),
+    )
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=browser_only_predictor_no_detection,
+    )
+    critical_error = CriticalError('Out of credits')
+
+    @crawler.router.default_handler
+    async def request_handler(_context: AdaptivePlaywrightCrawlingContext) -> None:
+        raise critical_error
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(test_urls[:1])
+
+    assert exc_info.value is critical_error
 
 
 async def test_passed_predictor_left_open(test_urls: list[str]) -> None:
