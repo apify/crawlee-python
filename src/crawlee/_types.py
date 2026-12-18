@@ -848,6 +848,9 @@ class ExportToKwargs(TypedDict):
     to_kvs_name: NotRequired[str]
     """Name of the key-value store to save the exported file."""
 
+    to_kvs_alias: NotRequired[str]
+    """Alias of the key-value store to save the exported file."""
+
     to_kvs_storage_backend: NotRequired[StorageBackend]
     """The storage backend to use for saving the exported file."""
 
