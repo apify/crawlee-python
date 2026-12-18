@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from crawlee import Request
 from crawlee.configuration import Configuration
 from crawlee.storage_clients import SqlStorageClient
+from crawlee.storage_clients._sql import SqlRequestQueueClient
 from crawlee.storage_clients._sql._db_models import RequestDb, RequestQueueMetadataDb
 from crawlee.storage_clients.models import RequestQueueMetadata
 
@@ -21,8 +22,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from sqlalchemy import Connection
-
-    from crawlee.storage_clients._sql import SqlRequestQueueClient
 
 
 @pytest.fixture
@@ -424,3 +423,52 @@ async def test_add_batch_duplicates_keep_first(rq_client: SqlRequestQueueClient)
     stored = await rq_client.get_request('key')
     assert stored is not None
     assert stored.url == first.url
+
+
+async def test_close_releases_prefetched_requests(configuration: Configuration) -> None:
+    """Test that closing the storage client unlocks prefetched requests, so a new client can fetch them right away."""
+    requests = [Request.from_url(f'https://example.com/{i}') for i in range(5)]
+
+    async with SqlStorageClient() as storage_client:
+        rq_client = await storage_client.create_rq_client(name='test-request-queue', configuration=configuration)
+        await rq_client.add_batch_of_requests(requests)
+        request = await rq_client.fetch_next_request()
+        assert request is not None
+        await rq_client.mark_request_as_handled(request)
+
+    fetched_urls = []
+
+    async with SqlStorageClient() as storage_client:
+        rq_client = await storage_client.create_rq_client(name='test-request-queue', configuration=configuration)
+        while (request := await rq_client.fetch_next_request()) is not None:
+            fetched_urls.append(request.url)
+            await rq_client.mark_request_as_handled(request)
+
+    assert fetched_urls == [request.url for request in requests[1:]]
+
+
+async def test_close_keeps_requests_locked_by_another_client(
+    configuration: Configuration,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that closing the storage client does not unlock prefetched requests that another client has locked since."""
+    async with SqlStorageClient() as other_storage_client:
+        async with SqlStorageClient() as storage_client:
+            rq_client = await storage_client.create_rq_client(name='test-request-queue', configuration=configuration)
+            await rq_client.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(5)])
+
+            # The prefetched requests get a lock that has already expired, so the other client can take them over.
+            with monkeypatch.context() as mp:
+                mp.setattr(SqlRequestQueueClient, '_BLOCK_REQUEST_TIME', -1)
+                assert await rq_client.fetch_next_request() is not None
+
+            other_rq_client = await other_storage_client.create_rq_client(
+                name='test-request-queue', configuration=configuration
+            )
+            assert await other_rq_client.fetch_next_request() is not None
+
+        async with SqlStorageClient() as new_storage_client:
+            new_rq_client = await new_storage_client.create_rq_client(
+                name='test-request-queue', configuration=configuration
+            )
+            assert await new_rq_client.fetch_next_request() is None
