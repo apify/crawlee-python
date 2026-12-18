@@ -247,17 +247,68 @@ async def test_iterate_keys_uses_metadata_key(kvs_client: FileSystemKeyValueStor
 @pytest.mark.parametrize(
     'metadata_content',
     [
-        pytest.param('invalid json', id='invalid-json'),
-        pytest.param('{}', id='invalid-schema'),
+        pytest.param(b'invalid json', id='invalid-json'),
+        pytest.param(b'{}', id='invalid-schema'),
+        pytest.param(b'\xff', id='invalid-utf-8'),
     ],
 )
 async def test_iterate_keys_skips_invalid_metadata(
-    kvs_client: FileSystemKeyValueStoreClient, metadata_content: str, caplog: pytest.LogCaptureFixture
+    kvs_client: FileSystemKeyValueStoreClient, metadata_content: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Invalid record metadata is logged and omitted from iteration."""
     metadata_path = kvs_client.path_to_kvs / f'invalid.{METADATA_FILENAME}'
-    metadata_path.write_text(metadata_content, encoding='utf-8')
+    metadata_path.write_bytes(metadata_content)
     await kvs_client.set_value(key='valid', value='record')
 
     assert [item.key async for item in kvs_client.iterate_keys()] == ['valid']
     assert 'for key "invalid", skipping it.' in caplog.text
+
+
+async def test_iterate_keys_skips_metadata_directory(kvs_client: FileSystemKeyValueStoreClient) -> None:
+    """A directory named like a record metadata file is omitted from iteration."""
+    (kvs_client.path_to_kvs / f'invalid.{METADATA_FILENAME}').mkdir()
+    await kvs_client.set_value(key='valid', value='record')
+
+    assert [item.key async for item in kvs_client.iterate_keys()] == ['valid']
+
+
+@pytest.mark.parametrize(
+    'metadata_content',
+    [
+        pytest.param(b'invalid json', id='invalid-json'),
+        pytest.param(b'\xff', id='invalid-utf-8'),
+    ],
+)
+async def test_get_value_returns_none_for_invalid_metadata(
+    kvs_client: FileSystemKeyValueStoreClient, metadata_content: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A record whose metadata file cannot be parsed is logged and reported as missing."""
+    await kvs_client.set_value(key='key', value='record')
+    (kvs_client.path_to_kvs / f'key.{METADATA_FILENAME}').write_bytes(metadata_content)
+
+    assert await kvs_client.get_value(key='key') is None
+    assert 'Invalid metadata file for key "key"' in caplog.text
+
+
+@pytest.mark.parametrize(
+    'metadata_content',
+    [
+        pytest.param(b'invalid json', id='invalid-json'),
+        pytest.param(b'\xff', id='invalid-utf-8'),
+    ],
+)
+async def test_open_by_id_skips_store_with_invalid_metadata(
+    configuration: Configuration, metadata_content: bytes
+) -> None:
+    """Opening a KVS by ID skips other store directories whose metadata file cannot be parsed."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_kvs_client(name='valid', configuration=configuration)
+    broken_client = await storage_client.create_kvs_client(name='broken', configuration=configuration)
+    broken_client.path_to_metadata.write_bytes(metadata_content)
+    kvs_id = (await client.get_metadata()).id
+
+    reopened_client = await storage_client.create_kvs_client(id=kvs_id, configuration=configuration)
+    assert (await reopened_client.get_metadata()).id == kvs_id
+
+    with pytest.raises(ValueError, match='not found'):
+        await storage_client.create_kvs_client(id='unknown', configuration=configuration)

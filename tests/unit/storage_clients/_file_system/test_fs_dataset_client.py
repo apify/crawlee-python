@@ -178,3 +178,57 @@ async def test_data_persistence_across_reopens() -> None:
     assert data.items[0] == test_data
 
     await reopened_client.drop()
+
+
+@pytest.mark.parametrize(
+    'item_content',
+    [
+        pytest.param(b'invalid json', id='invalid-json'),
+        pytest.param(b'\xff', id='invalid-utf-8'),
+    ],
+)
+async def test_get_data_and_iterate_items_skip_invalid_item_file(
+    dataset_client: FileSystemDatasetClient, item_content: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An item file that cannot be parsed is logged and skipped by `get_data` and `iterate_items`."""
+    await dataset_client.push_data({'id': 1})
+    (dataset_client.path_to_dataset / '000000002.json').write_bytes(item_content)
+
+    assert (await dataset_client.get_data()).items == [{'id': 1}]
+    assert [item async for item in dataset_client.iterate_items()] == [{'id': 1}]
+    assert 'Corrupt JSON in' in caplog.text
+
+
+async def test_get_data_and_iterate_items_skip_directories(dataset_client: FileSystemDatasetClient) -> None:
+    """A directory named like an item file is skipped by `get_data` and `iterate_items`."""
+    await dataset_client.push_data({'id': 1})
+    (dataset_client.path_to_dataset / '000000002.json').mkdir()
+
+    page = await dataset_client.get_data()
+    assert page.items == [{'id': 1}]
+    assert page.total == 1
+    assert [item async for item in dataset_client.iterate_items()] == [{'id': 1}]
+
+
+@pytest.mark.parametrize(
+    'metadata_content',
+    [
+        pytest.param(b'invalid json', id='invalid-json'),
+        pytest.param(b'\xff', id='invalid-utf-8'),
+    ],
+)
+async def test_open_by_id_skips_dataset_with_invalid_metadata(
+    configuration: Configuration, metadata_content: bytes
+) -> None:
+    """Opening a dataset by ID skips other dataset directories whose metadata file cannot be parsed."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_dataset_client(name='valid', configuration=configuration)
+    broken_client = await storage_client.create_dataset_client(name='broken', configuration=configuration)
+    broken_client.path_to_metadata.write_bytes(metadata_content)
+    dataset_id = (await client.get_metadata()).id
+
+    reopened_client = await storage_client.create_dataset_client(id=dataset_id, configuration=configuration)
+    assert (await reopened_client.get_metadata()).id == dataset_id
+
+    with pytest.raises(ValueError, match='not found'):
+        await storage_client.create_dataset_client(id='unknown', configuration=configuration)
