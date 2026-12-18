@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from logging import DEBUG, WARNING, getLogger
@@ -67,7 +68,9 @@ a column of this length."""
 
 _EXHAUSTED_DOMAIN_TTL = timedelta(seconds=30)
 """How long fetches and readiness checks skip a sub-manager that reported `finished`. A readiness check that would
-report the crawl finished or stalled asks it anyway."""
+report the crawl finished or stalled asks it anyway. A request that reaches a skipped sub-manager other than through the
+manager, such as from another process sharing an SQL or Redis store, can wait this long while other domains have
+work."""
 
 
 @docs_group('Request loaders')
@@ -266,8 +269,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             maxsize=float('inf'), ttl=_EXHAUSTED_DOMAIN_TTL.total_seconds(), timer=time.monotonic
         )
         """Domains whose sub-manager reported `finished`, skipped until a request is added to them through the manager,
-        a check finds work in their sub-manager, or the entry expires. The expiry bounds the wait of a request the skip
-        misses, such as one from another client sharing the sub-manager's store."""
+        a check finds work in their sub-manager, or the entry expires."""
+        self._domain_adds = Counter[str]()
+        """How many adds through the manager each domain's sub-manager got, counting failed ones, which may have stored
+        requests too. A check of the sub-manager during which an add ended doesn't mark the domain, since its answer may
+        predate the add."""
         self._domain_limit_message: str | None = None
         """Message of the first refusal over `max_throttled_domains`. Fetching and readiness checks raise it from then
         on, so a crawl stops instead of failing every page that links to a new domain."""
@@ -289,6 +295,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._sub_managers.clear()
         self._sub_managers_ready = False
         self._in_flight_from_inner.clear()
+        self._exhausted_domains.clear()
         self._domain_limit_message = None
         if self._owns_inner:
             self._inner = None
@@ -308,6 +315,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         inner = await self._get_inner()
         await asyncio.gather(inner.purge(), *(sm.purge() for sm in self._sub_managers.values()))
         self._in_flight_from_inner.clear()
+        self._exhausted_domains.clear()
         self._migrated_from_inner = 0
         self._domain_limit_message = None
         self._expected_request_processing_time = None
@@ -351,9 +359,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         if self._is_throttled(domain):
             sub_manager = await self._get_sub_manager(domain)
-            processed = await sub_manager.add_request(request, forefront=forefront)
-            self._exhausted_domains.pop(domain, None)
-            return processed
+            try:
+                return await sub_manager.add_request(request, forefront=forefront)
+            finally:
+                self._domain_adds[domain] += 1
+                self._exhausted_domains.pop(domain, None)
 
         inner = await self._get_inner()
         return await inner.add_request(request, forefront=forefront)
@@ -414,15 +424,18 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             )
 
         for domain in claimed:
-            await self._sub_managers[domain].add_requests(
-                domain_requests[domain],
-                forefront=forefront,
-                batch_size=batch_size,
-                wait_time_between_batches=wait_time_between_batches,
-                wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
-                wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
-            )
-            self._exhausted_domains.pop(domain, None)
+            try:
+                await self._sub_managers[domain].add_requests(
+                    domain_requests[domain],
+                    forefront=forefront,
+                    batch_size=batch_size,
+                    wait_time_between_batches=wait_time_between_batches,
+                    wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
+                    wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
+                )
+            finally:
+                self._domain_adds[domain] += 1
+                self._exhausted_domains.pop(domain, None)
 
         if over_limit:
             errors.append(self._refuse_domains(over_limit))
@@ -565,14 +578,15 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         await self._ensure_sub_managers()
         inner = await self._get_inner()
-        status = await self._probe_readiness(inner, skip_exhausted=True)
+        skipped = {domain for domain in self._sub_managers if domain in self._exhausted_domains}
+        status = await self._probe_readiness(inner, skipped=skipped)
         # A skipped sub-manager may have received a request meanwhile, so a final status probes them all.
-        if status.status in {'finished', 'stalled'}:
-            status = await self._probe_readiness(inner, skip_exhausted=False)
+        if skipped and status.status in {'finished', 'stalled'}:
+            status = await self._probe_readiness(inner, skipped=set())
         return status
 
-    async def _probe_readiness(self, inner: TRequestManager, *, skip_exhausted: bool) -> RequestSourceStatus:
-        """Combine the readiness of `inner` and the sub-managers into the status `check_readiness` reports."""
+    async def _probe_readiness(self, inner: TRequestManager, *, skipped: set[str]) -> RequestSourceStatus:
+        """Combine the readiness of `inner` and the sub-managers outside `skipped` into the status to report."""
         now = datetime.now(UTC)
         dispatchable: list[str] = []
         cooling: list[str] = []
@@ -582,7 +596,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             # A domain without a sub-manager, such as one with only a crawl-delay so far, has no requests of its own.
             if domain not in self._sub_managers:
                 continue
-            if skip_exhausted and domain in self._exhausted_domains:
+            if domain in skipped:
                 continue
             # A domain that turned away every request for the whole window isn't dispatchable just because its backoff
             # lapsed between two 429s.
@@ -1015,7 +1029,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         except BaseException:
             await inner.reclaim_request(request, forefront=True)
             raise
-        self._exhausted_domains.pop(domain, None)
+        finally:
+            self._domain_adds[domain] += 1
+            self._exhausted_domains.pop(domain, None)
 
         # A storage that refuses the request returns `None` instead of raising.
         if processed is None:
@@ -1037,13 +1053,18 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         return available
 
     async def _probe_domain(self, domain: str) -> RequestSourceStatus:
-        """Check the domain's sub-manager, marking the domain exhausted on `finished` and unmarking it otherwise."""
+        """Check the domain's sub-manager, marking the domain exhausted on `finished` unless an add ended meanwhile."""
+        adds = self._domain_adds[domain]
         status = await self._sub_managers[domain].check_readiness()
         # Applied as soon as this sub-manager answers, so an add during the rest of the pass unmarks the domain.
-        if status.status == 'finished':
+        if status.status != 'finished':
+            self._exhausted_domains.pop(domain, None)
+        elif self._domain_adds[domain] == adds:
             self._exhausted_domains[domain] = True
         else:
+            # The answer may predate the add, so the next check asks again.
             self._exhausted_domains.pop(domain, None)
+            return WaitingStatus()
         return status
 
     def _mark_domain_dispatched(self, domain: str) -> None:
