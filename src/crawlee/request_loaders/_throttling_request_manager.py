@@ -442,15 +442,17 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 continue
             # Armed before the fetch suspends, so a concurrent call can't dispatch to the domain in the same window.
             previous_crawl_delay_until = state.crawl_delay_until
-            self._mark_domain_dispatched(domain)
+            state.apply_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
             armed_crawl_delay_until = state.crawl_delay_until
             request: Request | None = None
             try:
                 request = await self._sub_managers[domain].fetch_next_request()
             finally:
-                # Nothing was dispatched, so the domain keeps its turn, unless another call has armed it since.
+                # Nothing was dispatched, so the domain keeps its turn, unless another call has armed it since. A
+                # crawl-delay raised during the fetch still holds from the last dispatch.
                 if request is None and state.crawl_delay_until == armed_crawl_delay_until:
                     state.crawl_delay_until = previous_crawl_delay_until
+                    state.extend_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
             if request is not None:
                 # Completions are routed by the request's domain, so a request in the store of another domain could
                 # never be marked as handled.
@@ -628,7 +630,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         `base_delay` otherwise. Only the first refusal of a burst advances the backoff. A `MinIntervalSignal` becomes
         the domain's crawl-delay, unless the domain already has a longer one or `min_crawl_delay` is longer. So the
         strictest robots.txt among the origins a domain covers sets the pace, and a robots.txt re-fetch can't speed up
-        the dispatch cadence.
+        the dispatch cadence. A crawl-delay raised after a dispatch holds the domain from that dispatch.
 
         Returns:
             `True` if the URL's domain is throttled, so the manager paces it by the signal. `False` if the domain isn't
@@ -748,6 +750,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         if state.crawl_delay is None or interval > state.crawl_delay:
             state.crawl_delay = interval
+            state.extend_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
             logger.debug('Set crawl-delay for domain "%s" to %.1fs', state.domain, interval.total_seconds())
 
         return True
@@ -1014,10 +1017,12 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         return available
 
     def _mark_domain_dispatched(self, domain: str) -> None:
-        """Push the domain's `crawl_delay_until` forward by the longer of its crawl-delay and `min_crawl_delay`."""
+        """Record a dispatch to the domain and arm its crawl-delay or `min_crawl_delay`, whichever is longer."""
         state = self._domain_states.get(domain)
         if state is not None:
-            state.apply_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
+            now = datetime.now(UTC)
+            state.last_dispatched_at = now
+            state.apply_crawl_delay(now, self._min_crawl_delay)
 
     async def _fetch_owner(self, request: Request) -> TRequestManager:
         """Return the manager the request must be given back to, leaving its in-flight record in place.
@@ -1077,11 +1082,17 @@ class _DomainState:
     backoff_decays_at: datetime = _NEVER_THROTTLED
     """Time after which an incoming 429 is treated as a fresh burst rather than a continuation of the current one."""
 
+    backoff_delay: timedelta = timedelta(0)
+    """Delay of the most recent 429 backoff, which is also the quiet period that ends its run."""
+
     consecutive_429_count: int = 0
     """Number of consecutive 429 responses (for exponential backoff)."""
 
     crawl_delay: timedelta | None = None
     """Minimum interval between requests the domain declared, such as a robots.txt crawl-delay."""
+
+    last_dispatched_at: datetime | None = None
+    """Time of the most recent request dispatched to the domain, from which a raised crawl-delay is held."""
 
     rate_limited_since: datetime | None = None
     """Time of the first 429 since the domain last completed a request."""
@@ -1100,6 +1111,7 @@ class _DomainState:
         If no 429 arrives for another `delay` after the domain becomes dispatchable again, the exponent resets.
         """
         self.backoff_until = now + delay
+        self.backoff_delay = delay
         # The quiet period runs from the moment the domain becomes dispatchable again, not from `backoff_until`. A
         # crawl-delay longer than `delay` sets the retry cadence, and measuring from `backoff_until` would expire the
         # window before the domain is even retried, making every 429 look like a fresh burst.
@@ -1117,11 +1129,25 @@ class _DomainState:
         if delay > timedelta(0):
             self.crawl_delay_until = now + delay
 
+    def extend_crawl_delay(self, now: datetime, min_crawl_delay: timedelta) -> None:
+        """Block the domain for its crawl-delay or `min_crawl_delay` from the last dispatch, if that ends later.
+
+        A 429 run that hasn't decayed yet then lasts for another backoff delay after that hold ends.
+        """
+        delay = max(self.crawl_delay or timedelta(0), min_crawl_delay)
+        if self.last_dispatched_at is not None and delay > timedelta(0):
+            held_until = self.last_dispatched_at + delay
+            self.crawl_delay_until = max(self.crawl_delay_until, held_until)
+            if now < self.backoff_decays_at:
+                self.backoff_decays_at = max(self.backoff_decays_at, held_until + self.backoff_delay)
+
     def reset_throttling(self) -> None:
         """Clear the transient throttle state."""
         self.consecutive_429_count = 0
         self.backoff_until = _NEVER_THROTTLED
         self.crawl_delay_until = _NEVER_THROTTLED
+        self.last_dispatched_at = None
         self.backoff_decays_at = _NEVER_THROTTLED
+        self.backoff_delay = timedelta(0)
         self.rate_limited_since = None
         self.last_rate_limited_at = None
