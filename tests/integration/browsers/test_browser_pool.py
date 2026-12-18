@@ -5,7 +5,7 @@ import contextlib
 import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
@@ -703,7 +703,7 @@ async def test_fixed_profile_new_page_during_pool_exit_raises_its_own_error(tmp_
 
 
 async def test_failed_fixed_profile_close_does_not_block_other_browsers(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An error in closing a fixed profile browser is logged, and the other inactive browsers still close."""
     profile_plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path / 'profile')
@@ -719,10 +719,8 @@ async def test_failed_fixed_profile_close_does_not_block_other_browsers(
         pool._retire_browser(profile_browser)
         pool._retire_browser(plain_browser)
 
-        with (
-            patch.object(profile_browser, 'close', AsyncMock(side_effect=RuntimeError('close failed'))),
-            caplog.at_level(logging.WARNING),
-        ):
+        with monkeypatch.context() as patched, caplog.at_level(logging.WARNING):
+            patched.setattr(profile_browser, 'close', AsyncMock(side_effect=RuntimeError('close failed')))
             await pool._close_inactive_browsers()
 
         assert pool.inactive_browsers == [profile_browser]
@@ -794,3 +792,22 @@ async def test_custom_playwright_launcher_does_not_inherit_profile_serialization
             await second.page.close()
         finally:
             await first.page.close()
+
+
+async def test_fixed_profile_shared_by_two_plugins_is_handed_over(tmp_path: Path) -> None:
+    """A second plugin on the same profile waits for the first plugin's browser to close before it launches."""
+    first_plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path / 'profile')
+    second_plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path / 'other' / '..' / 'profile')
+    async with BrowserPool([first_plugin, second_plugin]) as pool:
+        first = await pool.new_page(browser_plugin=first_plugin)
+        first_owner = pool.active_browsers[0]
+        try:
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(pool.new_page(browser_plugin=second_plugin), 0.15)
+        finally:
+            await first.page.close()
+
+        second = await pool.new_page(browser_plugin=second_plugin)
+        assert not first_owner.is_browser_connected
+        assert first_owner not in pool.active_browsers
+        await second.page.close()

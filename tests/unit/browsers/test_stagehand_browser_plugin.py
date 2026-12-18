@@ -82,6 +82,16 @@ def test_persistent_profile_of_local_user_data_dir() -> None:
     assert plugin._persistent_profile == 'profile'
 
 
+def test_browserbase_user_data_dir_is_not_a_persistent_profile() -> None:
+    """A `user_data_dir` of a remote Browserbase session is not a fixed local profile."""
+    plugin = StagehandBrowserPlugin(
+        stagehand_options=StagehandOptions(env='BROWSERBASE'),
+        browser_launch_options={'user_data_dir': 'profile'},
+    )
+
+    assert plugin._persistent_profile is None
+
+
 def test_custom_launcher_has_no_persistent_profile() -> None:
     """A subclass that overrides `new_browser()` reports no fixed profile, even with a local `user_data_dir`."""
 

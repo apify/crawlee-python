@@ -408,7 +408,7 @@ class BrowserPool:
                     await self._close_profile_browser(profile, browser)
                     break
 
-                # Controllers already track actual close events, including browser-initiated page closes.
+                # Poll until the owner frees a slot or all its pages close.
                 await asyncio.sleep(0.02)
 
             browser = await self._launch_new_browser(page_id, plugin)
