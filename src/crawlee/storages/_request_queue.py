@@ -93,7 +93,7 @@ class RequestQueue(Storage, RequestManager):
         """A list of tasks for adding requests to the queue."""
 
         self._expected_request_processing_time = timedelta(0)
-        """The longest expected processing time passed to the backend so far."""
+        """The longest expected processing time passed to the backend since the last purge."""
 
     @property
     @override
@@ -164,6 +164,7 @@ class RequestQueue(Storage, RequestManager):
     @override
     async def purge(self) -> None:
         await self._backend.purge()
+        self._expected_request_processing_time = timedelta(0)
 
     @override
     async def add_request(
@@ -389,8 +390,8 @@ class RequestQueue(Storage, RequestManager):
     async def set_expected_request_processing_time(self, processing_time: timedelta) -> None:
         """Set how long a consumer expects to hold a fetched request before marking it handled or reclaiming it.
 
-        Several consumers may share one queue, so the value only grows. A shorter one would cut short the locks of a
-        consumer that holds its requests longer.
+        Several consumers may share one queue, so the value only grows until the queue is purged. A shorter one would
+        cut short the locks of a consumer that holds its requests longer.
 
         Args:
             processing_time: The expected time between fetching a request and marking it handled or reclaiming it.
