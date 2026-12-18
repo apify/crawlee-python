@@ -57,7 +57,7 @@ adaptive-crawler = [
     "rapidfuzz>=3.0.0",
     "scikit-learn>=1.6.0",
     "apify_fingerprint_datapoints>=0.0.3",
-    "browserforge>=1.2.4,<2.0.0"
+    "browserforge>=1.2.4,<2.0.0", # browserforge 2.x breaks Playwright injection and header generation.
 ]
 pydantic-ai = ["pydantic-ai-slim[openai]>=2.1.0", "parsel>=1.10.0", "lxml[html_clean]>=5.2.0"]
 beautifulsoup = ["beautifulsoup4[lxml]>=4.12.0", "html5lib>=1.0"]
@@ -68,8 +68,10 @@ cli = [
     "typer>=0.26.0",
 ]
 curl-impersonate = ["curl-cffi>=0.9.0"]
+# browserforge 2.x breaks Playwright injection and header generation.
 httpx = ["httpx2[brotli,http2,zstd]>=2.12.0", "apify_fingerprint_datapoints>=0.0.2", "browserforge>=1.2.3,<2.0.0"]
 parsel = ["parsel>=1.10.0"]
+# browserforge 2.x breaks Playwright injection and header generation.
 playwright = ["playwright>=1.27.0", "apify_fingerprint_datapoints>=0.0.2", "browserforge>=1.2.3,<2.0.0"]
 otel = [
     "opentelemetry-api>=1.34.1",
@@ -87,7 +89,7 @@ stagehand = [
     "stagehand>=3.19.5,<4.0.0",
     "playwright>=1.27.0",
     "apify_fingerprint_datapoints>=0.0.2",
-    "browserforge>=1.2.3,<2.0.0",
+    "browserforge>=1.2.3,<2.0.0", # browserforge 2.x breaks Playwright injection and header generation.
 ]
 sql_sqlite = [
     "sqlalchemy[asyncio]>=2.0.0",
