@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import re
+from typing import TYPE_CHECKING
+
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from crawlee._utils.byte_size import ByteSize
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def test_initializations() -> None:
@@ -107,3 +115,48 @@ def test_divisions() -> None:
 
     # Division of ByteSize - multiplying by a float
     assert (size1 * 0.5).bytes == 1024
+
+
+UNITS = [
+    pytest.param(ByteSize.from_kb, ByteSize.to_kb, id='kb'),
+    pytest.param(ByteSize.from_mb, ByteSize.to_mb, id='mb'),
+    pytest.param(ByteSize.from_gb, ByteSize.to_gb, id='gb'),
+    pytest.param(ByteSize.from_tb, ByteSize.to_tb, id='tb'),
+]
+
+FORMATTED_BYTE_SIZE = re.compile(r'(?P<value>\d+(?:\.\d\d)?) (?P<unit>B|KB|MB|GB|TB)')
+
+BYTES_PER_UNIT = {'B': 1, 'KB': 1024, 'MB': 1024**2, 'GB': 1024**3, 'TB': 1024**4}
+
+
+@pytest.mark.parametrize(('from_unit', 'to_unit'), UNITS)
+@given(size=st.integers(min_value=0, max_value=2**53))
+def test_unit_conversion_round_trip(
+    from_unit: Callable[[float], ByteSize], to_unit: Callable[[ByteSize], float], size: int
+) -> None:
+    """Converting a size to a unit and back gives the same number of bytes."""
+    byte_size = ByteSize(size)
+
+    assert from_unit(to_unit(byte_size)) == byte_size
+
+
+@given(first=st.integers(min_value=0), second=st.integers(min_value=0))
+def test_comparison_and_arithmetic_follow_bytes(first: int, second: int) -> None:
+    """Comparisons, addition, and subtraction of sizes agree with the same operations on their byte counts."""
+    first_size, second_size = ByteSize(first), ByteSize(second)
+
+    assert (first_size < second_size) is (first < second)
+    assert (first_size <= second_size) is (first <= second)
+    assert (first_size == second_size) is (first == second)
+    assert (first_size + second_size).bytes == first + second
+    assert (first_size + second_size) - second_size == first_size
+
+
+@given(size=st.integers(min_value=0, max_value=2**60))
+def test_string_representation_within_shown_precision(size: int) -> None:
+    """The string form reads back to the byte count within the two decimal places it shows."""
+    match = FORMATTED_BYTE_SIZE.fullmatch(str(ByteSize(size)))
+    assert match is not None
+    bytes_per_unit = BYTES_PER_UNIT[match['unit']]
+
+    assert abs(float(match['value']) * bytes_per_unit - size) <= 0.005 * bytes_per_unit * (1 + 1e-9)

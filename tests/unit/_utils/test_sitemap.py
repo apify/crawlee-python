@@ -6,8 +6,11 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from xml.sax.expatreader import ExpatParser
+from xml.sax.saxutils import escape
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from crawlee._utils.sitemap import (
     DEFAULT_MAX_DEPTH,
@@ -21,6 +24,7 @@ from crawlee._utils.sitemap import (
     discover_valid_sitemaps,
     parse_sitemap,
 )
+from crawlee._utils.urls import filter_url
 from crawlee.http_clients._base import HttpClient, HttpResponse
 from tests._utils import (
     DEFAULT_URL,
@@ -926,3 +930,103 @@ async def test_raw_sitemap_index_processes_nested_sitemaps() -> None:
     items = [item async for item in parse_sitemap([{'type': 'raw', 'content': raw_index}], client)]
 
     assert {item.loc for item in items} == get_basic_results()
+
+
+SITEMAP_PAGE_URLS = st.lists(
+    st.builds(
+        '{}{}'.format,
+        st.sampled_from([DEFAULT_URL, DEFAULT_URL.replace('http://', 'https://')]),
+        st.lists(
+            st.sampled_from(['a', 'Z', '0', '-', '_', '.', '~', '/', '%20', '&', '<', '>', "'", '"', '\xe9', '\u4e2d']),
+            max_size=8,
+        ).map(''.join),
+    ),
+    max_size=6,
+)
+"""Lists of page URLs on the host of `DEFAULT_URL`, with characters that need escaping in XML or encoding in UTF-8."""
+
+SITEMAP_BODY_ENCODINGS = ['utf-8', 'utf-8-sig', 'utf-16', 'latin-1', 'cp1252']
+
+# A gzip body is detected by its two-byte magic number at the start of the first chunk.
+SITEMAP_CHUNK_SIZES = st.integers(min_value=2, max_value=64)
+
+
+@settings(deadline=None, max_examples=50)
+@given(
+    urls=SITEMAP_PAGE_URLS,
+    line_break=st.sampled_from(['\n', '\r\n']),
+    trailing_line_break=st.booleans(),
+    bom=st.booleans(),
+    compressed=st.booleans(),
+    chunk_size=SITEMAP_CHUNK_SIZES,
+)
+async def test_text_sitemap_yields_every_url_it_lists(
+    *, urls: list[str], line_break: str, trailing_line_break: bool, bom: bool, compressed: bool, chunk_size: int
+) -> None:
+    """A text sitemap yields its URLs in order for any line break, byte order mark, compression, and chunking."""
+    text = line_break.join(urls) + (line_break if trailing_line_break else '')
+    body = (b'\xef\xbb\xbf' if bom else b'') + text.encode()
+    sitemap_url = f'{DEFAULT_URL}sitemap.txt{".gz" if compressed else ""}'
+    client, _ = _make_stream_client(lambda _url: gzip.compress(body) if compressed else body, chunk_size=chunk_size)
+
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': sitemap_url}], client)]
+
+    assert [item.loc for item in items] == urls
+
+
+@settings(deadline=None, max_examples=50)
+@given(
+    urls=SITEMAP_PAGE_URLS,
+    declaration=st.sampled_from(['', '<?xml version="1.0" encoding="UTF-8"?>\n']),
+    namespace=st.sampled_from(['', ' xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"']),
+    padding=st.sampled_from(['', ' ', '\n  ']),
+    bom=st.booleans(),
+    compressed=st.booleans(),
+    chunk_size=SITEMAP_CHUNK_SIZES,
+)
+async def test_xml_sitemap_yields_every_url_it_lists(
+    *,
+    urls: list[str],
+    declaration: str,
+    namespace: str,
+    padding: str,
+    bom: bool,
+    compressed: bool,
+    chunk_size: int,
+) -> None:
+    """An XML sitemap yields its escaped URLs in order for any byte order mark, compression, and chunking."""
+    entries = ''.join(f'<url><loc>{padding}{escape(url)}{padding}</loc></url>' for url in urls)
+    body = (b'\xef\xbb\xbf' if bom else b'') + f'{declaration}<urlset{namespace}>{entries}</urlset>'.encode()
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml{".gz" if compressed else ""}'
+    client, _ = _make_stream_client(lambda _url: gzip.compress(body) if compressed else body, chunk_size=chunk_size)
+
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': sitemap_url}], client)]
+
+    assert [item.loc for item in items] == urls
+
+
+@settings(deadline=None, max_examples=50)
+@given(
+    body=st.one_of(
+        st.binary(max_size=400),
+        st.builds(
+            lambda text, encoding: text.encode(encoding, errors='replace'),
+            st.text(max_size=200),
+            st.sampled_from(SITEMAP_BODY_ENCODINGS),
+        ),
+    ),
+    file_name=st.sampled_from(['sitemap.txt', 'sitemap.xml']),
+    compressed=st.booleans(),
+    chunk_size=st.integers(min_value=1, max_value=64),
+)
+async def test_sitemap_from_arbitrary_bytes_yields_only_same_host_http_urls(
+    *, body: bytes, file_name: str, compressed: bool, chunk_size: int
+) -> None:
+    """Parsing any bytes as a sitemap does not raise and yields only http(s) URLs on the sitemap's host."""
+    sitemap_url = f'{DEFAULT_URL}{file_name}'
+    client, _ = _make_stream_client(lambda _url: gzip.compress(body) if compressed else body, chunk_size=chunk_size)
+
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': sitemap_url}], client)]
+
+    for item in items:
+        assert filter_url(target=item.loc, strategy='same-hostname', origin=sitemap_url) == (True, None)
