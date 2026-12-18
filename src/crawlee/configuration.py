@@ -25,12 +25,12 @@ class Configuration(BaseSettings):
     such as changing the default storage directory, the default storage IDs, the timeout for internal
     operations, and more.
 
-    Settings can also be configured via environment variables, prefixed with `CRAWLEE_`.
+    Settings can also be configured via environment variables, prefixed with `CRAWLEE_`. Empty ones are ignored.
     """
 
     # TODO: https://github.com/pydantic/pydantic-settings/issues/706
     # Use `SettingsConfigDict(validate_by_name=True, validate_by_alias=True)` when issue is resolved.
-    model_config = SettingsConfigDict(populate_by_name=True)
+    model_config = SettingsConfigDict(populate_by_name=True, env_ignore_empty=True)
 
     internal_timeout: Annotated[timedelta | None, Field(alias='crawlee_internal_timeout')] = None
     """Timeout for the internal asynchronous operations."""
