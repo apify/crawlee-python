@@ -30,7 +30,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 )
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
-from crawlee.errors import RequestThrottledError
+from crawlee.errors import CriticalError, RequestThrottledError
 from crawlee.http_clients import HttpResponse, IHttpClient, ImpitHttpClient
 from crawlee.sessions import Session, SessionPool
 from crawlee.statistics import Statistics
@@ -574,13 +574,16 @@ async def test_adaptive_crawling_statistics(test_urls: list[str]) -> None:
 
 
 @pytest.mark.parametrize(
-    'error_in_pw_crawler',
+    ('error_in_pw_crawler', 'static_error_type'),
     [
-        pytest.param(False, id='error-only-in-static-sub-crawler'),
-        pytest.param(True, id='error-in-both-sub-crawlers'),
+        pytest.param(False, RuntimeError, id='error-only-in-static-sub-crawler'),
+        pytest.param(False, CriticalError, id='critical-error-only-in-static-sub-crawler'),
+        pytest.param(True, RuntimeError, id='error-in-both-sub-crawlers'),
     ],
 )
-async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawler: bool, test_urls: list[str]) -> None:
+async def test_adaptive_crawler_exceptions_in_sub_crawlers(
+    *, error_in_pw_crawler: bool, static_error_type: type[Exception], test_urls: list[str]
+) -> None:
     """Test that correct results are committed when exceptions are raised in sub crawlers.
 
     Exception in bs sub crawler will be logged and pw sub crawler used instead.
@@ -608,7 +611,7 @@ async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawle
 
         except AdaptiveContextError:
             await context.push_data({'this': 'data should not be saved'})
-            raise RuntimeError('Some bs sub crawler related error') from None
+            raise static_error_type('Some bs sub crawler related error') from None
 
     await crawler.run(test_urls[:1])
 
@@ -619,6 +622,27 @@ async def test_adaptive_crawler_exceptions_in_sub_crawlers(*, error_in_pw_crawle
         assert stored_results == []
     else:
         assert stored_results == [saved_data]
+
+
+async def test_critical_error_in_browser_run(test_urls: list[str]) -> None:
+    """A `CriticalError` from the browser run ends the crawl."""
+    browser_only_predictor_no_detection = _SimpleRenderingTypePredictor(
+        rendering_types=cycle(['client only']),
+        detection_probability_recommendation=cycle([0]),
+    )
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=browser_only_predictor_no_detection,
+    )
+    critical_error = CriticalError('Out of credits')
+
+    @crawler.router.default_handler
+    async def request_handler(_context: AdaptivePlaywrightCrawlingContext) -> None:
+        raise critical_error
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(test_urls[:1])
+
+    assert exc_info.value is critical_error
 
 
 async def test_passed_predictor_left_open(test_urls: list[str]) -> None:
@@ -1344,3 +1368,32 @@ async def test_static_sub_crawler_sends_through_crawler_http_client(test_urls: l
     assert stats.requests_succeeded == 1
     assert sending_clients == {crawler._http_client}
     assert closed_clients == {crawler._http_client}
+
+
+async def test_enqueue_links_by_clicking_elements(server_url: URL) -> None:
+    """Test that clicking elements is available in the browser sub crawler, and raises in the static one."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        max_request_retries=0,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([0])),
+    )
+    static_handler = Mock()
+    visited = list[str]()
+
+    @crawler.router.default_handler
+    async def handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            enqueue_links_by_clicking_elements = context.enqueue_links_by_clicking_elements
+        except AdaptiveContextError:
+            static_handler()
+            raise
+        await enqueue_links_by_clicking_elements(selector='.link', label='CLICKED')
+
+    @crawler.router.handler('CLICKED')
+    async def clicked_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        visited.append(context.request.url)
+
+    content = '<div class="link" onclick="location.href = `/clicked`"></div>'
+    await crawler.run([str((server_url / 'echo_content').with_query(content=content))])
+
+    static_handler.assert_called_once_with()
+    assert visited == [str(server_url / 'clicked')]

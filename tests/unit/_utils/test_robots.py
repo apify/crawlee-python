@@ -6,6 +6,8 @@ import pytest
 
 from crawlee._utils.robots import RobotsTxtFile
 from crawlee.http_clients import HttpResponse, IHttpClient
+from crawlee.proxy_configuration import ProxyInfo
+from crawlee.sessions import Session
 
 
 async def test_extract_same_host_sitemaps_urls() -> None:
@@ -160,3 +162,19 @@ async def test_load_closes_response(status_code: int) -> None:
     await RobotsTxtFile.load('http://example.com/robots.txt', http_client)
 
     response.__aexit__.assert_awaited_once()
+
+
+async def test_sitemaps_fetched_through_session_proxy() -> None:
+    """The sitemaps of a robots.txt file fetched with a session go through the proxy of the session."""
+    robots_url = 'https://example.com/robots.txt'
+    sitemap_url = 'https://example.com/sitemap.xml'
+    robots_response = MagicMock(status_code=200, read=AsyncMock(return_value=f'Sitemap: {sitemap_url}'.encode()))
+    sitemap_response = MagicMock(status_code=404)
+    http_client = Mock(send_request=AsyncMock(side_effect=[robots_response, sitemap_response]))
+    proxy_info = ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000)
+
+    robots = await RobotsTxtFile.load(robots_url, http_client, session=Session(proxy_info=proxy_info))
+    await robots.parse_sitemaps(enqueue_strategy='same-hostname')
+
+    calls = [(call.args[0], call.kwargs['proxy_info']) for call in http_client.send_request.call_args_list]
+    assert calls == [(robots_url, proxy_info), (sitemap_url, proxy_info)]

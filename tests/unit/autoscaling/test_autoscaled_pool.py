@@ -529,6 +529,34 @@ async def test_runs_concurrently(make_concurrency_system: type[ConcurrencySystem
     assert done_count >= 10
 
 
+async def test_books_one_task_per_ready_item(make_concurrency_system: type[ConcurrencySystem]) -> None:
+    """A booked task takes its work before the pool checks readiness again, so one ready item gets one task."""
+    pending = ['item']
+
+    async def take(_task_id: str) -> None:
+        # Taken before the first await, as a request queue marks a fetched request as in progress.
+        if pending:
+            pending.pop()
+        await asyncio.sleep(0.05)
+
+    run = AsyncMock(side_effect=take)
+
+    async with make_concurrency_system(
+        ConcurrencySettings(desired_concurrency=10, max_concurrency=10)
+    ) as concurrency_system:
+        pool = AutoscaledPool(
+            concurrency_system=concurrency_system,
+            consumer=CONSUMER,
+            run_task_function=run,
+            is_task_ready_function=lambda: future(bool(pending)),
+            is_finished_function=lambda: future(not pending),
+        )
+
+        await asyncio.wait_for(pool.run(), timeout=5)
+
+    assert run.await_count == 1
+
+
 async def test_passes_task_id_to_task(make_concurrency_system: type[ConcurrencySystem]) -> None:
     """Every task runs and returns its slot under the id it was booked with, and concurrent tasks get different ids."""
     task_ids = list[str]()

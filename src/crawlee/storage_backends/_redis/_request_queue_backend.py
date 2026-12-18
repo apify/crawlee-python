@@ -27,6 +27,7 @@ from ._utils import await_redis_response
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from redis.asyncio import Redis
     from redis.asyncio.client import Pipeline
     from redis.commands.core import AsyncScript
 
@@ -123,6 +124,11 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
         self._pending_fetch_cache: deque[Request] = deque()
         """Cache for requests: ordered by sequence number."""
+
+        self._fetch_lock = asyncio.Lock()
+        """Lets one batch fetch of this client run at a time, so that a concurrent fetch takes from the batch instead of
+        claiming a batch of its own, and `is_empty` sees the requests the batch has taken.
+        """
 
         self.client_key = crypto_random_object_id(length=32)[:32]
         """Unique identifier for this client instance."""
@@ -326,6 +332,15 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         if self._pending_fetch_cache:
             return self._pending_fetch_cache.popleft()
 
+        async with self._fetch_lock:
+            # The batch fetched while this call waited for the lock may have filled the cache.
+            if self._pending_fetch_cache:
+                return self._pending_fetch_cache.popleft()
+
+            return await self._fetch_batch(redis)
+
+    async def _fetch_batch(self, redis: Redis) -> Request | None:
+        """Block the next batch of requests for this client, cache all but the first one and return the first one."""
         if self._fetch_script is None:
             raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
 
@@ -447,14 +462,19 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         if self._pending_fetch_cache:
             return False
 
-        # Reclaim stale requests if needed
-        if self._next_reclaim_stale is None or datetime.now(tz=UTC) >= self._next_reclaim_stale:
-            await self._reclaim_stale_requests()
-            self._next_reclaim_stale = datetime.now(tz=UTC) + self._RECLAIM_INTERVAL
+        # A batch fetch in flight may not have taken its requests out of the queue yet.
+        async with self._fetch_lock:
+            if self._pending_fetch_cache:
+                return False
 
-        # Check if there are any requests in the queue.
-        requests_in_queue = await await_redis_response(redis.zcard(self._queue_key))
-        return requests_in_queue == 0
+            # Reclaim stale requests if needed
+            if self._next_reclaim_stale is None or datetime.now(tz=UTC) >= self._next_reclaim_stale:
+                await self._reclaim_stale_requests()
+                self._next_reclaim_stale = datetime.now(tz=UTC) + self._RECLAIM_INTERVAL
+
+            # Check if there are any requests in the queue.
+            requests_in_queue = await await_redis_response(redis.zcard(self._queue_key))
+            return requests_in_queue == 0
 
     @retry_on_error(RedisError)
     @override

@@ -145,8 +145,8 @@ async def test_timed_out_request_closes_connection() -> None:
     client_closed = asyncio.Event()
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await reader.readuntil(b'\r\n\r\n')
-        # The server never answers, it only waits for the client to close the connection.
+        # The server never answers, it only waits for the client to close the connection. On a slow runner `libcurl`
+        # can time out before it sends the request, so the server doesn't wait for the request head.
         await reader.read()
         client_closed.set()
         writer.close()

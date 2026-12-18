@@ -39,8 +39,9 @@ from crawlee import service_locator
 from crawlee.crawlers import ParselCrawler
 from crawlee.storage_backends import MemoryStorageBackend
 
-service_locator.set_storage_backend(MemoryStorageBackend())
-crawler = ParselCrawler(storage_backend=MemoryStorageBackend())
+storage_backend = MemoryStorageBackend()
+service_locator.set_storage_backend(storage_backend)
+crawler = ParselCrawler(storage_backend=storage_backend)
 ```
 
 ## Protocols start with `I`
@@ -273,6 +274,12 @@ An error in the cleanup of a context pipeline middleware, the code after its `yi
 
 The pipeline also runs the remaining cleanups after one fails, while Crawlee JS stops at the first failed cleanup. A cleanup error doesn't replace a cancellation or an error that the request handler or a middleware has already raised. The crawler handles the earlier error or cancellation as usual and logs the cleanup error as a warning. The same goes for every cleanup error after the first one. A cancellation, a second `yield`, an interruption of the pipeline, or a `BaseException` that isn't an `Exception` in a later cleanup also propagates in place of the cleanup error, which is then logged as a warning. In v1, the remaining cleanups didn't run, and the cleanup error replaced the earlier error or cancellation.
 
+Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of an earlier error, which is then logged as a warning, and ends the crawl. It doesn't take the place of a cancellation, another `BaseException` that isn't an `Exception`, an earlier `CriticalError` or the error of a middleware that never yields.
+
+## `PersistentRateLimitError` is a `CriticalError`
+
+`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
+
 ## `BasicCrawlingContext` requires `extend_timeout`
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
@@ -377,6 +384,12 @@ async def main() -> None:
         await engine.dispose()
 ```
 
+### Each memory backend opens its own storages
+
+In v1, all `MemoryStorageClient` instances in a process shared the storages opened through any of them. Now each `MemoryStorageBackend` instance opens its own storages, so two crawlers that each get a new `MemoryStorageBackend()` no longer write to the same default dataset, key-value store and request queue. To read what a crawler stored, open the storage through the crawler's backend or use `crawler.get_data()`.
+
+The storages stay in memory until you drop them or call the backend's `close()`. If your code creates a backend per crawl in a long-running process, close each one once you've read the results. A closed backend can't open storages.
+
 ### SQL and Redis lock fetched requests for 3 minutes
 
 `SqlStorageBackend` and `RedisStorageBackend` now lock a fetched request for 3 minutes by default, the same as Crawlee JS. In v1, the lock lasted 5 minutes. When a lock expires before the request is handled or reclaimed, another client sharing the queue can fetch the request and process it again.
@@ -393,7 +406,19 @@ A crawler keeps the lock at least as long as its longest request handler timeout
 
 ### SQL table changes
 
-`SqlStorageBackend` no longer creates the `buffer_locked_until` column of the `datasets`, `key_value_stores` and `request_queues` tables. A database created by v1 keeps the column, which v2 doesn't use. On MySQL and MariaDB, the `data` column of the `request_queue_records` table is now `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
+`SqlStorageBackend` creates its tables with these changes:
+
+- The `datasets`, `key_value_stores` and `request_queues` tables no longer have the `buffer_locked_until` column, which v2 doesn't use.
+- On MySQL and MariaDB, the `data` column of the `request_queue_records` table is `LONGTEXT` instead of `TEXT`, so a request larger than 64 KB is stored in full. In v1, such a request was cut short and couldn't be read back, or came back unprocessed when added at the front.
+- On MySQL and MariaDB, the `value` column of the `key_value_store_records` table is `LONGBLOB` instead of `BLOB`, so a value larger than 64 KB can be stored. In v1, setting such a value failed.
+- The `content_type` column of the `key_value_store_records` table holds 255 characters instead of 50. In v1, a longer content type, such as the 65-character type of an `.xlsx` file, failed on PostgreSQL, MySQL and MariaDB.
+- The `key` column of the `key_value_store_records` table and the `name` and `internal_name` columns of the storage tables compare text by code point. In v1, MySQL and MariaDB ignored the case, so keys or storage names that differed only in case pointed to the same record or storage, and `list_keys` ordered the keys and compared them with `exclusive_start_key` without the case. On PostgreSQL, `list_keys` followed the collation of the database.
+- On MySQL and MariaDB, the timestamp columns keep microseconds. In v1, they kept whole seconds.
+- On PostgreSQL, MySQL and MariaDB, the `item_id` column of the `dataset_records` table and the `id` column of the metadata buffer tables are 64-bit. In v1, they were 32-bit, so they ran out after about 2.1 billion dataset items or metadata updates.
+
+On MySQL, creating the tables requires MySQL 8.0.17 or newer.
+
+A database created by v1 keeps its old columns, since `SqlStorageBackend` creates only the tables that are missing. When the database was created by another version of Crawlee, `SqlStorageBackend` issues a `UserWarning` that the versions don't match. To get the new columns, use a new database.
 
 ### `RedisStorageBackend` keeps the request queue in a sorted set
 
@@ -688,7 +713,7 @@ async def main() -> None:
 
 ### A timeout or cancellation around `run()` raises
 
-In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. A further cancellation cancels the requests in progress. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a failed run. Ctrl+C still ends the crawl gracefully and returns the statistics, but it gives the requests in progress at most 20 seconds to finish and then cancels them. A second Ctrl+C cancels them right away, where v1 cancelled one request with each further press. The crawler doesn't handle a third Ctrl+C, where v1 handled every press.
+In v1, `crawler.run()` caught the cancellation of the task that awaited it and returned the final statistics. A timeout around `run()`, such as `asyncio.wait_for()` or `asyncio.timeout()`, that expired during the crawl didn't raise `TimeoutError`, and a task running `run()` returned the statistics even after `task.cancel()`. In v2, `run()` lets the requests in progress finish and then raises `CancelledError`, which a timeout turns into `TimeoutError`. A further cancellation cancels the requests in progress. A cancelled request goes back to the request manager, and the next `run()` processes it again. A cancelled run doesn't log the final statistics or the error analysis, the same as a run that fails with an error other than a `CriticalError`. Ctrl+C still ends the crawl gracefully and returns the statistics, but it gives the requests in progress at most 20 seconds to finish and then cancels them. A second Ctrl+C cancels them right away, where v1 cancelled one request with each further press. The crawler doesn't handle a third Ctrl+C, where v1 handled every press.
 
 To limit how long a crawl runs and still get the statistics, stop the crawler when the time is up. The requests in progress still finish, so the crawl can end after the limit.
 
@@ -960,7 +985,7 @@ async def main() -> None:
 
 A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler, and a `context.send_request` call there goes without a proxy. A request for which taking a session failed gets such a session in its `error_handler` and `failed_request_handler` too, but `context.send_request` raises a `RuntimeError` there.
 
-The crawler fetches robots.txt through the proxy of a session from its session pool, so a proxy from `create_session_settings` or `create_session_function` applies to it too. In v1, the crawler took the proxy from its own `proxy_configuration`. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
+The crawler fetches robots.txt with a session from its session pool, through the proxy and with the cookies of the session. So a proxy from `create_session_settings` or `create_session_function` applies to it too. The cookies of the robots.txt response are saved to the session, unless you pass `save_response_cookies=False`. In v1, the crawler took the proxy from its own `proxy_configuration` and sent no cookies. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
 
 ### `create_session_function` gets the session options
 
@@ -1173,6 +1198,10 @@ The `headers` argument of a client still applies to every request. Its `Authoriz
 
 `HttpHeaders` keeps the headers in the order they were passed. In v1, it sorted them by name. `HttpxHttpClient` sends the generated browser headers, then the headers of the client, then the headers passed with a request. `CurlImpersonateHttpClient` does the same with the headers of the impersonated browser in place of the generated ones. A header that overrides an earlier one keeps the earlier one's position. `ImpitHttpClient` sends the passed headers in an order of its own.
 
+### `send_request` goes through the proxy of the session
+
+`send_request` with a `session` sends the request through the proxy of the session, unless you pass another one in `proxy_info`. In v1, it took the proxy only from `proxy_info`. To send the cookies of a session without its proxy, pass `cookies=session.cookies` instead of `session`.
+
 ### A `Cookie` header is merged with the session cookies
 
 A `Cookie` header passed with a request or set on the client is merged with the session cookies while the redirect chain stays on its origin. A cookie in the header wins over a session cookie of the same name and isn't stored in the session. In v1, a `Cookie` header passed with a request replaced the session cookies with `ImpitHttpClient`, `HttpxHttpClient` and `context.send_request` of `PlaywrightCrawler`, so an empty `Cookie` header kept them out. `CurlImpersonateHttpClient` sent the session cookies in a second `Cookie` header.
@@ -1287,7 +1316,7 @@ class MyHttpClient(BaseHttpClient):
 
 ### A crawler takes any HTTP client
 
-The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client that implements the `IHttpClient` protocol from `crawlee.http_clients`: an async context manager with an `active` property and an async `send_request()` method with the arguments of `BaseHttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the session cookies and the redirects in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
+The `http_client` option of a crawler and the `http_client` argument of `SitemapRequestLoader` take any HTTP client that implements the `IHttpClient` protocol from `crawlee.http_clients`: an async context manager with an `active` property and an async `send_request()` method with the arguments of `BaseHttpClient.send_request()`. In v1, they were typed by the abstract `HttpClient`. A custom client that implemented `send_request()` on its own, such as a wrapper around a library that follows redirects itself, can keep it with these arguments and drop the base class instead of moving to `_fetch`. It then handles the redirects and the cookies and proxy of the session in its `send_request()`. For what the crawler expects from it, see [Creating custom HTTP clients](../concepts/http-clients#creating-custom-http-clients).
 
 `BasicCrawlerOptions.http_client` is typed by `IHttpClient`, so a type checker flags any other `BaseHttpClient` method called through it, such as `cleanup()`.
 
@@ -1894,6 +1923,10 @@ An error in taking a session or in storing the results of the request handler no
 An error in a middleware cleanup now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. It also logs the new DEBUG message `An exception occurred during the finalization of crawling context` with the traceback. When another error or a cancellation takes the place of a cleanup error, the cleanup error is logged instead with the new WARNING `Failed to clean up a middleware for the request <url>` and its traceback. In v1, a cleanup error logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 
 The SQL request queue no longer recounts its requests after a failed add, since the add leaves the counts right. It no longer logs the DEBUG message `Failed to recount requests after a failed add: ...`.
+
+When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when there were errors. In v1, `run()` raised `PersistentRateLimitError` without logging them. When saving the crawler state fails before `run()` raises a `CriticalError`, the crawler logs the new ERROR `Failed to save the crawler state` with the traceback and still raises the `CriticalError`. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
+
+When a `CriticalError` from a middleware cleanup takes the place of an error of the request handler or a middleware, the crawler logs that error with the new WARNING `A critical error in a middleware cleanup replaces the error of the request <url>` and its traceback. For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 
 A cancelled `run()` doesn't log `Final request statistics` or `Error analysis`. For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
 
