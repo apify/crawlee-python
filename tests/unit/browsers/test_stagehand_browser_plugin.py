@@ -7,6 +7,8 @@ from crawlee.browsers import StagehandBrowserPlugin, StagehandOptions
 if TYPE_CHECKING:
     import pytest
 
+    from crawlee.browsers._browser_controller import BrowserController
+
 
 def test_initial_state() -> None:
     plugin = StagehandBrowserPlugin(max_open_pages_per_browser=5)
@@ -71,3 +73,22 @@ def test_stagehand_options_defaults_when_not_provided() -> None:
 
     assert isinstance(plugin.stagehand_options, StagehandOptions)
     assert plugin.stagehand_options == StagehandOptions()
+
+
+def test_persistent_profile_of_local_user_data_dir() -> None:
+    """A local plugin with a `user_data_dir` reports it as its fixed profile."""
+    plugin = StagehandBrowserPlugin(browser_launch_options={'user_data_dir': 'profile'})
+
+    assert plugin._persistent_profile == 'profile'
+
+
+def test_custom_launcher_has_no_persistent_profile() -> None:
+    """A subclass that overrides `new_browser()` reports no fixed profile, even with a local `user_data_dir`."""
+
+    class CustomPlugin(StagehandBrowserPlugin):
+        async def new_browser(self) -> BrowserController:
+            raise NotImplementedError
+
+    plugin = CustomPlugin(browser_launch_options={'user_data_dir': 'profile'})
+
+    assert plugin._persistent_profile is None

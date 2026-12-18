@@ -118,6 +118,9 @@ class StagehandBrowserPlugin(BrowserPlugin):
     @property
     @override
     def _persistent_profile(self) -> str | Path | None:
+        # A custom launcher may ignore the directory. It can opt in by overriding this property.
+        if type(self).new_browser is not StagehandBrowserPlugin.new_browser:
+            return None
         if self._stagehand_options.env != 'LOCAL':
             return None
         path = self._browser_launch_options.get('user_data_dir')
