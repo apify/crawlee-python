@@ -168,7 +168,7 @@ class PlaywrightCrawler(
                 the request handler)
             goto_options: Additional options to pass to Playwright's `Page.goto()` method. The `timeout` option is
                 not supported, use `navigation_timeout` instead.
-            save_response_cookies: Whether to save the cookies of the page to the session.
+            save_response_cookies: Whether to save the cookies of the page and the robots.txt responses to the session.
             kwargs: Additional keyword arguments to pass to the underlying `BasicCrawler`.
         """
         self._shared_navigation_timeouts: dict[int, SharedTimeout] = {}
@@ -845,4 +845,4 @@ class PlaywrightCrawlerOptions(
     # Kept out of `_PlaywrightCrawlerAdditionalOptions`, since `AdaptivePlaywrightCrawler` passes those to its browser
     # sub-crawler only. It takes `save_response_cookies` as its own argument and passes it to both sub-crawlers.
     save_response_cookies: NotRequired[bool]
-    """Whether to save the cookies of the page to the session."""
+    """Whether to save the cookies of the page and the robots.txt responses to the session."""

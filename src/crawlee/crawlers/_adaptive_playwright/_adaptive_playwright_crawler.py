@@ -201,7 +201,7 @@ class AdaptivePlaywrightCrawler(
             static_crawler_specific_kwargs: `AbstractHttpCrawler` kwargs passed only to the static sub crawler.
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
             save_response_cookies: Whether to save the response cookies to the session, in both the static and the
-                browser sub crawler.
+                browser sub crawler. The option applies to the robots.txt responses too.
             statistics: A custom `Statistics` instance, allowing the use of non-default configuration. Its state model
                 is `AdaptivePlaywrightCrawlerStatisticState` or a subclass of it. The crawler enters it on every run, so
                 don't enter it yourself.
@@ -214,6 +214,9 @@ class AdaptivePlaywrightCrawler(
         # Adaptive crawling related.
         self.result_checker = result_checker or (lambda _: True)
         self.result_comparator = result_comparator or create_default_comparator(result_checker)
+
+        # For the robots.txt files this crawler fetches itself. The sub crawlers get the option below.
+        self._save_response_cookies = save_response_cookies
 
         # Lower the default concurrency for browser crawlers, unless the caller configured it themselves.
         if kwargs.get('concurrency_settings') is None and kwargs.get('concurrency_system') is None:
