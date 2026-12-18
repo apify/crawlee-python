@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, Any, Self, cast
 
 from sqlalchemy import CursorResult, delete, select
 from sqlalchemy import func as sql_func
-from sqlalchemy.exc import SQLAlchemyError
 from typing_extensions import override
 
 from crawlee._utils.retry import retry_on_error
@@ -17,7 +16,7 @@ from crawlee.storage_backends.models import (
     KeyValueStoreRecordMetadata,
 )
 
-from ._backend_mixin import MetadataUpdateParams, SqlBackendMixin
+from ._backend_mixin import TRANSIENT_ERRORS, MetadataUpdateParams, SqlBackendMixin
 from ._db_models import KeyValueStoreMetadataBufferDb, KeyValueStoreMetadataDb, KeyValueStoreRecordDb
 
 if TYPE_CHECKING:
@@ -114,13 +113,13 @@ class SqlKeyValueStoreBackend(
             extra_metadata_fields={},
         )
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_metadata(self) -> KeyValueStoreMetadata:
         # The database is a single place of truth
         return await self._get_metadata(KeyValueStoreMetadata)
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def drop(self) -> None:
         """Delete this key-value store and all its records from the database.
@@ -129,7 +128,7 @@ class SqlKeyValueStoreBackend(
         """
         await self._drop()
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def purge(self) -> None:
         """Remove all items from this key-value store while keeping the key-value store structure.
@@ -139,7 +138,7 @@ class SqlKeyValueStoreBackend(
         now = datetime.now(UTC)
         await self._purge(metadata_kwargs=MetadataUpdateParams(accessed_at=now, modified_at=now))
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def set_value(self, *, key: str, value: bytes, content_type: str) -> None:
         insert_values = {
@@ -162,7 +161,7 @@ class SqlKeyValueStoreBackend(
 
             await self._add_buffer_record(session, update_modified_at=True)
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_value(self, *, key: str) -> KeyValueStoreRecord | None:
         # Query the record by key
@@ -185,7 +184,7 @@ class SqlKeyValueStoreBackend(
             size=record_db.size,
         )
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_values(self, *, keys: Sequence[str]) -> Mapping[str, KeyValueStoreRecord]:
         stmt = select(
@@ -209,7 +208,7 @@ class SqlKeyValueStoreBackend(
             for row in rows
         }
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def delete_value(self, *, key: str) -> None:
         stmt = delete(self._ITEM_TABLE).where(
@@ -224,7 +223,7 @@ class SqlKeyValueStoreBackend(
             if result.rowcount > 0:
                 await self._add_buffer_record(session, update_modified_at=True)
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def list_keys(
         self,
@@ -276,7 +275,7 @@ class SqlKeyValueStoreBackend(
             next_exclusive_start_key=rows[-1].key if is_truncated else None,
         )
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def record_exists(self, *, key: str) -> bool:
         stmt = select(self._ITEM_TABLE.key).where(
