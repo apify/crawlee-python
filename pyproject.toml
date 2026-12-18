@@ -35,6 +35,7 @@ keywords = [
 ]
 dependencies = [
     "cachetools>=5.5.0",
+    "crawlee-storage",
     "colorama>=0.4.0",
     "impit>=0.13.2",
     "more-itertools>=10.2.0",
@@ -424,3 +425,6 @@ help = "Build the documentation website"
 shell = "./build_api_reference.sh && pnpm install && uv run pnpm start"
 cwd = "website"
 help = "Run the documentation website locally"
+
+[tool.uv.sources]
+crawlee-storage = { git = "https://github.com/apify/crawlee-storage.git", subdirectory = "crawlee-storage-python", tag = "v0.2.2" }

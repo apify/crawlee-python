@@ -26,9 +26,6 @@ _METADATA_TIMESTAMP_MODULES = [
     'crawlee.storage_backends._memory._dataset_backend',
     'crawlee.storage_backends._memory._key_value_store_backend',
     'crawlee.storage_backends._memory._request_queue_backend',
-    'crawlee.storage_backends._file_system._dataset_backend',
-    'crawlee.storage_backends._file_system._key_value_store_backend',
-    'crawlee.storage_backends._file_system._request_queue_backend',
     'crawlee.storage_backends._sql._backend_mixin',
     'crawlee.storage_backends._sql._key_value_store_backend',
     'crawlee.storage_backends._sql._request_queue_backend',
@@ -97,8 +94,11 @@ async def next_run_storage_backend(
 
 
 @pytest.fixture
-def metadata_clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
+def metadata_clock(monkeypatch: pytest.MonkeyPatch, storage_backend: StorageBackend) -> Mock:
     """A clock, starting now, that the built-in storage backends take their metadata timestamps from."""
+    if isinstance(storage_backend, FileSystemStorageBackend):
+        pytest.skip('The file system backend takes its timestamps from the native crawlee_storage clock')
+
     clock = Mock()
     clock.now.return_value = datetime.now(UTC)
     for module in _METADATA_TIMESTAMP_MODULES:
