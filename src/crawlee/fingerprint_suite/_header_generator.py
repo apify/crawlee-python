@@ -8,7 +8,7 @@ from crawlee._utils.docs import docs_group
 from crawlee.fingerprint_suite._browserforge_adapter import BrowserforgeHeaderGenerator
 
 if TYPE_CHECKING:
-    from crawlee.fingerprint_suite._types import SupportedBrowserType
+    from crawlee.fingerprint_suite._types import SupportedBrowserType, SupportedDevices
 
 
 def fingerprint_browser_type_from_playwright_browser_type(
@@ -34,13 +34,18 @@ class HeaderGenerator:
         return HttpHeaders({key: value for key, value in all_headers.items() if key in header_names})
 
     def get_specific_headers(
-        self, header_names: set[str] | None = None, browser_type: SupportedBrowserType = 'chrome'
+        self,
+        header_names: set[str] | None = None,
+        browser_type: SupportedBrowserType = 'chrome',
+        *,
+        device: SupportedDevices | None = None,
     ) -> HttpHeaders:
         """Return subset of headers based on the selected `header_names`.
 
-        If no `header_names` are specified, full unfiltered headers are returned.
+        If no `header_names` are specified, full unfiltered headers are returned. If `device` is given, the headers
+        are generated for that kind of device only.
         """
-        all_headers = self._generator.generate(browser_type=browser_type)
+        all_headers = self._generator.generate(browser_type=browser_type, device=device)
 
         if not header_names:
             return HttpHeaders(all_headers)
