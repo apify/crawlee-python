@@ -5,8 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 
 from crawlee._utils.robots import RobotsTxtFile
-from crawlee.http_clients import HttpResponse
-from crawlee.http_clients._types import HttpClientInterface
+from crawlee.http_clients import HttpResponse, IHttpClient
 from crawlee.proxy_configuration import ProxyInfo
 from crawlee.sessions import Session
 
@@ -157,7 +156,7 @@ async def test_load_closes_response(status_code: int) -> None:
     response = MagicMock(spec=HttpResponse)
     response.status_code = status_code
     response.read = AsyncMock(return_value=b'User-agent: *\nAllow: /')
-    http_client = AsyncMock(spec=HttpClientInterface)
+    http_client = AsyncMock(spec=IHttpClient)
     http_client.send_request.return_value = response
 
     await RobotsTxtFile.load('http://example.com/robots.txt', http_client)

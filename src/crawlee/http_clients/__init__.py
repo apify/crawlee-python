@@ -4,7 +4,7 @@ from crawlee._utils.try_import import try_import as _try_import
 # These imports have only mandatory dependencies, so they are imported directly.
 from ._base import BaseHttpClient, HttpResponse
 from ._impit import ImpitHttpClient
-from ._types import HttpClientInterface
+from ._types import IHttpClient
 
 _install_import_hook(__name__)
 
@@ -20,8 +20,8 @@ with _try_import(__name__, 'HttpxHttpClient', extra_name='httpx'):
 __all__ = [
     'BaseHttpClient',
     'CurlImpersonateHttpClient',
-    'HttpClientInterface',
     'HttpResponse',
     'HttpxHttpClient',
+    'IHttpClient',
     'ImpitHttpClient',
 ]

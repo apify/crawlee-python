@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Coroutine
     from types import TracebackType
 
-    from crawlee.proxy_configuration import ProxyConfigurationInterface
+    from crawlee.proxy_configuration import IProxyConfiguration
     from crawlee.storages import KeyValueStore
 
 logger = getLogger(__name__)
@@ -46,7 +46,7 @@ class SessionPool:
         max_pool_size: int = 1000,
         create_session_settings: SessionOptions | None = None,
         create_session_function: CreateSessionFunctionType | None = None,
-        proxy_configuration: ProxyConfigurationInterface | None = None,
+        proxy_configuration: IProxyConfiguration | None = None,
         persistence_enabled: bool = True,
         persist_state_kvs_name: str | None = None,
         persist_state_key: str | None = None,
@@ -69,8 +69,8 @@ class SessionPool:
                 options, so that a restored session keeps its state. The persisted state doesn't store proxy passwords,
                 so put the password back into both `url` and `password` of a restored `proxy_info` that still
                 `has_redacted_password`, or the pool drops the restored session. Defaults to `Session(**options)`.
-            proxy_configuration: A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`,
-                that assigns proxies to the sessions that the pool creates or restores. Before calling
+            proxy_configuration: A `ProxyConfiguration`, or another implementation of `IProxyConfiguration`, that
+                assigns proxies to the sessions that the pool creates or restores. Before calling
                 `create_session_function`, the pool sets `proxy_info` in the options to the result of
                 `proxy_configuration.new_proxy_info()`, called with the proxy of a restored session or of the options
                 passed to `add_session`. A `Session` passed to `add_session` keeps its own `proxy_info`. With a

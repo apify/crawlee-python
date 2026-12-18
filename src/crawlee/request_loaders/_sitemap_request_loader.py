@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
     from crawlee import RequestTransformAction
     from crawlee._types import EnqueueStrategy
-    from crawlee.http_clients._types import HttpClientInterface
+    from crawlee.http_clients._types import IHttpClient
     from crawlee.proxy_configuration import ProxyInfo
     from crawlee.storage_backends.models import ProcessedRequest
 
@@ -130,7 +130,7 @@ class SitemapRequestLoader(RequestLoader):
     def __init__(
         self,
         sitemap_urls: list[str],
-        http_client: HttpClientInterface,
+        http_client: IHttpClient,
         *,
         proxy_info: ProxyInfo | None = None,
         include: list[re.Pattern[Any] | Glob] | None = None,

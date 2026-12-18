@@ -14,7 +14,7 @@ from crawlee._utils.wait import as_error_unless_cancelled
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from ._types import ConcurrencyConsumer, ConcurrencySystemInterface
+    from ._types import ConcurrencyConsumer, IConcurrencySystem
 
 
 class AbortError(Exception):
@@ -44,10 +44,10 @@ _worker_run: ContextVar[_AutoscaledPoolRun | None] = ContextVar('_worker_run', d
 class AutoscaledPool:
     """Manages a pool of asynchronous resource-intensive tasks that are executed in parallel.
 
-    The pool starts a new task only while the `ConcurrencySystemInterface` it borrows reports free capacity. That
-    system is what monitors the load and scales the concurrency budget, so every concurrency option lives on it and
-    the pool owns nothing but the task loop. If an exception is thrown in any of the tasks or in the pool's scheduling
-    loop, it is propagated and the pool is stopped.
+    The pool starts a new task only while the `IConcurrencySystem` it borrows reports free capacity. That system is what
+    monitors the load and scales the concurrency budget, so every concurrency option lives on it and the pool owns
+    nothing but the task loop. If an exception is thrown in any of the tasks or in the pool's scheduling loop, it is
+    propagated and the pool is stopped.
     """
 
     _TASK_TIMEOUT: timedelta | None = None
@@ -59,7 +59,7 @@ class AutoscaledPool:
     def __init__(
         self,
         *,
-        concurrency_system: ConcurrencySystemInterface,
+        concurrency_system: IConcurrencySystem,
         consumer: ConcurrencyConsumer,
         run_task_function: Callable[[str], Awaitable],
         is_task_ready_function: Callable[[], Awaitable[bool]],
@@ -216,7 +216,7 @@ class AutoscaledPool:
             self._current_run.wake.set()
 
     @property
-    def concurrency_system(self) -> ConcurrencySystemInterface:
+    def concurrency_system(self) -> IConcurrencySystem:
         """The concurrency system backing this pool, as supplied to the constructor."""
         return self._concurrency_system
 

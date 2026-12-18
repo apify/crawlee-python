@@ -52,9 +52,8 @@ from crawlee.events import (
     EventStatusMessageData,
     LocalEventManager,
 )
-from crawlee.http_clients import HttpResponse, ImpitHttpClient
-from crawlee.http_clients._types import HttpClientInterface
-from crawlee.proxy_configuration import ProxyConfiguration, ProxyConfigurationInterface, ProxyInfo
+from crawlee.http_clients import HttpResponse, IHttpClient, ImpitHttpClient
+from crawlee.proxy_configuration import IProxyConfiguration, ProxyConfiguration, ProxyInfo
 from crawlee.request_loaders import (
     FinishedStatus,
     MinIntervalSignal,
@@ -68,8 +67,7 @@ from crawlee.request_loaders import (
     WaitingStatus,
 )
 from crawlee.router import Router
-from crawlee.sessions import Session, SessionCookies, SessionPool
-from crawlee.sessions._types import SessionInterface, SessionPoolInterface
+from crawlee.sessions import ISession, ISessionPool, Session, SessionCookies, SessionPool
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue, use_state
@@ -1540,7 +1538,7 @@ async def test_handlers_use_context_helpers(tmp_path: Path, handler: str) -> Non
 
 async def test_send_request_forwards_arguments_to_http_client() -> None:
     """Test that `context.send_request` passes all its arguments to the HTTP client."""
-    http_client = AsyncMock(spec=HttpClientInterface, active=True)
+    http_client = AsyncMock(spec=IHttpClient, active=True)
     response = Mock(spec=HttpResponse)
     http_client.send_request.return_value = response
     crawler = BasicCrawler(http_client=http_client, max_requests_per_crawl=1)
@@ -1582,7 +1580,7 @@ async def test_send_request_forwards_arguments_to_http_client() -> None:
 
 async def test_send_request_default_timeout() -> None:
     """Test that `context.send_request` without a `timeout` leaves the timeout to the default of the HTTP client."""
-    http_client = AsyncMock(spec=HttpClientInterface, active=True)
+    http_client = AsyncMock(spec=IHttpClient, active=True)
     http_client.send_request.return_value = Mock(spec=HttpResponse)
     crawler = BasicCrawler(http_client=http_client, max_requests_per_crawl=1)
 
@@ -1604,7 +1602,7 @@ async def test_send_request_default_timeout() -> None:
 )
 async def test_send_request_response_closed_after_request(*, handler_fails: bool) -> None:
     """Test that a response of `context.send_request` stays open in the handler and is closed after the request."""
-    http_client = AsyncMock(spec=HttpClientInterface, active=True)
+    http_client = AsyncMock(spec=IHttpClient, active=True)
     response = Mock(spec=HttpResponse)
     http_client.send_request.return_value = response
     crawler = BasicCrawler(http_client=http_client, max_request_retries=0, max_requests_per_crawl=1)
@@ -4689,7 +4687,7 @@ async def test_handle_error_bound_session_to_request() -> None:
         pytest.param(
             lambda: {
                 'session_pool': Mock(
-                    spec=SessionPoolInterface,
+                    spec=ISessionPool,
                     active=True,
                     max_pool_size=1,
                     get_session=AsyncMock(return_value=None),
@@ -4726,7 +4724,7 @@ async def test_missing_bound_session_gives_retired_stand_in(
         ),
         pytest.param(
             lambda: Mock(
-                spec=ProxyConfigurationInterface,
+                spec=IProxyConfiguration,
                 new_proxy_info=AsyncMock(
                     return_value=ProxyInfo(
                         url='http://proxy.placeholder.com:8000',
@@ -4741,7 +4739,7 @@ async def test_missing_bound_session_gives_retired_stand_in(
     ],
 )
 async def test_proxy_info_comes_from_session(
-    create_proxy_configuration: Callable[[], ProxyConfigurationInterface],
+    create_proxy_configuration: Callable[[], IProxyConfiguration],
 ) -> None:
     """Test that the context gets the proxy that the default pool of the crawler gave the session."""
     contexts = list[BasicCrawlingContext]()
@@ -4788,10 +4786,8 @@ async def test_unusable_bound_session_reaches_failed_request_handler() -> None:
 
 async def test_custom_session_pool_serves_sessions() -> None:
     """Test that the crawler handles a request with a session from a passed session pool implementation."""
-    session = Mock(spec=SessionInterface, id='custom', cookies=SessionCookies(), proxy_info=None, is_usable=True)
-    session_pool = Mock(
-        spec=SessionPoolInterface, active=True, max_pool_size=1, get_session=AsyncMock(return_value=session)
-    )
+    session = Mock(spec=ISession, id='custom', cookies=SessionCookies(), proxy_info=None, is_usable=True)
+    session_pool = Mock(spec=ISessionPool, active=True, max_pool_size=1, get_session=AsyncMock(return_value=session))
     request_handler = AsyncMock()
     crawler = BasicCrawler(session_pool=session_pool, request_handler=request_handler)
 
@@ -6293,7 +6289,7 @@ async def test_sigint_without_loop_signal_handlers(caplog: pytest.LogCaptureFixt
 
 def _create_robots_txt_http_client() -> Mock:
     """Create an HTTP client double that serves a robots.txt file disallowing `/private`."""
-    http_client = Mock(spec=HttpClientInterface)
+    http_client = Mock(spec=IHttpClient)
     response = MagicMock(status_code=200, read=AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
     http_client.send_request = AsyncMock(return_value=response)
     return http_client
@@ -6363,7 +6359,7 @@ async def test_robots_txt_fetch_timeout_allows_all_urls(monkeypatch: pytest.Monk
     async def never_respond(*_: Any, **__: Any) -> None:
         await asyncio.Event().wait()
 
-    http_client = Mock(spec=HttpClientInterface)
+    http_client = Mock(spec=IHttpClient)
     http_client.send_request = AsyncMock(side_effect=never_respond)
     crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True)
 
@@ -6391,7 +6387,7 @@ async def test_robots_txt_retry_takes_new_session() -> None:
 
 async def test_robots_txt_failed_fetch_allows_all_urls() -> None:
     """When every robots.txt fetch attempt fails, all URLs of the origin are allowed, and the fetch is not repeated."""
-    http_client = Mock(spec=HttpClientInterface)
+    http_client = Mock(spec=IHttpClient)
     http_client.send_request = AsyncMock(side_effect=RuntimeError('No network in this test.'))
     crawler = BasicCrawler(http_client=http_client, respect_robots_txt_file=True)
 

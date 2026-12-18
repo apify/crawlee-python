@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from pydantic import BaseModel
 
-from crawlee._utils.context import Collaborator
+from crawlee._utils.context import ICollaborator
 from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
@@ -16,8 +16,8 @@ if TYPE_CHECKING:
 TSchema = TypeVar('TSchema', bound=BaseModel)
 
 
-@docs_group('Functions')
-class PydanticAiHtmlDistiller(Protocol):
+@docs_group('Other')
+class IPydanticAiHtmlDistiller(Protocol):
     """Interface for HTML distillers.
 
     A distiller reduces raw HTML to a compact representation that an LLM can read cheaply. The built-in
@@ -53,11 +53,11 @@ class PydanticAiUsageStats:
 
 
 @docs_group('Other')
-class PydanticAiHtmlExtractor(Collaborator, Protocol):
+class IPydanticAiHtmlExtractor(ICollaborator, Protocol):
     """Interface for HTML extractors.
 
     An extractor turns an HTML page into a validated Pydantic model using an LLM. The input format (cleaned HTML,
-    skeleton, Markdown, ...) is decided by the `PydanticAiHtmlDistiller` an implementation composes. The model and base
+    skeleton, Markdown, ...) is decided by the `IPydanticAiHtmlDistiller` an implementation composes. The model and base
     instructions are set at construction. Each `extract` call runs one extraction. An extractor is an async context
     manager, and `PydanticAiCrawler` refuses to run with one that isn't entered. The built-in extractors are
     `PydanticAiDirectExtractor` and `PydanticAiSelectorExtractor`.
