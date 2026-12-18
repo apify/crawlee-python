@@ -6,7 +6,16 @@ from datetime import datetime
 from enum import IntEnum
 from typing import TYPE_CHECKING, Annotated, Any, TypedDict, cast
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, PlainValidator, TypeAdapter
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    TypeAdapter,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 from yarl import URL
 
@@ -79,6 +88,13 @@ class UserData(BaseModel, MutableMapping[str, JsonSerializable]):
 
     label: Annotated[str | None, Field()] = None
     """Label used for request routing."""
+
+    @model_validator(mode='after')
+    def _expose_label_as_item(self) -> Self:
+        """Make the validated `label` readable as `user_data['label']`, the same as one set through `__setitem__`."""
+        if self.label is not None:
+            self.__pydantic_extra__['label'] = self.label
+        return self
 
     def __getitem__(self, key: str) -> JsonSerializable:
         return self.__pydantic_extra__[key]

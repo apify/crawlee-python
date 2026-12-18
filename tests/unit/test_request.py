@@ -83,3 +83,15 @@ def test_request_equals_crawling_request_with_same_data() -> None:
     crawling_request.crawl_depth = 1
 
     assert crawling_request != request
+
+
+def test_deserialized_request_keeps_label_in_user_data() -> None:
+    """Verify a request restored from JSON exposes its label as `user_data['label']`, like the original request."""
+    request = Request.from_url('https://example.com', label='DETAIL', user_data={'source': 'test'})
+
+    restored = Request.model_validate_json(request.model_dump_json(by_alias=True))
+
+    assert restored.label == 'DETAIL'
+    assert restored.user_data.get('label') == 'DETAIL'
+    assert dict(restored.user_data) == {'source': 'test', 'label': 'DETAIL'}
+    assert restored == request
