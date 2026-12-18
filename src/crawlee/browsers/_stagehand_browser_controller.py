@@ -191,9 +191,10 @@ class StagehandBrowserController(BrowserController):
             try:
                 await self._session.end()
             except Exception:
-                # A disconnected browser no longer holds the profile, so the pool can launch a replacement.
-                browser_connected = self._browser is not None and self._browser.is_connected()
-                if self._uses_fixed_profile and not force and browser_connected:
+                # Only a browser that was attached and then disconnected has released the profile. A session whose
+                # CDP attachment failed may still run its browser.
+                profile_released = self._browser is not None and not self._browser.is_connected()
+                if self._uses_fixed_profile and not force and not profile_released:
                     raise
                 logger.warning('Failed to end Stagehand session gracefully.', exc_info=True)
             self._session = None
