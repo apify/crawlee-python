@@ -215,9 +215,12 @@ class StagehandBrowserPlugin(BrowserPlugin):
         if not self._playwright or not self._stagehand_client:
             raise RuntimeError(f'{self.__class__.__name__} is not initialized.')
 
-        return StagehandBrowserController(
+        controller = StagehandBrowserController(
             playwright=self._playwright,
             stagehand_client=self._stagehand_client,
             stagehand_options=self._stagehand_options,
             max_open_pages_per_browser=self._max_open_pages_per_browser,
         )
+        # The pool hands the profile over only after this controller ends its session.
+        controller._uses_fixed_profile = self._persistent_profile is not None  # noqa: SLF001
+        return controller

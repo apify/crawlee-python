@@ -361,6 +361,7 @@ async def test_fixed_profile_session_end_failure_can_be_retried(
     controller: StagehandBrowserController, session_mock: MagicMock
 ) -> None:
     """Keep the session handle when its profile has not been released."""
+    controller._uses_fixed_profile = True
     page = await controller.new_page(browser_new_context_options={'user_data_dir': 'profile'})
     await page.close()
     session_mock.end.side_effect = [OSError('session still running'), None]
@@ -378,6 +379,7 @@ async def test_fixed_profile_session_end_failure_after_disconnect_closes(
     controller: StagehandBrowserController, session_mock: MagicMock, browser: Browser
 ) -> None:
     """A failed session end doesn't block closing once the browser is disconnected."""
+    controller._uses_fixed_profile = True
     page = await controller.new_page(browser_new_context_options={'user_data_dir': 'profile'})
     await page.close()
     await browser.close()

@@ -290,9 +290,6 @@ class StagehandBrowserController(BrowserController):
             proxy_info=proxy_info,
         )
 
-        self._uses_fixed_profile = self._stagehand_options.env == 'LOCAL' and bool(
-            browser_new_context_options.get('user_data_dir')
-        )
         if self._uses_fixed_profile and self._session is not None:
             await self.close()
 

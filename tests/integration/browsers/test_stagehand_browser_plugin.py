@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from stagehand import AsyncStagehand
@@ -128,3 +128,22 @@ async def test_stagehand_fixed_profile_relaunch_waits_for_session_end(tmp_path: 
         assert before_launch.await_count == 2
         assert not old_owner.is_browser_connected
         await replacement.page.close()
+
+
+@pytest.mark.parametrize(
+    ('user_data_dir', 'expected'),
+    [
+        pytest.param('profile', True, id='with-user-data-dir'),
+        pytest.param(None, False, id='without-user-data-dir'),
+    ],
+)
+async def test_new_browser_marks_fixed_profile_controller(
+    stagehand_client_mock: MagicMock, monkeypatch: pytest.MonkeyPatch, user_data_dir: str | None, *, expected: bool
+) -> None:
+    """The plugin tells its controller whether the pool serializes a fixed profile for it."""
+    monkeypatch.setattr(f'{_PATCH_MODULE}.AsyncStagehand', Mock(return_value=stagehand_client_mock))
+    async with StagehandBrowserPlugin(user_data_dir=user_data_dir) as plugin:
+        controller = await plugin.new_browser()
+
+    assert isinstance(controller, StagehandBrowserController)
+    assert controller._uses_fixed_profile is expected
