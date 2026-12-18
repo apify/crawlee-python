@@ -69,3 +69,17 @@ def test_crawling_request_from_request_copies_data() -> None:
     assert request.user_data['key'] == 'value'
     assert '__crawlee' not in request.model_dump()['user_data']
     assert request.retry_count == 0
+
+
+def test_request_equals_crawling_request_with_same_data() -> None:
+    """A `Request` and a `CrawlingRequest` with the same data are equal in both directions."""
+    request = Request.from_url('https://example.com', label='detail', user_data={'key': 'value'})
+
+    crawling_request = CrawlingRequest.from_request(request)
+
+    assert crawling_request == request
+    assert request == crawling_request
+
+    crawling_request.crawl_depth = 1
+
+    assert crawling_request != request

@@ -219,9 +219,9 @@ request = await request_queue.fetch_next_request()
 print(CrawlingRequest.from_request(request).crawl_depth)
 ```
 
-The crawler makes a `CrawlingRequest` copy of every request it fetches from its request manager. A custom request manager gets that copy back in `reclaim_request` and `mark_request_as_handled`, so it has to match requests by `unique_key`, not by identity. The crawler also copies the `Request` objects that you pass to `context.add_requests`. It sets the crawl depth and the enqueue strategy on the copies, and your objects stay unchanged.
+The crawler makes a `CrawlingRequest` copy of every request it fetches from its request manager. A custom request manager gets that copy back in `reclaim_request` and `mark_request_as_handled`, so it has to match requests by `unique_key`, not by identity. The crawler also copies the `Request` objects that you pass to `context.add_requests`. It sets the crawl depth and the enqueue strategy on the copies, and your objects stay unchanged. A `CrawlingRequest` that you pass is not copied, so the crawler sets these properties on your object.
 
-A crawling context that you build yourself, such as in a test of a router, needs a `CrawlingRequest` as its `request`. The router sets `request.state`, so with a plain `Request` it raises `ValueError`. A `Request` and a `CrawlingRequest` with the same data aren't equal, since pydantic models of different classes never are. To check whether `context.request` is a request that you added, compare their `unique_key` values.
+A crawling context that you build yourself, such as in a test of a router, needs a `CrawlingRequest` as its `request`. The router sets `request.state`, so with a plain `Request` it raises `ValueError`. A `Request` and a `CrawlingRequest` with the same data are equal. The crawler changes the crawler data of `context.request`, such as `state`, so to check whether `context.request` is a request that you added, compare their `unique_key` values.
 
 `RequestOptions` no longer has the `id` key. `Request` has no `id` field, and `Request.from_url()` ignored the value.
 

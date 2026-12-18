@@ -5007,12 +5007,43 @@ async def test_add_requests_with_rq_param(queue_name: str | None, queue_alias: s
         requests_from_queue.append(request)
 
     assert [request.unique_key for request in requests_from_queue] == [request.unique_key for request in check_requests]
-    assert [CrawlingRequest.from_request(request).crawl_depth for request in requests_from_queue] == [1, 1, 1]
-    # The crawler sets the crawl depth on copies of the requests.
-    assert [CrawlingRequest.from_request(request).crawl_depth for request in check_requests] == [0, 0, 0]
     assert visit_urls == {'https://start.placeholder.com'}
 
     await rq.drop()
+
+
+async def test_add_requests_copies_caller_requests() -> None:
+    """`context.add_requests` sets the crawl depth and enqueue strategy on copies of the `Request` objects it gets."""
+    requests = [Request.from_url('https://a.placeholder.com'), Request.from_url('https://b.placeholder.com')]
+    original_dumps = [request.model_dump() for request in requests]
+    added_requests = dict[str, tuple[int, str | None]]()
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        if context.request.crawl_depth == 0:
+            await context.add_requests(requests, strategy='all')
+        else:
+            added_requests[context.request.url] = (context.request.crawl_depth, context.request.enqueue_strategy)
+
+    crawler = BasicCrawler(request_handler=handler)
+    await crawler.run(['https://start.placeholder.com'])
+
+    assert added_requests == {'https://a.placeholder.com': (1, 'all'), 'https://b.placeholder.com': (1, 'all')}
+    assert [request.model_dump() for request in requests] == original_dumps
+
+
+async def test_add_requests_updates_crawling_request() -> None:
+    """`context.add_requests` sets the crawl depth and enqueue strategy on a `CrawlingRequest` it gets."""
+    request = CrawlingRequest.from_url('https://a.placeholder.com')
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        if context.request.crawl_depth == 0:
+            await context.add_requests([request], strategy='all')
+
+    crawler = BasicCrawler(request_handler=handler)
+    await crawler.run(['https://start.placeholder.com'])
+
+    assert request.crawl_depth == 1
+    assert request.enqueue_strategy == 'all'
 
 
 @pytest.mark.parametrize(

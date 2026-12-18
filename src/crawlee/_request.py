@@ -358,6 +358,15 @@ class Request(BaseModel):
         """Indicates whether the request was handled."""
         return self.handled_at is not None
 
+    __hash__ = None
+
+    def __eq__(self, other: object) -> bool:
+        """Compare the request data. A `Request` and a `CrawlingRequest` with the same data are equal."""
+        if not isinstance(other, Request):
+            return NotImplemented
+
+        return self.__dict__ == other.__dict__
+
 
 @docs_group('Crawling contexts')
 class CrawlingRequest(Request):

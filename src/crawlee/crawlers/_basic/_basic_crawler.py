@@ -1792,10 +1792,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
     ) -> Iterator[CrawlingRequest]:
         """Convert a sequence of URLs or `Request` objects to an iterator of `CrawlingRequest` objects.
 
-        A `Request` is copied, so setting its crawl depth and enqueue strategy doesn't change the caller's object.
+        A `CrawlingRequest`, such as one that `enqueue_links` builds, is used as is and gets the crawl depth and enqueue
+        strategy set. Any other `Request` is copied, so the caller's object doesn't change.
         """
         for url in urls:
-            if isinstance(url, Request):
+            if isinstance(url, CrawlingRequest):
+                yield url
+            elif isinstance(url, Request):
                 yield CrawlingRequest.from_request(url)
             elif not is_url_absolute(url):
                 yield CrawlingRequest.from_url(convert_to_absolute_url(base_url, url))

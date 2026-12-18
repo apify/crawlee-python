@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from typing_extensions import TypeVar, override
 from yarl import URL
 
-from crawlee._request import Request, RequestOptions, RequestState
+from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestState
 from crawlee._types import BasicCrawlingContext, ConcurrencySettings
 from crawlee._utils.blocked import RETRY_CSS_SELECTORS
 from crawlee._utils.docs import docs_group
@@ -509,7 +509,7 @@ class PlaywrightCrawler(
                         request_options = transform_request_options
 
                 try:
-                    request = Request.from_url(**request_options)
+                    request = CrawlingRequest.from_url(**request_options)
                 except ValidationError as exc:
                     context.log.debug(
                         (
