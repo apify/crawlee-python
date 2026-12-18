@@ -142,13 +142,15 @@ Publishing new versions to [PyPI](https://pypi.org/project/crawlee) is automated
 
 ### When a release fails
 
-A failed release run is not rolled back. It keeps what its finished jobs did, and the remaining jobs reuse the same version and commit. To finish the release, re-run it:
+A failed release run is not rolled back. It keeps what its finished jobs did, and the remaining jobs reuse the same version and commit. To finish a stable release, re-run it:
 
 1. Find the cause. The `PyPI publish` job starts a separate `Publish to PyPI` run, and its log has the link.
 2. Fix the cause. If an external service failed, for example Sigstore while the PyPI attestations are signed, wait until it works again.
 3. Re-run the failed jobs of the release run with `gh run rerun <run-id> --failed`. This starts a new `Publish to PyPI` run for the same version.
 
 Don't delete the tag or the GitHub release, and don't revert the changelog commit.
+
+Don't re-run a failed beta release. The next commit to master publishes a new beta. A re-run computes the beta number from PyPI again, so after a newer beta is published, it would publish the older commit as the latest beta.
 
 ### Publishing to PyPI manually
 
