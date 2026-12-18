@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from crawlee.browsers import PlaywrightBrowserPlugin
+from crawlee.browsers import PlaywrightBrowserController, PlaywrightBrowserPlugin
 
 
 async def test_initial_state() -> None:
@@ -29,3 +29,16 @@ async def test_executable_path_with_chrome_browser_type() -> None:
     assert plugin.browser_type == 'chromium'
     assert plugin.browser_launch_options['executable_path'] == '/path/to/chrome'
     assert plugin.browser_launch_options['channel'] == 'chrome'
+
+
+def test_custom_launcher_without_base_init_has_no_persistent_profile() -> None:
+    """A subclass that overrides `new_browser()` and skips the base `__init__()` reports no fixed profile."""
+
+    class CustomPlugin(PlaywrightBrowserPlugin):
+        def __init__(self) -> None:
+            pass
+
+        async def new_browser(self) -> PlaywrightBrowserController:
+            raise NotImplementedError
+
+    assert CustomPlugin()._persistent_profile is None
