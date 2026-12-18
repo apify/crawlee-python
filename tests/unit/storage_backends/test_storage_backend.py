@@ -26,12 +26,9 @@ if TYPE_CHECKING:
     from fakeredis import FakeAsyncRedis
 
 
-async def test_close_awaits_each_callback_once(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_close_awaits_each_callback_once(caplog: pytest.LogCaptureFixture) -> None:
     """`close` awaits each callback registered with `on_close` once, and one that fails is logged."""
     storage_backend = MemoryStorageBackend()
-    monkeypatch.setattr(storage_backend, 'closes_storages', True)
     failing_callback = AsyncMock(side_effect=RuntimeError('callback failed'))
     callback = AsyncMock()
     storage_backend.on_close(failing_callback)
@@ -60,9 +57,11 @@ _CLOSING_BACKENDS = [
         pytest.param('create_rq_backend', id='rq'),
     ],
 )
-@pytest.mark.parametrize('create_backend', _CLOSING_BACKENDS)
+@pytest.mark.parametrize(
+    'create_backend', [pytest.param(lambda _: MemoryStorageBackend(), id='memory'), *_CLOSING_BACKENDS]
+)
 async def test_closing_backend_refuses_storages(
-    create_backend: Callable[[FakeAsyncRedis], SqlStorageBackend | RedisStorageBackend],
+    create_backend: Callable[[FakeAsyncRedis], MemoryStorageBackend | SqlStorageBackend | RedisStorageBackend],
     create_method: str,
     redis_client: FakeAsyncRedis,
 ) -> None:

@@ -42,6 +42,8 @@ async def main() -> str:
     # highlight-start
     # Extract data saved in `Dataset`
     data = await crawler.get_data()
+    # Clean up storages after the crawl
+    await storage_backend.close()
     # Serialize to json string and return
     return json.dumps(data.items)
     # highlight-end

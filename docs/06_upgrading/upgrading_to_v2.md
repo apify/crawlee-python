@@ -39,8 +39,9 @@ from crawlee import service_locator
 from crawlee.crawlers import ParselCrawler
 from crawlee.storage_backends import MemoryStorageBackend
 
-service_locator.set_storage_backend(MemoryStorageBackend())
-crawler = ParselCrawler(storage_backend=MemoryStorageBackend())
+storage_backend = MemoryStorageBackend()
+service_locator.set_storage_backend(storage_backend)
+crawler = ParselCrawler(storage_backend=storage_backend)
 ```
 
 ## Keyword-only arguments
@@ -362,6 +363,12 @@ async def main() -> None:
     finally:
         await engine.dispose()
 ```
+
+### Each memory backend opens its own storages
+
+In v1, all `MemoryStorageClient` instances in a process shared the storages opened through any of them. Now each `MemoryStorageBackend` instance opens its own storages, so two crawlers that each get a new `MemoryStorageBackend()` no longer write to the same default dataset, key-value store and request queue. To read what a crawler stored, open the storage through the crawler's backend or use `crawler.get_data()`.
+
+The storages stay in memory until you drop them or call the backend's `close()`. If your code creates a backend per crawl in a long-running process, close each one once you've read the results. A closed backend can't open storages.
 
 ### SQL and Redis lock fetched requests for 3 minutes
 
