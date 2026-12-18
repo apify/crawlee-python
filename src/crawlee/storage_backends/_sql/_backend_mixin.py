@@ -43,7 +43,8 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 # Errors that another attempt at the same database call can get past, such as a lost connection, a deadlock or a full
-# connection pool. asyncpg raises a refused connection as a plain `OSError`, which also covers `TimeoutError`.
+# connection pool. asyncpg raises a refused connection as a plain `OSError` and a connect timeout as `TimeoutError`, a
+# subclass of `OSError`.
 TRANSIENT_ERRORS: tuple[type[Exception], ...] = (OperationalError, InterfaceError, PoolTimeoutError, OSError)
 
 TMetadataTable = TypeVar('TMetadataTable', bound='DatasetMetadataDb | KeyValueStoreMetadataDb | RequestQueueMetadataDb')
