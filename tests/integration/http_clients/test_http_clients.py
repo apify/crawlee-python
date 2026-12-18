@@ -44,9 +44,19 @@ async def read_json(response: HttpResponse) -> dict:
     return json.loads((await response.read()).decode())
 
 
+async def warm_up(http_client: HttpClient, server_url: URL) -> None:
+    """Send one request, so a timed request that follows does not include the client's one-time setup.
+
+    The first request creates the underlying client, which can take over a second on a loaded CI runner. The
+    `Connection: close` header keeps the timed request on a new connection, which the `stream()` timeout applies to.
+    """
+    await http_client.send_request(str(server_url), headers={'Connection': 'close'})
+
+
 async def test_send_request_zero_timeout_expires_immediately(http_client: HttpClient, server_url: URL) -> None:
     """A `timedelta(0)` timeout must expire immediately rather than being silently treated as no timeout."""
     slow_url = str((server_url / 'slow').with_query(delay=2))
+    await warm_up(http_client, server_url)
     start = time.monotonic()
 
     with pytest.raises(asyncio.TimeoutError):
@@ -58,6 +68,7 @@ async def test_send_request_zero_timeout_expires_immediately(http_client: HttpCl
 async def test_crawl_zero_timeout_expires_immediately(http_client: HttpClient, server_url: URL) -> None:
     """A `timedelta(0)` timeout must expire immediately rather than being silently treated as no timeout."""
     slow_url = str((server_url / 'slow').with_query(delay=2))
+    await warm_up(http_client, server_url)
     start = time.monotonic()
 
     with pytest.raises(asyncio.TimeoutError):
@@ -69,6 +80,7 @@ async def test_crawl_zero_timeout_expires_immediately(http_client: HttpClient, s
 async def test_stream_zero_timeout_expires_immediately(http_client: HttpClient, server_url: URL) -> None:
     """A `timedelta(0)` timeout must expire immediately rather than being silently treated as no timeout."""
     slow_url = str((server_url / 'slow').with_query(delay=2))
+    await warm_up(http_client, server_url)
     start = time.monotonic()
 
     with pytest.raises(asyncio.TimeoutError):
