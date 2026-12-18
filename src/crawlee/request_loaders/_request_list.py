@@ -198,17 +198,24 @@ class RequestList(RequestLoader):
                 logger.debug('Restored the requests of the request list from the key %s.', self._persist_requests_key)
 
             fetched_requests = requests_data.requests[: state.next_index]
+            fetched_count = len(fetched_requests)
             self._requests = self._iterate_in_threadpool(requests_data.requests[state.next_index :])
         # If not using persistent request data, advance the request iterator
         else:
             # Only the in-progress requests are kept, so that skipping a large source doesn't hold all of it in memory.
-            fetched_requests = [
-                request
-                async for request in self._dequeue_requests(state.next_index)
-                if request.unique_key in state.in_progress
-            ]
+            fetched_requests = []
+            fetched_count = 0
+            async for request in self._dequeue_requests(state.next_index):
+                fetched_count += 1
+                if request.unique_key in state.in_progress:
+                    fetched_requests.append(request)
 
-        # Check consistency of the stored state and the request iterator
+        # Check consistency of the stored state and the request iterator: the list must reach the saved position, and
+        # the request at the position must have the saved unique key.
+        if fetched_count < state.next_index:
+            raise RuntimeError(
+                f'Too few requests to restore the position at index {state.next_index}, the list has {fetched_count}'
+            )
         if (unique_key_to_check := state.next_unique_key) is not None:
             await self._ensure_next_request()
 
@@ -220,7 +227,7 @@ class RequestList(RequestLoader):
                     }`, got `{next_unique_key}`"""
                 )
 
-        # Persisted only after the check above, so that a mismatch doesn't persist requests that the saved position
+        # Persisted only after the checks above, so that a mismatch doesn't persist requests that the saved position
         # doesn't fit.
         if self._persist_requests_key and requests_to_persist is not None:
             key_value_store = await KeyValueStore.open()
@@ -236,7 +243,7 @@ class RequestList(RequestLoader):
 
         # The requests that were in progress when the state was persisted are served again first. An in-progress key
         # missing among the fetched requests can't be served again, so it's dropped: it's either ahead of `next_index`,
-        # to be fetched anyway, or unknown. Dropping waits for the check above, so a mismatch leaves the record intact.
+        # to be fetched anyway, or unknown. Dropping waits for the checks above, so a mismatch leaves the record intact.
         requests_to_retry = {
             request.unique_key: request for request in fetched_requests if request.unique_key in state.in_progress
         }

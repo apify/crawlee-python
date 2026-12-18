@@ -624,17 +624,28 @@ async def test_restore_skips_invalid_requests_before_position() -> None:
     assert await drain(restored_list) == ['https://c.placeholder.com']
 
 
-async def test_mismatch_leaves_no_persisted_requests() -> None:
-    """A position mismatch doesn't persist the requests, so the list restores once the source is right again."""
+@pytest.mark.parametrize(
+    ('fetch_count', 'changed_urls', 'match'),
+    [
+        pytest.param(
+            1,
+            ['https://b.placeholder.com', 'https://a.placeholder.com', 'https://c.placeholder.com'],
+            'Mismatch at index 1',
+            id='mismatch',
+        ),
+        pytest.param(3, ['https://a.placeholder.com'], 'Too few requests', id='too-few-requests'),
+    ],
+)
+async def test_failed_restore_persists_no_requests(fetch_count: int, changed_urls: list[str], match: str) -> None:
+    """A position that doesn't fit the source persists no requests, so the list restores once the source is right."""
     first_list = RequestList(URLS, persist_state_key='state')
-    request = await first_list.fetch_next_request()
-    assert request is not None
-    await first_list.mark_request_as_handled(request)
+    requests = [await first_list.fetch_next_request() for _ in range(fetch_count)]
+    assert requests[0] is not None
+    await first_list.mark_request_as_handled(requests[0])
     await first_list._state.persist_state()
-    reordered_urls = ['https://b.placeholder.com', 'https://a.placeholder.com', 'https://c.placeholder.com']
-    mismatched_list = RequestList(reordered_urls, persist_state_key='state', persist_requests_key='requests')
+    mismatched_list = RequestList(changed_urls, persist_state_key='state', persist_requests_key='requests')
 
-    with pytest.raises(RuntimeError, match='Mismatch at index 1'):
+    with pytest.raises(RuntimeError, match=match):
         await mismatched_list.fetch_next_request()
 
     kvs = await KeyValueStore.open()
@@ -692,6 +703,12 @@ async def _source_failing_after_first() -> AsyncGenerator[str]:
             RequestListState(next_index=1, next_unique_key=URLS[1], in_progress={URLS[0]}),
             'Mismatch at index 1',
             id='mismatch',
+        ),
+        pytest.param(
+            lambda: URLS[1:],
+            RequestListState(next_index=3, in_progress={URLS[0]}),
+            'Too few requests',
+            id='too-few-requests',
         ),
         pytest.param(
             _source_failing_after_first,
