@@ -15,13 +15,13 @@ from typing_extensions import override
 
 from crawlee._utils.docs import docs_group
 from crawlee.browsers._browser_controller import BrowserController
+from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
 from crawlee.fingerprint_suite import HeaderGenerator
 from crawlee.fingerprint_suite._header_generator import fingerprint_browser_type_from_playwright_browser_type
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
     from crawlee.browsers._types import BrowserType
     from crawlee.fingerprint_suite import FingerprintGenerator
     from crawlee.proxy_configuration import ProxyInfo
@@ -262,6 +262,12 @@ class PlaywrightBrowserController(BrowserController):
 
         return filtered
 
+    def _launch_options_set_user_agent(self) -> bool:
+        """Whether a persistent browser has `user_agent` in its launch options, which its context then uses."""
+        if not isinstance(self._browser, PlaywrightPersistentBrowser):
+            return False
+        return 'user_agent' in self._browser._browser_launch_options  # noqa: SLF001
+
     async def _create_browser_context(
         self,
         browser_new_context_options: Mapping[str, Any] | None = None,
@@ -330,6 +336,8 @@ class PlaywrightBrowserController(BrowserController):
                         'sec-ch-ua-platform',
                     },
                     browser_type=fingerprint_browser_type_from_playwright_browser_type(self.browser_type),
+                    # The page keeps a desktop viewport and platform, so a mobile user agent would not fit it.
+                    device='desktop',
                 )
             )
         else:
@@ -338,7 +346,7 @@ class PlaywrightBrowserController(BrowserController):
         filtered_options['extra_http_headers'] = filtered_options.get('extra_http_headers', extra_http_headers)
         headers = filtered_options['extra_http_headers'] or {}
         user_agent = next((value for name, value in headers.items() if name.lower() == 'user-agent'), None)
-        if user_agent:
+        if user_agent and not self._launch_options_set_user_agent():
             # `navigator.userAgent` reports the same browser as the `User-Agent` header, not `HeadlessChrome`.
             filtered_options.setdefault('user_agent', user_agent)
         return await self._browser.new_context(**filtered_options)

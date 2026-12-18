@@ -88,3 +88,14 @@ def test_get_sec_ch_ua_headers_invalid_browser_type() -> None:
 
     with pytest.raises(ValueError, match=r'Unsupported browser type'):
         header_generator.get_sec_ch_ua_headers(browser_type='invalid_browser')  # ty: ignore[invalid-argument-type]
+
+
+def test_get_specific_headers_for_desktop_device() -> None:
+    """Headers generated for the desktop device never carry a mobile user agent."""
+    header_generator = HeaderGenerator()
+
+    for _ in range(100):
+        headers = header_generator.get_specific_headers(header_names={'User-Agent'}, device='desktop')
+        user_agent = headers['User-Agent']
+        assert 'Mobile' not in user_agent, user_agent
+        assert 'Android' not in user_agent, user_agent
