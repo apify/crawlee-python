@@ -17,12 +17,14 @@ from crawlee._service_locator import ServiceLocator
 from crawlee._utils.http import parse_retry_after_header
 from crawlee.configuration import Configuration
 from crawlee.request_loaders import MinIntervalSignal, PacingSignal, RateLimitedSignal, WaitingStatus
-from crawlee.request_loaders._throttling_request_manager import ThrottlingRequestManager
+from crawlee.request_loaders._throttling_request_manager import _EXHAUSTED_DOMAIN_TTL, ThrottlingRequestManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
 from crawlee.storages import KeyValueStore, RequestQueue
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
+
+    from crawlee.request_loaders import RequestLoaderStatus
 
 THROTTLED_DOMAIN = 'throttled.com'
 SECOND_THROTTLED_DOMAIN = 'slow.com'
@@ -132,6 +134,14 @@ async def all_sites_manager(
 def _make_request(url: str) -> Request:
     """Helper to create a Request object."""
     return Request.from_url(url)
+
+
+async def _add_and_handle(manager: ThrottlingRequestManager[RequestQueue], url: str) -> None:
+    """Add a request through the manager, then fetch it and mark it as handled, so its RQ has nothing left."""
+    await manager.add_request(url)
+    request = await manager.fetch_next_request()
+    assert request is not None
+    await manager.mark_request_as_handled(request)
 
 
 @contextmanager
@@ -1115,6 +1125,215 @@ async def test_fetch_prefers_longest_overdue_domain(
 
     assert result is not None
     assert result.url == overdue_url
+
+
+async def test_exhausted_domain_not_probed(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A domain whose RQ reported `finished` isn't asked again while another domain has requests."""
+    await _add_and_handle(two_domain_manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await two_domain_manager.add_request(f'https://{SECOND_THROTTLED_DOMAIN}/page1')
+    assert (await two_domain_manager.check_readiness()).status == 'ready'
+
+    sub_manager = two_domain_manager._sub_managers[THROTTLED_DOMAIN]
+    check_readiness = AsyncMock(wraps=sub_manager.check_readiness)
+    fetch_next_request = AsyncMock(wraps=sub_manager.fetch_next_request)
+    monkeypatch.setattr(sub_manager, 'check_readiness', check_readiness)
+    monkeypatch.setattr(sub_manager, 'fetch_next_request', fetch_next_request)
+
+    await two_domain_manager.check_readiness()
+    await two_domain_manager.fetch_next_request()
+
+    check_readiness.assert_not_awaited()
+    fetch_next_request.assert_not_awaited()
+
+
+async def test_cooling_exhausted_domain_not_probed(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A domain in a cooldown whose RQ reported `finished` isn't asked again while the manager waits."""
+    for domain in (THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN):
+        two_domain_manager.record_pacing_signal(
+            MinIntervalSignal(f'https://{domain}/', interval=timedelta(seconds=30), scope='hostname')
+        )
+    await _add_and_handle(two_domain_manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await two_domain_manager.add_requests([f'https://{SECOND_THROTTLED_DOMAIN}/page{i}' for i in range(2)])
+    assert await two_domain_manager.fetch_next_request() is not None
+    assert (await two_domain_manager.check_readiness()).status == 'waiting'
+
+    sub_manager = two_domain_manager._sub_managers[THROTTLED_DOMAIN]
+    check_readiness = AsyncMock(wraps=sub_manager.check_readiness)
+    monkeypatch.setattr(sub_manager, 'check_readiness', check_readiness)
+
+    await two_domain_manager.check_readiness()
+
+    check_readiness.assert_not_awaited()
+
+
+async def test_migration_unmarks_exhausted_domain(
+    manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+) -> None:
+    """A request moved from inner to a domain whose RQ reported `finished` is fetched once the cooldown ends."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    manager.record_pacing_signal(
+        MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
+    )
+
+    with _frozen_clock() as clock:
+        await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+        assert (await manager.check_readiness()).status == 'finished'
+        # Stored in inner before the domain was configured, so it moves to the domain's RQ during the cooldown.
+        await inner_queue.add_request(url)
+        assert await manager.fetch_next_request() is None
+
+        clock.now.return_value += timedelta(seconds=31)
+        request = await manager.fetch_next_request()
+
+    assert request is not None
+    assert request.url == url
+
+
+@pytest.mark.parametrize(
+    ('stall', 'final_status'),
+    [
+        pytest.param(False, 'finished', id='finished'),
+        pytest.param(True, 'stalled', id='stalled'),
+    ],
+)
+async def test_final_status_probes_exhausted(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    *,
+    stall: bool,
+    final_status: str,
+) -> None:
+    """Before reporting `finished` or `stalled`, the manager asks every RQ again and finds what another client added."""
+    url = f'https://{SECOND_THROTTLED_DOMAIN}/page2'
+    await _add_and_handle(two_domain_manager, f'https://{SECOND_THROTTLED_DOMAIN}/page1')
+
+    with _frozen_clock() as clock:
+        if stall:
+            stalled_url = f'https://{THROTTLED_DOMAIN}/page1'
+            await two_domain_manager.add_request(stalled_url)
+            make_stalled(two_domain_manager, clock, stalled_url)
+        assert (await two_domain_manager.check_readiness()).status == final_status
+        # Added to the RQ directly, as another client sharing its store would.
+        await two_domain_manager._sub_managers[SECOND_THROTTLED_DOMAIN].add_request(url)
+
+        status = await two_domain_manager.check_readiness()
+        request = await two_domain_manager.fetch_next_request()
+
+    assert status.status == 'ready'
+    assert request is not None
+    assert request.url == url
+
+
+async def test_exhausted_skip_expires(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request that reaches a skipped domain's RQ other than through the manager is fetched once the skip expires."""
+    monotonic = Mock(return_value=0.0)
+    monkeypatch.setattr(f'{MANAGER_MODULE}.time', Mock(monotonic=monotonic))
+    manager = ThrottlingRequestManager(
+        inner_queue,
+        domains=[THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN],
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+    )
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await manager.add_request(f'https://{SECOND_THROTTLED_DOMAIN}/page1')
+    assert (await manager.check_readiness()).status == 'ready'
+    # Added to the RQ directly, as another client sharing its store would.
+    await manager._sub_managers[THROTTLED_DOMAIN].add_request(url)
+    assert await manager.fetch_next_request() is not None
+    assert await manager.fetch_next_request() is None
+
+    monotonic.return_value = _EXHAUSTED_DOMAIN_TTL.total_seconds()
+    status = await manager.check_readiness()
+    request = await manager.fetch_next_request()
+
+    assert status.status == 'ready'
+    assert request is not None
+    assert request.url == url
+
+
+async def test_add_during_pass_unmarks_domain(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request added to a domain after its RQ answered, while the same check still waits on another RQ, is fetched."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    other_url = f'https://{SECOND_THROTTLED_DOMAIN}/page1'
+    await _add_and_handle(two_domain_manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await two_domain_manager.add_request(other_url)
+    other_sub_manager = two_domain_manager._sub_managers[SECOND_THROTTLED_DOMAIN]
+    probe = other_sub_manager.check_readiness
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_probe() -> RequestLoaderStatus:
+        entered.set()
+        await release.wait()
+        return await probe()
+
+    monkeypatch.setattr(other_sub_manager, 'check_readiness', AsyncMock(side_effect=slow_probe))
+    readiness = asyncio.create_task(two_domain_manager.check_readiness())
+    await entered.wait()
+    assert THROTTLED_DOMAIN in two_domain_manager._exhausted_domains
+    await two_domain_manager.add_request(url)
+    release.set()
+    await readiness
+
+    fetched = [await two_domain_manager.fetch_next_request() for _ in range(2)]
+
+    assert {request.url for request in fetched if request is not None} == {url, other_url}
+
+
+@pytest.mark.parametrize(
+    'batch',
+    [
+        pytest.param(False, id='add-request'),
+        pytest.param(True, id='add-requests'),
+    ],
+)
+async def test_probe_during_add_unmarks_domain(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    batch: bool,
+) -> None:
+    """A readiness check that runs while a request is being added to the domain's RQ leaves the request fetchable."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    other_url = f'https://{SECOND_THROTTLED_DOMAIN}/page1'
+    await _add_and_handle(two_domain_manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await two_domain_manager.add_request(other_url)
+    sub_manager = two_domain_manager._sub_managers[THROTTLED_DOMAIN]
+    method = 'add_requests' if batch else 'add_request'
+    add = getattr(sub_manager, method)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_add(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        await release.wait()
+        return await add(*args, **kwargs)
+
+    monkeypatch.setattr(sub_manager, method, AsyncMock(side_effect=slow_add))
+    manager_add = two_domain_manager.add_requests([url]) if batch else two_domain_manager.add_request(url)
+    adding = asyncio.create_task(manager_add)
+    await entered.wait()
+    await two_domain_manager.check_readiness()
+    release.set()
+    await adding
+
+    fetched = [await two_domain_manager.fetch_next_request() for _ in range(2)]
+
+    assert {request.url for request in fetched if request is not None} == {url, other_url}
 
 
 # ── Delegation Tests ────────────────────────────────────
