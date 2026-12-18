@@ -16,7 +16,7 @@ from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
 from crawlee.browsers._playwright_browser_controller import PlaywrightBrowserController
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
     from types import TracebackType
 
@@ -26,6 +26,18 @@ if TYPE_CHECKING:
     from crawlee.fingerprint_suite import FingerprintGenerator
 
 logger = getLogger(__name__)
+
+
+def _with_automation_controlled_disabled(args: Sequence[str] | None) -> list[str]:
+    """Return the Chromium args with `AutomationControlled` added to `--disable-blink-features`."""
+    merged = list(args or [])
+    for index, arg in enumerate(merged):
+        if arg.startswith('--disable-blink-features='):
+            if 'AutomationControlled' not in arg.split('=', 1)[1].split(','):
+                merged[index] = f'{arg},AutomationControlled'
+            return merged
+    merged.append('--disable-blink-features=AutomationControlled')
+    return merged
 
 
 @docs_group('Browser management')
@@ -99,6 +111,11 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
 
         self._browser_type: BrowserType = browser_type
         self._browser_launch_options: dict[str, Any] = default_launch_browser_options | explicit_browser_launch_options
+        if browser_type == 'chromium':
+            # Keep `navigator.webdriver` false, as in a browser that a person started.
+            self._browser_launch_options['args'] = _with_automation_controlled_disabled(
+                self._browser_launch_options.get('args')
+            )
         self._browser_new_context_options = browser_new_context_options or {}
         self._max_open_pages_per_browser = max_open_pages_per_browser
         self._use_incognito_pages = use_incognito_pages

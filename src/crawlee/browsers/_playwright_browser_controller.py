@@ -306,4 +306,9 @@ class PlaywrightBrowserController(BrowserController):
             extra_http_headers = None
 
         filtered_options['extra_http_headers'] = filtered_options.get('extra_http_headers', extra_http_headers)
+        headers = filtered_options['extra_http_headers'] or {}
+        user_agent = next((value for name, value in headers.items() if name.lower() == 'user-agent'), None)
+        if user_agent:
+            # `navigator.userAgent` reports the same browser as the `User-Agent` header, not `HeadlessChrome`.
+            filtered_options.setdefault('user_agent', user_agent)
         return await self._browser.new_context(**filtered_options)
