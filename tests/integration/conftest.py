@@ -21,7 +21,7 @@ from tests._fixtures import (  # noqa: F401
     prepare_test_env,
     suppress_user_warning,
 )
-from tests.integration.server import TestServer, app, no_robots_app, serve_in_thread
+from tests.integration.server import TestServer, app, no_robots_app, serve_in_thread, site_app
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -138,6 +138,20 @@ def no_robots_http_server(unused_tcp_port_factory: Callable[[], int]) -> Iterato
 def no_robots_server_url(no_robots_http_server: TestServer) -> URL:
     """Provide the base URL of the test server that has no robots.txt file."""
     return no_robots_http_server.url
+
+
+@pytest.fixture(scope='session')
+def site_http_server(unused_tcp_port_factory: Callable[[], int]) -> Iterator[TestServer]:
+    """Create and start an HTTP test server that serves a small linked site."""
+    config = Config(app=site_app, lifespan='off', loop='asyncio', port=unused_tcp_port_factory())
+    server = TestServer(config=config)
+    yield from serve_in_thread(server)
+
+
+@pytest.fixture(scope='session')
+def site_url(site_http_server: TestServer) -> URL:
+    """Provide the base URL of the test server that serves a small linked site."""
+    return site_http_server.url
 
 
 @pytest.fixture(scope='session')
