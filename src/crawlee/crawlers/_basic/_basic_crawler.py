@@ -28,7 +28,7 @@ from yarl import URL
 
 from crawlee import RequestTransformAction, service_locator
 from crawlee._log_config import configure_logger, string_to_log_level
-from crawlee._request import Request, RequestOptions, RequestState
+from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestState
 from crawlee._service_locator import ServiceLocator
 from crawlee._types import (
     BasicCrawlingContext,
@@ -118,7 +118,7 @@ if TYPE_CHECKING:
 
 TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, default=BasicCrawlingContext)
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
-TRequestIterator = TypeVar('TRequestIterator', str, Request)
+TRequestIterator = TypeVar('TRequestIterator', str, CrawlingRequest)
 TParams = ParamSpec('TParams')
 TCollaborator = TypeVar('TCollaborator', bound=ICollaborator)
 
@@ -1542,7 +1542,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         scheme_warned = False
 
         for request in request_iterator:
-            if isinstance(request, Request):
+            if isinstance(request, CrawlingRequest):
                 if request.enqueue_strategy != strategy:
                     request.enqueue_strategy = strategy
                 target_url = request.url
@@ -1718,13 +1718,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     'Exception thrown in user-defined failed request handler'
                 ) from stray_error
 
-    async def _handle_skipped_request(
-        self, request: Request, reason: SkippedReason, *, need_mark: bool = False
-    ) -> None:
-        if need_mark:
-            request.state = RequestState.SKIPPED
-            await self._mark_request_as_handled(request)
-
+    async def _handle_skipped_request(self, request: Request, reason: SkippedReason) -> None:
         if self._on_skipped_request:
             try:
                 await self._on_skipped_request(request, reason)
@@ -1802,7 +1796,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         # A request sent without the session's proxy could expose the host's IP address.
         raise RuntimeError('Taking a session for the request failed, so `send_request` is unavailable.')
 
-    def _prepare_extend_timeout_function(self, request: Request) -> ExtendTimeoutFunction:
+    def _prepare_extend_timeout_function(self, request: CrawlingRequest) -> ExtendTimeoutFunction:
         loop = asyncio.get_running_loop()
 
         async def extend_timeout(delta: timedelta) -> None:
@@ -1827,18 +1821,23 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         return extend_timeout
 
-    def _convert_url_to_request_iterator(self, urls: Sequence[str | Request], base_url: str) -> Iterator[Request]:
-        """Convert a sequence of URLs or Request objects to an iterator of Request objects."""
+    def _convert_url_to_request_iterator(
+        self, urls: Sequence[str | Request], base_url: str
+    ) -> Iterator[CrawlingRequest]:
+        """Convert a sequence of URLs or `Request` objects to an iterator of `CrawlingRequest` objects.
+
+        A `CrawlingRequest`, such as one that `enqueue_links` builds, is used as is and gets the crawl depth and enqueue
+        strategy set. Any other `Request` is copied, so the caller's object doesn't change.
+        """
         for url in urls:
-            # If the request is a Request object, keep it as it is
-            if isinstance(url, Request):
+            if isinstance(url, CrawlingRequest):
                 yield url
-            # If the request is a string, convert it to Request object with absolute_url.
-            elif isinstance(url, str) and not is_url_absolute(url):
-                absolute_url = convert_to_absolute_url(base_url, url)
-                yield Request.from_url(absolute_url)
+            elif isinstance(url, Request):
+                yield CrawlingRequest.from_request(url)
+            elif not is_url_absolute(url):
+                yield CrawlingRequest.from_url(convert_to_absolute_url(base_url, url))
             else:
-                yield Request.from_url(url)
+                yield CrawlingRequest.from_url(url)
 
     async def _add_requests(
         self,
@@ -1863,7 +1862,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             request_manager = await self.get_request_manager()
 
         limit = kwargs.get('limit')
-        context_aware_requests = list[Request]()
+        context_aware_requests = list[CrawlingRequest]()
         base_url = kwargs.get('base_url') or context.request.loaded_url or context.request.url
         requests_iterator = self._convert_url_to_request_iterator(requests, base_url)
         filter_requests_iterator = self._enqueue_links_filter_iterator(requests_iterator, context.request.url, **kwargs)
@@ -1973,18 +1972,24 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         request_manager = await self.get_request_manager()
 
-        request = await wait_for(
+        fetched_request = await wait_for(
             request_manager.fetch_next_request,
             timeout=self._internal_timeout,
             timeout_message=f'Fetching next request failed after {self._internal_timeout.total_seconds()} seconds',
         )
 
-        if request is None:
+        if fetched_request is None:
             return
 
+        # A failure before the copy exists, such as a `user_data` value that can't be copied, reclaims the fetched
+        # request.
+        request: Request = fetched_request
         deferred_cleanup: list[Callable[[], Awaitable[None]]] = []
 
         try:
+            # Request managers match requests by `unique_key`, so they accept the copy back in `reclaim_request` and
+            # `mark_request_as_handled`.
+            request = CrawlingRequest.from_request(fetched_request)
             await self.__process_request(request, deferred_cleanup)
         except BaseException as error:
             # The error ends the run, unless another one has ended it already. Failing it first keeps the pool from
@@ -2030,13 +2035,17 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             # can raise a `CancelledError` here. The original exception is raised anyway, so this one is only logged.
             self._logger.warning('Failed to reclaim the unfinished request %s', request.url, exc_info=True)
 
-    async def __process_request(self, request: Request, deferred_cleanup: list[Callable[[], Awaitable[None]]]) -> None:
+    async def __process_request(
+        self, request: CrawlingRequest, deferred_cleanup: list[Callable[[], Awaitable[None]]]
+    ) -> None:
         if not (await self._is_allowed_based_on_robots_txt_file(request.url)):
             self._logger.warning(
                 'Skipping request %s (%s) because it is disallowed based on robots.txt', request.url, request.unique_key
             )
 
-            await self._handle_skipped_request(request, 'robots_txt', need_mark=True)
+            request.state = RequestState.SKIPPED
+            await self._mark_request_as_handled(request)
+            await self._handle_skipped_request(request, 'robots_txt')
             return
 
         self._logger.debug('Processing request', extra=request_log_extra(request))
@@ -2189,7 +2198,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             self._statistics.record_request_processing_success(request.unique_key)
             self._logger.debug('Request handled', extra=request_log_extra(request))
 
-    async def _report_rate_limit(self, request: Request, error: RequestThrottledError) -> bool:
+    async def _report_rate_limit(self, request: CrawlingRequest, error: RequestThrottledError) -> bool:
         """Report a rate limit for the request's URL and check whether the request manager took responsibility for it.
 
         Only then is a `RequestThrottledError` deferred, since otherwise the request would be dispatched again at once.
@@ -2227,7 +2236,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         )
         return False
 
-    async def _defer_throttled_request(self, request: Request, error: RequestThrottledError) -> None:
+    async def _defer_throttled_request(self, request: CrawlingRequest, error: RequestThrottledError) -> None:
         """Give a rate-limited request back to the request manager without counting a failure or a retry."""
         # User code may raise the same instance again for a later refusal, which then has to be reported anew.
         error._reported = False  # noqa: SLF001

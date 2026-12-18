@@ -1,7 +1,7 @@
 import logging
 from importlib import metadata
 
-from ._request import Request, RequestOptions, RequestState
+from ._request import CrawlingRequest, Request, RequestOptions, RequestState
 from ._service_locator import service_locator
 from ._types import ConcurrencySettings, EnqueueStrategy, HttpHeaders, RequestTransformAction, SkippedReason
 from ._utils.globs import Glob
@@ -14,6 +14,7 @@ logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 __all__ = [
     'ConcurrencySettings',
+    'CrawlingRequest',
     'EnqueueStrategy',
     'Glob',
     'HttpHeaders',
