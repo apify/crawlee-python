@@ -50,7 +50,7 @@ from crawlee.storages import KeyValueStore, RequestQueue
 from tests._utils import open_throttler_held_until_reclaim
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+    from collections.abc import AsyncGenerator, Callable, Iterator
     from pathlib import Path
 
     from yarl import URL
@@ -1425,7 +1425,7 @@ async def test_enqueue_links_by_clicking_elements(server_url: URL) -> None:
     ],
 )
 async def test_should_propagate_error_retries_without_browser_fallback(
-    callback_factory: Callable[[], Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool]],
+    callback_factory: Callable[[], Mock],
     status_code: int,
     expected_error_type: type[Exception],
     expected_attempts: int,
@@ -1463,11 +1463,11 @@ async def test_should_propagate_error_retries_without_browser_fallback(
 
     await crawler.run(['https://example.com/missing'])
 
-    assert len(should_propagate_error.call_args_list) == expected_attempts  # ty: ignore[missing-attribute]
+    assert len(should_propagate_error.call_args_list) == expected_attempts
     assert all(
         isinstance(call_args.args[0], expected_error_type)
         and call_args.args[1].request.url == 'https://example.com/missing'
-        for call_args in should_propagate_error.call_args_list  # ty: ignore[missing-attribute]
+        for call_args in should_propagate_error.call_args_list
     )
     failed_handler.assert_awaited_once()
     assert isinstance(failed_handler.call_args.args[1], expected_error_type)
