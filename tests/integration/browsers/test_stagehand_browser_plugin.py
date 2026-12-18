@@ -112,7 +112,8 @@ async def test_stagehand_fixed_profile_relaunch_waits_for_session_end(tmp_path: 
     profile = tmp_path / 'profile'
     profile.mkdir()
     # The test starts the real Stagehand server and Chrome, which can take longer than Stagehand's default readiness
-    # limits on a loaded CI runner. Both limits stay below the pool's 60 s `operation_timeout`.
+    # limits on a loaded CI runner. The first `new_page()` waits for both in turn, within the pool's 60 s
+    # `operation_timeout`.
     plugin = StagehandBrowserPlugin(
         user_data_dir=profile,
         stagehand_options=StagehandOptions(local_ready_timeout_s=30),
