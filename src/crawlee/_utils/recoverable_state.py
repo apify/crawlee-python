@@ -333,9 +333,13 @@ class RecoverableState(Generic[TStateModel]):
         self._record_loaded = True
 
     async def _with_timeout(self, operation: Callable[[], Awaitable[T]], description: str) -> T:
-        return await wait_for(
-            operation,
-            timeout=self._persistence_timeout,
-            timeout_message=f"{description} under key '{self._persist_state_key}' timed out after "
-            f'{self._persistence_timeout.total_seconds():g} seconds.',
-        )
+        from crawlee.storages import direct_storage_access  # noqa: PLC0415 avoid circular import
+
+        # The state is loaded, saved and cleared right away, not with the storage writes of the request that uses it.
+        with direct_storage_access():
+            return await wait_for(
+                operation,
+                timeout=self._persistence_timeout,
+                timeout_message=f"{description} under key '{self._persist_state_key}' timed out after "
+                f'{self._persistence_timeout.total_seconds():g} seconds.',
+            )

@@ -14,9 +14,10 @@ from crawlee._utils.docs import docs_group
 from crawlee._utils.ids import validate_key, validate_key_not_empty
 from crawlee._utils.recoverable_state import RecoverableState
 from crawlee.storage_backends._utils import batch_records_by_size
-from crawlee.storage_backends.models import KeyValueStoreMetadata
+from crawlee.storage_backends.models import KeyValueStoreMetadata, KeyValueStoreRecord
 
 from ._base import Storage
+from ._transaction import active_storage_transaction, reject_in_storage_transaction
 from ._utils import parse_value, serialize_value, validate_storage_name
 
 if TYPE_CHECKING:
@@ -27,7 +28,6 @@ if TYPE_CHECKING:
     from crawlee.storage_backends._base import KeyValueStoreBackend
     from crawlee.storage_backends.models import (
         KeyValueStoreMetadata,
-        KeyValueStoreRecord,
         KeyValueStoreRecordMetadata,
     )
 else:
@@ -150,6 +150,7 @@ class KeyValueStore(Storage):
 
     @override
     async def drop(self) -> None:
+        reject_in_storage_transaction('`KeyValueStore.drop()`')
         await self._clear_store_and_cache(self._backend.drop)
 
         storage_instance_manager = service_locator.storage_instance_manager
@@ -157,6 +158,7 @@ class KeyValueStore(Storage):
 
     @override
     async def purge(self) -> None:
+        reject_in_storage_transaction('`KeyValueStore.purge()`')
         await self._clear_store_and_cache(self._backend.purge)
 
     @overload
@@ -186,7 +188,7 @@ class KeyValueStore(Storage):
         """
         validate_key_not_empty(key)
 
-        record = await self._backend.get_value(key=key)
+        record = await self._read_record(key)
         if record is None:
             return default_value
 
@@ -203,7 +205,7 @@ class KeyValueStore(Storage):
         """
         validate_key_not_empty(key)
 
-        return await self._backend.get_value(key=key)
+        return await self._read_record(key)
 
     async def set_value(
         self,
@@ -231,13 +233,18 @@ class KeyValueStore(Storage):
             UnicodeEncodeError: If `value` isn't bytes, and the charset of `content_type` can't encode it.
         """
         if value is None:
-            validate_key_not_empty(key)
-            await self._backend.delete_value(key=key)
+            await self.delete_value(key)
             return
 
         validate_key(key)
 
         value_bytes, content_type = await serialize_value(value, content_type)
+
+        if (transaction := active_storage_transaction()) is not None:
+            record = KeyValueStoreRecord(key=key, value=value_bytes, content_type=content_type, size=len(value_bytes))
+            transaction.record_key_value_store_change(self, key, record)
+            return
+
         await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
 
     async def delete_value(self, key: str) -> None:
@@ -247,6 +254,10 @@ class KeyValueStore(Storage):
             key: Key of the record to delete.
         """
         validate_key_not_empty(key)
+
+        if (transaction := active_storage_transaction()) is not None:
+            transaction.record_key_value_store_change(self, key, None)
+            return
 
         await self._backend.delete_value(key=key)
 
@@ -421,6 +432,11 @@ class KeyValueStore(Storage):
         """
         validate_key_not_empty(key)
 
+        if (transaction := active_storage_transaction()) is not None:
+            changes = transaction.get_key_value_store_changes(self)
+            if key in changes:
+                return changes[key] is not None
+
         return await self._backend.record_exists(key=key)
 
     async def get_public_url(self, key: str) -> str:
@@ -512,6 +528,17 @@ class KeyValueStore(Storage):
             exclusive_start_key = page.next_exclusive_start_key
             if remaining is not None:
                 remaining -= len(page.items)
+
+    async def _read_record(self, key: str) -> KeyValueStoreRecord | None:
+        """Read a record, as set or deleted in the active storage transaction if it changed the record."""
+        if (transaction := active_storage_transaction()) is not None:
+            changes = transaction.get_key_value_store_changes(self)
+            if key in changes:
+                record = changes[key]
+                # A copy, so that a change to the returned record doesn't change what's committed.
+                return None if record is None else record.model_copy()
+
+        return await self._backend.get_value(key=key)
 
     @staticmethod
     def _parse_record(record: KeyValueStoreRecord) -> Any:

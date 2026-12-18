@@ -338,20 +338,24 @@ class EventManager:
             RuntimeError: If called outside a running event loop, or if the manager belongs to another event loop that
                 is still running.
         """
+        from crawlee.storages import direct_storage_access  # noqa: PLC0415 avoid circular import
+
         self._leave_other_loop(asyncio.get_running_loop())
 
         listener_tasks: list[asyncio.Task[None]] = []
 
         # No listener can run before this method returns, as it does not await anything. Reading the mapping with
-        # `get` keeps the events that nobody listens to out of it.
-        for listener, listener_wrappers in self._listeners_to_wrappers.get(event, {}).items():
-            task_name = f'Task-{event.value}-{self._get_listener_name(listener)}'
+        # `get` keeps the events that nobody listens to out of it. An event emitted from a request handler doesn't make
+        # the storage writes of its listeners part of that request.
+        with direct_storage_access():
+            for listener, listener_wrappers in self._listeners_to_wrappers.get(event, {}).items():
+                task_name = f'Task-{event.value}-{self._get_listener_name(listener)}'
 
-            for listener_wrapper in listener_wrappers:
-                listener_task = asyncio.create_task(listener_wrapper(event_data), name=task_name)
-                self._listener_tasks[listener_task] = event
-                listener_task.add_done_callback(lambda task: self._listener_tasks.pop(task, None))
-                listener_tasks.append(listener_task)
+                for listener_wrapper in listener_wrappers:
+                    listener_task = asyncio.create_task(listener_wrapper(event_data), name=task_name)
+                    self._listener_tasks[listener_task] = event
+                    listener_task.add_done_callback(lambda task: self._listener_tasks.pop(task, None))
+                    listener_tasks.append(listener_task)
 
         return listener_tasks
 

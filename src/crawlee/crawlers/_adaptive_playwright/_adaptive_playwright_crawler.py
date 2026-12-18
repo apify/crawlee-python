@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
@@ -12,7 +13,7 @@ from bs4 import BeautifulSoup, Tag
 from parsel import Selector
 from typing_extensions import TypeVar, override
 
-from crawlee._types import BasicCrawlingContext, ConcurrencySettings, JsonSerializable, RequestHandlerRunResult
+from crawlee._types import BasicCrawlingContext, ConcurrencySettings, JsonSerializable
 from crawlee._utils.docs import docs_group
 from crawlee._utils.ids import validate_id
 from crawlee._utils.wait import wait_for_extendable
@@ -38,6 +39,7 @@ from crawlee.errors import (
     UserDefinedErrorHandlerError,
 )
 from crawlee.statistics import Statistics, StatisticsState
+from crawlee.storages._transaction import StorageTransaction, active_storage_transaction
 
 from ._adaptive_playwright_crawler_statistics import AdaptivePlaywrightCrawlerStatisticState
 from ._adaptive_playwright_crawling_context import (
@@ -46,7 +48,7 @@ from ._adaptive_playwright_crawling_context import (
     AdaptivePlaywrightPreNavCrawlingContext,
 )
 from ._rendering_type_predictor import DefaultRenderingTypePredictor, RenderingType, RenderingTypePredictor
-from ._result_comparator import create_default_comparator
+from ._result_comparator import AdaptiveResultContext, create_default_comparator
 
 if TYPE_CHECKING:
     from collections.abc import MutableMapping
@@ -57,6 +59,7 @@ if TYPE_CHECKING:
     from crawlee import Request
     from crawlee._types import SkippedReason, UseStateFunction
     from crawlee.crawlers._basic._basic_crawler import _BasicCrawlerOptions
+    from crawlee.storages import StorageTransactionView
 
 
 TStaticParseResult = TypeVar('TStaticParseResult')
@@ -148,8 +151,9 @@ class AdaptivePlaywrightCrawler(
         *,
         static_parser: AbstractHttpParser[TStaticParseResult, TStaticSelectResult],
         rendering_type_predictor: RenderingTypePredictor | None = None,
-        result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
-        result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
+        result_checker: Callable[[StorageTransactionView, AdaptiveResultContext], bool] | None = None,
+        result_comparator: Callable[[StorageTransactionView, StorageTransactionView, AdaptiveResultContext], bool]
+        | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
         statistics: Statistics[TStatisticsState] | None = None,
@@ -164,8 +168,10 @@ class AdaptivePlaywrightCrawler(
                 rendering method should be used. If None, then `DefaultRenderingTypePredictor` is used, with the
                 crawler's `id` if you pass one, so a crawler created later with the same `id` continues its persisted
                 model. Keep a predictor passed in open with `async with` until every crawler using it has finished.
-            result_checker: Function that evaluates whether crawling result is valid or not.
-            result_comparator: Function that compares two crawling results and decides whether they are equivalent.
+            result_checker: Function that evaluates whether the storage writes of a static sub crawler run are valid.
+                Otherwise, the request is processed in the browser.
+            result_comparator: Function that compares the storage writes of the static and the browser sub crawler
+                runs of a request, and decides whether they are equivalent.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
             static_crawler_specific_kwargs: `AbstractHttpCrawler` only kwargs that are passed to the sub crawler.
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
@@ -181,7 +187,7 @@ class AdaptivePlaywrightCrawler(
                 of it.
         """
         # Adaptive crawling related.
-        self.result_checker = result_checker or (lambda _: True)
+        self.result_checker = result_checker or (lambda _result, _context: True)
         self.result_comparator = result_comparator or create_default_comparator(result_checker)
 
         # For the robots.txt files this crawler fetches itself. The sub crawlers get the option below.
@@ -351,8 +357,9 @@ class AdaptivePlaywrightCrawler(
         cls,
         *,
         rendering_type_predictor: RenderingTypePredictor | None = None,
-        result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
-        result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
+        result_checker: Callable[[StorageTransactionView, AdaptiveResultContext], bool] | None = None,
+        result_comparator: Callable[[StorageTransactionView, StorageTransactionView, AdaptiveResultContext], bool]
+        | None = None,
         parser_type: BeautifulSoupParserType = 'lxml',
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
@@ -380,8 +387,9 @@ class AdaptivePlaywrightCrawler(
         cls,
         *,
         rendering_type_predictor: RenderingTypePredictor | None = None,
-        result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
-        result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
+        result_checker: Callable[[StorageTransactionView, AdaptiveResultContext], bool] | None = None,
+        result_comparator: Callable[[StorageTransactionView, StorageTransactionView, AdaptiveResultContext], bool]
+        | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
@@ -426,52 +434,37 @@ class AdaptivePlaywrightCrawler(
     ) -> SubCrawlerRun:
         """Perform a one request crawl with specific context pipeline and return `SubCrawlerRun`.
 
-        `SubCrawlerRun` contains either result of the crawl or the exception that was thrown during the crawl.
-        Sub crawler pipeline call is dynamically created based on the `rendering_type`.
+        `SubCrawlerRun` contains either the storage transaction of the crawl or the exception that was thrown during the
+        crawl. Sub crawler pipeline call is dynamically created based on the `rendering_type`.
         A new context is created from passed `context` and `use_state` and is passed to sub crawler pipeline. The
-        original `request` is shared, so its mutations persist. Only `result` and the skipped requests are isolated per
-        sub crawler.
+        original `request` is shared, so its mutations persist. Only the storage writes and the skipped requests are
+        isolated per sub crawler.
         """
-        # A fresh result is injected into the new context to isolate `add_requests`/`push_data`/`kvs` calls between
-        # sub crawlers. The `request` itself is shared, so mutations to it persist.
-        result = RequestHandlerRunResult(
-            key_value_store_getter=self.get_key_value_store,
-        )
-        context_linked_to_result = BasicCrawlingContext(
-            request=context.request,
-            session=context.session,
-            proxy_info=context.proxy_info,
-            send_request=context.send_request,
-            add_requests=result.add_requests,
-            push_data=result.push_data,
-            get_key_value_store=result.get_key_value_store,
-            use_state=use_state or context.use_state,
-            log=context.log,
-            register_deferred_cleanup=context.register_deferred_cleanup,
-            extend_timeout=context.extend_timeout,
-        )
+        # Each sub crawler run records its storage writes, the added requests included, in a transaction of its own. The
+        # caller hands the writes of the run it picks over to the transaction of the request.
+        transaction = StorageTransaction(defer_request_queue_adds=True)
+        run_context = dataclasses.replace(context, use_state=use_state or context.use_state)
         skipped_requests: list[tuple[Request, SkippedReason]] = []
         token = _run_skipped_requests.set(skipped_requests)
 
         request_handler_timeout = self._resolve_request_handler_timeout(context.request.label)
         try:
-            await wait_for_extendable(
-                lambda: self._pipeline_call_factory(
-                    rendering_type=rendering_type, context_linked_to_result=context_linked_to_result
-                ),
-                timeout=request_handler_timeout,
-                timeout_message=lambda timeout: (
-                    f'{rendering_type=!s} timed out after {timeout.total_seconds()} seconds'
-                ),
-            )
-            return SubCrawlerRun(result=result, skipped_requests=skipped_requests)
+            with transaction.activate():
+                await wait_for_extendable(
+                    lambda: self._pipeline_call_factory(rendering_type=rendering_type, run_context=run_context),
+                    timeout=request_handler_timeout,
+                    timeout_message=lambda timeout: (
+                        f'{rendering_type=!s} timed out after {timeout.total_seconds()} seconds'
+                    ),
+                )
+            return SubCrawlerRun(transaction=transaction, skipped_requests=skipped_requests)
         except Exception as e:
             return SubCrawlerRun(exception=e)
         finally:
             _run_skipped_requests.reset(token)
 
     def _pipeline_call_factory(
-        self, rendering_type: RenderingType, context_linked_to_result: BasicCrawlingContext
+        self, rendering_type: RenderingType, run_context: BasicCrawlingContext
     ) -> Coroutine[Any, Any, None]:
         """Create sub crawler pipeline call."""
         if rendering_type == 'static':
@@ -484,7 +477,7 @@ class AdaptivePlaywrightCrawler(
                 )
                 await self.router(adaptive_crawling_context)
 
-            return self._static_context_pipeline(context_linked_to_result, from_static_pipeline_to_top_router)
+            return self._static_context_pipeline(run_context, from_static_pipeline_to_top_router)
 
         if rendering_type == 'client only':
 
@@ -494,7 +487,7 @@ class AdaptivePlaywrightCrawler(
                 )
                 await self.router(adaptive_crawling_context)
 
-            return self._pw_context_pipeline(context_linked_to_result, from_pw_pipeline_to_top_router)
+            return self._pw_context_pipeline(run_context, from_pw_pipeline_to_top_router)
 
         raise RuntimeError(
             f'Not a valid rendering type. Must be one of the following: {", ".join(get_args(RenderingType))}'
@@ -510,8 +503,21 @@ class AdaptivePlaywrightCrawler(
 
         Reference implementation: https://github.com/apify/crawlee/blob/master/packages/playwright-crawler/src/internals/adaptive-playwright-crawler.ts
         """
+        runs: list[SubCrawlerRun] = []
+        try:
+            await self._run_sub_crawlers(context, runs)
+        finally:
+            # The writes of a run that isn't handed over to the request are dropped. The runs whose writes were handed
+            # over are no longer open, so the rollback leaves them alone.
+            for run in runs:
+                if run.transaction is not None:
+                    run.transaction.rollback()
+
+    async def _run_sub_crawlers(self, context: BasicCrawlingContext, runs: list[SubCrawlerRun]) -> None:
+        """Run the sub crawlers for the request, and add each run to `runs`."""
         rendering_type_prediction = self.rendering_type_predictor.predict(context.request)
         should_detect_rendering_type = random() < rendering_type_prediction.detection_probability_recommendation
+        result_context = AdaptiveResultContext(request=context.request)
 
         if not should_detect_rendering_type:
             self.log.debug(
@@ -522,8 +528,9 @@ class AdaptivePlaywrightCrawler(
                 self.track_http_only_request_handler_runs()
 
                 static_run = await self._crawl_one(rendering_type='static', context=context)
-                if static_run.result and self.result_checker(static_run.result):
-                    self._context_result_map[context] = static_run.result
+                runs.append(static_run)
+                if static_run.transaction and self.result_checker(static_run.transaction.view(), result_context):
+                    self._take_over_writes(static_run.transaction)
                     await self._report_skipped_requests(context, static_run.skipped_requests)
                     return
                 # The browser would hit the same rate-limited domain, so let the crawler defer the request.
@@ -568,16 +575,21 @@ class AdaptivePlaywrightCrawler(
         pw_run = await self._crawl_one(
             'client only', context=context, use_state=use_state_and_copy if should_detect_rendering_type else None
         )
+        runs.append(pw_run)
         self.track_browser_request_handler_runs()
 
         if pw_run.exception is not None:
             raise pw_run.exception
 
-        if pw_run.result:
+        if pw_run.transaction:
             if should_detect_rendering_type:
                 detection_result: RenderingType
+                # The static run only serves the detection, so its writes are never handed over.
                 static_run = await self._crawl_one('static', context=context, use_state=use_initial_state_copy)
-                if static_run.result and self.result_comparator(static_run.result, pw_run.result):
+                runs.append(static_run)
+                if static_run.transaction and self.result_comparator(
+                    static_run.transaction.view(), pw_run.transaction.view(), result_context
+                ):
                     detection_result = 'static'
                 else:
                     detection_result = 'client only'
@@ -585,8 +597,16 @@ class AdaptivePlaywrightCrawler(
                 context.log.debug('Detected rendering type %s for %s', detection_result, context.request.url)
                 self.rendering_type_predictor.store_result(context.request, detection_result)
 
-            self._context_result_map[context] = pw_run.result
+            self._take_over_writes(pw_run.transaction)
             await self._report_skipped_requests(context, pw_run.skipped_requests)
+
+    @staticmethod
+    def _take_over_writes(run_transaction: StorageTransaction) -> None:
+        """Hand the storage writes of a sub crawler run over to the storage transaction of the request."""
+        request_transaction = active_storage_transaction()
+        if request_transaction is None:
+            raise RuntimeError('The request is processed outside of a storage transaction.')
+        request_transaction.absorb(run_transaction)
 
     def pre_navigation_hook(
         self,
@@ -651,6 +671,6 @@ class AdaptivePlaywrightCrawler(
 
 @dataclass(frozen=True)
 class SubCrawlerRun:
-    result: RequestHandlerRunResult | None = None
+    transaction: StorageTransaction | None = None
     exception: Exception | None = None
     skipped_requests: list[tuple[Request, SkippedReason]] = field(default_factory=list)
