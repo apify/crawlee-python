@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from crawlee.crawlers._abstract_http._abstract_http_crawler import HttpCrawlerOptions
     from crawlee.crawlers._basic._basic_crawler import _BasicCrawlerOptions
     from crawlee.http_clients import HttpClient
+    from crawlee.storages import KeyValueStore
 
 
 class _StaticCrawlerAdditionalOptions(TypedDict):
@@ -200,7 +201,14 @@ class AdaptivePlaywrightCrawler(
         if 'concurrency_settings' not in kwargs or kwargs['concurrency_settings'] is None:
             kwargs['concurrency_settings'] = ConcurrencySettings(desired_concurrency=1)
 
-        adaptive_statistics = statistics or Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState)
+        async def persist_state_factory() -> KeyValueStore:
+            return await self.get_key_value_store()
+
+        adaptive_statistics = statistics or Statistics(
+            state_model=AdaptivePlaywrightCrawlerStatisticState,
+            persistence_enabled=True,
+            persist_state_kvs_factory=persist_state_factory,
+        )
 
         super().__init__(statistics=adaptive_statistics, **kwargs)
 
@@ -310,7 +318,7 @@ class AdaptivePlaywrightCrawler(
         if statistics is not None:
             adaptive_statistics = statistics.replace_state_model(AdaptivePlaywrightCrawlerStatisticState)
         else:
-            adaptive_statistics = Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState)
+            adaptive_statistics = None
         return AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag](
             rendering_type_predictor=rendering_type_predictor,
             result_checker=result_checker,
@@ -338,7 +346,7 @@ class AdaptivePlaywrightCrawler(
         if statistics is not None:
             adaptive_statistics = statistics.replace_state_model(AdaptivePlaywrightCrawlerStatisticState)
         else:
-            adaptive_statistics = Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState)
+            adaptive_statistics = None
         return AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector](
             rendering_type_predictor=rendering_type_predictor,
             result_checker=result_checker,

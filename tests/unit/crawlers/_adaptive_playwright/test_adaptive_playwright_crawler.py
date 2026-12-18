@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import sys
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 
 from crawlee.crawlers import AdaptivePlaywrightCrawler
+from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.http_clients import ImpitHttpClient
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 @pytest.mark.parametrize(
@@ -53,3 +58,39 @@ def test_static_crawler_http_client_lifecycle() -> None:
         if isinstance(cm, ImpitHttpClient) and cm is not crawler_with_default_client._http_client
     ]
     assert len(static_default_clients) == 1
+
+
+@pytest.mark.parametrize(
+    'create_crawler',
+    [
+        pytest.param(AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser, id='beautifulsoup-factory'),
+        pytest.param(AdaptivePlaywrightCrawler.with_parsel_static_parser, id='parsel-factory'),
+        pytest.param(lambda: AdaptivePlaywrightCrawler(static_parser=ParselParser()), id='constructor'),
+    ],
+)
+async def test_default_statistics_restored_after_restart(
+    create_crawler: Callable[[], AdaptivePlaywrightCrawler],
+    prepare_test_env: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restore the default statistics, including the adaptive counters, from the state of a previous run."""
+    monkeypatch.setenv('CRAWLEE_PURGE_ON_START', 'false')
+
+    crawler = create_crawler()
+    async with crawler.statistics as statistics:
+        statistics.state.requests_finished = 2
+        statistics.state.http_only_request_handler_runs = 3
+        statistics.state.browser_request_handler_runs = 4
+        statistics.state.rendering_type_mispredictions = 5
+
+    # Reset the global state to simulate a new process on the same storage directory.
+    prepare_test_env()
+
+    restarted_crawler = create_crawler()
+    async with restarted_crawler.statistics as restarted_statistics:
+        restored_state = restarted_statistics.state
+
+    assert restored_state.requests_finished == 2
+    assert restored_state.http_only_request_handler_runs == 3
+    assert restored_state.browser_request_handler_runs == 4
+    assert restored_state.rendering_type_mispredictions == 5
