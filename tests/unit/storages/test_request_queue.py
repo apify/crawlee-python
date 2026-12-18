@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import sys
+from contextlib import nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock, call, create_autospec, patch
@@ -10,7 +13,7 @@ import pytest
 from crawlee import Request, service_locator
 from crawlee.configuration import Configuration
 from crawlee.request_loaders import RateLimitedSignal
-from crawlee.storage_backends import MemoryStorageBackend, StorageBackend
+from crawlee.storage_backends import MemoryStorageBackend
 from crawlee.storage_backends._base import RequestQueueBackend
 from crawlee.storage_backends.models import AddRequestsResponse, ProcessedRequest, UnprocessedRequest
 from crawlee.storages import RequestQueue
@@ -193,9 +196,6 @@ async def test_add_requests_batch(rq: RequestQueue) -> None:
     # Add the requests
     await rq.add_requests(urls)
 
-    # Wait for all background tasks to complete
-    await asyncio.sleep(0.1)
-
     # Verify the queue stats
     metadata = await rq.get_metadata()
     assert metadata.total_request_count == 3
@@ -218,9 +218,6 @@ async def test_add_requests_batch_with_forefront(rq: RequestQueue) -> None:
         ],
         forefront=True,
     )
-
-    # Wait for all background tasks to complete
-    await asyncio.sleep(0.1)
 
     # Fetch requests - they should come out in priority order first
     next_request1 = await rq.fetch_next_request()
@@ -405,9 +402,6 @@ async def test_add_requests_mixed_forefront(rq: RequestQueue) -> None:
     # Add another priority request
     await rq.add_request('https://example.com/priority3', forefront=True)
 
-    # Wait for background tasks
-    await asyncio.sleep(0.1)
-
     # The expected order should be:
     # 1. priority3 (most recent forefront)
     # 2. priority1 (from batch, forefront)
@@ -455,6 +449,65 @@ async def test_batch_fetched_in_order_added(rq: RequestQueue, *, forefront: bool
         await rq.mark_request_as_handled(request)
 
     assert fetched_urls == [f'https://example.com/{i}' for i in expected_order]
+
+
+async def test_forefront_readd_moves_to_front(rq: RequestQueue) -> None:
+    """Test that a forefront add of queued requests moves them to the front without queuing them twice."""
+    await rq.add_requests([f'https://example.com/{i}' for i in range(3)])
+
+    await rq.add_requests(['https://example.com/0', 'https://example.com/1'], forefront=True)
+
+    fetched_urls = []
+    while (request := await rq.fetch_next_request()) is not None:
+        fetched_urls.append(request.url)
+        await rq.mark_request_as_handled(request)
+
+    assert fetched_urls == ['https://example.com/1', 'https://example.com/0', 'https://example.com/2']
+
+
+@pytest.mark.parametrize(
+    'forefront',
+    [
+        pytest.param(False, id='regular'),
+        pytest.param(True, id='forefront'),
+    ],
+)
+async def test_readd_keeps_queued_request_data(rq: RequestQueue, *, forefront: bool) -> None:
+    """Test that adding a queued request again keeps the data it was queued with."""
+    await rq.add_request(Request.from_url('https://example.com/page', user_data={'version': 1}))
+
+    await rq.add_request(Request.from_url('https://example.com/page', user_data={'version': 2}), forefront=forefront)
+
+    fetched = await rq.fetch_next_request()
+    assert fetched is not None
+    assert fetched.user_data['version'] == 1
+
+
+async def test_forefront_readd_skips_in_progress(rq: RequestQueue) -> None:
+    """Test that a forefront add of a request in progress doesn't queue it again."""
+    await rq.add_requests([f'https://example.com/{i}' for i in range(3)])
+
+    in_progress = await rq.fetch_next_request()
+    assert in_progress is not None
+
+    processed = await rq.add_request(in_progress, forefront=True)
+    assert processed is not None
+    assert processed.was_already_present is True
+    assert processed.was_already_handled is False
+
+    await rq.mark_request_as_handled(in_progress)
+
+    fetched_urls = []
+    while (request := await rq.fetch_next_request()) is not None:
+        fetched_urls.append(request.url)
+        await rq.mark_request_as_handled(request)
+
+    assert fetched_urls == ['https://example.com/1', 'https://example.com/2']
+
+    metadata = await rq.get_metadata()
+    assert metadata.total_request_count == 3
+    assert metadata.pending_request_count == 0
+    assert metadata.handled_request_count == 3
 
 
 async def test_fetch_next_request_and_mark_handled(rq: RequestQueue) -> None:
@@ -633,14 +686,396 @@ async def test_add_requests_wait_for_all(
     )
 
     if not wait_for_all:
-        # Immediately after adding, the total count may be less than 15 due to background processing
-        assert await rq.get_total_count() <= 15
-
         # Wait for background tasks to complete.
         await poll_until_condition(rq.get_total_count, lambda count: count >= 15)
 
     # Verify all requests were added
     assert await rq.get_total_count() == 15
+
+
+@pytest.mark.parametrize(
+    'error_type',
+    [
+        pytest.param(RuntimeError, id='runtime-error'),
+        pytest.param(TimeoutError, id='timeout-error'),
+    ],
+)
+async def test_add_requests_batch_error_raises(
+    rq: RequestQueue, monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    """Test that a failed batch raises and stops the later batches when the caller waits for all of them."""
+    error = error_type('Adding failed')
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def fail_second_batch(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            raise error
+        return await add_batch(requests, forefront=forefront)
+
+    urls = [f'https://example.com/{i}' for i in range(1, 4)]
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', fail_second_batch)
+
+    with pytest.raises(error_type) as exc_info:
+        await rq.add_requests(
+            urls, batch_size=1, wait_time_between_batches=timedelta(0), wait_for_all_requests_to_be_added=True
+        )
+
+    assert exc_info.value is error
+    assert await rq.get_total_count() == 1
+
+
+@pytest.mark.parametrize(
+    'stray_cancel',
+    [
+        pytest.param(False, id='error'),
+        pytest.param(True, id='stray-cancel'),
+    ],
+)
+async def test_add_requests_batch_error_logged(
+    rq: RequestQueue, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, *, stray_cancel: bool
+) -> None:
+    """Test that a batch failing in the background, also by a stray `CancelledError`, is logged and the rest added."""
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def fail_second_batch(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            if stray_cancel:
+                # Raises a `CancelledError`, although nothing cancelled the task of the batch.
+                cancelled = asyncio.get_running_loop().create_future()
+                cancelled.cancel()
+                await cancelled
+            raise RuntimeError('Adding failed')
+        return await add_batch(requests, forefront=forefront)
+
+    urls = [f'https://example.com/{i}' for i in range(1, 4)]
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', fail_second_batch)
+
+    with caplog.at_level(logging.ERROR, logger='crawlee.storages._request_queue'):
+        await rq.add_requests(urls, batch_size=1, wait_time_between_batches=timedelta(0))
+        total_count = await poll_until_condition(rq.get_total_count, lambda count: count == 2)
+
+    assert total_count == 2
+    error_records = [record for record in caplog.records if record.name == 'crawlee.storages._request_queue']
+    assert len(error_records) == 1
+    assert error_records[0].getMessage() == 'Failed to add a batch of requests to the request queue in the background'
+    assert error_records[0].exc_info is not None
+
+
+async def test_add_requests_stray_cancel_raises(rq: RequestQueue, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a stray `CancelledError` in a background batch raises as an error when the caller waits for it."""
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def cancel_second_batch(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            # Raises a `CancelledError`, although nothing cancelled the task of the batch.
+            cancelled = asyncio.get_running_loop().create_future()
+            cancelled.cancel()
+            await cancelled
+        return await add_batch(requests, forefront=forefront)
+
+    urls = [f'https://example.com/{i}' for i in range(1, 4)]
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', cancel_second_batch)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await rq.add_requests(
+            urls, batch_size=1, wait_time_between_batches=timedelta(0), wait_for_all_requests_to_be_added=True
+        )
+
+    assert isinstance(exc_info.value.__cause__, asyncio.CancelledError)
+    assert await rq.get_total_count() == 1
+
+
+async def test_add_requests_cancel_not_lost(
+    rq: RequestQueue, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a cancelled wait cancels the batches and still raises, even if a batch swallows the cancel."""
+    started = asyncio.Event()
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def swallow_cancel(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            started.set()
+            with suppress(asyncio.CancelledError):
+                await asyncio.Event().wait()
+        return await add_batch(requests, forefront=forefront)
+
+    urls = ['https://example.com/1', 'https://example.com/2']
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', swallow_cancel)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee.storages._request_queue'):
+        task = asyncio.create_task(
+            rq.add_requests(
+                urls, batch_size=1, wait_time_between_batches=timedelta(0), wait_for_all_requests_to_be_added=True
+            )
+        )
+        # Capped, as a batch that never starts would block the test forever.
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            # Capped, as a batch the cancel doesn't reach would block the wait forever.
+            await asyncio.wait_for(task, timeout=5)
+
+    assert 'Asyncio wait was cancelled; canceling unfinished tasks.' in caplog.messages
+    # Only the cancel could wake the blocked batch.
+    assert await rq.get_total_count() == 2
+
+
+async def test_add_requests_zero_timeout_cancels(
+    rq: RequestQueue, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a zero wait timeout cancels the batches still being added."""
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def block_second_batch(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            await asyncio.Event().wait()
+        return await add_batch(requests, forefront=forefront)
+
+    urls = [f'https://example.com/{i}' for i in range(1, 4)]
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', block_second_batch)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee.storages._request_queue'):
+        # Capped, as a zero timeout taken for no limit would wait for the blocked batch forever.
+        await asyncio.wait_for(
+            rq.add_requests(
+                urls,
+                batch_size=1,
+                wait_time_between_batches=timedelta(0),
+                wait_for_all_requests_to_be_added=True,
+                wait_for_all_requests_to_be_added_timeout=timedelta(0),
+            ),
+            timeout=5,
+        )
+
+    request = await rq.fetch_next_request()
+    assert request is not None
+    await rq.mark_request_as_handled(request)
+
+    # A batch still being added would keep the queue waiting.
+    assert (await rq.check_readiness()).status == 'finished'
+    assert 'Waiting timeout reached; canceling unfinished tasks.' in caplog.messages
+
+
+@pytest.mark.parametrize(
+    ('raise_on_cancel', 'expected_count'),
+    [
+        pytest.param(True, 1, id='backend-raises-on-cancel'),
+        pytest.param(False, 2, id='backend-swallows-cancel'),
+    ],
+)
+async def test_add_requests_cancelled_task_stops(
+    rq: RequestQueue, monkeypatch: pytest.MonkeyPatch, *, raise_on_cancel: bool, expected_count: int
+) -> None:
+    """Test that cancelled background batches stop, even if the backend swallows the cancel or raises on it."""
+    started = asyncio.Event()
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def block_second_batch(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                if raise_on_cancel:
+                    raise RuntimeError('Connection lost') from None
+        return await add_batch(requests, forefront=forefront)
+
+    urls = [f'https://example.com/{i}' for i in range(1, 4)]
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', block_second_batch)
+
+    await rq.add_requests(urls, batch_size=1, wait_time_between_batches=timedelta(0))
+    # Capped, as a batch that never starts would block the test forever.
+    await asyncio.wait_for(started.wait(), timeout=5)
+    (batches_task,) = rq._add_requests_tasks
+    batches_task.cancel()
+    await asyncio.wait((batches_task,))
+
+    # The third batch is never added.
+    assert await rq.get_total_count() == expected_count
+
+
+@pytest.mark.parametrize(
+    ('wait_timeout', 'cancel_caller', 'expected_error'),
+    [
+        pytest.param(timedelta(seconds=0.1), False, None, id='wait-timeout'),
+        pytest.param(None, True, asyncio.CancelledError, id='caller-cancelled'),
+    ],
+)
+async def test_add_requests_cancel_error_logged(
+    rq: RequestQueue,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    wait_timeout: timedelta | None,
+    *,
+    cancel_caller: bool,
+    expected_error: type[BaseException] | None,
+) -> None:
+    """Test that an error the backend raises on the cancel of the batches is logged, and the wait ends as it would."""
+    error = RuntimeError('Connection lost')
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def raise_on_cancel(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            if cancel_caller:
+                caller.cancel()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise error from None
+        return await add_batch(requests, forefront=forefront)
+
+    urls = [f'https://example.com/{i}' for i in range(1, 4)]
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', raise_on_cancel)
+
+    with caplog.at_level(logging.ERROR, logger='crawlee.storages._request_queue'):
+        caller = asyncio.create_task(
+            rq.add_requests(
+                urls,
+                batch_size=1,
+                wait_time_between_batches=timedelta(0),
+                wait_for_all_requests_to_be_added=True,
+                wait_for_all_requests_to_be_added_timeout=wait_timeout,
+            )
+        )
+
+        with pytest.raises(expected_error) if expected_error else nullcontext():
+            # Capped, as a batch the cancel doesn't reach would block the wait forever.
+            await asyncio.wait_for(caller, timeout=5)
+
+    error_records = [record for record in caplog.records if record.name == 'crawlee.storages._request_queue']
+    assert len(error_records) == 1
+    assert [record.exc_info[1] for record in error_records if record.exc_info] == [error]
+
+
+async def test_add_requests_cleanup_cancel_raises(
+    rq: RequestQueue, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a cancel of the caller during the cleanup after a timeout is raised, and a later batch error logged."""
+    cleaning_up = asyncio.Event()
+    release = asyncio.Event()
+    error = RuntimeError('Connection lost')
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def slow_cleanup(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cleaning_up.set()
+                await release.wait()
+                raise error from None
+        return await add_batch(requests, forefront=forefront)
+
+    urls = ['https://example.com/1', 'https://example.com/2']
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', slow_cleanup)
+
+    with caplog.at_level(logging.ERROR, logger='crawlee.storages._request_queue'):
+        caller = asyncio.create_task(
+            rq.add_requests(
+                urls,
+                batch_size=1,
+                wait_time_between_batches=timedelta(0),
+                wait_for_all_requests_to_be_added=True,
+                wait_for_all_requests_to_be_added_timeout=timedelta(seconds=0.1),
+            )
+        )
+        try:
+            # Capped, as a batch the timeout doesn't cancel would never start its cleanup.
+            await asyncio.wait_for(cleaning_up.wait(), timeout=5)
+            (batches_task,) = rq._add_requests_tasks
+            caller.cancel()
+            # Capped, as a caller that waits out the cleanup would block until the release below.
+            await asyncio.wait((caller,), timeout=5)
+
+            assert caller.cancelled()
+        finally:
+            # A batch left in its cleanup would block the end of the event loop.
+            release.set()
+
+        await asyncio.wait((batches_task,))
+
+    error_records = [record for record in caplog.records if record.name == 'crawlee.storages._request_queue']
+    assert len(error_records) == 1
+    assert [record.exc_info[1] for record in error_records if record.exc_info] == [error]
+
+
+async def test_add_requests_same_tick_error_logged(
+    rq: RequestQueue, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a batch failing in the same tick as the caller is cancelled is logged, even after a second cancel."""
+    error = RuntimeError('Adding failed')
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def fail_and_cancel_caller(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/2':
+            caller.cancel()
+            # Lands while the caller waits for the batches it cancels.
+            asyncio.get_running_loop().call_soon(caller.cancel)
+            raise error
+        return await add_batch(requests, forefront=forefront)
+
+    urls = ['https://example.com/1', 'https://example.com/2']
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', fail_and_cancel_caller)
+
+    with caplog.at_level(logging.ERROR, logger='crawlee.storages._request_queue'):
+        caller = asyncio.create_task(
+            rq.add_requests(
+                urls, batch_size=1, wait_time_between_batches=timedelta(0), wait_for_all_requests_to_be_added=True
+            )
+        )
+
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+    error_records = [record for record in caplog.records if record.name == 'crawlee.storages._request_queue']
+    assert len(error_records) == 1
+    assert [record.exc_info[1] for record in error_records if record.exc_info] == [error]
+
+
+async def test_add_requests_eager_factory_adds_all(rq: RequestQueue) -> None:
+    """Test that every batch is added when the event loop starts tasks eagerly."""
+    if sys.version_info < (3, 12):
+        pytest.skip('`asyncio.eager_task_factory` was added in Python 3.12.')
+
+    urls = [f'https://example.com/{i}' for i in range(1, 4)]
+    loop = asyncio.get_running_loop()
+    original_task_factory = loop.get_task_factory()
+    loop.set_task_factory(asyncio.eager_task_factory)
+
+    try:
+        await rq.add_requests(
+            urls, batch_size=1, wait_time_between_batches=timedelta(0), wait_for_all_requests_to_be_added=True
+        )
+    finally:
+        loop.set_task_factory(original_task_factory)
+
+    assert await rq.get_total_count() == 3
+
+
+@pytest.mark.parametrize(
+    'batch_size',
+    [
+        pytest.param(0, id='zero'),
+        pytest.param(-1, id='negative'),
+    ],
+)
+async def test_batch_size_below_one_raises(rq: RequestQueue, monkeypatch: pytest.MonkeyPatch, batch_size: int) -> None:
+    """Test that a `batch_size` below 1 raises before any request is added."""
+    add_batch = AsyncMock(wraps=rq._backend.add_batch_of_requests)
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_batch)
+
+    with pytest.raises(ValueError, match='at least 1'):
+        await rq.add_requests(['https://example.com/1', 'https://example.com/2'], batch_size=batch_size)
+
+    add_batch.assert_not_awaited()
 
 
 async def test_get_pending_count(rq: RequestQueue) -> None:
@@ -1123,9 +1558,6 @@ async def test_alias_batch_operations(
     ]
 
     await rq.add_requests(batch_urls)
-
-    # Wait for background processing
-    await asyncio.sleep(0.1)
 
     # Verify all requests were added
     metadata = await rq.get_metadata()

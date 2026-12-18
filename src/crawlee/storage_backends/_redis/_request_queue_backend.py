@@ -7,14 +7,19 @@ from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Literal, NotRequired
 
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, ResponseError
 from typing_extensions import override
 
 from crawlee import Request
 from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import RequestQueueBackend
-from crawlee.storage_backends.models import AddRequestsResponse, ProcessedRequest, RequestQueueMetadata
+from crawlee.storage_backends.models import (
+    AddRequestsResponse,
+    ProcessedRequest,
+    RequestQueueMetadata,
+    UnprocessedRequest,
+)
 
 from ._backend_mixin import MetadataUpdateParams, RedisBackendMixin
 from ._utils import await_redis_response
@@ -28,6 +33,11 @@ if TYPE_CHECKING:
     from ._storage_backend import RedisStorageBackend
 
 logger = getLogger(__name__)
+
+# Statuses the add script returns for each request.
+_ADD_STATUS_ADDED = 0
+_ADD_STATUS_PRESENT = 1
+_ADD_STATUS_HANDLED = 2
 
 
 class _QueueMetadataUpdateParams(MetadataUpdateParams):
@@ -49,12 +59,12 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     deduplication, and concurrent access safety. Requests are stored with FIFO ordering and support
     both regular and forefront (high-priority) insertion modes.
 
-    The implementation uses Bloom filters for efficient request deduplication and Redis lists for
+    The implementation uses Bloom filters for efficient request deduplication and a Redis sorted set for
     queue operations. Request blocking and client coordination is handled through Redis hashes
     with timestamp-based expiration for stale request recovery.
 
     The request queue data is stored in Redis using the following key patterns:
-    - `request_queues:{name}:queue` - Redis list for FIFO request ordering
+    - `request_queues:{name}:queue` - Redis sorted set ordering the queued requests
     - `request_queues:{name}:data` - Redis hash storing serialized Request objects by unique_key
     - `request_queues:{name}:in_progress` - Redis hash tracking requests currently being processed
     - `request_queues:{name}:added_bloom_filter` - Bloom filter for added request deduplication (`bloom` dedup_strategy)
@@ -64,8 +74,8 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     - `request_queues:{name}:handled_set` - Redis set for completed request tracking (`default` dedup_strategy)
     - `request_queues:{name}:metadata` - Redis JSON object containing queue metadata
 
-    Requests are serialized to JSON for storage and maintain proper FIFO ordering through Redis list
-    operations. The implementation provides concurrent access safety through atomic Lua scripts,
+    Requests are serialized to JSON for storage and maintain proper FIFO ordering through the scores of the
+    sorted set. The implementation provides concurrent access safety through atomic Lua scripts,
     Bloom filter operations, and Redis's built-in atomicity guarantees for individual operations.
     """
 
@@ -82,8 +92,8 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     """Maximum number of requests to fetch in a single batch operation."""
 
     _MAX_BATCH_ADD_SIZE = 1000
-    """Maximum number of new requests to pass to one call of the add script. The script unpacks two values per request,
-    and Lua in Redis fails to unpack about 8000 values."""
+    """Maximum number of requests to pass to one call of the add script. The script unpacks two values per request, and
+    Lua in Redis fails to unpack about 8000 values."""
 
     _DEFAULT_BLOCK_REQUEST_TIME = timedelta(minutes=3)
     """How long a fetched request stays blocked unless a longer expected processing time is set."""
@@ -127,6 +137,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self._mark_request_as_handled_script: AsyncScript | None = None
         self._reclaim_request_script: AsyncScript | None = None
         self._extend_lock_script: AsyncScript | None = None
+        self._convert_list_queue_script: AsyncScript | None = None
 
         self._next_reclaim_stale: datetime | None = None
 
@@ -205,7 +216,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         Returns:
             An instance for the opened or created storage backend.
         """
-        return await cls._open(
+        backend = await cls._open(
             id=id,
             name=name,
             alias=alias,
@@ -218,6 +229,8 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             },
             instance_kwargs={'dedup_strategy': dedup_strategy, 'bloom_error_rate': bloom_error_rate},
         )
+        await backend._convert_list_queue()  # noqa: SLF001
+        return backend
 
     @retry_on_error(RedisError)
     @override
@@ -266,97 +279,42 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         *,
         forefront: bool = False,
     ) -> AddRequestsResponse:
-        if self._add_requests_script is None:
-            raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
+        processed_requests: list[ProcessedRequest] = []
+        unprocessed_requests: list[UnprocessedRequest] = []
 
-        processed_requests = []
+        unique_requests = list({request.unique_key: request for request in requests}.values())
 
-        requests_by_unique_key = {req.unique_key: req for req in requests}
-        unique_keys = list(requests_by_unique_key.keys())
-        # Check which requests are already added or handled
-        async with self._get_pipeline(with_execute=False) as pipe:
-            if self._dedup_strategy == 'default':
-                await await_redis_response(pipe.smismember(self._pending_set_key, unique_keys))
-                await await_redis_response(pipe.smismember(self._handled_set_key, unique_keys))
-            elif self._dedup_strategy == 'bloom':
-                await await_redis_response(pipe.bf().mexists(self._added_filter_key, *unique_keys))
-                await await_redis_response(pipe.bf().mexists(self._handled_filter_key, *unique_keys))
+        for chunk_start in range(0, len(unique_requests), self._MAX_BATCH_ADD_SIZE):
+            chunk = unique_requests[chunk_start : chunk_start + self._MAX_BATCH_ADD_SIZE]
 
-            # Stamped in the check pipeline to save a round trip, so `modified_at` is set before the add runs.
-            await self._update_metadata(
-                pipe,
-                **_QueueMetadataUpdateParams(update_accessed_at=True, update_modified_at=True),
-            )
+            try:
+                statuses = await self._add_chunk(chunk, forefront=forefront)
+            except ResponseError:
+                # Error replies are raised once the retries of `_add_chunk` run out. Most of them, such as one for a key
+                # of the wrong type, come back on every attempt.
+                raise
+            except RedisError as e:
+                logger.debug('Failed to add requests to Redis with error: %s', e)
+                # The caller retries this chunk and the later ones. Requests added by a call whose reply was lost come
+                # back from the retry as already present.
+                unprocessed_requests.extend(
+                    UnprocessedRequest(unique_key=request.unique_key, url=request.url, method=request.method)
+                    for request in unique_requests[chunk_start:]
+                )
+                break
 
-            pipe_results = await pipe.execute()
-
-        added_pending_flags = pipe_results[0]
-        handled_flags = pipe_results[1]
-
-        new_unique_keys = []
-        new_request_data = {}
-
-        for i, unique_key in enumerate(unique_keys):
-            # Already handled - skip
-            if handled_flags[i]:
+            for request, status in zip(chunk, statuses, strict=True):
                 processed_requests.append(
                     ProcessedRequest(
-                        unique_key=unique_key,
-                        was_already_present=True,
-                        was_already_handled=True,
+                        unique_key=request.unique_key,
+                        was_already_present=status != _ADD_STATUS_ADDED,
+                        was_already_handled=status == _ADD_STATUS_HANDLED,
                     )
                 )
-                continue
-
-            # Already in queue - skip
-            if added_pending_flags[i]:
-                processed_requests.append(
-                    ProcessedRequest(
-                        unique_key=unique_key,
-                        was_already_present=True,
-                        was_already_handled=False,
-                    )
-                )
-                continue
-
-            # New request - will add to queue
-            request = requests_by_unique_key[unique_key]
-
-            new_unique_keys.append(unique_key)
-            new_request_data[unique_key] = request.model_dump_json(by_alias=True)
-
-        # The added Bloom filter keeps handled requests too, so only the set strategy checks the handled set.
-        if self._dedup_strategy == 'bloom':
-            dedup_keys = [self._added_filter_key]
-        else:
-            dedup_keys = [self._pending_set_key, self._handled_set_key]
-
-        for chunk_start in range(0, len(new_unique_keys), self._MAX_BATCH_ADD_SIZE):
-            chunk = new_unique_keys[chunk_start : chunk_start + self._MAX_BATCH_ADD_SIZE]
-            chunk_data = {unique_key: new_request_data[unique_key] for unique_key in chunk}
-
-            # Add new requests to the queue and count them atomically, get back which were actually added
-            script_results = await self._add_requests_script(
-                keys=[self._queue_key, self._data_key, self.metadata_key, *dedup_keys],
-                args=[int(forefront), json.dumps(chunk), json.dumps(chunk_data)],
-                client=self.redis,
-            )
-            actually_added = set(json.loads(script_results))
-
-            processed_requests.extend(
-                [
-                    ProcessedRequest(
-                        unique_key=unique_key,
-                        was_already_present=unique_key not in actually_added,
-                        was_already_handled=False,
-                    )
-                    for unique_key in chunk
-                ]
-            )
 
         return AddRequestsResponse(
             processed_requests=processed_requests,
-            unprocessed_requests=[],
+            unprocessed_requests=unprocessed_requests,
         )
 
     @retry_on_error(RedisError)
@@ -495,7 +453,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             self._next_reclaim_stale = datetime.now(tz=UTC) + self._RECLAIM_INTERVAL
 
         # Check if there are any requests in the queue.
-        requests_in_queue = await await_redis_response(redis.llen(self._queue_key))
+        requests_in_queue = await await_redis_response(redis.zcard(self._queue_key))
         return requests_in_queue == 0
 
     @retry_on_error(RedisError)
@@ -504,8 +462,13 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         if not await self.is_empty():
             return False
 
-        metadata = await self.get_metadata()
-        return metadata.pending_request_count == 0
+        # Read in one transaction, so a request reclaimed from `in_progress` to the queue in between isn't missed.
+        async with self._get_pipeline(with_execute=False) as pipe:
+            await await_redis_response(pipe.zcard(self._queue_key))
+            await await_redis_response(pipe.hlen(self._in_progress_key))
+            requests_in_queue, requests_in_progress = await pipe.execute()
+
+        return requests_in_queue == 0 and requests_in_progress == 0
 
     @override
     async def set_expected_request_processing_time(self, processing_time: timedelta) -> None:
@@ -537,10 +500,8 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self._mark_request_as_handled_script = await self._create_script('atomic_mark_request_as_handled.lua')
         self._reclaim_request_script = await self._create_script('atomic_reclaim_request.lua')
         self._extend_lock_script = await self._create_script('extend_request_lock.lua')
-        if self._dedup_strategy == 'bloom':
-            self._add_requests_script = await self._create_script('atomic_bloom_add_requests.lua')
-        elif self._dedup_strategy == 'default':
-            self._add_requests_script = await self._create_script('atomic_set_add_requests.lua')
+        self._add_requests_script = await self._create_script('atomic_add_requests.lua')
+        self._convert_list_queue_script = await self._create_script('convert_list_queue.lua')
 
     @override
     async def _create_storage(self, pipeline: Pipeline) -> None:
@@ -566,6 +527,76 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
         await self._reclaim_stale_script(
             keys=[self._in_progress_key, self._queue_key, self._data_key], args=[current_time], client=self.redis
+        )
+
+    @retry_on_error(RedisError)
+    async def _add_chunk(self, requests: Sequence[Request], *, forefront: bool) -> list[int]:
+        """Add requests in one call of the add script and return the status of each."""
+        if self._add_requests_script is None:
+            raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
+
+        unique_keys = [request.unique_key for request in requests]
+
+        if self._dedup_strategy == 'bloom':
+            dedup_keys = [self._added_filter_key, self._handled_filter_key]
+        else:
+            dedup_keys = [self._pending_set_key, self._handled_set_key]
+
+        # Check which requests are already added or handled, so the script gets only the ones it may change
+        async with self._get_pipeline(with_execute=False) as pipe:
+            if self._dedup_strategy == 'bloom':
+                await await_redis_response(pipe.bf().mexists(self._added_filter_key, *unique_keys))
+                await await_redis_response(pipe.bf().mexists(self._handled_filter_key, *unique_keys))
+            else:
+                await await_redis_response(pipe.smismember(self._pending_set_key, unique_keys))
+                await await_redis_response(pipe.smismember(self._handled_set_key, unique_keys))
+
+            # Stamped in the check pipeline to save a round trip, so `modified_at` is set before the add runs.
+            await self._update_metadata(
+                pipe,
+                **_QueueMetadataUpdateParams(update_accessed_at=True, update_modified_at=True),
+            )
+
+            pipe_results = await pipe.execute()
+
+        added_flags = pipe_results[0]
+        handled_flags = pipe_results[1]
+
+        statuses: dict[str, int] = {}
+        script_keys: list[str] = []
+        script_args: list[str] = []
+
+        for request, is_added, is_handled in zip(requests, added_flags, handled_flags, strict=True):
+            if is_handled:
+                statuses[request.unique_key] = _ADD_STATUS_HANDLED
+            elif is_added and not forefront:
+                # Only a forefront add changes a request that's already added, by moving it to the front.
+                statuses[request.unique_key] = _ADD_STATUS_PRESENT
+            else:
+                script_keys.append(request.unique_key)
+                script_args.append(request.unique_key)
+                # A request that's already added only moves, so the script gets it without its data.
+                script_args.append('' if is_added else request.model_dump_json(by_alias=True))
+
+        if script_keys:
+            # The script checks the requests again, since another client may add or handle them after the check.
+            script_statuses = await self._add_requests_script(
+                keys=[self._queue_key, self._data_key, self.metadata_key, *dedup_keys],
+                args=[int(forefront), self._dedup_strategy, *script_args],
+                client=self.redis,
+            )
+            statuses.update(zip(script_keys, script_statuses, strict=True))
+
+        return [statuses[unique_key] for unique_key in unique_keys]
+
+    async def _convert_list_queue(self) -> None:
+        """Convert the queue of a request queue written by Crawlee v1, which kept it in a list, to a sorted set."""
+        if self._convert_list_queue_script is None:
+            raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
+
+        await self._convert_list_queue_script(
+            keys=[self._queue_key, f'{self._queue_key}:converting'],
+            client=self.redis,
         )
 
     @override

@@ -19,7 +19,11 @@ if TYPE_CHECKING:
 
     from playwright.async_api import Page, Response
 
-    from crawlee.crawlers._playwright._types import BlockRequestsFunction, GotoOptions
+    from crawlee.crawlers._playwright._types import (
+        BlockRequestsFunction,
+        EnqueueLinksByClickingElementsFunction,
+        GotoOptions,
+    )
 
 
 TStaticParseResult = TypeVar('TStaticParseResult')
@@ -44,6 +48,7 @@ class AdaptivePlaywrightCrawlingContext(
 
     _response: Response | None = None
     _infinite_scroll: Callable[[], Awaitable[None]] | None = None
+    _enqueue_links_by_clicking_elements: EnqueueLinksByClickingElementsFunction | None = None
     _page: Page | None = None
 
     @property
@@ -66,6 +71,16 @@ class AdaptivePlaywrightCrawlingContext(
         if not self._infinite_scroll:
             raise AdaptiveContextError('Page was not crawled with PlaywrightCrawler.')
         return self._infinite_scroll
+
+    @property
+    def enqueue_links_by_clicking_elements(self) -> EnqueueLinksByClickingElementsFunction:
+        """A function to click elements of the page and enqueue the URLs that the page navigates to.
+
+        Raises `AdaptiveContextError` if accessed during static crawling.
+        """
+        if not self._enqueue_links_by_clicking_elements:
+            raise AdaptiveContextError('Page was not crawled with PlaywrightCrawler.')
+        return self._enqueue_links_by_clicking_elements
 
     @property
     def response(self) -> Response:
@@ -187,6 +202,7 @@ class AdaptivePlaywrightCrawlingContext(
         context_kwargs['_response'] = context_kwargs.pop('response')
         context_kwargs['_page'] = context_kwargs.pop('page')
         context_kwargs['_infinite_scroll'] = context_kwargs.pop('infinite_scroll')
+        context_kwargs['_enqueue_links_by_clicking_elements'] = context_kwargs.pop('enqueue_links_by_clicking_elements')
         # This might not be always available.
         protocol_guess = await context_kwargs['_page'].evaluate('() => performance.getEntries()[0]?.nextHopProtocol')
         http_response = await PlaywrightHttpResponse.from_playwright_response(

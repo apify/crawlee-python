@@ -21,6 +21,8 @@ import SpecificLinksPlaywrightExample from '!!raw-loader!roa-loader!./code_examp
 import ExtractAndAddBeautifulSoupExample from '!!raw-loader!roa-loader!./code_examples/crawling_links/extract_and_add_specific_links_on_website_bs.py';
 import ExtractAndAddPlaywrightExample from '!!raw-loader!roa-loader!./code_examples/crawling_links/extract_and_add_specific_links_on_website_pw.py';
 
+import ClickElementsExample from '!!raw-loader!roa-loader!./code_examples/crawling_links/enqueue_links_by_clicking_elements_pw.py';
+
 import StrategyAllLinksExample from '!!raw-loader!roa-loader!./code_examples/crawling_links/crawl_website_with_relative_links_all_links.py';
 import StrategySameDomainExample from '!!raw-loader!roa-loader!./code_examples/crawling_links/crawl_website_with_relative_links_same_domain.py';
 import StrategySameHostnameExample from '!!raw-loader!roa-loader!./code_examples/crawling_links/crawl_website_with_relative_links_same_hostname.py';
@@ -101,6 +103,30 @@ You'll often want to follow only links that match certain patterns. Pass the `in
         </RunnableCodeBlock>
     </TabItem>
 </Tabs>
+
+## Enqueuing links by clicking elements
+
+Some pages navigate from JavaScript click handlers, so their links have no `href` attribute to extract. With <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>, you can use the <ApiLink to="class/EnqueueLinksByClickingElementsFunction">`enqueue_links_by_clicking_elements`</ApiLink> helper for them. It clicks all the elements matching a `selector`, one by one, and enqueues what the page tries to navigate to, without leaving the page:
+
+- Navigation requests, including their method and payload, so submitted forms work too.
+- Pages opened in a new tab or window.
+- URLs set by single-page applications through the History API.
+
+It takes the same filtering options as <ApiLink to="class/EnqueueLinksFunction">`enqueue_links`</ApiLink>, along with `label`, `user_data` and `transform_request_function`.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {ClickElementsExample}
+</RunnableCodeBlock>
+
+After the last click, the helper waits until the page is idle for `wait_for_page_idle`, one second by default, but no longer than `max_wait_for_page_idle`, five seconds by default. Increase them if the page navigates later than that. An element that can't be clicked is skipped after two seconds, which you can change with the `timeout` in `click_options`.
+
+:::caution
+
+The helper moves and restyles the clicked elements, and the clicks can change the page, so call it as the last operation on the page. Clicking takes time, so use a `selector` that matches only the elements that navigate.
+
+Submitted forms are deduplicated by their payload too, not only by their URL. A form whose payload is different on each page, for example because of a CSRF token, is enqueued from every page. To deduplicate it by its URL only, set `use_extended_unique_key` to `False` in `transform_request_function`.
+
+:::
 
 ## Enqueue strategies
 

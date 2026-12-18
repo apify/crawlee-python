@@ -297,6 +297,19 @@ async def test_total_counts_buffered_pushes(
     assert page.total == 3
 
 
+async def test_purge_drops_buffered_counts(dataset_backend: SqlDatasetBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A purge drops the buffered counts of the items it deletes, also while another client holds the buffer lock."""
+    with monkeypatch.context() as mp:
+        mp.setattr(dataset_backend, '_try_acquire_buffer_lock', AsyncMock(return_value=False))
+        await dataset_backend.push_data([{'id': i} for i in range(2)])
+        await dataset_backend.purge()
+        page = await dataset_backend.get_data()
+
+    assert page.total == 0
+    metadata = await dataset_backend.get_metadata()
+    assert metadata.item_count == 0
+
+
 async def test_get_data_applies_metadata_buffer(dataset_backend: SqlDatasetBackend) -> None:
     """Reading pages applies the buffered metadata updates, so reads alone don't grow the buffer."""
     await dataset_backend.push_data([{'id': 1}])

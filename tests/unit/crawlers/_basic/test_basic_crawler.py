@@ -53,7 +53,7 @@ from crawlee.events import (
 )
 from crawlee.http_clients import HttpResponse, ImpitHttpClient
 from crawlee.http_clients._types import HttpClientInterface
-from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
+from crawlee.proxy_configuration import ProxyConfiguration, ProxyConfigurationInterface, ProxyInfo
 from crawlee.request_loaders import (
     FinishedStatus,
     MinIntervalSignal,
@@ -874,6 +874,7 @@ async def test_failed_mark_gets_second_attempt(caplog: pytest.LogCaptureFixture,
         configure_logging=False,
         request_handler=request_handler,
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
     )
     request_queue = await crawler.get_request_manager()
     backend = cast('RequestQueue', request_queue)._backend
@@ -940,6 +941,7 @@ async def test_commit_timeout_retries_request(
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         request_handler=AsyncMock(),
     )
     commit_key_value_store_changes = crawler._commit_key_value_store_changes
@@ -978,6 +980,7 @@ async def test_failure_timeout_retries_request(
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=2,
     )
     sessions = list[Session]()
@@ -1011,6 +1014,7 @@ async def test_failure_timeout_counts_one_retry() -> None:
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=1,
         request_handler=AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')),
     )
@@ -1037,6 +1041,7 @@ async def test_failure_timeout_skips_limit() -> None:
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=0,
     )
     handler_mock = AsyncMock(side_effect=[RetryRequestError(), None])
@@ -1057,6 +1062,7 @@ async def test_failure_timeout_reclaim_fails() -> None:
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=1,
         request_handler=AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')),
     )
@@ -1089,6 +1095,7 @@ async def test_final_failure_timeout_ends_crawl(max_request_retries: int, *, mar
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=max_request_retries,
         request_handler=request_handler,
     )
@@ -4122,6 +4129,7 @@ async def test_error_handler_extends_timeout() -> None:
     """Test that `extend_timeout` lets the error handler run past the timeout for handling a failure."""
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         max_request_retries=1,
     )
     error_handler_finished = Mock()
@@ -4564,10 +4572,35 @@ async def test_missing_bound_session_gives_retired_stand_in(
     assert context.proxy_info is None
 
 
-async def test_proxy_info_comes_from_session() -> None:
+@pytest.mark.parametrize(
+    'create_proxy_configuration',
+    [
+        pytest.param(
+            lambda: ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']),
+            id='proxy-configuration',
+        ),
+        pytest.param(
+            lambda: Mock(
+                spec=ProxyConfigurationInterface,
+                new_proxy_info=AsyncMock(
+                    return_value=ProxyInfo(
+                        url='http://proxy.placeholder.com:8000',
+                        scheme='http',
+                        hostname='proxy.placeholder.com',
+                        port=8000,
+                    )
+                ),
+            ),
+            id='other-implementation',
+        ),
+    ],
+)
+async def test_proxy_info_comes_from_session(
+    create_proxy_configuration: Callable[[], ProxyConfigurationInterface],
+) -> None:
     """Test that the context gets the proxy that the default pool of the crawler gave the session."""
     contexts = list[BasicCrawlingContext]()
-    crawler = BasicCrawler(proxy_configuration=ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']))
+    crawler = BasicCrawler(proxy_configuration=create_proxy_configuration())
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
@@ -5623,6 +5656,27 @@ async def test_paced_crawl_wakes_at_ready_at(monkeypatch: pytest.MonkeyPatch) ->
     assert visited == urls
 
 
+async def test_throttler_over_limit_stops_crawl() -> None:
+    """A link to a domain beyond `max_throttled_domains` ends `run()` with the error and leaves its page unhandled."""
+    throttler = ThrottlingRequestManager(
+        await RequestQueue.open(),
+        domains='all',
+        request_manager_opener=RequestQueue.open,
+        max_throttled_domains=1,
+    )
+    crawler = BasicCrawler(request_manager=throttler)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(['https://second.placeholder.com/'])
+
+    with pytest.raises(RuntimeError, match=r'second\.placeholder\.com'):
+        await crawler.run(['https://first.placeholder.com/'])
+
+    assert await throttler.get_total_count() == 1
+    assert await throttler.get_handled_count() == 0
+
+
 async def test_run_cancels_pending_wake() -> None:
     """A wake-up still pending when the run ends is dropped, so it never fires."""
     queue = await RequestQueue.open()
@@ -5740,6 +5794,7 @@ async def test_deferred_reclaim_times_out(monkeypatch: pytest.MonkeyPatch) -> No
     crawler = BasicCrawler(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         request_manager=throttler,
         request_handler=AsyncMock(side_effect=RequestThrottledError),
     )

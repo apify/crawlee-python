@@ -108,7 +108,7 @@ if TYPE_CHECKING:
     from crawlee.configuration import Configuration
     from crawlee.http_clients import HttpResponse
     from crawlee.http_clients._types import HttpClientInterface
-    from crawlee.proxy_configuration import ProxyConfiguration, ProxyInfo
+    from crawlee.proxy_configuration import ProxyConfigurationInterface, ProxyInfo
     from crawlee.request_loaders import RequestManager
     from crawlee.sessions import SessionCookies
     from crawlee.sessions._types import SessionInterface, SessionPoolInterface
@@ -143,9 +143,9 @@ class _BasicCrawlerOptions(TypedDict):
     """A custom `SessionPool` instance, allowing the use of non-default configuration, or another implementation of
     `SessionPoolInterface`. Keep it open with `async with` until every crawler using it has finished."""
 
-    proxy_configuration: NotRequired[ProxyConfiguration | None]
-    """Assigns proxies to the sessions of the crawler's default session pool. With a custom `session_pool`, pass it to
-    the pool instead."""
+    proxy_configuration: NotRequired[ProxyConfigurationInterface | None]
+    """A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`, that assigns proxies to the
+    sessions of the crawler's default session pool. With a custom `session_pool`, pass it to the pool instead."""
 
     http_client: NotRequired[HttpClientInterface]
     """A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in HTTP crawlers, for
@@ -339,7 +339,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         storage_backend: StorageBackend | None = None,
         request_manager: RequestManager | None = None,
         session_pool: SessionPoolInterface | None = None,
-        proxy_configuration: ProxyConfiguration | None = None,
+        proxy_configuration: ProxyConfigurationInterface | None = None,
         http_client: HttpClientInterface | None = None,
         request_handler: Callable[[TCrawlingContext], Awaitable[None]] | None = None,
         max_request_retries: int = 3,
@@ -374,7 +374,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration, or another
                 implementation of `SessionPoolInterface`. Keep it open with `async with` until every crawler using it
                 has finished.
-            proxy_configuration: Assigns proxies to the sessions of the crawler's default session pool. With a custom
+            proxy_configuration: A `ProxyConfiguration`, or another implementation of `ProxyConfigurationInterface`,
+                that assigns proxies to the sessions of the crawler's default session pool. With a custom
                 `session_pool`, pass it to the pool instead, since the crawler doesn't accept both.
             http_client: A `BaseHttpClient` subclass, or another HTTP client implementation, used for navigation in
                 HTTP crawlers, for robots.txt and by `BasicCrawlingContext.send_request`. Keep it open with `async with`
@@ -1255,9 +1256,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         Args:
             requests: A list of requests to add to the queue.
             forefront: If True, add requests to the forefront of the queue.
-            batch_size: The number of requests to add in one batch.
+            batch_size: The number of requests to add in one batch, at least 1.
             wait_time_between_batches: Time to wait between adding batches.
-            wait_for_all_requests_to_be_added: If True, wait for all requests to be added before returning.
+            wait_for_all_requests_to_be_added: If True, wait for all requests to be added before returning, and raise
+                the error of the first batch that fails, without adding the batches after it. Otherwise, only the first
+                batch is awaited, and a later batch that fails is logged.
             wait_for_all_requests_to_be_added_timeout: Timeout for waiting for all requests to be added. `None` waits
                 without a limit, zero cancels the requests still being added right away.
 

@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 
     from crawlee._types import EnqueueLinksFunction, ExtractLinksFunction
 
+    from ._types import EnqueueLinksByClickingElementsFunction
+
 
 @dataclass(frozen=True)
 @docs_group('Crawling contexts')
@@ -23,6 +25,9 @@ class PlaywrightCrawlingContext(PlaywrightPostNavCrawlingContext):
 
     enqueue_links: EnqueueLinksFunction
     """The Playwright `EnqueueLinksFunction` implementation."""
+
+    enqueue_links_by_clicking_elements: EnqueueLinksByClickingElementsFunction
+    """A function to click elements of the page and enqueue the URLs that the page navigates to."""
 
     extract_links: ExtractLinksFunction
     """The Playwright `ExtractLinksFunction` implementation."""

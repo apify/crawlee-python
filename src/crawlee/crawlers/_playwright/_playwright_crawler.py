@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import warnings
+from collections import defaultdict
 from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Generic, Literal, NotRequired, TypedDict, cast
@@ -14,25 +15,26 @@ from yarl import URL
 
 from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestState
 from crawlee._types import BasicCrawlingContext, ConcurrencySettings
-from crawlee._utils.blocked import RETRY_CSS_SELECTORS
+from crawlee._utils.blocked import RETRY_CSS_SELECTORS, ROTATE_PROXY_ERRORS
 from crawlee._utils.docs import docs_group
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.time import SharedTimeout
 from crawlee._utils.urls import is_url_absolute, to_absolute_url_iterator
 from crawlee.browsers import BrowserPool
 from crawlee.crawlers._basic import BasicCrawler, BasicCrawlerOptions, ContextPipeline
-from crawlee.errors import RequestThrottledError, SessionError
+from crawlee.errors import ProxyError, RequestThrottledError, SessionError
 from crawlee.fingerprint_suite import DefaultFingerprintGenerator, FingerprintGenerator, HeaderGeneratorOptions
 from crawlee.fingerprint_suite._header_generator import fingerprint_browser_type_from_playwright_browser_type
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.sessions._cookies import PlaywrightCookieParam
 from crawlee.statistics import StatisticsState
 
+from ._click_elements import ClickNavigationInterceptor
 from ._playwright_crawling_context import PlaywrightCrawlingContext
 from ._playwright_http_client import PlaywrightHttpClient, browser_page_context
 from ._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
 from ._playwright_pre_nav_crawling_context import PlaywrightPreNavCrawlingContext
-from ._types import BlockRequestsFunction, GotoOptions
+from ._types import BlockRequestsFunction, ClickOptions, EnqueueLinksByClickingElementsFunction, GotoOptions
 from ._utils import NavigationRequestInterceptor, block_requests, infinite_scroll
 
 if TYPE_CHECKING:
@@ -59,6 +61,12 @@ TPostNavContext = TypeVar(
 )
 TCrawlingContext = TypeVar('TCrawlingContext', bound=PlaywrightCrawlingContext, default=PlaywrightCrawlingContext)
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
+
+_FIREFOX_PROXY_ERRORS = [
+    # Firefox reports proxy failures with its own error codes, such as `NS_ERROR_PROXY_CONNECTION_REFUSED`.
+    'NS_ERROR_PROXY_',
+    'NS_ERROR_UNKNOWN_PROXY_HOST',
+]
 
 
 @docs_group('Crawlers')
@@ -341,6 +349,7 @@ class PlaywrightCrawler(
                 infinite_scroll=lambda: infinite_scroll(context.page),
                 extract_links=extract_links,
                 enqueue_links=self._create_enqueue_links_function(context, extract_links),
+                enqueue_links_by_clicking_elements=self._create_enqueue_links_by_clicking_elements_function(context),
                 block_requests=context.block_requests,
             ),
         )
@@ -381,6 +390,7 @@ class PlaywrightCrawler(
         Raises:
             ValueError: If the browser pool is not initialized.
             SessionError: If the URL cannot be loaded by the browser.
+            ProxyError: If the navigation fails because of the proxy.
             TimeoutError: If navigation does not succeed within the navigation timeout.
 
         Yields:
@@ -430,6 +440,10 @@ class PlaywrightCrawler(
             context.request.state = RequestState.AFTER_NAV
         except playwright.async_api.TimeoutError as exc:
             raise TimeoutError from exc
+        except playwright.async_api.Error as exc:
+            if any(needle in exc.message for needle in (*ROTATE_PROXY_ERRORS, *_FIREFOX_PROXY_ERRORS)):
+                raise ProxyError(exc.message) from exc
+            raise
 
         if response is None:
             raise SessionError(f'Failed to load the URL: {context.request.url}')
@@ -501,49 +515,138 @@ class PlaywrightCrawler(
                     url=url, user_data={**base_user_data}, label=label, enqueue_strategy=strategy
                 )
 
-                if transform_request_function:
-                    transform_request_options = transform_request_function(request_options)
-                    if transform_request_options == 'skip':
-                        continue
-                    if transform_request_options != 'unchanged':
-                        request_options = transform_request_options
+                request = self._create_request_from_options(context, request_options, transform_request_function)
+                if request is not None:
+                    requests.append(request)
 
-                try:
-                    request = CrawlingRequest.from_url(**request_options)
-                except ValidationError as exc:
-                    context.log.debug(
-                        (
-                            'Skipping URL "%s" due to invalid format: %s. This may be caused by a malformed '
-                            'URL or unsupported URL scheme. Please ensure the URL is correct and retry.'
-                        ),
-                        url,
-                        exc,
-                    )
-                    continue
-
-                requests.append(request)
-
-            skipped_requests = list[Request]()
-
-            for url in skipped:
-                try:
-                    skipped_request = Request.from_url(
-                        url=url, user_data={**base_user_data}, label=label, enqueue_strategy=strategy
-                    )
-                except ValidationError as exc:
-                    context.log.debug('Skipping URL "%s" disallowed by robots.txt due to invalid format: %s.', url, exc)
-                    continue
-
-                skipped_requests.append(skipped_request)
-
-            skipped_tasks = [
-                asyncio.create_task(self._handle_skipped_request(request, 'robots_txt')) for request in skipped_requests
-            ]
-            await asyncio.gather(*skipped_tasks)
+            await self._handle_requests_skipped_by_robots_txt(
+                context,
+                [
+                    RequestOptions(url=url, user_data={**base_user_data}, label=label, enqueue_strategy=strategy)
+                    for url in skipped
+                ],
+            )
 
             return requests
 
         return extract_links
+
+    def _create_enqueue_links_by_clicking_elements_function(
+        self, context: TPostNavContext
+    ) -> EnqueueLinksByClickingElementsFunction:
+        """Create a callback function for clicking elements and enqueuing the navigations they trigger.
+
+        Args:
+            context: The current crawling context.
+
+        Returns:
+            Awaitable that is used for clicking elements and enqueuing the navigations they trigger.
+        """
+
+        async def enqueue_links_by_clicking_elements(
+            *,
+            selector: str,
+            click_options: ClickOptions | None = None,
+            wait_for_page_idle: timedelta = timedelta(seconds=1),
+            max_wait_for_page_idle: timedelta = timedelta(seconds=5),
+            label: str | None = None,
+            user_data: Mapping[str, JsonSerializable] | None = None,
+            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction]
+            | None = None,
+            rq_id: str | None = None,
+            rq_name: str | None = None,
+            rq_alias: str | None = None,
+            **kwargs: Unpack[EnqueueLinksKwargs],
+        ) -> None:
+            kwargs.setdefault('strategy', 'same-hostname')
+            strategy = kwargs.get('strategy', 'same-hostname')
+            limit = kwargs.get('limit')
+
+            robots_txt_file = await self._get_robots_txt_file_for_url(context.request.url)
+
+            interceptor = ClickNavigationInterceptor(
+                context.page,
+                logger=context.log,
+                logger_once=self._logger_once,
+                register_deferred_cleanup=context.register_deferred_cleanup,
+            )
+            navigations = await interceptor.click_elements(
+                selector,
+                click_options=click_options or ClickOptions(),
+                wait_for_page_idle=wait_for_page_idle,
+                max_wait_for_page_idle=max_wait_for_page_idle,
+            )
+
+            # Requests with the same URL can differ in the method or the payload.
+            options_by_url = defaultdict[str, list[RequestOptions]](list)
+            skipped = list[RequestOptions]()
+            for options in navigations:
+                options.update(user_data={**(user_data or {})}, label=label, enqueue_strategy=strategy)
+                url = options['url']
+                # Without a host it is not a web page, such as `about:blank` or `blob:`.
+                if not is_url_absolute(url):
+                    continue
+                if robots_txt_file and not robots_txt_file.is_allowed(url):
+                    skipped.append(options)
+                else:
+                    options_by_url[url].append(options)
+
+            requests = list[Request]()
+            for url in self._enqueue_links_filter_iterator(iter(options_by_url), context.request.url, **kwargs):
+                for options in options_by_url[url]:
+                    request = self._create_request_from_options(context, options, transform_request_function)
+                    if request is not None:
+                        requests.append(request)
+
+            await self._handle_requests_skipped_by_robots_txt(context, skipped)
+            await context.add_requests(requests[:limit], rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
+
+        return enqueue_links_by_clicking_elements
+
+    @staticmethod
+    def _create_request_from_options(
+        context: TPostNavContext,
+        request_options: RequestOptions,
+        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None,
+    ) -> Request | None:
+        """Create a request from the options, or return `None` if it is skipped by the transform or it is invalid."""
+        url = request_options['url']
+
+        if transform_request_function:
+            transform_request_options = transform_request_function(request_options)
+            if transform_request_options == 'skip':
+                return None
+            if transform_request_options != 'unchanged':
+                request_options = transform_request_options
+
+        try:
+            return CrawlingRequest.from_url(**request_options)
+        except ValidationError as exc:
+            context.log.debug(
+                (
+                    'Skipping URL "%s" due to invalid format: %s. This may be caused by a malformed '
+                    'URL or unsupported URL scheme. Please ensure the URL is correct and retry.'
+                ),
+                url,
+                exc,
+            )
+            return None
+
+    async def _handle_requests_skipped_by_robots_txt(
+        self, context: TPostNavContext, skipped: Sequence[RequestOptions]
+    ) -> None:
+        """Call the skipped request callback for the links disallowed by robots.txt."""
+        skipped_requests = list[Request]()
+
+        for options in skipped:
+            try:
+                skipped_requests.append(Request.from_url(**options))
+            except ValidationError as exc:
+                context.log.debug(
+                    'Skipping URL "%s" disallowed by robots.txt due to invalid format: %s.', options['url'], exc
+                )
+
+        await asyncio.gather(*(self._handle_skipped_request(request, 'robots_txt') for request in skipped_requests))
 
     async def _handle_status_code_response(self, context: TPostNavContext) -> AsyncGenerator[TPostNavContext, None]:
         """Record rate limiting and validate the HTTP status code, raising appropriate exceptions if needed.
