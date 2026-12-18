@@ -344,7 +344,7 @@ async def test_critical_cleanup_error_raised(
     consumer = AsyncMock(side_effect=RuntimeError('Crash in the consumer') if failure == 'consumer' else None)
     pipeline = ContextPipeline().compose(step_1).compose(step_2)
     context = BasicCrawlingContext(
-        request=Request.from_url(url='https://test.io/'),
+        request=CrawlingRequest.from_url(url='https://test.io/'),
         send_request=AsyncMock(),
         add_requests=AsyncMock(),
         session=Session(),
