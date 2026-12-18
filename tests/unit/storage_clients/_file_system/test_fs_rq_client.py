@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from crawlee import Request, service_locator
+from crawlee._consts import METADATA_FILENAME
 from crawlee.configuration import Configuration
 from crawlee.storage_clients import FileSystemStorageClient, MemoryStorageClient
 
@@ -339,3 +340,144 @@ async def test_handled_requests_deduplicated_after_reopen() -> None:
     assert await reopened.fetch_next_request() is None
 
     await reopened.drop()
+
+
+async def test_open_by_id_skips_broken_rq_directories(configuration: Configuration) -> None:
+    """Opening by ID skips stray files, directories without metadata, and directories with invalid metadata."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='valid-rq', configuration=configuration)
+    rq_id = (await client.get_metadata()).id
+
+    base_path = client.path_to_rq.parent
+    (base_path / 'stray-file').write_text('not a request queue', encoding='utf-8')
+    (base_path / 'no-metadata').mkdir()
+    (base_path / 'invalid-json').mkdir()
+    (base_path / 'invalid-json' / METADATA_FILENAME).write_text('{', encoding='utf-8')
+    (base_path / 'invalid-schema').mkdir()
+    (base_path / 'invalid-schema' / METADATA_FILENAME).write_text('{}', encoding='utf-8')
+
+    reopened_client = await storage_client.create_rq_client(id=rq_id, configuration=configuration)
+    assert (await reopened_client.get_metadata()).id == rq_id
+
+    with pytest.raises(ValueError, match='Request queue with ID "missing-id" not found'):
+        await storage_client.create_rq_client(id='missing-id', configuration=configuration)
+
+
+@pytest.mark.parametrize(
+    ('metadata_content', 'error_message'),
+    [
+        pytest.param('{', 'Expecting property name', id='invalid-json'),
+        pytest.param('{}', 'Invalid metadata file for request queue "broken-rq"', id='invalid-schema'),
+    ],
+)
+async def test_open_by_name_raises_on_invalid_metadata(
+    configuration: Configuration, metadata_content: str, error_message: str
+) -> None:
+    """Opening by name raises `ValueError` when the RQ metadata file is not valid JSON or has a wrong schema."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='broken-rq', configuration=configuration)
+    client.path_to_metadata.write_text(metadata_content, encoding='utf-8')
+
+    with pytest.raises(ValueError, match=error_message):
+        await storage_client.create_rq_client(name='broken-rq', configuration=configuration)
+
+
+async def test_capped_cache_keeps_queue_order(
+    rq_client: FileSystemRequestQueueClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capped request cache still serves forefront requests first and regular requests in FIFO order."""
+    await rq_client.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(3)])
+    first_request = await rq_client.fetch_next_request()
+    assert first_request is not None
+    assert first_request.url == 'https://example.com/0'
+
+    # The cache now holds the two remaining regular requests, so a forefront request does not fit into it.
+    monkeypatch.setattr(rq_client, '_MAX_REQUESTS_IN_CACHE', 2)
+    await rq_client.add_batch_of_requests([Request.from_url('https://example.com/forefront')], forefront=True)
+
+    fetched_urls = []
+    while (request := await rq_client.fetch_next_request()) is not None:
+        fetched_urls.append(request.url)
+
+    assert fetched_urls == ['https://example.com/forefront', 'https://example.com/1', 'https://example.com/2']
+
+
+async def test_mark_request_as_handled_without_request_file(
+    rq_client: FileSystemRequestQueueClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Marking a request as handled after its file was removed returns `None` and logs a warning."""
+    await rq_client.add_batch_of_requests([Request.from_url('https://example.com')])
+    request = await rq_client.fetch_next_request()
+    assert request is not None
+    rq_client._get_request_path(request.unique_key).unlink()
+
+    assert await rq_client.mark_request_as_handled(request) is None
+    assert (await rq_client.get_metadata()).handled_request_count == 0
+    assert f'Request file for {request.unique_key} does not exist, cannot mark as handled.' in caplog.text
+
+
+async def test_reclaim_request_without_request_file(
+    rq_client: FileSystemRequestQueueClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reclaiming a request after its file was removed returns `None` and logs a warning."""
+    await rq_client.add_batch_of_requests([Request.from_url('https://example.com')])
+    request = await rq_client.fetch_next_request()
+    assert request is not None
+    rq_client._get_request_path(request.unique_key).unlink()
+
+    assert await rq_client.reclaim_request(request) is None
+    assert await rq_client.fetch_next_request() is None
+    assert f'Request file for {request.unique_key} does not exist, cannot reclaim.' in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('request_file_content', 'expected_warning'),
+    [
+        pytest.param(None, 'not found.', id='missing-file'),
+        pytest.param('{', 'Failed to parse request file', id='invalid-json'),
+        pytest.param('{}', 'Failed to validate request file', id='invalid-schema'),
+    ],
+)
+async def test_broken_request_file_is_skipped(
+    rq_client: FileSystemRequestQueueClient,
+    caplog: pytest.LogCaptureFixture,
+    request_file_content: str | None,
+    expected_warning: str,
+) -> None:
+    """A missing or invalid request file is logged and skipped by `fetch_next_request` and `get_request`."""
+    broken_request = Request.from_url('https://example.com/broken')
+    valid_request = Request.from_url('https://example.com/valid')
+    await rq_client.add_batch_of_requests([broken_request, valid_request])
+
+    request_path = rq_client._get_request_path(broken_request.unique_key)
+    if request_file_content is None:
+        request_path.unlink()
+    else:
+        request_path.write_text(request_file_content, encoding='utf-8')
+
+    fetched_request = await rq_client.fetch_next_request()
+    assert fetched_request is not None
+    assert fetched_request.unique_key == valid_request.unique_key
+    assert await rq_client.get_request(broken_request.unique_key) is None
+
+    assert expected_warning in caplog.text
+    assert f'Request file for "{broken_request.unique_key}" is missing or invalid, skipping.' in caplog.text
+    assert f'Request with unique key "{broken_request.unique_key}" not found in the queue.' in caplog.text
+
+
+async def test_reopen_skips_broken_request_files(
+    rq_client: FileSystemRequestQueueClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reopening an RQ skips invalid request files and directories named like request files."""
+    request = Request.from_url('https://example.com')
+    await rq_client.add_batch_of_requests([request])
+    (rq_client.path_to_rq / 'broken.json').write_text('{', encoding='utf-8')
+    (rq_client.path_to_rq / 'directory.json').mkdir()
+
+    reopened_client = await FileSystemStorageClient().create_rq_client(name='test-request-queue')
+
+    fetched_request = await reopened_client.fetch_next_request()
+    assert fetched_request is not None
+    assert fetched_request.unique_key == request.unique_key
+    assert await reopened_client.fetch_next_request() is None
+    assert 'Failed to parse request file' in caplog.text

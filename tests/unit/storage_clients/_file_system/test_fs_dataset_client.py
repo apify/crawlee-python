@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -178,3 +180,125 @@ async def test_data_persistence_across_reopens() -> None:
     assert data.items[0] == test_data
 
     await reopened_client.drop()
+
+
+async def test_open_by_id_skips_broken_dataset_directories(configuration: Configuration) -> None:
+    """Opening by ID skips stray files, directories without metadata, and directories with invalid metadata."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_dataset_client(name='valid-dataset', configuration=configuration)
+    dataset_id = (await client.get_metadata()).id
+
+    base_path = client.path_to_dataset.parent
+    (base_path / 'stray-file').write_text('not a dataset', encoding='utf-8')
+    (base_path / 'no-metadata').mkdir()
+    (base_path / 'invalid-json').mkdir()
+    (base_path / 'invalid-json' / METADATA_FILENAME).write_text('{', encoding='utf-8')
+    (base_path / 'invalid-schema').mkdir()
+    (base_path / 'invalid-schema' / METADATA_FILENAME).write_text('{}', encoding='utf-8')
+
+    reopened_client = await storage_client.create_dataset_client(id=dataset_id, configuration=configuration)
+    assert (await reopened_client.get_metadata()).id == dataset_id
+
+    with pytest.raises(ValueError, match='Dataset with ID "missing-id" not found'):
+        await storage_client.create_dataset_client(id='missing-id', configuration=configuration)
+
+
+@pytest.mark.parametrize(
+    ('metadata_content', 'error_message'),
+    [
+        pytest.param('{', 'Expecting property name', id='invalid-json'),
+        pytest.param('{}', 'Invalid metadata file for dataset "broken-dataset"', id='invalid-schema'),
+    ],
+)
+async def test_open_by_name_raises_on_invalid_metadata(
+    configuration: Configuration, metadata_content: str, error_message: str
+) -> None:
+    """Opening by name raises `ValueError` when the dataset metadata file is not valid JSON or has a wrong schema."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_dataset_client(name='broken-dataset', configuration=configuration)
+    client.path_to_metadata.write_text(metadata_content, encoding='utf-8')
+
+    with pytest.raises(ValueError, match=error_message):
+        await storage_client.create_dataset_client(name='broken-dataset', configuration=configuration)
+
+
+async def test_unsupported_arguments_log_warning(
+    dataset_client: FileSystemDatasetClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`get_data` and `iterate_items` ignore the arguments the client does not support and log a warning."""
+    await dataset_client.push_data({'a': 1, 'b': 2})
+
+    page = await dataset_client.get_data(clean=True, fields=['a'])
+    items = [item async for item in dataset_client.iterate_items(omit=['b'])]
+
+    assert page.items == [{'a': 1, 'b': 2}]
+    assert items == [{'a': 1, 'b': 2}]
+    assert "The arguments ['clean', 'fields'] of get_data are not supported" in caplog.text
+    assert "The arguments ['omit'] of iterate are not supported" in caplog.text
+
+
+async def test_read_from_missing_directory(
+    dataset_client: FileSystemDatasetClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reading a dataset whose directory was removed returns no items and logs a warning."""
+    await dataset_client.push_data({'a': 1})
+    shutil.rmtree(dataset_client.path_to_dataset)
+
+    page = await dataset_client.get_data()
+    items = [item async for item in dataset_client.iterate_items()]
+
+    assert page.items == []
+    assert page.total == 0
+    assert items == []
+    assert caplog.text.count('Dataset directory not found') == 2
+
+
+async def test_read_when_directory_disappears_during_listing(
+    dataset_client: FileSystemDatasetClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading a dataset whose directory disappears while its files are listed returns no items."""
+    await dataset_client.push_data({'a': 1})
+    monkeypatch.setattr(dataset_client, '_get_sorted_data_files', AsyncMock(side_effect=FileNotFoundError))
+
+    page = await dataset_client.get_data()
+    items = [item async for item in dataset_client.iterate_items()]
+
+    assert page.items == []
+    assert page.total == 0
+    assert items == []
+
+
+async def test_read_skips_disappeared_item_file(
+    dataset_client: FileSystemDatasetClient, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An item file that disappears after the directory listing is logged and omitted from the read items."""
+    await dataset_client.push_data({'a': 1})
+    item_file = next(path for path in dataset_client.path_to_dataset.glob('*.json') if path.name != METADATA_FILENAME)
+    missing_file = dataset_client.path_to_dataset / 'missing.json'
+    monkeypatch.setattr(dataset_client, '_get_sorted_data_files', AsyncMock(return_value=[missing_file, item_file]))
+
+    page = await dataset_client.get_data()
+    items = [item async for item in dataset_client.iterate_items()]
+
+    assert page.items == [{'a': 1}]
+    assert page.total == 2
+    assert items == [{'a': 1}]
+    assert caplog.text.count(f'File disappeared during iterate_items(): {missing_file}, skipping') == 2
+
+
+async def test_read_skips_corrupt_item_file(
+    dataset_client: FileSystemDatasetClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An item file with invalid JSON is logged and omitted from the read items."""
+    await dataset_client.push_data([{'a': 1}, {'a': 2}])
+    json_files = dataset_client.path_to_dataset.glob('*.json')
+    item_files = sorted(path for path in json_files if path.name != METADATA_FILENAME)
+    item_files[0].write_text('{', encoding='utf-8')
+
+    page = await dataset_client.get_data()
+    items = [item async for item in dataset_client.iterate_items()]
+
+    assert page.items == [{'a': 2}]
+    assert page.total == 2
+    assert items == [{'a': 2}]
+    assert caplog.text.count(f'Corrupt JSON in {item_files[0]}, skipping') == 2
