@@ -25,7 +25,7 @@
         "opt:images": "pnx --config.onlyBuiltDependencies=* @343dev/optimizt --webp"
     },
     "dependencies": {
-        "@apify/docusaurus-plugin-typedoc-api": "^5.1.16",
+        "@apify/docusaurus-plugin-typedoc-api": "^5.1.17",
         "@docusaurus/core": "^3.10.2",
         "@docusaurus/faster": "^3.10.2",
         "@docusaurus/plugin-client-redirects": "^3.10.2",
