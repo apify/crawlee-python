@@ -819,6 +819,36 @@ async def test_block_follows_processing_time(
     assert fetch_started + expected_block_time <= blocked_until <= fetch_finished + expected_block_time
 
 
+@pytest.mark.parametrize(
+    ('processing_times_after_purge', 'expected_block_time'),
+    [
+        pytest.param([], timedelta(minutes=3), id='restores-default'),
+        pytest.param([timedelta(minutes=5)], timedelta(minutes=5), id='accepts-shorter-after'),
+        pytest.param([timedelta(minutes=1)], timedelta(minutes=3), id='shorter-than-default-keeps-default'),
+    ],
+)
+async def test_purge_resets_processing_time(
+    rq_backend: SqlRequestQueueBackend,
+    processing_times_after_purge: list[timedelta],
+    expected_block_time: timedelta,
+) -> None:
+    """A purge restores the default lock so a later shorter expected processing time can take effect."""
+    await rq_backend.set_expected_request_processing_time(timedelta(minutes=10))
+    await rq_backend.purge()
+    for processing_time in processing_times_after_purge:
+        await rq_backend.set_expected_request_processing_time(processing_time)
+
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+    fetch_started = datetime.now(UTC)
+    request = await rq_backend.fetch_next_request()
+    fetch_finished = datetime.now(UTC)
+    assert request is not None
+
+    blocked_until = await get_blocked_until(rq_backend)
+    assert blocked_until is not None
+    assert fetch_started + expected_block_time <= blocked_until <= fetch_finished + expected_block_time
+
+
 async def test_extend_moves_lock_expiry(rq_backend: SqlRequestQueueBackend) -> None:
     """Test that extending a held lock moves its expiry by the given delta."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])

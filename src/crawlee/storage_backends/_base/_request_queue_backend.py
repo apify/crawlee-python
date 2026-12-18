@@ -139,7 +139,8 @@ class RequestQueueBackend(ABC):
         """Set how long a consumer expects to hold a fetched request before marking it handled or reclaiming it.
 
         A backend that locks fetched requests keeps each lock at least this long, so a request isn't handed out again
-        while it's still being processed. Backends that don't lock ignore it.
+        while it's still being processed. Backends that don't lock ignore it. A backend that keeps the longest value
+        returns to its default lock time in `purge`, since `RequestQueue` can pass a shorter value after a purge.
 
         The backend method for the `RequestQueue.set_expected_request_processing_time` call.
 
