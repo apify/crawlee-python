@@ -1609,6 +1609,21 @@ async def test_drop_resets_migrations(service_locator: ServiceLocator) -> None:
     assert await manager.get_handled_count() == 0
 
 
+async def test_drop_resets_backoff_keeps_delay(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """Test that `drop()` clears the 429 backoff of a domain and keeps its robots.txt crawl-delay."""
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+    manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=5), scope='hostname'))
+    manager.record_pacing_signal(RateLimitedSignal(url))
+    state = manager._domain_states[THROTTLED_DOMAIN]
+    assert state.throttled_until > datetime.now(UTC)
+
+    await manager.drop()
+
+    assert state.consecutive_429_count == 0
+    assert state.throttled_until <= datetime.now(UTC)
+    assert state.crawl_delay == timedelta(seconds=5)
+
+
 async def test_processing_time_reaches_default_inner(service_locator: ServiceLocator) -> None:
     """Test that an expected processing time set before the default `inner` opens is applied to it."""
     manager = ThrottlingRequestManager(
@@ -2801,11 +2816,19 @@ async def test_processing_time_reaches_new_domain(
     sub_manager.set_expected_request_processing_time.assert_awaited_once_with(timedelta(minutes=10))
 
 
-async def test_processing_time_reaches_new_domain_after_purge(
+@pytest.mark.parametrize(
+    'reset',
+    [
+        pytest.param('purge', id='purge'),
+        pytest.param('drop', id='drop'),
+    ],
+)
+async def test_processing_time_reaches_new_domain_after_reset(
     inner_queue: RequestQueue,
     service_locator: ServiceLocator,
+    reset: Literal['purge', 'drop'],
 ) -> None:
-    """A sub-manager opened after `purge()` gets the hint set after the purge."""
+    """A sub-manager opened after `purge()` or `drop()` gets the hint set after it."""
     sub_manager = AsyncMock(spec=RequestQueue)
     manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
         inner_queue,
@@ -2815,7 +2838,7 @@ async def test_processing_time_reaches_new_domain_after_purge(
     )
 
     await manager.set_expected_request_processing_time(timedelta(minutes=10))
-    await manager.purge()
+    await getattr(manager, reset)()
     await manager.set_expected_request_processing_time(timedelta(minutes=1))
     await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
 
