@@ -196,7 +196,7 @@ The `Request.forefront` property is removed. In v1, only proxy tiers set it, and
 
 ## Crawler properties move to `CrawlingRequest`
 
-`Request` is the request that request loaders and storages keep. Its crawler properties move to a new subclass, `CrawlingRequest`: `crawl_depth`, `state`, `max_retries`, `session_id`, `enqueue_strategy`, `skip_navigation` and `crawlee_data`. In request handlers, hooks and error handlers, `context.request` is a `CrawlingRequest`, so code that reads these properties there needs no change.
+`Request` is the request that request loaders and storages keep. Its crawler properties move to a new subclass, `CrawlingRequest`: `crawl_depth`, `state`, `max_retries`, `session_id`, `enqueue_strategy` and `crawlee_data`. In request handlers, hooks and error handlers, `context.request` is a `CrawlingRequest`, so code that reads these properties there needs no change.
 
 The change affects code that reads the properties from a `Request` it created itself or fetched from a request manager:
 

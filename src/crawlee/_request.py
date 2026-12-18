@@ -37,7 +37,7 @@ class CrawleeRequestData(BaseModel):
     """The crawler data of a request, stored under the `__crawlee` key of its `user_data`.
 
     `Request.from_url` writes the options a crawler reads, and a running crawler writes `state`, `crawl_depth` and
-    `enqueue_strategy`. `CrawlingRequest` exposes the fields as properties.
+    `enqueue_strategy`. `CrawlingRequest` exposes the fields other than `skip_navigation` as properties.
     """
 
     model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, validate_by_alias=True)
@@ -53,7 +53,7 @@ class CrawleeRequestData(BaseModel):
     """Describes the request's current lifecycle state."""
 
     skip_navigation: bool = False
-    """Whether the crawler skips the navigation for this request. No crawler reads it."""
+    """Whether the crawler skips the navigation for this request. Crawlee JS reads it, no Python crawler does."""
 
     crawl_depth: int = 0
     """The depth of the request in the crawl tree."""
@@ -429,15 +429,6 @@ class CrawlingRequest(Request):
     @enqueue_strategy.setter
     def enqueue_strategy(self, new_enqueue_strategy: EnqueueStrategy) -> None:
         self.crawlee_data.enqueue_strategy = new_enqueue_strategy
-
-    @property
-    def skip_navigation(self) -> bool:
-        """Whether the crawler skips the navigation for this request. No crawler reads it."""
-        return self.crawlee_data.skip_navigation
-
-    @skip_navigation.setter
-    def skip_navigation(self, new_value: bool) -> None:
-        self.crawlee_data.skip_navigation = new_value
 
 
 class RequestWithLock(Request):
