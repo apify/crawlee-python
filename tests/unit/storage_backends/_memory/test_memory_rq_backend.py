@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
+from pydantic_core import PydanticSerializationError
 
 from crawlee import CrawlingRequest, Request
 from crawlee.storage_backends import MemoryStorageBackend
@@ -232,6 +233,22 @@ async def test_reclaim_stores_the_modified_request(rq_backend: MemoryRequestQueu
     assert reclaimed == modified
     assert reclaimed is not None
     assert reclaimed.user_data['reclaimed'] is True
+
+
+@pytest.mark.filterwarnings('ignore:Pydantic serializer warnings:UserWarning')
+async def test_reclaim_of_unserializable_request_keeps_it_in_progress(rq_backend: MemoryRequestQueueBackend) -> None:
+    """Test that a reclaimed request whose `user_data` fails to serialize stays in progress."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/page')])
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    fetched.user_data['unserializable'] = object()  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(PydanticSerializationError):
+        await rq_backend.reclaim_request(fetched)
+
+    assert await rq_backend.is_finished() is False
+    assert await rq_backend.get_request(fetched.unique_key) is not None
 
 
 async def test_reclaim_to_forefront_moves_request_to_the_front(rq_backend: MemoryRequestQueueBackend) -> None:

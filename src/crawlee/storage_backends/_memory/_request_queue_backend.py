@@ -283,12 +283,16 @@ class MemoryRequestQueueBackend(RequestQueueBackend):
         if request.unique_key not in self._in_progress_requests:
             return None
 
+        # A reclaim carries the state accumulated while the request was in progress, so the reclaimed request
+        # supersedes the one that was fetched. It's snapshotted first, so a request that fails to serialize stays in
+        # progress.
+        snapshot = _snapshot(request)
+
         # Remove from in-progress.
         del self._in_progress_requests[request.unique_key]
 
-        # Add the request back to the pending queue. Unlike a re-add, a reclaim carries the state accumulated
-        # while the request was in progress, so the reclaimed request supersedes the one that was fetched.
-        self._pending_requests[request.unique_key] = _snapshot(request)
+        # Add the request back to the pending queue.
+        self._pending_requests[request.unique_key] = snapshot
         if forefront:
             self._pending_requests.move_to_end(request.unique_key, last=False)
 
