@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
     from yarl import URL
 
-    from crawlee._types import SkippedReason
+    from crawlee._types import BasicCrawlingContext, SkippedReason
 
 
 _H1_TEXT = 'Static'
@@ -1397,3 +1397,47 @@ async def test_enqueue_links_by_clicking_elements(server_url: URL) -> None:
 
     static_handler.assert_called_once_with()
     assert visited == [str(server_url / 'clicked')]
+
+
+@pytest.mark.parametrize('rendering_type', ['client only', 'static'])
+async def test_failure_passes_adaptive_context_to_error_handlers(
+    server_url: URL, rendering_type: RenderingType
+) -> None:
+    """Error and failed-request handlers receive `AdaptivePlaywrightCrawlingContext` on handler failures."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        max_request_retries=1,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle([rendering_type]), detection_probability_recommendation=cycle([0])
+        ),
+    )
+
+    error_contexts: list[object] = []
+    failed_contexts: list[object] = []
+    parsed_titles: list[str] = []
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        assert context.parsed_content.h1 is not None
+        raise RuntimeError('handler failure')
+
+    @crawler.error_handler
+    async def on_error(context: BasicCrawlingContext, _error: Exception) -> None:
+        error_contexts.append(context)
+        assert isinstance(context, AdaptivePlaywrightCrawlingContext)
+        assert context.parsed_content.h1 is not None
+        parsed_titles.append(context.parsed_content.h1.get_text())
+
+    @crawler.failed_request_handler
+    async def on_failed(context: BasicCrawlingContext, _error: Exception) -> None:
+        failed_contexts.append(context)
+        assert isinstance(context, AdaptivePlaywrightCrawlingContext)
+        assert context.parsed_content.h1 is not None
+        parsed_titles.append(context.parsed_content.h1.get_text())
+
+    await crawler.run([str((server_url / 'echo_content').with_query(content='<h1>Heading</h1>'))])
+
+    assert len(error_contexts) == 1
+    assert isinstance(error_contexts[0], AdaptivePlaywrightCrawlingContext)
+    assert len(failed_contexts) == 1
+    assert isinstance(failed_contexts[0], AdaptivePlaywrightCrawlingContext)
+    assert parsed_titles == ['Heading', 'Heading']

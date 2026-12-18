@@ -453,11 +453,21 @@ class AdaptivePlaywrightCrawler(
         skipped_requests: list[tuple[Request, SkippedReason]] = []
         token = _run_skipped_requests.set(skipped_requests)
 
+        adaptive_context: AdaptivePlaywrightCrawlingContext[TStaticParseResult, TStaticSelectResult] | None = None
+
+        def remember_adaptive_context(
+            built_context: AdaptivePlaywrightCrawlingContext[TStaticParseResult, TStaticSelectResult],
+        ) -> None:
+            nonlocal adaptive_context
+            adaptive_context = built_context
+
         request_handler_timeout = self._resolve_request_handler_timeout(context.request.label)
         try:
             await wait_for_extendable(
                 lambda: self._pipeline_call_factory(
-                    rendering_type=rendering_type, context_linked_to_result=context_linked_to_result
+                    rendering_type=rendering_type,
+                    context_linked_to_result=context_linked_to_result,
+                    on_adaptive_context=remember_adaptive_context,
                 ),
                 timeout=request_handler_timeout,
                 timeout_message=lambda timeout: (
@@ -466,12 +476,28 @@ class AdaptivePlaywrightCrawler(
             )
             return SubCrawlerRun(result=result, skipped_requests=skipped_requests)
         except Exception as e:
+            if adaptive_context is not None:
+                if isinstance(e, RequestHandlerError):
+                    error = RequestHandlerError(e.wrapped_exception, adaptive_context)
+                    error.__cause__ = e.__cause__
+                    return SubCrawlerRun(exception=error)
+                if isinstance(e, TimeoutError):
+                    error = RequestHandlerError(e, adaptive_context)
+                    error.__cause__ = e
+                    return SubCrawlerRun(exception=error)
             return SubCrawlerRun(exception=e)
         finally:
             _run_skipped_requests.reset(token)
 
     def _pipeline_call_factory(
-        self, rendering_type: RenderingType, context_linked_to_result: BasicCrawlingContext
+        self,
+        rendering_type: RenderingType,
+        context_linked_to_result: BasicCrawlingContext,
+        *,
+        on_adaptive_context: Callable[
+            [AdaptivePlaywrightCrawlingContext[TStaticParseResult, TStaticSelectResult]], None
+        ]
+        | None = None,
     ) -> Coroutine[Any, Any, None]:
         """Create sub crawler pipeline call."""
         if rendering_type == 'static':
@@ -482,6 +508,8 @@ class AdaptivePlaywrightCrawler(
                 adaptive_crawling_context = AdaptivePlaywrightCrawlingContext.from_parsed_http_crawling_context(
                     context=context, parser=self._static_parser
                 )
+                if on_adaptive_context is not None:
+                    on_adaptive_context(adaptive_crawling_context)
                 await self.router(adaptive_crawling_context)
 
             return self._static_context_pipeline(context_linked_to_result, from_static_pipeline_to_top_router)
@@ -492,6 +520,8 @@ class AdaptivePlaywrightCrawler(
                 adaptive_crawling_context = await AdaptivePlaywrightCrawlingContext.from_playwright_crawling_context(
                     context=context, parser=self._static_parser
                 )
+                if on_adaptive_context is not None:
+                    on_adaptive_context(adaptive_crawling_context)
                 await self.router(adaptive_crawling_context)
 
             return self._pw_context_pipeline(context_linked_to_result, from_pw_pipeline_to_top_router)
