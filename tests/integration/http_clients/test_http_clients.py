@@ -48,7 +48,8 @@ async def warm_up(http_client: HttpClient, server_url: URL) -> None:
     """Send one request, so a timed request that follows does not include the client's one-time setup.
 
     The first request creates the underlying client, which can take over a second on a loaded CI runner. The
-    `Connection: close` header keeps the timed request on a new connection, which the `stream()` timeout applies to.
+    `Connection: close` header makes the timed request open a new connection, because `HttpxHttpClient.stream()`
+    applies its timeout only to opening the connection.
     """
     await http_client.send_request(str(server_url), headers={'Connection': 'close'})
 
