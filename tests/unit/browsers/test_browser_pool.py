@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -295,3 +295,128 @@ async def test_extra_exit_failures_are_logged(caplog: pytest.LogCaptureFixture) 
 
     assert 'Closing the browser pool failed.' in caplog.text
     assert 'second failed' in caplog.text
+
+
+async def test_retired_browser_closes_promptly_after_last_page_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retired browser closes shortly after its last page closes instead of waiting for the periodic sweep."""
+    plugin = AsyncMock()
+    page = AsyncMock()
+    browser = AsyncMock(
+        idle_time=timedelta(0),
+        pages=[page],
+        total_opened_pages=1,
+        has_free_capacity=True,
+        is_opening_pages=False,
+        AUTOMATION_LIBRARY='mock',
+    )
+
+    async def fake_close() -> None:
+        browser.pages.remove(page)
+
+    page.close = AsyncMock(side_effect=fake_close)
+    plugin.AUTOMATION_LIBRARY = 'mock'
+    plugin.browser_type = 'chromium'
+    plugin.browser_new_context_options = {}
+    plugin.new_browser = AsyncMock(return_value=browser)
+    browser.new_page = AsyncMock(return_value=page)
+
+    monkeypatch.setattr(BrowserPool, '_BROWSER_CLOSE_DELAY', timedelta(milliseconds=10), raising=False)
+    browser_pool = BrowserPool(
+        plugins=[plugin],
+        close_inactive_browsers_interval=timedelta(seconds=30),
+        retire_browser_after_page_count=1,
+    )
+
+    async with browser_pool:
+        await asyncio.sleep(0)  # Let the initial t=0 sweep tick finish before opening the page
+        crawlee_page = await browser_pool.new_page()
+        assert browser in browser_pool.inactive_browsers
+
+        await crawlee_page.page.close()
+        browser.close.assert_not_awaited()
+        await asyncio.sleep(0.05)
+
+        browser.close.assert_awaited_once_with(force=False)
+        assert browser not in browser_pool.inactive_browsers
+
+
+async def test_retired_browser_force_closed_when_idle_past_threshold() -> None:
+    """A retired browser idle for 300 s is force-closed even with open pages; younger ones with pages stay open."""
+    plugin = AsyncMock()
+    stale_browser = AsyncMock(idle_time=timedelta(seconds=301), pages=[Mock()], is_opening_pages=False)
+    active_retired_browser = AsyncMock(idle_time=timedelta(seconds=60), pages=[Mock()], is_opening_pages=False)
+    browser_pool = BrowserPool(plugins=[plugin])
+    browser_pool._inactive_browsers.extend([stale_browser, active_retired_browser])
+
+    await browser_pool._close_inactive_browsers()
+
+    stale_browser.close.assert_awaited_once_with(force=True)
+    assert stale_browser not in browser_pool.inactive_browsers
+    active_retired_browser.close.assert_not_awaited()
+    assert active_retired_browser in browser_pool.inactive_browsers
+
+
+async def test_hung_retired_browser_close_times_out_and_does_not_block_sweep(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A retired browser whose `close()` hangs times out, is dropped, and does not block closing other browsers."""
+    plugin = AsyncMock()
+
+    async def hang(*, force: bool = False) -> None:
+        del force
+        await asyncio.Event().wait()
+
+    hung_browser = AsyncMock(idle_time=timedelta(0), pages=[], is_opening_pages=False)
+    hung_browser.close.side_effect = hang
+    healthy_browser = AsyncMock(idle_time=timedelta(0), pages=[], is_opening_pages=False)
+
+    monkeypatch.setattr(BrowserPool, '_BROWSER_CLOSE_TIMEOUT', timedelta(milliseconds=20), raising=False)
+    browser_pool = BrowserPool(plugins=[plugin])
+    browser_pool._inactive_browsers.extend([hung_browser, healthy_browser])
+
+    await asyncio.wait_for(browser_pool._close_inactive_browsers(), timeout=1.0)
+
+    assert hung_browser not in browser_pool.inactive_browsers
+    assert healthy_browser not in browser_pool.inactive_browsers
+    healthy_browser.close.assert_awaited_once_with(force=False)
+    assert 'did not finish within' in caplog.text
+
+
+async def test_pool_exit_cancels_scheduled_retired_browser_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exiting the pool cancels any pending delayed retired-browser close and closes the browser once."""
+    plugin = AsyncMock()
+    page = AsyncMock()
+    browser = AsyncMock(
+        idle_time=timedelta(0),
+        pages=[page],
+        total_opened_pages=1,
+        has_free_capacity=True,
+        is_opening_pages=False,
+        AUTOMATION_LIBRARY='mock',
+    )
+
+    async def fake_close() -> None:
+        browser.pages.remove(page)
+
+    page.close = AsyncMock(side_effect=fake_close)
+    plugin.AUTOMATION_LIBRARY = 'mock'
+    plugin.browser_type = 'chromium'
+    plugin.browser_new_context_options = {}
+    plugin.new_browser = AsyncMock(return_value=browser)
+    browser.new_page = AsyncMock(return_value=page)
+
+    monkeypatch.setattr(BrowserPool, '_BROWSER_CLOSE_DELAY', timedelta(seconds=60), raising=False)
+    browser_pool = BrowserPool(
+        plugins=[plugin],
+        close_inactive_browsers_interval=timedelta(seconds=30),
+        retire_browser_after_page_count=1,
+    )
+
+    async with browser_pool:
+        await asyncio.sleep(0)  # Let the initial t=0 sweep tick finish before opening the page
+        crawlee_page = await browser_pool.new_page()
+        await crawlee_page.page.close()
+        assert browser in browser_pool._scheduled_close_tasks
+
+    browser.close.assert_awaited_once_with(force=True)
+    assert not browser_pool.inactive_browsers
