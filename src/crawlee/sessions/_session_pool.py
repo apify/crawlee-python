@@ -27,6 +27,9 @@ logger = getLogger(__name__)
 
 CreateSessionFunctionType = Callable[[SessionOptions], Session | Awaitable[Session]]
 
+SessionReuseStrategy = Literal['random', 'round-robin', 'use-until-failure']
+"""How `SessionPool.get_session` picks a session when it's called without `session_id`."""
+
 
 @docs_group('Session management')
 class SessionPool:
@@ -44,6 +47,7 @@ class SessionPool:
         *,
         id: str | None = None,
         max_pool_size: int = 1000,
+        session_reuse_strategy: SessionReuseStrategy = 'random',
         create_session_settings: SessionOptions | None = None,
         create_session_function: CreateSessionFunctionType | None = None,
         proxy_configuration: IProxyConfiguration | None = None,
@@ -62,6 +66,11 @@ class SessionPool:
                 must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`.
             max_pool_size: Maximum number of sessions to maintain in the pool. You can add more sessions to the pool
                 by using the `add_session` method.
+            session_reuse_strategy: How `get_session` picks a session when it's called without `session_id`. With
+                `'random'` and `'round-robin'`, the pool creates a new session on every call until it holds
+                `max_pool_size` sessions, and then picks a random one or cycles through them in order. With
+                `'use-until-failure'`, it keeps returning its first usable session until that session is no longer
+                usable, and creates a new session only when it has no usable one.
             create_session_settings: Default options of the sessions that the pool creates.
             create_session_function: A function, sync or async, that creates a session from the given options. The pool
                 calls it for every new session and for every session restored from the persisted state, with
@@ -124,10 +133,11 @@ class SessionPool:
             SessionPool.__next_id += 1
 
         self._max_pool_size = max_pool_size
+        self._session_reuse_strategy = session_reuse_strategy
+        self._round_robin_index = 0
         self._session_settings = create_session_settings or SessionOptions()
         self._create_session_function = create_session_function or (lambda options: Session(**options))
         self._proxy_configuration = proxy_configuration
-        self._persistence_enabled = persistence_enabled
 
         # Keeps concurrent `get_session` calls from overfilling the pool while a session is being created, and holds
         # them and `add_session` calls until the pool is entered and its restored sessions are recreated.
@@ -342,9 +352,10 @@ class SessionPool:
     async def get_session(self, session_id: str | None = None) -> Session | None:
         """Retrieve a session from the pool.
 
-        Without `session_id`, the pool creates a new session while it has fewer than `max_pool_size` sessions. Once
-        it's full, it picks a random session. If the random session is not usable, retired sessions are removed, and
-        the pool creates a new session if it has room, or picks a random one of the remaining sessions otherwise.
+        Without `session_id`, the pool picks a session by its `session_reuse_strategy`. When the strategy picks none or
+        the picked session isn't usable, a full pool removes its retired sessions. The pool then creates a new session
+        if it has room, or picks one of the remaining sessions if it's still full, for example because `add_session`
+        grew it beyond `max_pool_size`.
 
         With `session_id`, the pool returns the usable session with this ID and doesn't create one.
 
@@ -364,20 +375,21 @@ class SessionPool:
         async with self._lock:
             self._raise_if_deactivated()
 
-            if self.session_count < self._max_pool_size:
-                return await self._create_new_session()
-
-            session = self._get_random_session()
-
-            if session.is_usable:
+            session = self._pick_session()
+            if session is not None:
                 return session
 
-            # If the random session is not usable, clean up and create a new session. A pool that `add_session` grew
-            # beyond `max_pool_size` can still be full after the cleanup, so it picks one of the remaining sessions.
-            self._remove_retired_sessions()
+            # A full pool removes its retired sessions to make room for a new one. A pool grown beyond `max_pool_size`
+            # by `add_session` or a restored record can still be full after that, so it reuses one of its sessions.
+            if self.session_count >= self._max_pool_size:
+                self._remove_retired_sessions()
             if self.session_count < self._max_pool_size:
                 return await self._create_new_session()
-            return self._get_random_session()
+
+            session = self._pick_session()
+            if session is None:
+                raise ValueError('No sessions available in the pool.')
+            return session
 
     async def _get_session_by_id(self, session_id: str) -> Session | None:
         """Get the usable session with the given ID, without waiting for a session that's being created."""
@@ -401,6 +413,7 @@ class SessionPool:
         Use `reset_store` to clear the persisted record as well.
         """
         self._state.reset()
+        self._round_robin_index = 0
 
     async def reset_store(self) -> None:
         """Clear the persisted pool record, leaving the in-memory sessions alone.
@@ -464,12 +477,29 @@ class SessionPool:
         existing_session = self._state.current_value.sessions.get(session_id)
         return existing_session is not None and existing_session.is_usable
 
-    def _get_random_session(self) -> Session:
-        """Get a random session from the pool."""
-        state = self._state.current_value
-        if not state.sessions:
-            raise ValueError('No sessions available in the pool.')
-        return random.choice(list(state.sessions.values()))
+    def _pick_session(self) -> Session | None:
+        """Pick a usable session by the session reuse strategy, or return `None` if the strategy reuses none."""
+        sessions = self._state.current_value.sessions
+
+        if self._session_reuse_strategy == 'use-until-failure':
+            for session in sessions.values():
+                if session.is_usable:
+                    return session
+            return None
+
+        # The other strategies fill the pool before they reuse a session.
+        if not sessions or len(sessions) < self._max_pool_size:
+            return None
+
+        session_list = list(sessions.values())
+        if self._session_reuse_strategy == 'round-robin':
+            index = self._round_robin_index % len(session_list)
+            self._round_robin_index = index + 1
+            session = session_list[index]
+        else:
+            session = random.choice(session_list)
+
+        return session if session.is_usable else None
 
     def _remove_retired_sessions(self) -> None:
         """Remove all sessions from the pool that are no longer usable."""
