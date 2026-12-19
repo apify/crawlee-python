@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from typing import Self
 
     from crawlee.configuration import Configuration
+    from crawlee.storage_backends import StorageBackend
 
     from ._load_signal import ILoadSignal
 
@@ -65,17 +66,21 @@ class Snapshotter:
         *,
         max_sample_window: timedelta,
         configuration: Configuration | None = None,
+        storage_backend: StorageBackend | None = None,
     ) -> None:
         """Initialize a new instance.
 
         Args:
             load_signals: The built-in signals to build, and the custom signals to drive alongside them.
             max_sample_window: The longest window the signals are sampled over, and so how much history they keep.
-            configuration: The `Configuration` handed to the signals when they start. Uses the global one if not
-                provided.
+            configuration: The `Configuration` handed to the signals when they start. If not provided, the one active
+                when they start: the crawler's within its methods, the global one elsewhere.
+            storage_backend: The storage backend handed to the signals when they start. If not provided, they use the
+                one active when they start.
         """
         self._max_sample_window = max_sample_window
         self._configuration = configuration
+        self._storage_backend = storage_backend
         self._load_signals: list[ILoadSignal] = []
 
         if load_signals.memory is not False:
@@ -102,6 +107,7 @@ class Snapshotter:
         context = LoadSignalStartContext(
             max_sample_window=self._max_sample_window,
             configuration=self._configuration or service_locator.get_configuration(),
+            storage_backend=self._storage_backend,
         )
 
         async with AsyncExitStack() as started:

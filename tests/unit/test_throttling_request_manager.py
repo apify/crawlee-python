@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import contextmanager
+from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 import pytest
 
 from crawlee._request import Request
-from crawlee._service_locator import ServiceLocator
+from crawlee._service_locator import ServiceLocator, active_service_locator
 from crawlee._utils.http import parse_retry_after_header
 from crawlee.configuration import Configuration
 from crawlee.request_loaders import MinIntervalSignal, PacingSignal, RateLimitedSignal, WaitingStatus
@@ -1683,6 +1684,21 @@ async def test_default_inner_opened_on_first_use(
     opener.assert_any_await(storage_backend=memory_storage_backend, configuration=service_locator.get_configuration())
     assert manager.inner is not None
     assert (await manager.inner.check_readiness()).status == 'ready'
+
+
+async def test_default_locator_taken_at_creation(
+    service_locator: ServiceLocator,
+    memory_storage_backend: MemoryStorageBackend,
+) -> None:
+    """Without `service_locator`, the manager opens its stores with the service locator active when it's created."""
+    opener = AsyncMock(side_effect=RequestQueue.open)
+    context = copy_context()
+    context.run(active_service_locator.set, service_locator)
+    manager = context.run(ThrottlingRequestManager, domains=TEST_DOMAINS, request_manager_opener=opener)
+
+    await manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page1')
+
+    opener.assert_any_await(storage_backend=memory_storage_backend, configuration=service_locator.get_configuration())
 
 
 async def test_default_inner_opened_once(service_locator: ServiceLocator) -> None:

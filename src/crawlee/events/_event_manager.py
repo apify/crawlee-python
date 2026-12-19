@@ -193,7 +193,7 @@ class EventManager:
         self._leave_other_loop(loop)
 
         if not self._active:
-            self._start(loop)
+            self._start_detached(loop)
 
         self._entered = True
         return self
@@ -273,7 +273,7 @@ class EventManager:
             self._leave_other_loop(loop)
 
             if self.supports_lazy_start and not self._active:
-                self._start(loop)
+                self._start_detached(loop)
 
         if not self.supports_lazy_start and not self._active:
             raise RuntimeError(
@@ -411,6 +411,16 @@ class EventManager:
             self._shutdown_task.cancel()
 
         self._forget_loop()
+
+    def _start_detached(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Call `_start` without the service locator of a crawler and without the timeouts of the caller.
+
+        The whole process shares the manager, so its tasks must not keep the services of the crawler that started it.
+        """
+        # Import here to avoid circular imports.
+        from crawlee._service_locator import context_without_service_scope  # noqa: PLC0415
+
+        context_without_service_scope().run(self._start, loop)
 
     def _start(self, loop: asyncio.AbstractEventLoop) -> None:
         """Start the recurring work of the manager in the event loop, which is the running one."""

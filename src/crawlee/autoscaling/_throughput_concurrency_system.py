@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from crawlee._types import ConcurrencySettings
     from crawlee.configuration import Configuration
+    from crawlee.storage_backends import StorageBackend
 
     from ._snapshotter import LoadSignalsOptions
     from ._system_status import SystemStatus
@@ -223,6 +224,7 @@ class ThroughputConcurrencySystem(ConcurrencySystem):
         snapshot_history: timedelta = timedelta(seconds=30),
         current_history: timedelta = timedelta(seconds=5),
         configuration: Configuration | None = None,
+        storage_backend: StorageBackend | None = None,
     ) -> None:
         """Initialize a new instance.
 
@@ -243,6 +245,7 @@ class ThroughputConcurrencySystem(ConcurrencySystem):
             snapshot_history=snapshot_history,
             current_history=current_history,
             configuration=configuration,
+            storage_backend=storage_backend,
         )
         warnings.warn(
             'The `ThroughputConcurrencySystem` is experimental and may change or be removed in future releases.',

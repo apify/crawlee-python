@@ -6,6 +6,7 @@ import re
 import string
 from typing import TYPE_CHECKING
 
+from crawlee._service_locator import active_service_locator
 from crawlee.storages import KeyValueStore
 
 if TYPE_CHECKING:
@@ -22,6 +23,8 @@ class ErrorSnapshotter:
 
     def __init__(self, *, snapshot_kvs_name: str | None = None) -> None:
         self._kvs_name = snapshot_kvs_name
+        # Taken at creation, so that the snapshots stay in one storage backend, whichever crawler uses them.
+        self._service_locator = active_service_locator.get()
 
     async def capture_snapshot(
         self,
@@ -42,7 +45,11 @@ class ErrorSnapshotter:
             context: Context that is used to get the snapshot.
         """
         if snapshot := await context.get_snapshot():
-            kvs = await KeyValueStore.open(name=self._kvs_name)
+            kvs = await KeyValueStore.open(
+                name=self._kvs_name,
+                configuration=self._service_locator.get_configuration(),
+                storage_backend=self._service_locator.get_storage_backend(),
+            )
             snapshot_base_name = self._get_snapshot_base_name(error_message, file_and_line)
 
             async with asyncio.TaskGroup() as tg:

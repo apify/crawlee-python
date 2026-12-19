@@ -66,7 +66,7 @@ The following example sets the log level to `WARNING`, so the crawler's `INFO` m
 
 If nothing is registered, the first call to `service_locator.get_configuration()` creates a default `Configuration` from the environment and keeps it. Once the service locator holds a configuration, setting a different instance raises a <ApiLink to="class/ServiceConflictError">`ServiceConflictError`</ApiLink>. Setting the same instance again is allowed. A crawler created without arguments retrieves the global configuration, so call `set_configuration()` before that. For details, see [Service locator](./service-locator#conflict-prevention).
 
-`get_global_configuration()` is a class method. Called on a subclass of `Configuration`, it raises a `TypeError` when the global instance isn't of that subclass.
+`get_global_configuration()` is a class method. Called on a subclass of `Configuration`, it raises a `TypeError` when the configuration that `service_locator.get_configuration()` returns isn't of that subclass.
 
 ## Applying a configuration to one crawler
 
@@ -76,12 +76,14 @@ Pass a `Configuration` to the crawler's `configuration` argument to use it for t
     {CrawlerConfigurationExample}
 </RunnableCodeBlock>
 
-The crawler still reads the global service locator for the services you don't pass, and some components always read it. If no global configuration is registered yet, creating or running the crawler registers a default one, so a later `service_locator.set_configuration()` call raises a `ServiceConflictError`. Register any global configuration before you create the crawler.
+While the crawler's methods run, request handlers included, its configuration is the active one. `service_locator.get_configuration()` and `Configuration.get_global_configuration()` return it there, and so the components the crawler creates read it, such as the log level applied when the crawler configures logging and the browser launch defaults `headless`, `default_browser_path`, and `disable_browser_sandbox`. For details, see [Service locator](./service-locator#services-in-crawler-methods).
 
-A few settings are always read from the global configuration, whatever you pass to the crawler:
+For the services you don't pass, the crawler uses the ones active where you create it, which are the global ones outside the methods of another crawler. If no global configuration is registered yet, creating a crawler without a `configuration` registers a default one, so a later `service_locator.set_configuration()` call raises a `ServiceConflictError`. Register any global configuration before you create the crawler.
 
-- The log level that the crawler applies when it configures logging.
-- The browser launch defaults `headless`, `default_browser_path`, and `disable_browser_sandbox`.
-- The event intervals, since the whole process shares one event manager.
+A few settings apply to the whole process, so the first configuration to apply them wins:
 
-To change these settings, register the configuration globally or configure the component directly, for example with the `headless` argument of <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>.
+- The log level. A crawler applies it only when it configures logging, which it does while the root logger has no handlers.
+- The level of the `httpx2` logger. An `HttpxHttpClient` sets it whenever it opens a connection pool, so the pool opened last wins.
+- The event intervals, since the whole process shares one event manager. The default event manager takes them from the configuration active where something first uses it, such as the first crawler run.
+
+To control these settings, configure logging yourself and register the event manager with `service_locator.set_event_manager()` before the first crawler runs.

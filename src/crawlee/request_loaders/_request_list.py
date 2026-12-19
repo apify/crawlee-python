@@ -13,6 +13,7 @@ from pydantic.alias_generators import to_camel
 from typing_extensions import override
 
 from crawlee._request import Request
+from crawlee._service_locator import active_service_locator
 from crawlee._utils.docs import docs_group
 from crawlee._utils.ids import validate_key
 from crawlee.request_loaders._request_loader import RequestLoader
@@ -99,6 +100,8 @@ class RequestList(RequestLoader):
                 persist_requests_key = f'CRAWLEE_REQUEST_LIST_REQUESTS_{name}'
 
         self._persist_state_key = persist_state_key
+        # Taken at creation, so that the list keeps its data in one storage backend, whichever crawler uses it.
+        self._service_locator = active_service_locator.get()
         self._state = RecoverableState(
             default_state=state if state is not None else RequestListState(),
             persistence_enabled=bool(persist_state_key),
@@ -179,7 +182,10 @@ class RequestList(RequestLoader):
 
         # If the RequestList is configured to persist request data, ensure that a copy of request data is used
         if self._persist_requests_key:
-            key_value_store = await KeyValueStore.open()
+            key_value_store = await KeyValueStore.open(
+                configuration=self._service_locator.get_configuration(),
+                storage_backend=self._service_locator.get_storage_backend(),
+            )
             persisted_requests = await key_value_store.get_value(self._persist_requests_key)
 
             if persisted_requests is None:
@@ -230,7 +236,10 @@ class RequestList(RequestLoader):
         # Persisted only after the checks above, so that a mismatch doesn't persist requests that the saved position
         # doesn't fit.
         if self._persist_requests_key and requests_to_persist is not None:
-            key_value_store = await KeyValueStore.open()
+            key_value_store = await KeyValueStore.open(
+                configuration=self._service_locator.get_configuration(),
+                storage_backend=self._service_locator.get_storage_backend(),
+            )
             # A gzipped JSON array of the requests, the same as in Crawlee JS, keeps the record of a large list small.
             serialized_requests = json.dumps(
                 [request.model_dump(mode='json', by_alias=True) for request in requests_to_persist.requests]
