@@ -5,12 +5,14 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from typing_extensions import override
 
-from crawlee._types import BasicCrawlingContext
+from crawlee._types import BasicCrawlingContext, PageSnapshot
 from crawlee._utils.docs import docs_group
 from crawlee.crawlers import AbstractHttpParser, ParsedHttpCrawlingContext, PlaywrightCrawlingContext
 from crawlee.crawlers._abstract_http._http_crawling_context import HttpCrawlingContext
 from crawlee.crawlers._playwright._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
+from crawlee.crawlers._playwright._playwright_pre_nav_crawling_context import get_playwright_page_snapshot
 from crawlee.crawlers._playwright._types import PlaywrightHttpResponse
 
 if TYPE_CHECKING:
@@ -180,6 +182,13 @@ class AdaptivePlaywrightCrawlingContext(
         if self._page:
             return await self._static_parser.parse_text(await self.page.content())
         return self.parsed_content
+
+    @override
+    async def get_snapshot(self) -> PageSnapshot:
+        """Get snapshot of crawled page using the Playwright page when available."""
+        if self._page is not None:
+            return await get_playwright_page_snapshot(self._page, self.request.url, self.log)
+        return await super().get_snapshot()
 
     @classmethod
     def from_parsed_http_crawling_context(

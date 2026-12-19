@@ -7,9 +7,29 @@ from crawlee._types import BasicCrawlingContext, PageSnapshot
 from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
+    import logging
+
     from playwright.async_api import Page
 
     from ._types import BlockRequestsFunction, GotoOptions
+
+
+async def get_playwright_page_snapshot(page: Page, request_url: str, log: logging.Logger) -> PageSnapshot:
+    """Capture HTML and JPEG screenshot from a Playwright page."""
+    html = None
+    screenshot = None
+
+    try:
+        html = await page.content()
+    except Exception:
+        log.exception('Failed to get html snapshot for %s.', request_url)
+
+    try:
+        screenshot = await page.screenshot(full_page=True, type='jpeg')
+    except Exception:
+        log.exception('Failed to get page screenshot for %s.', request_url)
+
+    return PageSnapshot(html=html, screenshot=screenshot)
 
 
 @dataclass(frozen=True)
@@ -31,17 +51,4 @@ class PlaywrightPreNavCrawlingContext(BasicCrawlingContext):
 
     async def get_snapshot(self) -> PageSnapshot:
         """Get snapshot of crawled page."""
-        html = None
-        screenshot = None
-
-        try:
-            html = await self.page.content()
-        except Exception:
-            self.log.exception('Failed to get html snapshot for %s.', self.request.url)
-
-        try:
-            screenshot = await self.page.screenshot(full_page=True, type='jpeg')
-        except Exception:
-            self.log.exception('Failed to get page screenshot for %s.', self.request.url)
-
-        return PageSnapshot(html=html, screenshot=screenshot)
+        return await get_playwright_page_snapshot(self.page, self.request.url, self.log)

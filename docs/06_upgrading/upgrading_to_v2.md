@@ -282,6 +282,8 @@ When the error handler sets `context.request.no_retry`, the request now fails ri
 
 In the error handler, `context.request.retry_count` is the number of retries before the failed attempt. In v1, for errors other than `SessionError`, the crawler increased it before it called the error handler.
 
+In `AdaptivePlaywrightCrawler`, the `error_handler` and the `failed_request_handler` now receive `AdaptivePlaywrightCrawlingContext` when a request handler fails or times out, rather than `PlaywrightCrawlingContext`.
+
 ## A timeout in the error handling retries the request
 
 The crawler gives the handling of a failed request `internal_timeout` to finish, which `context.extend_timeout()` extends. The handling covers the `error_handler`, the `failed_request_handler`, and giving the request back to the request manager or marking it as failed. When the time runs out for a request that can still be retried, the crawler now logs a warning and retries the request. The attempt counts towards `max_request_retries`, and a `SessionError` retires the session. When the time runs out in the `failed_request_handler`, the request stays failed, and the crawler logs a warning and goes on. In v1, both timeouts ended the crawl, and the handling of a `SessionError` had no time limit. Any other timeout for a request with no retries left, or one whose error handler has set `no_retry`, still ends the crawl, such as a timeout in marking it as failed.
