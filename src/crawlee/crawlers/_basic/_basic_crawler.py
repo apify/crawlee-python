@@ -106,7 +106,7 @@ if TYPE_CHECKING:
 
 TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, default=BasicCrawlingContext)
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
-TRequestIterator = TypeVar('TRequestIterator', str, Request)
+TRequestIterator = TypeVar('TRequestIterator', bound=str | Request)
 TParams = ParamSpec('TParams')
 T = TypeVar('T')
 
@@ -1380,18 +1380,15 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         return send_request
 
-    def _convert_url_to_request_iterator(self, urls: Sequence[str | Request], base_url: str) -> Iterator[Request]:
-        """Convert a sequence of URLs or Request objects to an iterator of Request objects."""
+    def _convert_url_to_absolute_url_iterator(
+        self, urls: Sequence[str | Request], base_url: str
+    ) -> Iterator[str | Request]:
+        """Convert relative URL strings to absolute URLs and keep `Request` objects as they are."""
         for url in urls:
-            # If the request is a Request object, keep it as it is
-            if isinstance(url, Request):
-                yield url
-            # If the request is a string, convert it to Request object with absolute_url.
-            elif isinstance(url, str) and not is_url_absolute(url):
-                absolute_url = convert_to_absolute_url(base_url, url)
-                yield Request.from_url(absolute_url)
+            if isinstance(url, str) and not is_url_absolute(url):
+                yield convert_to_absolute_url(base_url, url)
             else:
-                yield Request.from_url(url)
+                yield url
 
     async def _add_requests(
         self,
@@ -1416,9 +1413,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         context_aware_requests = list[Request]()
         base_url = kwargs.get('base_url') or context.request.loaded_url or context.request.url
-        requests_iterator = self._convert_url_to_request_iterator(requests, base_url)
+        requests_iterator = self._convert_url_to_absolute_url_iterator(requests, base_url)
         filter_requests_iterator = self._enqueue_links_filter_iterator(requests_iterator, context.request.url, **kwargs)
-        for dst_request in filter_requests_iterator:
+        for dst in filter_requests_iterator:
+            # Build `Request` objects only after the filter, since `Request` rejects the URL schemes the filter skips.
+            dst_request = (
+                dst if isinstance(dst, Request) else Request.from_url(dst, enqueue_strategy=kwargs.get('strategy'))
+            )
             # Update the crawl depth of the request.
             dst_request.crawl_depth = context.request.crawl_depth + 1
 

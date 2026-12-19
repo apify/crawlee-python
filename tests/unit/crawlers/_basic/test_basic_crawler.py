@@ -40,6 +40,7 @@ from crawlee.events import Event, EventCrawlerStatusData, LocalEventManager
 from crawlee.http_clients import HttpClient
 from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.request_loaders import RequestList, RequestManagerTandem, ThrottlingRequestManager
+from crawlee.router import Router
 from crawlee.sessions import Session, SessionPool
 from crawlee.statistics import FinalStatistics, StatisticsState
 from crawlee.storage_clients import FileSystemStorageClient, MemoryStorageClient
@@ -233,6 +234,42 @@ async def test_processes_requests_from_run_args() -> None:
     await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'])
 
     assert calls == ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
+
+
+async def test_router_passed_as_request_handler() -> None:
+    """A `Router` passed as `request_handler` becomes the crawler's router and handles the requests."""
+    router = Router[BasicCrawlingContext]()
+    visit = Mock()
+
+    @router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        visit(context.request.url)
+
+    crawler = BasicCrawler(request_handler=router)
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert crawler.router is router
+    visit.assert_called_once_with('https://a.placeholder.com')
+
+
+async def test_router_can_be_assigned_only_once() -> None:
+    """A router assigned to `BasicCrawler.router` handles the requests, and assigning a second router raises."""
+    router = Router[BasicCrawlingContext]()
+    visit = Mock()
+
+    @router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        visit(context.request.url)
+
+    crawler = BasicCrawler()
+    crawler.router = router
+
+    with pytest.raises(RuntimeError, match='A router is already set'):
+        crawler.router = Router[BasicCrawlingContext]()
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    visit.assert_called_once_with('https://a.placeholder.com')
 
 
 async def test_allows_multiple_run_calls() -> None:
@@ -503,9 +540,16 @@ async def test_session_error_handler_replacement_ignored_when_rotations_exhauste
     assert original_request.was_already_handled
 
 
-async def test_session_error_handler_exception_is_wrapped() -> None:
+@pytest.mark.parametrize(
+    'max_session_rotations',
+    [
+        pytest.param(2, id='rotations-left'),
+        pytest.param(1, id='rotations-exhausted'),
+    ],
+)
+async def test_session_error_handler_exception_is_wrapped(max_session_rotations: int) -> None:
     """Exceptions from error_handler on SessionError path become UserDefinedErrorHandlerError."""
-    crawler = BasicCrawler(max_session_rotations=2)
+    crawler = BasicCrawler(max_session_rotations=max_session_rotations)
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
@@ -631,6 +675,25 @@ async def test_handles_error_in_failed_request_handler() -> None:
 
     with pytest.raises(UserDefinedErrorHandlerError):
         await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'])
+
+
+async def test_error_while_handling_failed_request_ends_crawl(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error from the RQ while a failed request is retried ends the crawl, is logged, and reaches the caller."""
+    queue = await RequestQueue.open()
+    monkeypatch.setattr(queue, 'reclaim_request', AsyncMock(side_effect=RuntimeError('Storage unavailable')))
+    crawler = BasicCrawler(request_manager=queue, configure_logging=False)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        raise ValueError('Arbitrary crash for testing purposes')
+
+    with caplog.at_level(logging.ERROR, logger='crawlee'), pytest.raises(RuntimeError, match='Storage unavailable'):
+        # If the error does not end the crawl, the request is never handled and `run` does not return.
+        await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=30)
+
+    assert 'An exception occurred during handling of failed request' in caplog.text
 
 
 async def test_send_request_forwards_timeout_to_http_client() -> None:
@@ -880,6 +943,51 @@ def test_enqueue_links_filter_skips_url_with_invalid_idna_host() -> None:
     filtered = crawler._enqueue_links_filter_iterator(iter(urls), 'http://example.com/', strategy='same-hostname')
 
     assert list(filtered) == ['http://example.com/a', 'http://example.com/b']
+
+
+def test_enqueue_links_filter_warns_once_per_call(caplog: pytest.LogCaptureFixture) -> None:
+    """The enqueue links filter logs each kind of rejected URL once per call and stays silent on strategy mismatches."""
+    crawler = BasicCrawler(configure_logging=False)
+    origin_url = 'http://example.com/'
+    urls = [
+        'mailto:a@example.com',
+        'http:///no-host-a',
+        'javascript:void(0)',
+        'https:///no-host-b',
+        'ftp://example.com/file',
+        'http://other.com/',
+        'http://example.com/a',
+    ]
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        for _ in range(2):
+            filtered = crawler._enqueue_links_filter_iterator(iter(urls), origin_url, strategy='same-hostname')
+            assert list(filtered) == ['http://example.com/a']
+
+    messages = [record.getMessage() for record in caplog.records if 'Skipping enqueue' in record.getMessage()]
+    assert len(messages) == 4
+    assert sum('unsupported URL scheme' in message for message in messages) == 2
+    assert sum('Missing hostname in target_url' in message for message in messages) == 2
+
+
+async def test_add_requests_skips_urls_with_unsupported_scheme(caplog: pytest.LogCaptureFixture) -> None:
+    """`context.add_requests` skips non-HTTP URLs with one warning and enqueues the other URLs."""
+    crawler = BasicCrawler()
+    visit = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        visit(context.request.url)
+        if context.request.url == 'https://a.placeholder.com/':
+            await context.add_requests(['mailto:a@b.com', 'javascript:void(0)', 'https://a.placeholder.com/next'])
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        stats = await crawler.run(['https://a.placeholder.com/'])
+
+    assert visit.call_args_list == [call('https://a.placeholder.com/'), call('https://a.placeholder.com/next')]
+    assert stats.requests_failed == 0
+    scheme_warnings = [record for record in caplog.records if 'unsupported URL scheme' in record.getMessage()]
+    assert len(scheme_warnings) == 1
 
 
 async def test_final_statistics() -> None:
@@ -3003,10 +3111,10 @@ async def test_sigint_without_loop_signal_handlers(caplog: pytest.LogCaptureFixt
     assert signal.getsignal(signal.SIGINT) is sigint_handler_before_run
 
 
-def _create_robots_txt_http_client() -> Mock:
-    """Create an HTTP client double that serves a robots.txt file disallowing `/private`."""
+def _create_robots_txt_http_client(content: bytes = b'User-agent: *\nDisallow: /private') -> Mock:
+    """Create an HTTP client double that serves a robots.txt file with `content`, by default disallowing `/private`."""
     http_client = Mock(spec=HttpClient)
-    response = Mock(status_code=200, read=AsyncMock(return_value=b'User-agent: *\nDisallow: /private'))
+    response = Mock(status_code=200, read=AsyncMock(return_value=content))
     http_client.send_request = AsyncMock(return_value=response)
     return http_client
 
@@ -3108,3 +3216,69 @@ async def test_robots_txt_proxy_lookup_error_allows_all_urls() -> None:
 
     assert new_url_function.call_count == BasicCrawler._ROBOTS_TXT_MAX_ATTEMPTS
     http_client.send_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ('robots_txt', 'expected_calls'),
+    [
+        pytest.param(
+            b'User-agent: *\nCrawl-delay: 5\nDisallow: /private',
+            [call('https://site.placeholder.com/page', 5)],
+            id='crawl-delay',
+        ),
+        pytest.param(b'User-agent: *\nDisallow: /private', [], id='no-crawl-delay'),
+    ],
+)
+async def test_robots_txt_crawl_delay_reaches_throttling_request_manager(
+    monkeypatch: pytest.MonkeyPatch, robots_txt: bytes, expected_calls: list[Any]
+) -> None:
+    """A robots.txt `Crawl-delay` is passed to the `ThrottlingRequestManager`, and nothing is passed without one."""
+    throttler = ThrottlingRequestManager(
+        await RequestQueue.open(),
+        domains=['site.placeholder.com'],
+        request_manager_opener=RequestQueue.open,
+    )
+    set_crawl_delay = Mock(wraps=throttler.set_crawl_delay)
+    monkeypatch.setattr(throttler, 'set_crawl_delay', set_crawl_delay)
+    crawler = BasicCrawler(
+        http_client=_create_robots_txt_http_client(robots_txt),
+        request_manager=throttler,
+        respect_robots_txt_file=True,
+    )
+
+    await crawler.add_requests(['https://site.placeholder.com/page'])
+
+    assert set_crawl_delay.call_args_list == expected_calls
+
+
+async def test_add_requests_skips_urls_disallowed_by_robots_txt(caplog: pytest.LogCaptureFixture) -> None:
+    """`add_requests` passes each URL disallowed by robots.txt to `on_skipped_request` and logs one warning."""
+    crawler = BasicCrawler(
+        http_client=_create_robots_txt_http_client(),
+        respect_robots_txt_file=True,
+        configure_logging=False,
+    )
+    on_skipped_request = AsyncMock()
+    crawler.on_skipped_request(on_skipped_request)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        await crawler.add_requests(
+            [
+                'https://site.placeholder.com/public',
+                'https://site.placeholder.com/private/a',
+                Request.from_url('https://site.placeholder.com/private/b'),
+            ]
+        )
+
+    assert on_skipped_request.await_count == 2
+    on_skipped_request.assert_has_awaits(
+        [
+            call('https://site.placeholder.com/private/a', 'robots_txt'),
+            call('https://site.placeholder.com/private/b', 'robots_txt'),
+        ],
+        any_order=True,
+    )
+    warnings = [record for record in caplog.records if 'disallowed based on the robots.txt file' in record.getMessage()]
+    assert len(warnings) == 1
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.get_total_count() == 1
