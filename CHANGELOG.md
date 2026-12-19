@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug Fixes
 
 - Skip unsupported URL schemes in `context.add_requests` ([#2785](https://github.com/apify/crawlee-python/pull/2785)) ([95b10bb](https://github.com/apify/crawlee-python/commit/95b10bbad235e831f35ba72d717a60bdd5d8ba63)) by [@vdusek](https://github.com/vdusek)
+- **adaptive-crawler:** Persist default statistics across restarts ([#2789](https://github.com/apify/crawlee-python/pull/2789)) ([9d4d170](https://github.com/apify/crawlee-python/commit/9d4d170aa9180360114772b4dec708292cd964b3)) by [@vdusek](https://github.com/vdusek)
+- **sql:** Release request locks in `SqlStorageClient.close()` ([#2788](https://github.com/apify/crawlee-python/pull/2788)) ([3512575](https://github.com/apify/crawlee-python/commit/35125755482c91fa6c6c2ece0dd2b3609ebf08a1)) by [@vdusek](https://github.com/vdusek)
 
 <!-- git-cliff-unreleased-end -->
 
