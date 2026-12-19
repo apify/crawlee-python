@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
@@ -33,6 +34,7 @@ from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.crawlers._playwright._playwright_crawler import _PlaywrightCrawlerAdditionalOptions
 from crawlee.errors import (
     ContextPipelineInitializationError,
+    ContextPipelineInterruptedError,
     RequestHandlerError,
     RequestThrottledError,
     UserDefinedErrorHandlerError,
@@ -150,6 +152,7 @@ class AdaptivePlaywrightCrawler(
         rendering_type_predictor: RenderingTypePredictor | None = None,
         result_checker: Callable[[RequestHandlerRunResult], bool] | None = None,
         result_comparator: Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool] | None = None,
+        should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
         statistics: Statistics[TStatisticsState] | None = None,
@@ -166,6 +169,12 @@ class AdaptivePlaywrightCrawler(
                 model. Keep a predictor passed in open with `async with` until every crawler using it has finished.
             result_checker: Function that evaluates whether crawling result is valid or not.
             result_comparator: Function that compares two crawling results and decides whether they are equivalent.
+            should_propagate_error: Optional callback called when a static sub-crawler run raises an exception. It
+                receives the unwrapped exception (for example `HttpClientStatusCodeError` rather than
+                `ContextPipelineInitializationError`) and the crawling context, and may be synchronous or
+                asynchronous. If it returns `True`, the error is propagated into normal retry handling instead of
+                falling back to the browser sub-crawler. By default, every error falls back to the browser
+                sub-crawler.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
             static_crawler_specific_kwargs: `AbstractHttpCrawler` only kwargs that are passed to the sub crawler.
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
@@ -183,6 +192,7 @@ class AdaptivePlaywrightCrawler(
         # Adaptive crawling related.
         self.result_checker = result_checker or (lambda _: True)
         self.result_comparator = result_comparator or create_default_comparator(result_checker)
+        self.should_propagate_error = should_propagate_error or (lambda _error, _context: False)
 
         # For the robots.txt files this crawler fetches itself. The sub crawlers get the option below.
         self._save_response_cookies = save_response_cookies
@@ -357,6 +367,7 @@ class AdaptivePlaywrightCrawler(
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
+        should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[
         ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag, TFactoryStatisticsState
@@ -368,6 +379,7 @@ class AdaptivePlaywrightCrawler(
             rendering_type_predictor=rendering_type_predictor,
             result_checker=result_checker,
             result_comparator=result_comparator,
+            should_propagate_error=should_propagate_error,
             static_parser=BeautifulSoupParser(parser=parser_type),
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             save_response_cookies=save_response_cookies,
@@ -385,6 +397,7 @@ class AdaptivePlaywrightCrawler(
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
+        should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector, TFactoryStatisticsState]:
         """Create `AdaptivePlaywrightCrawler` that uses `Parsel` for parsing static content."""
@@ -394,6 +407,7 @@ class AdaptivePlaywrightCrawler(
             rendering_type_predictor=rendering_type_predictor,
             result_checker=result_checker,
             result_comparator=result_comparator,
+            should_propagate_error=should_propagate_error,
             static_parser=ParselParser(),
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             save_response_cookies=save_response_cookies,
@@ -534,6 +548,21 @@ class AdaptivePlaywrightCrawler(
                 ):
                     raise static_run.exception
                 if static_run.exception:
+                    actual_error = (
+                        static_run.exception.wrapped_exception
+                        if isinstance(static_run.exception, (ContextPipelineInitializationError, RequestHandlerError))
+                        else static_run.exception
+                    )
+                    if isinstance(actual_error, ContextPipelineInterruptedError):
+                        raise static_run.exception
+                    try:
+                        should_propagate = self.should_propagate_error(actual_error, context)
+                        if inspect.isawaitable(should_propagate):
+                            should_propagate = await should_propagate
+                    except Exception as e:
+                        raise RequestHandlerError(e, context) from e
+                    if should_propagate:
+                        raise static_run.exception
                     context.log.error(
                         'Static crawler: failed for %s', context.request.url, exc_info=static_run.exception
                     )

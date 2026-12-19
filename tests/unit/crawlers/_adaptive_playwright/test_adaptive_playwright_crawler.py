@@ -3,8 +3,8 @@ from __future__ import annotations
 import logging
 import sys
 from datetime import timedelta
-from typing import TYPE_CHECKING
-from unittest.mock import create_autospec, patch
+from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 
@@ -14,6 +14,7 @@ from crawlee.browsers import BrowserPool
 from crawlee.crawlers import AdaptivePlaywrightCrawler, AdaptivePlaywrightCrawlerStatisticState, BasicCrawler
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler import _NonPersistentStatistics
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
+from crawlee.crawlers._beautifulsoup._beautifulsoup_parser import BeautifulSoupParser
 from crawlee.events import Event, EventManager, EventPersistStateData
 from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.sessions import SessionPool
@@ -92,6 +93,7 @@ def test_rejects_plain_statistics(factory: Callable[..., AdaptivePlaywrightCrawl
     ],
 )
 def test_import_error_handled(optional_module_name: str) -> None:
+    """Verify missing optional adaptive dependencies raise ImportError."""
     # Block the package and all its cached submodules to prevent submodule cache entries
     # from bypassing the blocked top-level package.
     blocked = {
@@ -290,3 +292,30 @@ def test_ids_are_free_when_sub_crawler_fails() -> None:
 
     BasicCrawler(id='adaptive')
     BasicCrawler(id='1')
+
+
+@pytest.mark.parametrize(
+    'crawler_factory',
+    [
+        pytest.param(
+            lambda **kwargs: AdaptivePlaywrightCrawler(static_parser=BeautifulSoupParser(), **kwargs),
+            id='init',
+        ),
+        pytest.param(
+            AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser,
+            id='beautifulsoup-factory',
+        ),
+        pytest.param(
+            AdaptivePlaywrightCrawler.with_parsel_static_parser,
+            id='parsel-factory',
+        ),
+    ],
+)
+def test_factory_forwards_should_propagate_error(
+    crawler_factory: Callable[..., AdaptivePlaywrightCrawler[Any, Any, Any, Any]],
+) -> None:
+    """Forward `should_propagate_error` from constructors and factory helpers."""
+    predicate = Mock(return_value=True)
+    crawler = crawler_factory(should_propagate_error=predicate)
+
+    assert crawler.should_propagate_error is predicate
