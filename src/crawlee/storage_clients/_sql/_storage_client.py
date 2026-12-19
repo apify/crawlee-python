@@ -4,6 +4,7 @@ import warnings
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
+from weakref import WeakSet
 
 from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -77,6 +78,7 @@ class SqlStorageClient(StorageClient):
 
         self._listeners_registered = False
         self._dialect_name: str | None = None
+        self._rq_clients: WeakSet[SqlRequestQueueClient] = WeakSet()
 
         # Call the notification only once
         warnings.warn(
@@ -155,8 +157,15 @@ class SqlStorageClient(StorageClient):
             self._initialized = True
 
     async def close(self) -> None:
-        """Close the database connection pool."""
+        """Close the database connection pool.
+
+        Requests that the RQ clients prefetched but did not hand out are unlocked first, so that other clients can
+        fetch them right away.
+        """
         if self._engine is not None:
+            for rq_client in list(self._rq_clients):
+                await rq_client._release_pending_fetch_cache()  # noqa: SLF001
+
             if self._listeners_registered:
                 event.remove(self._engine.sync_engine, 'connect', self._on_connect)
                 self._listeners_registered = False
@@ -236,6 +245,7 @@ class SqlStorageClient(StorageClient):
             alias=alias,
             storage_client=self,
         )
+        self._rq_clients.add(client)
 
         await self._purge_if_needed(client, configuration)
         return client

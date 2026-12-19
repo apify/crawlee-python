@@ -690,6 +690,34 @@ class SqlRequestQueueClient(
 
         return False
 
+    async def _release_pending_fetch_cache(self) -> None:
+        """Unlock the prefetched requests that this client has not handed out, so that other clients can fetch them.
+
+        If the database is unreachable, the requests stay locked until their `time_blocked_until` expires.
+        """
+        if not self._pending_fetch_cache:
+            return
+
+        request_ids = {self._get_int_id_from_unique_key(request.unique_key) for request in self._pending_fetch_cache}
+        self._pending_fetch_cache.clear()
+
+        # The `client_key` condition skips requests whose lock expired and was taken by another client.
+        stmt = (
+            update(self._ITEM_TABLE)
+            .where(
+                self._ITEM_TABLE.request_queue_id == self._id,
+                self._ITEM_TABLE.request_id.in_(request_ids),
+                self._ITEM_TABLE.client_key == self.client_key,
+            )
+            .values(time_blocked_until=None, client_key=None)
+        )
+
+        try:
+            async with self.get_session(with_simple_commit=True) as session:
+                await session.execute(stmt)
+        except (SQLAlchemyError, OSError, asyncio.TimeoutError) as e:
+            logger.debug(f'Failed to release prefetched requests with error: {e}')
+
     async def _reserve_sequence_numbers(self, session: AsyncSession, *, count: int, forefront: bool) -> range:
         """Take the next `count` sequence numbers, locking the state row until the transaction ends."""
         if forefront:
