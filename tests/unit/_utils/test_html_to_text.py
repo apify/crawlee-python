@@ -209,6 +209,35 @@ But,
             id='table',
         ),
         pytest.param('<span>&aacute; &eacute;</span>', 'á é', id='html-entities'),
+        pytest.param(
+            '<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>',
+            'A\tB\t\n1\t2',
+            id='table-header-cells',
+        ),
+        pytest.param(
+            '<article>One</article><section>Two</section><header>Three</header><footer>Four</footer>',
+            'One\nTwo\nThree\nFour',
+            id='html5-block-elements',
+        ),
+        pytest.param('<dl><dt>Term</dt><dd>Definition</dd></dl>', 'Term\nDefinition', id='definition-list'),
+        pytest.param('<p>Above</p><hr><p>Below</p>', 'Above\nBelow', id='horizontal-rule'),
+        pytest.param(
+            '<pre><code>def f():\n    return  1</code></pre>', 'def f():\n    return  1', id='keep-pre-code-whitespace'
+        ),
+        pytest.param('<pre>\nfirst line\n  second</pre>', 'first line\n  second', id='pre-leading-newline'),
+        pytest.param(
+            '<div>Before</div><template>Template</template><div>After</div>', 'Before\nAfter', id='skip-template'
+        ),
+        pytest.param('<div>Before</div><iframe>Fallback</iframe><div>After</div>', 'Before\nAfter', id='skip-iframe'),
+        pytest.param(
+            '<div>Before</div><noembed>No embed</noembed><div>After</div>', 'Before\nAfter', id='skip-noembed'
+        ),
+        pytest.param(
+            '<html><head><meta name="description" content="x"><style>p {}</style></head>'
+            '<body><p>Body text</p></body></html>',
+            'Body text',
+            id='body-only',
+        ),
     ],
 )
 def test_html_to_text(source: str, expected_text: str, html_to_text: Callable[[str], str]) -> None:
