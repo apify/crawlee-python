@@ -970,6 +970,26 @@ def test_enqueue_links_filter_warns_once_per_call(caplog: pytest.LogCaptureFixtu
     assert sum('Missing hostname in target_url' in message for message in messages) == 2
 
 
+async def test_add_requests_skips_urls_with_unsupported_scheme(caplog: pytest.LogCaptureFixture) -> None:
+    """`context.add_requests` skips non-HTTP URLs with one warning and enqueues the other URLs."""
+    crawler = BasicCrawler()
+    visit = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        visit(context.request.url)
+        if context.request.url == 'https://a.placeholder.com/':
+            await context.add_requests(['mailto:a@b.com', 'javascript:void(0)', 'https://a.placeholder.com/next'])
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        stats = await crawler.run(['https://a.placeholder.com/'])
+
+    assert visit.call_args_list == [call('https://a.placeholder.com/'), call('https://a.placeholder.com/next')]
+    assert stats.requests_failed == 0
+    scheme_warnings = [record for record in caplog.records if 'unsupported URL scheme' in record.getMessage()]
+    assert len(scheme_warnings) == 1
+
+
 async def test_final_statistics() -> None:
     crawler = BasicCrawler(max_request_retries=2)
 

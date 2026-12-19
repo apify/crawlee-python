@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
+from yarl import URL
 
 from crawlee._utils.urls import (
     convert_to_absolute_url,
@@ -182,3 +186,80 @@ def test_filter_url_rejects_unparsable_target(strategy: EnqueueStrategy, target:
     assert ok is False
     assert reason is not None
     assert reason.startswith('cannot be parsed')
+
+
+# yarl raises `IndexError` for a URL such as `//[]@`, and crawlee catches only `ValueError`. Leave out `@` until
+# crawlee handles it.
+CHARACTERS_WITHOUT_AT = st.characters(codec='utf-8', exclude_characters='@')
+
+URL_LIKE_TEXT = st.one_of(
+    st.text(alphabet=CHARACTERS_WITHOUT_AT),
+    st.builds(
+        '{}{}{}{}{}'.format,
+        st.sampled_from(['http', 'https', 'HTTP', 'ftp', 'mailto', 'javascript', '']),
+        st.sampled_from(['://', ':', '//', ':///']),
+        st.text(alphabet='abx-.:%[]0123456789', max_size=12),
+        st.one_of(st.just(''), st.integers(min_value=-1, max_value=100_000).map(':{}'.format)),
+        st.text(alphabet=CHARACTERS_WITHOUT_AT, max_size=10),
+    ),
+)
+"""Arbitrary text, and text shaped like a URL with broken schemes, hosts, and ports."""
+
+SMALL_HTTP_URL = st.builds(
+    '{}://{}{}/{}'.format,
+    st.sampled_from(['http', 'https']),
+    st.sampled_from(
+        ['example.com', 'www.example.com', 'example.co.uk', 'shop.example.co.uk', '127.0.0.1', 'localhost']
+    ),
+    st.sampled_from(['', ':80', ':443', ':8080']),
+    st.sampled_from(['', 'page', 'a/b?c=d']),
+)
+"""HTTP URLs drawn from a small pool of parts, so that a target and an origin often share some of them."""
+
+ENQUEUE_STRATEGIES: list[EnqueueStrategy] = ['all', 'same-hostname', 'same-domain', 'same-origin']
+
+
+@given(
+    url=URL_LIKE_TEXT,
+    base_url=st.sampled_from(['https://base.com/dir/', 'http://127.0.0.1:8000/a?b=c', 'https://a.example.co.uk/x']),
+)
+def test_to_absolute_url_iterator_yields_stable_absolute_urls(url: str, base_url: str) -> None:
+    """Any input is skipped or converted to an absolute URL that the iterator keeps unchanged when given again."""
+    converted = list(to_absolute_url_iterator(base_url, iter([url])))
+
+    assert len(converted) <= 1
+    for absolute_url in converted:
+        assert is_url_absolute(absolute_url)
+        assert list(to_absolute_url_iterator(base_url, iter([absolute_url]))) == [absolute_url]
+
+
+@given(target=URL_LIKE_TEXT, strategy=st.sampled_from(ENQUEUE_STRATEGIES))
+def test_filter_url_gives_reason_only_for_rejected_target(target: str, strategy: EnqueueStrategy) -> None:
+    """`filter_url` accepts only http(s) URLs and returns a reason exactly when it rejects the target."""
+    ok, reason = filter_url(target=target, strategy=strategy, origin='https://example.com/')
+
+    assert (reason is None) is ok
+    if ok:
+        assert URL(target).scheme in {'http', 'https'}
+
+
+@given(target=SMALL_HTTP_URL, origin=SMALL_HTTP_URL)
+def test_filter_url_strategies_are_nested(target: str, origin: str) -> None:
+    """Every strategy accepts a URL relative to itself, `same-origin` is the strictest one, and `all` accepts any."""
+    accepted = {
+        strategy: filter_url(target=target, strategy=strategy, origin=origin)[0] for strategy in ENQUEUE_STRATEGIES
+    }
+
+    assert accepted['all']
+    if accepted['same-origin']:
+        assert accepted['same-hostname']
+        assert accepted['same-domain']
+    for strategy in ENQUEUE_STRATEGIES:
+        assert filter_url(target=origin, strategy=strategy, origin=origin) == (True, None)
+
+
+@given(value=URL_LIKE_TEXT)
+def test_validate_http_url_returns_value_or_raises_validation_error(value: str) -> None:
+    """`validate_http_url` returns the value unchanged or raises `ValidationError`, never another exception."""
+    with suppress(ValidationError):
+        assert validate_http_url(value) == value

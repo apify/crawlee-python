@@ -26,6 +26,13 @@ from tests.integration.server_endpoints import (
     RESOURCE_LOADING_PAGE,
     ROBOTS_TXT,
     SECONDARY_INDEX,
+    SITE_ABOUT,
+    SITE_INDEX,
+    SITE_PRODUCT,
+    SITE_PRODUCTS,
+    SITE_ROBOTS_TXT,
+    SITE_SITEMAP_XML,
+    SITE_TERMS,
     START_ENQUEUE,
     START_ENQUEUE_NON_HREF,
 )
@@ -171,6 +178,41 @@ async def no_robots_app(scope: dict[str, Any], receive: Receive, send: Send) -> 
         await send_html_response(send, b'Not Found', status=404)
         return
     await app(scope, receive, send)
+
+
+async def site_app(scope: dict[str, Any], _receive: Receive, send: Send) -> None:
+    """ASGI application that serves a small linked site with its own robots.txt and sitemap.
+
+    The site has the pages `/`, `/products`, `/products/<number>`, `/about` and `/private/terms`. Its robots.txt
+    disallows `/private/` and declares `/sitemap.xml`, which lists every linked page. Any other path responds with 404.
+    """
+    assert scope['type'] == 'http'
+    host = f'http://{get_headers_dict(scope).get("host", "localhost")}'
+    path = scope['path'].rstrip('/')
+    pages = {
+        '': SITE_INDEX,
+        '/products': SITE_PRODUCTS,
+        '/about': SITE_ABOUT,
+        '/private/terms': SITE_TERMS,
+    }
+
+    if path in pages:
+        await send_html_response(send, pages[path])
+    elif path.startswith('/products/') and path.removeprefix('/products/').isdigit():
+        await send_html_response(send, SITE_PRODUCT.format(number=path.removeprefix('/products/')).encode())
+    elif path == '/robots.txt':
+        await send_html_response(send, SITE_ROBOTS_TXT.format(host=host).encode())
+    elif path == '/sitemap.xml':
+        await send(
+            {
+                'type': 'http.response.start',
+                'status': 200,
+                'headers': [[b'content-type', b'application/xml']],
+            }
+        )
+        await send({'type': 'http.response.body', 'body': SITE_SITEMAP_XML.format(host=host).encode()})
+    else:
+        await send_html_response(send, b'Not Found', status=404)
 
 
 async def get_cookies(scope: dict[str, Any], _receive: Receive, send: Send) -> None:
