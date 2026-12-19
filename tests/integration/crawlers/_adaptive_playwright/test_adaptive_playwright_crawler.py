@@ -1399,7 +1399,7 @@ async def test_enqueue_links_by_clicking_elements(server_url: URL) -> None:
     assert visited == [str(server_url / 'clicked')]
 
 
-@pytest.mark.parametrize('is_async', [False, True], ids=['sync', 'async'])
+@pytest.mark.parametrize('is_async', [pytest.param(False, id='sync'), pytest.param(True, id='async')])
 async def test_should_propagate_error_retries_without_browser_fallback(*, is_async: bool) -> None:
     """Propagate static HTTP pipeline errors into normal retry handling without browser fallback."""
     http_client = AsyncMock(spec=IHttpClient, active=True)
