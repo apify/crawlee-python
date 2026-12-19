@@ -342,6 +342,71 @@ async def test_handled_requests_deduplicated_after_reopen() -> None:
     await reopened.drop()
 
 
+@pytest.mark.parametrize(
+    'request_content',
+    [
+        pytest.param(b'invalid json', id='invalid-json'),
+        pytest.param(b'\xff', id='invalid-utf-8'),
+    ],
+)
+async def test_get_request_and_fetch_next_request_skip_invalid_request_file(
+    rq_client: FileSystemRequestQueueClient, request_content: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A request file that cannot be parsed is logged and skipped by `get_request` and `fetch_next_request`."""
+    request = Request.from_url('https://example.com/broken')
+    await rq_client.add_batch_of_requests([request])
+    rq_client._get_request_path(request.unique_key).write_bytes(request_content)
+
+    assert await rq_client.get_request(request.unique_key) is None
+    assert await rq_client.fetch_next_request() is None
+    assert 'Failed to parse request file' in caplog.text
+
+
+@pytest.mark.parametrize(
+    'request_content',
+    [
+        pytest.param(b'invalid json', id='invalid-json'),
+        pytest.param(b'\xff', id='invalid-utf-8'),
+    ],
+)
+async def test_reopen_skips_invalid_request_file(configuration: Configuration, request_content: bytes) -> None:
+    """Reopening an RQ skips a request file that cannot be parsed and keeps the other requests."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='reopen-test', configuration=configuration)
+    broken_request = Request.from_url('https://example.com/broken')
+    valid_request = Request.from_url('https://example.com/valid')
+    await client.add_batch_of_requests([broken_request, valid_request])
+    client._get_request_path(broken_request.unique_key).write_bytes(request_content)
+
+    reopened_client = await storage_client.create_rq_client(name='reopen-test', configuration=configuration)
+    request = await reopened_client.fetch_next_request()
+    assert request is not None
+    assert request.unique_key == valid_request.unique_key
+    assert await reopened_client.fetch_next_request() is None
+
+
+@pytest.mark.parametrize(
+    'metadata_content',
+    [
+        pytest.param(b'invalid json', id='invalid-json'),
+        pytest.param(b'\xff', id='invalid-utf-8'),
+    ],
+)
+async def test_open_by_id_skips_rq_with_invalid_metadata(configuration: Configuration, metadata_content: bytes) -> None:
+    """Opening an RQ by ID skips other RQ directories whose metadata file cannot be parsed."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='valid', configuration=configuration)
+    broken_client = await storage_client.create_rq_client(name='broken', configuration=configuration)
+    broken_client.path_to_metadata.write_bytes(metadata_content)
+    rq_id = (await client.get_metadata()).id
+
+    reopened_client = await storage_client.create_rq_client(id=rq_id, configuration=configuration)
+    assert (await reopened_client.get_metadata()).id == rq_id
+
+    with pytest.raises(ValueError, match='not found'):
+        await storage_client.create_rq_client(id='unknown', configuration=configuration)
+
+
 async def test_open_by_id_skips_broken_rq_directories(configuration: Configuration) -> None:
     """Opening by ID skips stray files, directories without metadata, and directories with invalid metadata."""
     storage_client = FileSystemStorageClient()
