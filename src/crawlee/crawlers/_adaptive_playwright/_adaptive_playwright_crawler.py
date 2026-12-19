@@ -173,8 +173,9 @@ class AdaptivePlaywrightCrawler(
                 receives the unwrapped exception (for example `HttpClientStatusCodeError` rather than
                 `ContextPipelineInitializationError`) and the crawling context, and may be synchronous or
                 asynchronous. If it returns `True`, the error is propagated into normal retry handling instead of
-                falling back to the browser sub-crawler. By default, every error falls back to the browser
-                sub-crawler.
+                falling back to the browser sub-crawler. By default, errors fall back to the browser sub-crawler
+                (except pipeline interruptions such as redirects outside the enqueue strategy, which stop processing
+                the request without calling `should_propagate_error` or the browser sub-crawler).
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
             static_crawler_specific_kwargs: `AbstractHttpCrawler` only kwargs that are passed to the sub crawler.
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
@@ -540,19 +541,17 @@ class AdaptivePlaywrightCrawler(
                     self._context_result_map[context] = static_run.result
                     await self._report_skipped_requests(context, static_run.skipped_requests)
                     return
-                # The browser would hit the same rate-limited domain, so let the crawler defer the request.
-                if (
-                    isinstance(static_run.exception, (ContextPipelineInitializationError, RequestHandlerError))
-                    and isinstance(static_run.exception.wrapped_exception, RequestThrottledError)
-                    and await self._report_rate_limit(context.request, static_run.exception.wrapped_exception)
-                ):
-                    raise static_run.exception
-                if static_run.exception:
+                if static_run.exception is not None:
                     actual_error = (
                         static_run.exception.wrapped_exception
                         if isinstance(static_run.exception, (ContextPipelineInitializationError, RequestHandlerError))
                         else static_run.exception
                     )
+                    # The browser would hit the same rate-limited domain, so let the crawler defer the request.
+                    if isinstance(actual_error, RequestThrottledError) and await self._report_rate_limit(
+                        context.request, actual_error
+                    ):
+                        raise static_run.exception
                     if isinstance(actual_error, ContextPipelineInterruptedError):
                         raise static_run.exception
                     try:

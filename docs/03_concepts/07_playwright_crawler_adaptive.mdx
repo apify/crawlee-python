@@ -86,7 +86,7 @@ To control which pages are crawled by which method you can use following argumen
 
 `result_comparator` - Is a function that compares two results (HTTP-based sub crawler result and playwright based sub crawler result) and returns `True` if they are considered the same. By default, this function compares calls of context helper `push_data` by each sub crawler. This function is used by `rendering_type_predictor` to evaluate whether HTTP-based crawler has the same results as playwright based sub crawler.
 
-`should_propagate_error` - Is an optional synchronous or asynchronous callback called only when a static sub crawler run raises an exception (not during rendering type detection). It receives the unwrapped exception and the crawling context. When it returns `True`, the error propagates into normal retry and failure handling instead of falling back to the browser sub crawler. By default, all errors fall back to the browser sub crawler.
+`should_propagate_error` - Is an optional synchronous or asynchronous callback called only when a static sub crawler run raises an exception (not during rendering type detection). It receives the unwrapped exception and the crawling context. When it returns `True`, the error propagates into normal retry and failure handling instead of falling back to the browser sub crawler. By default, errors fall back to the browser sub crawler (except pipeline interruptions such as redirects outside the enqueue strategy, which do not invoke `should_propagate_error` or the browser sub crawler).
 
 See the following example about how to pass prediction related arguments:
 
