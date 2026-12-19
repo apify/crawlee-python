@@ -4,7 +4,13 @@ import re
 
 from parsel import Selector
 
-from crawlee._utils.html_to_text import _ANY_CONSECUTIVE_WHITE_SPACES, BLOCK_TAGS, SKIP_TAGS
+from crawlee._utils.html_to_text import (
+    _ANY_CONSECUTIVE_WHITE_SPACES,
+    _LEADING_NEWLINE,
+    BLOCK_TAGS,
+    CELL_TAGS,
+    SKIP_TAGS,
+)
 
 
 def html_to_text(source: str | Selector) -> str:
@@ -33,7 +39,7 @@ def html_to_text(source: str | Selector) -> str:
             parts.append(part)
             last = part[-1]
 
-    def _extract_text(elements: list[Selector], *, compress: bool = True) -> None:
+    def _extract_text(elements: list[Selector], *, in_pre: bool = False, pre_start: bool = False) -> None:
         """Extract text content from HTML elements while preserving formatting.
 
         Perform custom HTML parsing to match the behavior of the JavaScript version of Crawlee. Handles whitespace
@@ -41,16 +47,25 @@ def html_to_text(source: str | Selector) -> str:
 
         Args:
             elements: A list of selectors representing the HTML elements.
-            compress: Whether to compress consecutive whitespace outside of `<pre>` blocks.
+            in_pre: Whether the elements are inside a `<pre>` block, where whitespace is kept.
+            pre_start: Whether the elements are the children of a `<pre>` element.
         """
-        for element in elements:
+        for index, element in enumerate(elements):
             tag = element.root.tag if hasattr(element.root, 'tag') else None
 
             if tag is None:
+                if in_pre:
+                    # Keep white spaces inside pre block, including nested elements like `<pre><code>`
+                    text = str(element.root)
+                    if index == 0 and pre_start:
+                        # Strip the single newline right after `<pre>` that the parser keeps
+                        text = _LEADING_NEWLINE.sub('', text)
+                    push(text)
+                    continue
                 # Compress white spaces outside of pre block
-                compr = re.sub(_ANY_CONSECUTIVE_WHITE_SPACES, ' ', element.root) if compress else element.root
-                # If text is empty or ends with a whitespace, don't add the leading whitespace or new line
-                if (compr.startswith((' ', '\n'))) and (not last or last.isspace()):
+                compr = re.sub(_ANY_CONSECUTIVE_WHITE_SPACES, ' ', element.root)
+                # If text is empty or ends with a whitespace, don't add the leading whitespace
+                if compr.startswith(' ') and (not last or last.isspace()):
                     compr = compr[1:]
                 push(compr)
 
@@ -59,21 +74,21 @@ def html_to_text(source: str | Selector) -> str:
 
             if tag == 'br':
                 push('\n')
-            elif tag == 'td':
-                _extract_text(element.xpath('./node()'))
+            elif tag in CELL_TAGS:
+                _extract_text(element.xpath('./node()'), in_pre=in_pre)
                 push('\t')
             else:
-                is_block_tag = tag in BLOCK_TAGS if tag else False
+                is_block_tag = tag in BLOCK_TAGS
 
                 if is_block_tag and last and last != '\n':
                     push('\n')
 
-                _extract_text(element.xpath('./node()'), compress=tag != 'pre')
+                _extract_text(element.xpath('./node()'), in_pre=in_pre or tag == 'pre', pre_start=tag == 'pre')
 
                 if is_block_tag and last != '\n':
                     push('\n')
 
-    # Start processing the root elements
-    _extract_text(selector.xpath('/*'))
+    # If the document has a body, convert only the body, otherwise convert the whole document
+    _extract_text(selector.xpath('//body')[:1] or selector.xpath('/*'))
 
     return ''.join(parts).strip()

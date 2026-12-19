@@ -5,7 +5,13 @@ from typing import TYPE_CHECKING
 
 from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
 
-from crawlee._utils.html_to_text import _ANY_CONSECUTIVE_WHITE_SPACES, BLOCK_TAGS, SKIP_TAGS
+from crawlee._utils.html_to_text import (
+    _ANY_CONSECUTIVE_WHITE_SPACES,
+    _LEADING_NEWLINE,
+    BLOCK_TAGS,
+    CELL_TAGS,
+    SKIP_TAGS,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -37,7 +43,7 @@ def html_to_text(source: str | Tag) -> str:
             parts.append(part)
             last = part[-1]
 
-    def _page_element_to_text(page_elements: Iterable[PageElement]) -> None:
+    def _page_element_to_text(page_elements: Iterable[PageElement], *, in_pre: bool = False) -> None:
         """Extract and process text content from a collection of HTML elements.
 
         Convert page elements into plain text while preserving structure. Handle whitespace compression,
@@ -46,14 +52,22 @@ def html_to_text(source: str | Tag) -> str:
         for page_element in page_elements:
             if isinstance(page_element, (Tag, NavigableString)):
                 if isinstance(page_element, NavigableString):
-                    compr: str
-                    if isinstance(page_element.parent, Tag) and page_element.parent.name.lower() == 'pre':
-                        compr = page_element.get_text()
-                    else:
-                        # Compress white spaces outside of pre block
-                        compr = re.sub(_ANY_CONSECUTIVE_WHITE_SPACES, ' ', page_element.get_text())
-                    # If text is empty or ends with a whitespace, don't add the leading whitespace or new line
-                    if (compr.startswith((' ', '\n'))) and (not last or last.isspace()):
+                    if in_pre:
+                        # Keep white spaces inside pre block, including nested elements like `<pre><code>`
+                        text = page_element.get_text()
+                        parent = page_element.parent
+                        if (
+                            isinstance(parent, Tag)
+                            and parent.name.lower() == 'pre'
+                            and parent.contents[0] is page_element
+                        ):
+                            # Strip the single newline right after `<pre>` that the parser keeps
+                            text = _LEADING_NEWLINE.sub('', text)
+                        push(text)
+                        continue
+                    compr = re.sub(_ANY_CONSECUTIVE_WHITE_SPACES, ' ', page_element.get_text())
+                    # If text is empty or ends with a whitespace, don't add the leading whitespace
+                    if compr.startswith(' ') and (not last or last.isspace()):
                         compr = compr[1:]
                     push(compr)
                 elif page_element.name.lower() in SKIP_TAGS:
@@ -61,18 +75,20 @@ def html_to_text(source: str | Tag) -> str:
                     pass
                 elif page_element.name.lower() == 'br':
                     push('\n')
-                elif page_element.name.lower() == 'td':
-                    _page_element_to_text(page_element.children)
+                elif page_element.name.lower() in CELL_TAGS:
+                    _page_element_to_text(page_element.children, in_pre=in_pre)
                     push('\t')
                 else:
                     # Block elements must be surrounded by newlines(unless beginning of text)
                     is_block_tag = page_element.name.lower() in BLOCK_TAGS
                     if is_block_tag and last and last != '\n':
                         push('\n')
-                    _page_element_to_text(page_element.children)
+                    _page_element_to_text(page_element.children, in_pre=in_pre or page_element.name.lower() == 'pre')
                     if is_block_tag and last != '\n':
                         push('\n')
 
-    _page_element_to_text(soup.children)
+    # If the document has a body, convert only the body, otherwise convert the whole document
+    root = soup.body or soup
+    _page_element_to_text(root.children)
 
     return ''.join(parts).strip()
