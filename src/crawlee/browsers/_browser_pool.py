@@ -48,6 +48,15 @@ class BrowserPool:
     _PAGE_CLOSE_TIMEOUT = timedelta(seconds=5)
     """The time limit for closing a page, after which the pool releases the page anyway."""
 
+    _BROWSER_CLOSE_DELAY = timedelta(seconds=1)
+    """The delay before closing a retired browser after its last page closes."""
+
+    _BROWSER_CLOSE_TIMEOUT = timedelta(seconds=5)
+    """The time limit for closing a retired browser before dropping it from the pool."""
+
+    _RETIRED_BROWSER_FORCE_CLOSE_TIMEOUT = timedelta(seconds=300)
+    """The idle time after which a retired browser is force-closed even with open pages."""
+
     def __init__(
         self,
         plugins: Sequence[BrowserPlugin] | None = None,
@@ -103,6 +112,7 @@ class BrowserPool:
             self._close_inactive_browsers,
             close_inactive_browsers_interval,
         )
+        self._scheduled_close_tasks = dict[BrowserController, asyncio.Task[None]]()
 
         self._total_pages_count = 0
         self._retire_browser_after_page_count = retire_browser_after_page_count
@@ -431,18 +441,68 @@ class BrowserPool:
                 self._inactive_browsers.append(browser)
 
     async def _close_inactive_browsers(self) -> None:
-        """Close the browsers that have no active pages and have been idle for a certain period."""
+        """Close retired browsers with no active pages, or force-close those idle past the force-close threshold."""
         for browser in list(self._inactive_browsers):
-            if not browser.pages and not browser.is_opening_pages:
-                await browser.close()
-                self._inactive_browsers.remove(browser)
-                self._browser_proxy_urls.pop(browser, None)
+            is_empty = not browser.pages and not browser.is_opening_pages
+            is_idle_too_long = browser.idle_time >= self._RETIRED_BROWSER_FORCE_CLOSE_TIMEOUT
+            if is_empty or is_idle_too_long:
+                await self._close_retired_browser(browser, force=not is_empty)
+
+    def _schedule_retired_browser_close(self, browser: BrowserController) -> None:
+        """Schedule closing a retired browser shortly after its last page closes."""
+        if (
+            browser not in self._inactive_browsers
+            or browser.pages
+            or browser.is_opening_pages
+            or browser in self._scheduled_close_tasks
+        ):
+            return
+
+        async def close_after_delay() -> None:
+            try:
+                await asyncio.sleep(self._BROWSER_CLOSE_DELAY.total_seconds())
+                if browser in self._inactive_browsers and not browser.pages and not browser.is_opening_pages:
+                    await self._close_retired_browser(browser, force=False)
+            finally:
+                self._scheduled_close_tasks.pop(browser, None)
+
+        self._scheduled_close_tasks[browser] = asyncio.create_task(close_after_delay())
+
+    async def _close_retired_browser(self, browser: BrowserController, *, force: bool = False) -> None:
+        """Close a retired browser with a timeout, removing it from the pool even if closing hangs or fails."""
+        if browser in self._inactive_browsers:
+            self._inactive_browsers.remove(browser)
+        self._browser_proxy_urls.pop(browser, None)
+
+        scheduled_task = self._scheduled_close_tasks.pop(browser, None)
+        if scheduled_task is not None and scheduled_task is not asyncio.current_task():
+            scheduled_task.cancel()
+
+        timeout = self._BROWSER_CLOSE_TIMEOUT.total_seconds()
+        try:
+            await asyncio.wait_for(browser.close(force=force), timeout)
+        except TimeoutError:
+            logger.warning(
+                'Closing retired browser %s did not finish within %s seconds, dropping it from the pool anyway.',
+                browser,
+                timeout,
+            )
+        except Exception:
+            logger.warning('Closing retired browser %s failed.', browser, exc_info=True)
 
     async def _stop_recurring_tasks(self) -> None:
         try:
-            await self._identify_inactive_browsers_task.stop()
+            try:
+                await self._identify_inactive_browsers_task.stop()
+            finally:
+                await self._close_inactive_browsers_task.stop()
         finally:
-            await self._close_inactive_browsers_task.stop()
+            scheduled_tasks = list(self._scheduled_close_tasks.values())
+            self._scheduled_close_tasks.clear()
+            for task in scheduled_tasks:
+                task.cancel()
+            if scheduled_tasks:
+                await asyncio.gather(*scheduled_tasks, return_exceptions=True)
 
     @staticmethod
     async def _run_collecting_failures(
@@ -487,10 +547,13 @@ class BrowserPool:
 
         async def close_with_hooks(*args: Any, **kwargs: Any) -> None:
             try:
-                await self._execute_hooks(self._pre_page_close_hooks, crawlee_page, browser_controller)
+                try:
+                    await self._execute_hooks(self._pre_page_close_hooks, crawlee_page, browser_controller)
+                finally:
+                    await close_page(*args, **kwargs)
+                await self._execute_hooks(self._post_page_close_hooks, crawlee_page.id, browser_controller)
             finally:
-                await close_page(*args, **kwargs)
-            await self._execute_hooks(self._post_page_close_hooks, crawlee_page.id, browser_controller)
+                self._schedule_retired_browser_close(browser_controller)
 
         # `Page.close` is a regular method, so type checkers reject reassigning it directly.
         # Install the wrapped version through an untyped reference to the page.
