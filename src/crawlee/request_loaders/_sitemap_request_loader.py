@@ -374,9 +374,8 @@ class SitemapRequestLoader(RequestLoader):
                     sitemap_retries=3,
                     enqueue_strategy=self._enqueue_strategy,
                 )
-                parsed_sitemap_url = URL(sitemap_url)
-
                 try:
+                    parsed_sitemap_url = URL(sitemap_url)
                     async with aclosing(
                         parse_sitemap(
                             [SitemapSource(type='url', url=sitemap_url)],

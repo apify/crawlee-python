@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import re
+from collections import deque
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -12,7 +13,7 @@ from crawlee import Glob
 from crawlee._utils.sitemap import DEFAULT_MAX_DEPTH
 from crawlee.crawlers import BasicCrawler
 from crawlee.http_clients._base import HttpClient, HttpResponse
-from crawlee.request_loaders._sitemap_request_loader import SitemapRequestLoader
+from crawlee.request_loaders._sitemap_request_loader import SitemapRequestLoader, SitemapRequestLoaderState
 from crawlee.storages import KeyValueStore
 from tests._utils import (
     DEFAULT_URL,
@@ -157,6 +158,60 @@ async def test_sitemap_loader_continues_after_earlier_source_fails(monkeypatch: 
     assert attempts == [200]
     assert set(urls) == get_basic_results()
     assert await loader.get_total_count() == 5
+
+
+@pytest.mark.parametrize(
+    'invalid_url',
+    [
+        pytest.param('http://[::1', id='unclosed-ipv6-host'),
+        pytest.param('http://[]@', id='empty-ipv6-host'),
+    ],
+)
+async def test_sitemap_loader_skips_unparsable_sitemap_url(invalid_url: str) -> None:
+    """An unparsable sitemap URL is skipped and the remaining pending sitemaps are still loaded."""
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, attempts = make_status_stream_client({sitemap_url: [(200, get_basic_sitemap().encode())]})
+    loader = SitemapRequestLoader([invalid_url, sitemap_url], http_client=client)
+
+    urls = []
+    while not await loader.is_finished():
+        request = await loader.fetch_next_request()
+        if request:
+            urls.append(request.url)
+            await loader.mark_request_as_handled(request)
+
+    assert attempts == [200]
+    assert set(urls) == get_basic_results()
+
+
+async def test_restored_sitemap_loader_skips_unparsable_in_progress_sitemap_url(
+    key_value_store: KeyValueStore,
+) -> None:
+    """A loader restored with an unparsable in-progress sitemap URL skips it and loads the pending sitemaps."""
+    invalid_url = 'http://[::1'
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    persist_key = 'unparsable_in_progress_sitemap'
+    persisted_state = SitemapRequestLoaderState(
+        url_queue=deque(),
+        pending_sitemap_urls=deque([sitemap_url]),
+        in_progress_sitemap_url=invalid_url,
+        sitemap_depths={invalid_url: 0, sitemap_url: 0},
+    )
+    await key_value_store.set_value(persist_key, persisted_state.model_dump(mode='json', by_alias=True))
+
+    client, attempts = make_status_stream_client({sitemap_url: [(200, get_basic_sitemap().encode())]})
+    loader = SitemapRequestLoader([invalid_url, sitemap_url], http_client=client, persist_state_key=persist_key)
+
+    urls = []
+    while not await loader.is_finished():
+        request = await loader.fetch_next_request()
+        if request:
+            urls.append(request.url)
+            await loader.mark_request_as_handled(request)
+    await loader.close()
+
+    assert attempts == [200]
+    assert set(urls) == get_basic_results()
 
 
 async def test_crawler_tandem_continues_when_sitemap_is_dead(monkeypatch: pytest.MonkeyPatch) -> None:
