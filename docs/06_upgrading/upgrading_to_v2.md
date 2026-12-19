@@ -1548,6 +1548,8 @@ The crawler now reads a stall from the status, so it also sees a `ThrottlingRequ
 
 A `RequestThrottledError` you raise yourself now starts the domain's backoff and defers the request, if the request manager paces its domain. In v1, the request was deferred only while a `ThrottlingRequestManager` passed directly to the crawler held its domain back, after a 429, a robots.txt `Crawl-delay` or a `record_domain_delay` call. Otherwise, the error was an ordinary one. A deferred request never fails, so raise the error only when the server has refused the request. In `AdaptivePlaywrightCrawler`, such an error from the static run defers the request the same way, instead of falling back to the browser.
 
+In `AdaptivePlaywrightCrawler`, when the static sub crawler follows a redirect outside the request's `enqueue_strategy` (`ContextPipelineInterruptedError`), the request is now marked as handled without falling back to the browser sub crawler, matching Crawlee JS v4. In v1, it fell back to the browser. Use the new `should_propagate_error` option to opt specific static errors out of browser fallback as well.
+
 ### `base_delay` and `max_delay` must be positive
 
 `ThrottlingRequestManager` now raises a `ValueError` for a `base_delay` or `max_delay` that isn't positive, so a zero `base_delay` no longer works as a way to honor only `Retry-After`.
