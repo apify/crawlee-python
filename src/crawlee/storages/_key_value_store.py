@@ -216,7 +216,7 @@ class KeyValueStore(Storage):
 
         If `key` has a value returned by `get_auto_saved_value`, a value stored as a JSON object replaces the content of
         that mapping in place, so the next persist keeps the written record. Any other value leaves the mapping as it
-        is, and the mapping isn't saved over the record until it changes.
+        is, and the next persist writes it back over the record.
 
         Args:
             key: Key of the record to set, at most 256 characters long and made of the characters `a-zA-Z0-9!-_.'()`.
@@ -459,9 +459,9 @@ class KeyValueStore(Storage):
 
         Each call for the same key returns the same mapping, which is saved on `PERSIST_STATE` events, by
         `persist_autosaved_values` and when the store is closed. A `set_value` on the key replaces the content of the
-        mapping in place with a written JSON object, so the next persist keeps the record. After a `set_value` of any
-        other value, the mapping is kept as it is, and it isn't saved over that record until it changes. A
-        `delete_value` empties the mapping, so the next persist writes the record back as `{}`.
+        mapping in place with a written JSON object, so the next persist keeps the record. A `set_value` of any other
+        value leaves the mapping as it is, and the next persist writes it back. A `delete_value` empties the mapping, so
+        the next persist writes the record back as `{}`.
 
         Args:
             key: Key of the record, to store the value.
@@ -527,15 +527,10 @@ class KeyValueStore(Storage):
         """Write the record of an auto-saved value, and update the value to it once the write succeeds.
 
         A JSON object replaces the content of the auto-saved mapping in place. Any other value keeps the mapping, which
-        isn't persisted over the record until it changes.
+        the next persist writes back over the record.
         """
         cached_value = recoverable_state.current_value.root
         new_value = cached_value if value is cached_value else _parse_json_object(value_bytes, content_type)
-
-        # Taken before the write, so that a change of the mapping during the write counts as a later change.
-        replaced_state_digest = None
-        if new_value is None:
-            replaced_state_digest = await recoverable_state.get_current_digest()
 
         await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
 
@@ -547,7 +542,7 @@ class KeyValueStore(Storage):
             cached_value.clear()
             cached_value.update(new_value)
 
-        recoverable_state.mark_record_changed(replaced_state_digest=replaced_state_digest)
+        recoverable_state.mark_record_changed()
 
     def _clear_autosaved_value(self, key: str) -> None:
         """Empty the auto-saved mapping for `key` in place after its record was deleted."""

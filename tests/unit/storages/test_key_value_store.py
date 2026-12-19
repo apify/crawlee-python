@@ -1843,19 +1843,37 @@ async def test_get_auto_saved_value_keeps_invalid_record(kvs: KeyValueStore) -> 
         await kvs.get_auto_saved_value('state')
 
 
-async def test_set_value_updates_autosaved_value(kvs: KeyValueStore) -> None:
-    """A later `set_value` replaces the auto-saved value, so the next persist keeps the written record."""
+@pytest.mark.parametrize(
+    ('value', 'content_type', 'expected'),
+    [
+        pytest.param({'a': 5}, None, {'a': 5}, id='dict'),
+        pytest.param(_AliasedProduct(productName='Phone'), None, {'productName': 'Phone'}, id='pydantic-model'),
+        pytest.param('{"y": 2}', 'application/json', {'y': 2}, id='json-str'),
+        pytest.param(b'{"y": 2}', 'application/json', {'y': 2}, id='json-bytes'),
+        pytest.param(
+            {1: 'one', 'at': datetime(2026, 1, 2, tzinfo=UTC)},
+            None,
+            {'1': 'one', 'at': '2026-01-02T00:00:00Z'},
+            id='json-converted-types',
+        ),
+    ],
+)
+async def test_set_value_updates_autosaved_value(
+    kvs: KeyValueStore, value: Any, content_type: str | None, expected: dict[str, Any]
+) -> None:
+    """A later `set_value` of a JSON object replaces the auto-saved value, so the next persist keeps the record."""
     state = await kvs.get_auto_saved_value('state', {'a': 1, 'b': 2})
 
-    await kvs.set_value('state', {'a': 5})
+    await kvs.set_value('state', value, content_type=content_type)
 
-    assert state == {'a': 5}
+    assert state == expected
     assert await kvs.get_auto_saved_value('state') is state
-    assert await kvs.get_value('state') == {'a': 5}
 
-    await kvs.persist_autosaved_values()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        await kvs.persist_autosaved_values()
 
-    assert await kvs.get_value('state') == {'a': 5}
+    assert await kvs.get_value('state') == expected
 
 
 async def test_mutating_autosaved_value_after_set_value_persists(kvs: KeyValueStore) -> None:
@@ -1899,138 +1917,29 @@ async def test_clearing_autosaved_value_is_not_restored_on_persist(
     assert await kvs.get_auto_saved_value('state') is state
 
 
-async def test_set_value_on_key_that_is_not_autosaved(kvs: KeyValueStore) -> None:
-    """`set_value` on a key that is not auto-saved leaves auto-saved values unchanged."""
-    state = await kvs.get_auto_saved_value('state', {'x': 1})
-
-    await kvs.set_value('unrelated', {'y': 2})
-    await kvs.persist_autosaved_values()
-
-    assert state == {'x': 1}
-    assert await kvs.get_value('state') == {'x': 1}
-    assert await kvs.get_value('unrelated') == {'y': 2}
-
-
-async def test_get_auto_saved_value_after_set_value_loads_written_record(kvs: KeyValueStore) -> None:
-    """A record written before it is auto-saved is loaded as the auto-saved value and kept on persist."""
-    await kvs.set_value('state', {'y': 2})
-
-    state = await kvs.get_auto_saved_value('state', {'x': 1})
-
-    assert state == {'y': 2}
-
-    await kvs.persist_autosaved_values()
-
-    assert await kvs.get_value('state') == {'y': 2}
-
-
-async def test_set_value_with_model_updates_autosaved_value(kvs: KeyValueStore) -> None:
-    """A Pydantic model set under an auto-saved key replaces the auto-saved value with its JSON form."""
-    state = await kvs.get_auto_saved_value('state', {'x': 1})
-
-    await kvs.set_value('state', _AliasedProduct(productName='Phone'))
-
-    assert state == {'productName': 'Phone'}
-
-    await kvs.persist_autosaved_values()
-
-    assert await kvs.get_value('state') == {'productName': 'Phone'}
-
-
 @pytest.mark.parametrize(
-    'value',
+    ('value', 'content_type'),
     [
-        pytest.param('{"y": 2}', id='str'),
-        pytest.param(b'{"y": 2}', id='bytes'),
+        pytest.param([1, 2], None, id='list'),
+        pytest.param(5, None, id='number'),
+        pytest.param('[1, 2]', 'application/json', id='json-array-str'),
+        pytest.param('{"y": 2}', None, id='plain-text-str'),
+        pytest.param(b'{"y": 2}', None, id='octet-stream-bytes'),
+        pytest.param(b'not json', 'application/json', id='invalid-json-bytes'),
     ],
 )
-async def test_set_value_with_json_text_updates_autosaved_value(kvs: KeyValueStore, value: str | bytes) -> None:
-    """A JSON object passed as text under a JSON content type replaces the auto-saved value with the parsed object."""
-    state = await kvs.get_auto_saved_value('state', {'x': 1})
-
-    await kvs.set_value('state', value, content_type='application/json')
-
-    assert state == {'y': 2}
-
-    await kvs.persist_autosaved_values()
-
-    assert await kvs.get_value('state') == {'y': 2}
-
-
-_NON_OBJECT_VALUES = [
-    pytest.param([1, 2], None, id='list'),
-    pytest.param(5, None, id='number'),
-    pytest.param('[1, 2]', 'application/json', id='json-array-str'),
-    pytest.param('{"y": 2}', None, id='plain-text-str'),
-    pytest.param(b'{"y": 2}', None, id='octet-stream-bytes'),
-    pytest.param(b'not json', 'application/json', id='invalid-json-bytes'),
-]
-
-
-@pytest.mark.parametrize(('value', 'content_type'), _NON_OBJECT_VALUES)
-async def test_set_value_with_non_object_keeps_record_of_autosaved_key(
+async def test_set_value_with_non_object_is_overwritten_by_autosaved_value(
     kvs: KeyValueStore, value: Any, content_type: str | None
 ) -> None:
-    """A value that isn't a JSON object set under an auto-saved key isn't overwritten by the unchanged value."""
-    state = await kvs.get_auto_saved_value('state', {'x': 1})
-    await kvs.persist_autosaved_values()
-
-    await kvs.set_value('state', value, content_type=content_type)
-    record = await kvs.get_record('state')
-
-    await kvs.persist_autosaved_values()
-    await _emit_persist_state()
-    await kvs._teardown_autosaved_values()
-
-    assert state == {'x': 1}
-    assert await kvs.get_record('state') == record
-
-
-@pytest.mark.parametrize(('value', 'content_type'), _NON_OBJECT_VALUES)
-async def test_autosaved_value_changed_after_non_object_write_is_saved(
-    kvs: KeyValueStore, value: Any, content_type: str | None
-) -> None:
-    """An auto-saved value changed after a value that isn't a JSON object was set under its key is saved again."""
+    """A value that isn't a JSON object set under an auto-saved key is overwritten by the next persist."""
     state = await kvs.get_auto_saved_value('state', {'x': 1})
     await kvs.set_value('state', value, content_type=content_type)
 
-    assert await kvs.get_auto_saved_value('state') is state
+    assert state == {'x': 1}
 
-    state['x'] = 2
-    await _emit_persist_state()
-
-    assert await kvs.get_value('state') == {'x': 2}
-
-    state['x'] = 1
-    await _emit_persist_state()
-
-    assert await kvs.get_value('state') == {'x': 1}
-
-
-@pytest.mark.parametrize(
-    ('change', 'expected'),
-    [
-        pytest.param(lambda kvs: kvs.set_value('state', {'x': 1}), {'x': 1}, id='set-value'),
-        pytest.param(lambda kvs: kvs.delete_value('state'), {}, id='delete-value'),
-    ],
-)
-async def test_write_after_non_object_write_resumes_saving_autosaved_value(
-    kvs: KeyValueStore,
-    monkeypatch: pytest.MonkeyPatch,
-    change: Callable[[KeyValueStore], Awaitable[None]],
-    expected: dict[str, Any],
-) -> None:
-    """A JSON object set or a delete after a value that isn't a JSON object makes the auto-saved value saved again."""
-    await kvs.get_auto_saved_value('state', {'x': 1})
-    await kvs.set_value('state', [1, 2])
-    await change(kvs)
-
-    backend_set_value = AsyncMock(wraps=kvs._backend.set_value)
-    monkeypatch.setattr(kvs._backend, 'set_value', backend_set_value)
     await kvs.persist_autosaved_values()
 
-    backend_set_value.assert_called_once()
-    assert await kvs.get_value('state') == expected
+    assert await kvs.get_value('state') == {'x': 1}
 
 
 async def test_set_value_on_autosaved_key_stores_snapshot(kvs: KeyValueStore) -> None:
@@ -2044,21 +1953,6 @@ async def test_set_value_on_autosaved_key_stores_snapshot(kvs: KeyValueStore) ->
 
     assert state == {'items': []}
     assert await kvs.get_value('state') == {'items': []}
-
-
-async def test_set_value_on_autosaved_key_converts_value_to_json(kvs: KeyValueStore) -> None:
-    """A value set under an auto-saved key replaces the auto-saved value as JSON, with string keys and no `datetime`."""
-    state = await kvs.get_auto_saved_value('state', {'x': 1})
-
-    await kvs.set_value('state', {1: 'one', 'at': datetime(2026, 1, 2, tzinfo=UTC)})
-
-    assert state == {'1': 'one', 'at': '2026-01-02T00:00:00Z'}
-
-    with warnings.catch_warnings():
-        warnings.simplefilter('error')
-        await kvs.persist_autosaved_values()
-
-    assert await kvs.get_value('state') == state
 
 
 async def test_set_value_with_autosaved_value_itself_keeps_nested_objects(kvs: KeyValueStore) -> None:

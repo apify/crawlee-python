@@ -120,10 +120,6 @@ class RecoverableState(Generic[TStateModel]):
         # finished during its write and may have landed after it.
         self._record_changes = 0
 
-        # The digest of the state when another writer replaced the record with a value that isn't the state. The state
-        # isn't persisted over that record while it keeps this digest.
-        self._replaced_record_digest: bytes | None = None
-
     async def initialize(self) -> TStateModel:
         """Initialize the recoverable state.
 
@@ -230,8 +226,7 @@ class RecoverableState(Generic[TStateModel]):
         It does nothing if persistence is disabled, or before `initialize` has read the persisted record. A failed write
         raises from a direct call, while the persists on PERSIST_STATE events and in `teardown` log a warning instead.
         A direct call and `teardown` write the state even if it hasn't changed since it was last saved or loaded, while
-        a persist on a PERSIST_STATE event skips such a write. Every persist skips the state while it hasn't changed
-        since a key-value store replaced its record with a value that isn't the state.
+        a persist on a PERSIST_STATE event skips such a write.
 
         Args:
             event_data: Optional data associated with a PERSIST_STATE event
@@ -245,11 +240,6 @@ class RecoverableState(Generic[TStateModel]):
         # Serialized once, so that the digest describes exactly what is written.
         serialized_state = await self._serialize_state(self.current_value)
         digest = self._digest(serialized_state)
-
-        if self._replaced_record_digest is not None:
-            if digest == self._replaced_record_digest:
-                return
-            self._replaced_record_digest = None
 
         if skip_unchanged and digest == self._persisted_digest:
             return
@@ -285,25 +275,14 @@ class RecoverableState(Generic[TStateModel]):
         """Check if the current task is in the middle of writing this state to its key-value store."""
         return _persisting_state.get() is self
 
-    def mark_record_changed(self, *, replaced_state_digest: bytes | None = None) -> None:
+    def mark_record_changed(self) -> None:
         """Note that another writer changed the persisted record, so that the next persist writes the state.
 
         Without it, a persist on a PERSIST_STATE event skips a state that matches the one this object last wrote or
         loaded, although the record no longer holds it.
-
-        Args:
-            replaced_state_digest: The digest of the state when the record was replaced with a value that isn't the
-                state. Every persist skips the state while it keeps this digest, so that it doesn't overwrite that
-                value until it changes.
         """
         self._persisted_digest = None
-        self._replaced_record_digest = replaced_state_digest
         self._record_changes += 1
-
-    async def get_current_digest(self) -> bytes:
-        """Get the digest of the current state, as `_persist` would write it."""
-        serialized_state = await self._serialize_state(self.current_value)
-        return self._digest(serialized_state)
 
     @staticmethod
     async def _serialize_state(state: BaseModel) -> bytes:
