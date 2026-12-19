@@ -163,3 +163,71 @@ RESOURCE_LOADING_PAGE = b"""\
   </body>
 </html>
 """
+
+
+SITE_INDEX = b"""\
+<html><head>
+    <title>Home</title>
+</head>
+<body>
+    <a href="/products">Products</a>
+    <a href="/about">About</a>
+    <a href="https://crawlee.dev/">External</a>
+    <a href="/missing">Broken</a>
+    <a href="http://[invalid">Unparsable</a>
+    <a href="mailto:test@test.com">test@test.com</a>
+</body></html>"""
+
+SITE_PRODUCTS = b"""\
+<html><head>
+    <title>Products</title>
+</head>
+<body>
+    <a href="/">Home</a>
+    <a href="/products/1">Product 1</a>
+    <a href="/products/2">Product 2</a>
+    <a href="/products/3">Product 3</a>
+</body></html>"""
+
+SITE_PRODUCT = """\
+<html><head>
+    <title>Product {number}</title>
+</head>
+<body>
+    <a href="/products">Products</a>
+</body></html>"""
+
+SITE_ABOUT = b"""\
+<html><head>
+    <title>About</title>
+</head>
+<body>
+    <a href="/">Home</a>
+    <a href="/private/terms">Terms</a>
+</body></html>"""
+
+SITE_TERMS = b"""\
+<html><head>
+    <title>Terms</title>
+</head>
+<body>
+    <a href="/about">About</a>
+</body></html>"""
+
+SITE_ROBOTS_TXT = """\
+User-agent: *
+Disallow: /private/
+
+Sitemap: {host}/sitemap.xml"""
+
+SITE_SITEMAP_XML = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    <url><loc>{host}/</loc></url>
+    <url><loc>{host}/products</loc></url>
+    <url><loc>{host}/products/1</loc></url>
+    <url><loc>{host}/products/2</loc></url>
+    <url><loc>{host}/products/3</loc></url>
+    <url><loc>{host}/about</loc></url>
+    <url><loc>{host}/private/terms</loc></url>
+</urlset>"""

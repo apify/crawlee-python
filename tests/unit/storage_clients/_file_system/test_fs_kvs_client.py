@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
@@ -12,7 +15,6 @@ from crawlee.storage_clients import FileSystemStorageClient
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
-    from pathlib import Path
 
     from crawlee.storage_clients._file_system import FileSystemKeyValueStoreClient
 
@@ -312,3 +314,170 @@ async def test_open_by_id_skips_store_with_invalid_metadata(
 
     with pytest.raises(ValueError, match='not found'):
         await storage_client.create_kvs_client(id='unknown', configuration=configuration)
+
+
+async def test_open_by_id_skips_broken_store_directories(configuration: Configuration) -> None:
+    """Opening by ID skips stray files, directories without metadata, and directories with invalid metadata."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_kvs_client(name='valid-kvs', configuration=configuration)
+    kvs_id = (await client.get_metadata()).id
+
+    base_path = client.path_to_kvs.parent
+    (base_path / 'stray-file').write_text('not a store', encoding='utf-8')
+    (base_path / 'no-metadata').mkdir()
+    (base_path / 'invalid-json').mkdir()
+    (base_path / 'invalid-json' / METADATA_FILENAME).write_text('{', encoding='utf-8')
+    (base_path / 'invalid-schema').mkdir()
+    (base_path / 'invalid-schema' / METADATA_FILENAME).write_text('{}', encoding='utf-8')
+
+    reopened_client = await storage_client.create_kvs_client(id=kvs_id, configuration=configuration)
+    assert (await reopened_client.get_metadata()).id == kvs_id
+
+    with pytest.raises(ValueError, match='Key-value store with ID "missing-id" not found'):
+        await storage_client.create_kvs_client(id='missing-id', configuration=configuration)
+
+
+@pytest.mark.parametrize(
+    ('metadata_content', 'error_message'),
+    [
+        pytest.param('{', 'Expecting property name', id='invalid-json'),
+        pytest.param('{}', 'Invalid metadata file for key-value store "broken-kvs"', id='invalid-schema'),
+    ],
+)
+async def test_open_by_name_raises_on_invalid_metadata(
+    configuration: Configuration, metadata_content: str, error_message: str
+) -> None:
+    """Opening by name raises `ValueError` when the store metadata file is not valid JSON or has a wrong schema."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_kvs_client(name='broken-kvs', configuration=configuration)
+    client.path_to_metadata.write_text(metadata_content, encoding='utf-8')
+
+    with pytest.raises(ValueError, match=error_message):
+        await storage_client.create_kvs_client(name='broken-kvs', configuration=configuration)
+
+
+async def test_get_value_returns_none_without_record_metadata(
+    kvs_client: FileSystemKeyValueStoreClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A value file without its record metadata file is read as a missing record and logged."""
+    await kvs_client.set_value(key='key', value='value')
+    (kvs_client.path_to_kvs / f'key.{METADATA_FILENAME}').unlink()
+
+    assert await kvs_client.get_value(key='key') is None
+    assert 'Found value file for key "key" but no metadata file.' in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('metadata_content', 'expected_warning'),
+    [
+        pytest.param('{', 'Invalid metadata file for key "key"', id='invalid-json'),
+        pytest.param('{}', 'Invalid metadata schema for key "key"', id='invalid-schema'),
+    ],
+)
+async def test_get_value_returns_none_on_invalid_record_metadata(
+    kvs_client: FileSystemKeyValueStoreClient,
+    caplog: pytest.LogCaptureFixture,
+    metadata_content: str,
+    expected_warning: str,
+) -> None:
+    """A record whose metadata file is not valid JSON or has a wrong schema is read as missing and logged."""
+    await kvs_client.set_value(key='key', value='value')
+    (kvs_client.path_to_kvs / f'key.{METADATA_FILENAME}').write_text(metadata_content, encoding='utf-8')
+
+    assert await kvs_client.get_value(key='key') is None
+    assert expected_warning in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('value', 'corrupted_content', 'expected_warning'),
+    [
+        pytest.param({'a': 1}, b'{', 'Failed to decode JSON value for key "key"', id='invalid-json-value'),
+        pytest.param({'a': 1}, b'\xff', 'Failed to decode JSON value for key "key"', id='non-utf8-json-value'),
+        pytest.param('text', b'\xff', 'Failed to decode text value for key "key"', id='non-utf8-text-value'),
+    ],
+)
+async def test_get_value_returns_none_on_undecodable_value(
+    kvs_client: FileSystemKeyValueStoreClient,
+    caplog: pytest.LogCaptureFixture,
+    value: object,
+    corrupted_content: bytes,
+    expected_warning: str,
+) -> None:
+    """A JSON or text value that cannot be decoded is read as a missing record and logged."""
+    await kvs_client.set_value(key='key', value=value)
+    (kvs_client.path_to_kvs / 'key').write_bytes(corrupted_content)
+
+    assert await kvs_client.get_value(key='key') is None
+    assert expected_warning in caplog.text
+
+
+async def test_get_value_returns_none_when_record_is_deleted_concurrently(
+    kvs_client: FileSystemKeyValueStoreClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A record deleted while `get_value` waits for the lock to read its metadata is read as missing and logged."""
+    await kvs_client.set_value(key='key', value='value')
+
+    # `get_value` holds the lock while it updates the store metadata. `delete_value` waits for the lock and gets it
+    # before `get_value` takes it again to read the record metadata, which is gone by then.
+    record, _ = await asyncio.gather(kvs_client.get_value(key='key'), kvs_client.delete_value(key='key'))
+
+    assert record is None
+    assert 'Metadata file disappeared for key "key", aborting get_value' in caplog.text
+
+
+async def test_get_value_returns_none_when_value_file_disappears(
+    kvs_client: FileSystemKeyValueStoreClient, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A value file that disappears after its metadata is read is read as a missing record and logged."""
+    await kvs_client.set_value(key='key', value='value')
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, 'read_bytes', Mock(side_effect=FileNotFoundError))
+        record = await kvs_client.get_value(key='key')
+
+    assert record is None
+    assert 'Value file disappeared for key "key"' in caplog.text
+
+
+async def test_delete_value_without_record_metadata(
+    kvs_client: FileSystemKeyValueStoreClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Deleting a value file without its record metadata file removes the value and logs a warning."""
+    await kvs_client.set_value(key='key', value='value')
+    (kvs_client.path_to_kvs / f'key.{METADATA_FILENAME}').unlink()
+
+    await kvs_client.delete_value(key='key')
+
+    assert not (kvs_client.path_to_kvs / 'key').exists()
+    assert 'Found value file for key "key" but no metadata file when trying to delete it.' in caplog.text
+
+
+async def test_iterate_keys_on_missing_directory(kvs_client: FileSystemKeyValueStoreClient) -> None:
+    """Iterating keys of a store whose directory was removed yields nothing and does not recreate the directory."""
+    await kvs_client.set_value(key='key', value='value')
+    shutil.rmtree(kvs_client.path_to_kvs)
+
+    assert [item async for item in kvs_client.iterate_keys()] == []
+    assert not kvs_client.path_to_kvs.exists()
+
+
+async def test_iterate_keys_skips_disappeared_metadata(
+    kvs_client: FileSystemKeyValueStoreClient, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record metadata file that disappears after the directory listing is logged and omitted from iteration."""
+    await kvs_client.set_value(key='key', value='value')
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, 'read_text', Mock(side_effect=FileNotFoundError))
+        keys = [item.key async for item in kvs_client.iterate_keys()]
+
+    assert keys == []
+    assert 'Metadata file disappeared for key "key", skipping it.' in caplog.text
+
+
+async def test_get_public_url_returns_file_uri(kvs_client: FileSystemKeyValueStoreClient) -> None:
+    """The public URL is the `file://` URI of the record file, whose name is the encoded key."""
+    url = await kvs_client.get_public_url(key='dir/key')
+
+    assert url.startswith('file://')
+    assert url.endswith('/dir%252Fkey')

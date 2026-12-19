@@ -3,6 +3,9 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from yarl import URL
 
 from crawlee._utils.robots import RobotsTxtFile
 
@@ -138,3 +141,86 @@ async def test_load_robots_txt_with_non_utf8_bytes(content: bytes, disallowed_pa
 
     assert not robots.is_allowed(f'https://example.com{disallowed_path}')
     assert robots.is_allowed(f'https://example.com{allowed_path}')
+
+
+PATH_PIECES = ['a', 'b', '/', '-', '_', '~', '%20', '\xe9', '\u4e2d', '*', '$', '?', '=']
+
+ROBOTS_TXT_PATHS = st.lists(st.sampled_from(PATH_PIECES), max_size=8).map(lambda pieces: '/' + ''.join(pieces))
+
+ROBOTS_TXT = st.lists(
+    st.builds(
+        lambda user_agent, rules: '\n'.join([f'User-agent: {user_agent}', *rules]),
+        st.sampled_from(['*', 'crawlee', 'googlebot']),
+        st.lists(st.builds('{}: {}'.format, st.sampled_from(['Allow', 'Disallow', 'disallow']), ROBOTS_TXT_PATHS)),
+    ),
+    max_size=3,
+).map('\n'.join)
+"""robots.txt files made of `User-agent` groups with `Allow` and `Disallow` rules."""
+
+URL_PATHS = st.lists(st.sampled_from([p for p in PATH_PIECES if p not in {'*', '$'}]), max_size=10).map(
+    lambda pieces: '/' + ''.join(pieces)
+)
+
+USER_AGENTS = st.sampled_from(['*', 'crawlee', 'other'])
+
+
+@given(
+    body=st.one_of(st.binary(max_size=300), st.text(max_size=300).map(str.encode)),
+    bom=st.booleans(),
+    path=URL_PATHS,
+)
+async def test_load_robots_txt_from_arbitrary_bytes(*, body: bytes, bom: bool, path: str) -> None:
+    """A robots.txt file of any bytes loads, and its rules, sitemaps, and crawl delay can be read without errors."""
+    content = (b'\xef\xbb\xbf' if bom else b'') + body
+    response = Mock(status_code=200, read=AsyncMock(return_value=content))
+    http_client = Mock(send_request=AsyncMock(return_value=response))
+
+    robots = await RobotsTxtFile.load('https://example.com/robots.txt', http_client)
+
+    assert isinstance(robots.is_allowed(f'https://example.com{path}'), bool)
+    assert all(URL(sitemap).scheme in {'http', 'https'} for sitemap in robots.get_sitemaps(enqueue_strategy='all'))
+    robots.get_crawl_delay()
+
+
+@given(content=ROBOTS_TXT, bom=st.booleans(), path=URL_PATHS, user_agent=USER_AGENTS)
+async def test_loaded_robots_txt_matches_parsed_content(*, content: str, bom: bool, path: str, user_agent: str) -> None:
+    """A robots.txt loaded as UTF-8 bytes, with or without a byte order mark, decides like its parsed text."""
+    response = Mock(status_code=200, read=AsyncMock(return_value=(b'\xef\xbb\xbf' if bom else b'') + content.encode()))
+    http_client = Mock(send_request=AsyncMock(return_value=response))
+    url = f'https://example.com{path}'
+
+    loaded = await RobotsTxtFile.load('https://example.com/robots.txt', http_client)
+    parsed = await RobotsTxtFile.from_content('https://example.com/robots.txt', content)
+
+    assert loaded.is_allowed(url, user_agent) == parsed.is_allowed(url, user_agent)
+
+
+@given(
+    content=ROBOTS_TXT,
+    path=URL_PATHS,
+    user_agent=USER_AGENTS,
+    scheme_and_port=st.sampled_from([('http', 80), ('https', 443)]),
+    port_in_robots_url=st.booleans(),
+)
+async def test_default_port_does_not_change_decision(
+    *, content: str, path: str, user_agent: str, scheme_and_port: tuple[str, int], port_in_robots_url: bool
+) -> None:
+    """A URL gets the same decision with and without its explicit default port."""
+    scheme, port = scheme_and_port
+    robots_host = f'example.com:{port}' if port_in_robots_url else 'example.com'
+    robots = await RobotsTxtFile.from_content(f'{scheme}://{robots_host}/robots.txt', content)
+
+    assert robots.is_allowed(f'{scheme}://example.com{path}', user_agent) == robots.is_allowed(
+        f'{scheme}://example.com:{port}{path}', user_agent
+    )
+
+
+@given(
+    prefix=st.text(alphabet='ab/-_~', max_size=6).map(lambda text: '/' + text),
+    path=st.text(alphabet='ab/-_~', max_size=10).map(lambda text: '/' + text),
+)
+async def test_disallow_rule_blocks_exactly_the_paths_it_prefixes(prefix: str, path: str) -> None:
+    """A single `Disallow` rule blocks a path if and only if the path starts with the rule's value."""
+    robots = await RobotsTxtFile.from_content('https://example.com/robots.txt', f'User-agent: *\nDisallow: {prefix}\n')
+
+    assert robots.is_allowed(f'https://example.com{path}') is not path.startswith(prefix)
