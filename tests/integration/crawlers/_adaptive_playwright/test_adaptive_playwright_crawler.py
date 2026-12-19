@@ -1399,45 +1399,72 @@ async def test_enqueue_links_by_clicking_elements(server_url: URL) -> None:
     assert visited == [str(server_url / 'clicked')]
 
 
-@pytest.mark.parametrize('rendering_type', ['client only', 'static'])
-async def test_failure_passes_adaptive_context_to_error_handlers(
-    server_url: URL, rendering_type: RenderingType
-) -> None:
-    """Error and failed-request handlers receive `AdaptivePlaywrightCrawlingContext` on handler failures."""
+@pytest.mark.parametrize(
+    'failure',
+    [
+        pytest.param('client-only', id='client-only'),
+        pytest.param('timeout', id='timeout'),
+    ],
+)
+async def test_failure_passes_adaptive_context_to_error_handlers(server_url: URL, failure: str) -> None:
+    """Error and failed-request handlers receive `AdaptivePlaywrightCrawlingContext` on handler and timeout failures."""
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         max_request_retries=1,
+        request_handler_timeout=timedelta(seconds=1) if failure == 'timeout' else timedelta(seconds=60),
         rendering_type_predictor=_SimpleRenderingTypePredictor(
-            rendering_types=cycle([rendering_type]), detection_probability_recommendation=cycle([0])
+            rendering_types=cycle(['client only']), detection_probability_recommendation=cycle([0])
         ),
     )
 
-    error_contexts: list[object] = []
-    failed_contexts: list[object] = []
     parsed_titles: list[str] = []
 
     @crawler.router.default_handler
     async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
         assert context.parsed_content.h1 is not None
+        if failure == 'timeout':
+            await asyncio.sleep(2)
         raise RuntimeError('handler failure')
 
     @crawler.error_handler
     async def on_error(context: BasicCrawlingContext, _error: Exception) -> None:
-        error_contexts.append(context)
         assert isinstance(context, AdaptivePlaywrightCrawlingContext)
         assert context.parsed_content.h1 is not None
         parsed_titles.append(context.parsed_content.h1.get_text())
 
     @crawler.failed_request_handler
     async def on_failed(context: BasicCrawlingContext, _error: Exception) -> None:
-        failed_contexts.append(context)
         assert isinstance(context, AdaptivePlaywrightCrawlingContext)
         assert context.parsed_content.h1 is not None
         parsed_titles.append(context.parsed_content.h1.get_text())
 
     await crawler.run([str((server_url / 'echo_content').with_query(content='<h1>Heading</h1>'))])
 
-    assert len(error_contexts) == 1
-    assert isinstance(error_contexts[0], AdaptivePlaywrightCrawlingContext)
-    assert len(failed_contexts) == 1
-    assert isinstance(failed_contexts[0], AdaptivePlaywrightCrawlingContext)
     assert parsed_titles == ['Heading', 'Heading']
+
+
+async def test_client_only_error_snapshot_uses_playwright_page(server_url: URL) -> None:
+    """Failed client-only runs store both the rendered HTML and a JPEG screenshot when snapshots are enabled."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        max_request_retries=0,
+        statistics=Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState, save_error_snapshots=True),
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['client only']), detection_probability_recommendation=cycle([0])
+        ),
+    )
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        await context.page.evaluate('() => { document.body.innerHTML += \'<p id="rendered">ok</p>\'; }')
+        raise RuntimeError('snapshot failure')
+
+    await crawler.run([str((server_url / 'echo_content').with_query(content='<h1>Heading</h1>'))])
+
+    kvs = await crawler.get_key_value_store()
+    keys = [info.key for info in await kvs.list_keys()]
+    html_keys = [key for key in keys if key.endswith('.html')]
+    jpg_keys = [key for key in keys if key.endswith('.jpg')]
+    assert len(html_keys) == 1
+    assert len(jpg_keys) == 1
+    html_value = await kvs.get_value(html_keys[0])
+    assert isinstance(html_value, str)
+    assert '<p id="rendered">ok</p>' in html_value

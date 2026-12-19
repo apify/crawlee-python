@@ -496,8 +496,7 @@ class AdaptivePlaywrightCrawler(
         *,
         on_adaptive_context: Callable[
             [AdaptivePlaywrightCrawlingContext[TStaticParseResult, TStaticSelectResult]], None
-        ]
-        | None = None,
+        ],
     ) -> Coroutine[Any, Any, None]:
         """Create sub crawler pipeline call."""
         if rendering_type == 'static':
@@ -508,8 +507,7 @@ class AdaptivePlaywrightCrawler(
                 adaptive_crawling_context = AdaptivePlaywrightCrawlingContext.from_parsed_http_crawling_context(
                     context=context, parser=self._static_parser
                 )
-                if on_adaptive_context is not None:
-                    on_adaptive_context(adaptive_crawling_context)
+                on_adaptive_context(adaptive_crawling_context)
                 await self.router(adaptive_crawling_context)
 
             return self._static_context_pipeline(context_linked_to_result, from_static_pipeline_to_top_router)
@@ -520,8 +518,7 @@ class AdaptivePlaywrightCrawler(
                 adaptive_crawling_context = await AdaptivePlaywrightCrawlingContext.from_playwright_crawling_context(
                     context=context, parser=self._static_parser
                 )
-                if on_adaptive_context is not None:
-                    on_adaptive_context(adaptive_crawling_context)
+                on_adaptive_context(adaptive_crawling_context)
                 await self.router(adaptive_crawling_context)
 
             return self._pw_context_pipeline(context_linked_to_result, from_pw_pipeline_to_top_router)
