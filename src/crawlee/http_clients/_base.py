@@ -37,8 +37,6 @@ _REDIRECT_STATUS_CODES = frozenset(
 # Status codes that redirect a `POST` as a `GET`. `HTTPStatus.SEE_OTHER` does so for any method but `GET` and `HEAD`.
 _MOVED_STATUS_CODES = frozenset({HTTPStatus.MOVED_PERMANENTLY, HTTPStatus.FOUND})
 
-_HTTP_SCHEMES = frozenset({'http', 'https'})
-
 # Headers scoped to a single origin, dropped as soon as a redirect leaves it.
 _CROSS_ORIGIN_HEADERS = frozenset({'authorization', 'cookie', 'proxy-authorization'})
 
@@ -309,8 +307,7 @@ class BaseHttpClient(ABC):
                     return response
 
                 next_url = _with_ascii_host(current_url.join(URL(location, encoded=True)))
-                if next_url.scheme not in _HTTP_SCHEMES:
-                    return response
+                validate_http_url(str(next_url))
             except BaseException:
                 await response.aclose()
                 raise
