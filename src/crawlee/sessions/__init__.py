@@ -1,6 +1,6 @@
 from ._cookies import CookieParam, SessionCookies
 from ._session import Session, SessionOptions
-from ._session_pool import SessionPool
+from ._session_pool import SessionPool, SessionReuseStrategy
 from ._types import ISession, ISessionPool
 
 __all__ = [
@@ -11,4 +11,5 @@ __all__ = [
     'SessionCookies',
     'SessionOptions',
     'SessionPool',
+    'SessionReuseStrategy',
 ]
