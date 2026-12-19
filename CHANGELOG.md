@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
+## 1.11.9 - **not yet released**
+
+### 🐛 Bug Fixes
+
+- Skip unsupported URL schemes in `context.add_requests` ([#2785](https://github.com/apify/crawlee-python/pull/2785)) ([95b10bb](https://github.com/apify/crawlee-python/commit/95b10bbad235e831f35ba72d717a60bdd5d8ba63)) by [@vdusek](https://github.com/vdusek)
+
 <!-- git-cliff-unreleased-end -->
 
 ## [1.11.8](https://github.com/apify/crawlee-python/releases/tag/v1.11.8) (2026-12-18)
