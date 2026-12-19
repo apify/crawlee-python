@@ -23,7 +23,7 @@ TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, defau
 TMiddlewareCrawlingContext = TypeVar('TMiddlewareCrawlingContext', bound=BasicCrawlingContext)
 
 
-def _log_cleanup_error(crawling_context: BasicCrawlingContext, error: Exception) -> None:
+def _log_cleanup_error(crawling_context: BasicCrawlingContext, error: BaseException) -> None:
     crawling_context.log.warning(
         'Failed to clean up a middleware for the request %s', crawling_context.request.url, exc_info=error
     )
@@ -80,6 +80,7 @@ class _Middleware(Generic[TMiddlewareCrawlingContext, TCrawlingContext]):
                 raise
             raise ContextPipelineFinalizationError(error, self.output_context or self.input_context) from error
         else:
+            await self.generator.aclose()
             raise RuntimeError('The middleware yielded more than once')
 
 
@@ -120,8 +121,9 @@ class ContextPipeline(Generic[TCrawlingContext]):
         doesn't stop the remaining cleanups. The first one is raised when no other exception propagates, while the first
         `CriticalError` from a cleanup takes the place of the first cleanup error or of an error of the consumer or a
         middleware. A cancellation or another `BaseException`, a broken middleware protocol and an earlier
-        `CriticalError` keep their place. Every error that a cleanup error takes the place of, and every cleanup error
-        that isn't raised, is logged.
+        `CriticalError` keep their place; remaining cleanups run before the first `BaseException` or broken-protocol
+        error propagates. Every error that a cleanup error takes the place of, and every cleanup error that isn't
+        raised, is logged.
         """
         chain = list(self._middleware_chain())
         cleanup_stack: list[_Middleware[Any]] = []
@@ -163,25 +165,34 @@ class ContextPipeline(Generic[TCrawlingContext]):
             raise
         finally:
             cleanup_error: ContextPipelineFinalizationError | None = None
+            propagating_error: BaseException | None = None
             for middleware_instance in reversed(cleanup_stack):
                 try:
                     await middleware_instance.cleanup(final_consumer_exception)
                 except ContextPipelineFinalizationError as e:
-                    first_on_success = pipeline_error is None and cleanup_error is None
-                    first_critical = _is_critical(e) and not _is_critical(cleanup_error)
+                    first_on_success = pipeline_error is None and propagating_error is None and cleanup_error is None
+                    first_critical = propagating_error is None and _is_critical(e) and not _is_critical(cleanup_error)
                     if first_on_success or (first_critical and _replaceable_by_critical_error(pipeline_error)):
                         if cleanup_error is not None:
                             _log_cleanup_error(crawling_context, cleanup_error)
                         cleanup_error = e
                     else:
                         _log_cleanup_error(crawling_context, e)
-                except BaseException:
-                    # Another exception, such as a cancellation or a broken middleware protocol, propagates in place of
-                    # the held cleanup error, so the held error is only logged.
+                except GeneratorExit:
+                    raise
+                except BaseException as e:
+                    # Another exception, such as a cancellation or a broken middleware protocol, replaces any held
+                    # cleanup error. Remaining cleanups run before the first such exception propagates.
                     if cleanup_error is not None:
                         _log_cleanup_error(crawling_context, cleanup_error)
-                    raise
+                        cleanup_error = None
+                    if propagating_error is None:
+                        propagating_error = e
+                    elif e is not propagating_error:
+                        _log_cleanup_error(crawling_context, e)
 
+            if propagating_error is not None:
+                raise propagating_error
             if cleanup_error is not None:
                 if pipeline_error is not None:
                     crawling_context.log.warning(

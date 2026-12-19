@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -490,3 +491,165 @@ async def test_task_cancellation_propagates(*, in_middleware: bool) -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await pipeline_task
+
+
+@pytest.mark.parametrize(
+    ('failure', 'expected_error'),
+    [
+        pytest.param('cancellation', asyncio.CancelledError, id='cancellation'),
+        pytest.param('interruption', RuntimeError, id='pipeline-interrupted'),
+        pytest.param('second-yield', RuntimeError, id='second-yield'),
+        pytest.param('base-exception', _CustomBaseError, id='base-exception'),
+    ],
+)
+@pytest.mark.parametrize('consumer_fails', [False, True], ids=['consumer-ok', 'consumer-fails'])
+async def test_outer_cleanup_runs_when_inner_cleanup_raises_base_exception(
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+    expected_error: type[BaseException],
+    *,
+    consumer_fails: bool,
+) -> None:
+    """An interruption, protocol error, `BaseException`, or cancellation in cleanup runs outer cleanups."""
+    var = contextvars.ContextVar[str]('outer_context_var')
+    events = list[str]()
+    later_cleanup_error = RuntimeError('Outer cleanup error after inner base exception')
+
+    async def outer(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        token = var.set('active')
+        try:
+            yield context
+            events.append('outer_after_yield')
+        finally:
+            var.reset(token)
+            events.append('outer_finally')
+
+    async def failing_outer(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        events.append('failing_outer')
+        raise later_cleanup_error
+
+    async def inner(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        events.append('inner_cleanup')
+        if failure == 'cancellation':
+            pipeline_task.cancel()
+            await asyncio.sleep(0)
+        elif failure == 'interruption':
+            raise ContextPipelineInterruptedError
+        elif failure == 'second-yield':
+            yield context
+        else:
+            raise _CustomBaseError
+
+    pipeline = ContextPipeline().compose(outer).compose(failing_outer).compose(inner)
+    context = BasicCrawlingContext(
+        request=CrawlingRequest.from_url(url='https://test.io/'),
+        send_request=AsyncMock(),
+        add_requests=AsyncMock(),
+        session=Session(),
+        proxy_info=AsyncMock(),
+        push_data=AsyncMock(),
+        use_state=AsyncMock(),
+        get_key_value_store=AsyncMock(),
+        log=logging.getLogger(),
+        register_deferred_cleanup=lambda _: None,
+        extend_timeout=AsyncMock(),
+    )
+    consumer = AsyncMock(side_effect=RuntimeError('Consumer failure') if consumer_fails else None)
+
+    pipeline_task = asyncio.create_task(pipeline(context, consumer))
+
+    with pytest.raises(expected_error):
+        await pipeline_task
+
+    assert events == ['inner_cleanup', 'failing_outer', 'outer_after_yield', 'outer_finally']
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.exc_info
+    assert isinstance(record.exc_info[1], ContextPipelineFinalizationError)
+    assert record.exc_info[1].wrapped_exception is later_cleanup_error
+
+
+async def test_first_base_exception_propagates_when_multiple_cleanups_fail(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When two cleanups raise `BaseException`s, the first propagates and the later one is logged."""
+    events = list[str]()
+
+    async def outer_second_yield(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        events.append('outer_before_second_yield')
+        yield context
+
+    async def inner_cancel(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        events.append('inner_cancel')
+        pipeline_task.cancel()
+        await asyncio.sleep(0)
+
+    pipeline = ContextPipeline().compose(outer_second_yield).compose(inner_cancel)
+    context = BasicCrawlingContext(
+        request=CrawlingRequest.from_url(url='https://test.io/'),
+        send_request=AsyncMock(),
+        add_requests=AsyncMock(),
+        session=Session(),
+        proxy_info=AsyncMock(),
+        push_data=AsyncMock(),
+        use_state=AsyncMock(),
+        get_key_value_store=AsyncMock(),
+        log=logging.getLogger(),
+        register_deferred_cleanup=lambda _: None,
+        extend_timeout=AsyncMock(),
+    )
+
+    pipeline_task = asyncio.create_task(pipeline(context, AsyncMock()))
+
+    with pytest.raises(asyncio.CancelledError):
+        await pipeline_task
+
+    assert events == ['inner_cancel', 'outer_before_second_yield']
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.exc_info
+    assert isinstance(record.exc_info[1], RuntimeError)
+    assert 'yielded more than once' in str(record.exc_info[1])
+
+
+async def test_generator_exit_in_cleanup_propagates_without_running_outer_awaits() -> None:
+    """Closing the pipeline coroutine during cleanup does not catch `GeneratorExit`."""
+    entered = asyncio.Event()
+    outer_cleaned_up = False
+
+    async def outer(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        nonlocal outer_cleaned_up
+        yield context
+        await asyncio.sleep(0)
+        outer_cleaned_up = True
+
+    async def inner(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        entered.set()
+        await asyncio.sleep(0)
+
+    pipeline = ContextPipeline().compose(outer).compose(inner)
+    context = BasicCrawlingContext(
+        request=CrawlingRequest.from_url(url='https://test.io/'),
+        send_request=AsyncMock(),
+        add_requests=AsyncMock(),
+        session=Session(),
+        proxy_info=AsyncMock(),
+        push_data=AsyncMock(),
+        use_state=AsyncMock(),
+        get_key_value_store=AsyncMock(),
+        log=logging.getLogger(),
+        register_deferred_cleanup=lambda _: None,
+        extend_timeout=AsyncMock(),
+    )
+
+    coro = pipeline(context, AsyncMock())
+    coro.send(None)
+    await asyncio.sleep(0)
+    assert entered.is_set()
+    coro.close()
+    assert not outer_cleaned_up
