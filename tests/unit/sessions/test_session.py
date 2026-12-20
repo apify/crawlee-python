@@ -85,11 +85,12 @@ def test_multiple_marks(session: Session) -> None:
 
 def test_retire_method(session: Session) -> None:
     """Test that retire method properly sets the session as unusable."""
-    initial_usage_count = session.usage_count
     session.retire()
     assert not session.is_usable
     assert session.error_score == 3.0
-    assert session.usage_count == initial_usage_count
+    assert session.usage_count == 1
+    assert session.retired
+    assert session.is_blocked
 
 
 def test_mark_good_leaves_retired_session_unchanged() -> None:
@@ -205,6 +206,15 @@ def test_automatic_retirement_preserves_error_score(mark_method: str, *, expired
 
     state = session.get_state(as_dict=True)
     session.mark_good()
+    assert session.get_state(as_dict=True) == state
+
+    session.retire()
+    assert session.error_score == state['error_score'] + state['max_error_score']
+    assert session.usage_count == 2
+    assert session.retired
+    assert session.is_blocked
+
+    state = session.get_state(as_dict=True)
     session.retire()
     assert session.get_state(as_dict=True) == state
 
@@ -222,7 +232,7 @@ def test_automatic_retirement_at_error_limit_preserves_score() -> None:
 
 
 def test_retire_is_idempotent() -> None:
-    """Repeated retirement leaves the error score and usage count unchanged."""
+    """Retiring an already retired and blocked session leaves its state unchanged."""
     session = Session()
     session.retire()
     state = session.get_state(as_dict=True)
