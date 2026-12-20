@@ -6507,6 +6507,143 @@ async def test_deferral_not_counted_as_retry(
     assert stats.retry_histogram == expected_histogram
 
 
+async def test_same_domain_delay_paces_site() -> None:
+    """`same_domain_delay` spaces out requests to one site, its subdomains included, while another site goes on."""
+    crawler = BasicCrawler(same_domain_delay=timedelta(seconds=0.5))
+    visits = list[tuple[str, float]]()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        visits.append((context.request.url, time.monotonic()))
+
+    await crawler.run(['https://a.example.com/1', 'https://b.example.com/1', 'https://other.com/1'])
+
+    urls = [url for url, _ in visits]
+    site_visits = [at for url, at in visits if url != 'https://other.com/1']
+    assert len(visits) == 3
+    assert site_visits[1] - site_visits[0] >= 0.4
+    assert urls.index('https://other.com/1') < 2
+
+
+async def test_same_domain_delay_paces_tandem_loader() -> None:
+    """`same_domain_delay` puts the throttler between a tandem's loader and queue, and paces the loader's requests."""
+    tandem = await RequestList(['https://example.com/1', 'https://example.com/2']).to_tandem()
+    crawler = BasicCrawler(request_manager=tandem, same_domain_delay=timedelta(seconds=0.5))
+    visits = list[float]()
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        visits.append(time.monotonic())
+
+    request_manager = await crawler.get_request_manager()
+    assert isinstance(request_manager, RequestManagerTandem)
+    throttler = request_manager._read_write_manager
+    assert isinstance(throttler, ThrottlingRequestManager)
+    assert throttler.inner is tandem._read_write_manager
+
+    await crawler.run()
+
+    assert len(visits) == 2
+    assert visits[1] - visits[0] >= 0.4
+
+
+async def test_same_domain_delay_wraps_manager() -> None:
+    """`same_domain_delay` wraps a request manager that doesn't pace in a `ThrottlingRequestManager`."""
+    queue = await RequestQueue.open()
+    crawler = BasicCrawler(request_manager=queue, same_domain_delay=timedelta(seconds=1))
+
+    request_manager = await crawler.get_request_manager()
+
+    assert isinstance(request_manager, ThrottlingRequestManager)
+    assert request_manager.inner is queue
+
+
+async def test_same_domain_delay_uses_crawler_storage() -> None:
+    """The `same_domain_delay` throttler keeps its per-site queues in the crawler's storage backend."""
+    storage_backend = MemoryStorageBackend()
+    crawler = BasicCrawler(storage_backend=storage_backend, same_domain_delay=timedelta(seconds=1))
+
+    await crawler.add_requests(['https://example.com/1'])
+
+    sub_manager = await RequestQueue.open(alias='throttled-0-example.com', storage_backend=storage_backend)
+    assert await sub_manager.get_total_count() == 1
+
+
+async def test_same_domain_delay_keeps_crawler_queue() -> None:
+    """A crawler with `same_domain_delay` doesn't crawl the requests in the default queue of another crawler."""
+    await BasicCrawler().add_requests(['https://other.com/1'])
+    crawler = BasicCrawler(same_domain_delay=timedelta(seconds=1))
+    handler = AsyncMock()
+    crawler.router.default_handler(handler)
+
+    await crawler.run(['https://example.com/1'])
+
+    assert [awaited.args[0].request.url for awaited in handler.await_args_list] == ['https://example.com/1']
+
+
+async def test_same_domain_delay_resumes_by_crawler_id() -> None:
+    """A new crawler with the same `id` crawls the requests the `same_domain_delay` throttler of the old one holds."""
+    async with BasicCrawler(id='my-crawler', same_domain_delay=timedelta(seconds=1)) as old_crawler:
+        await old_crawler.add_requests(['https://example.com/1'])
+    crawler = BasicCrawler(id='my-crawler', same_domain_delay=timedelta(seconds=1))
+    handler = AsyncMock()
+    crawler.router.default_handler(handler)
+
+    await crawler.run()
+
+    assert [awaited.args[0].request.url for awaited in handler.await_args_list] == ['https://example.com/1']
+
+
+async def test_same_domain_delay_apart_from_user_throttler() -> None:
+    """Without an `id`, the `same_domain_delay` throttler doesn't share per-domain queues with a standalone one."""
+    user_throttler = ThrottlingRequestManager(
+        await RequestQueue.open(alias='user-inner'), domains=['example.com'], request_manager_opener=RequestQueue.open
+    )
+    crawler = BasicCrawler(same_domain_delay=timedelta(seconds=1))
+
+    await crawler.add_requests(['https://example.com/1'])
+
+    assert await user_throttler.get_pending_count() == 0
+
+
+@pytest.mark.parametrize(
+    'in_tandem',
+    [
+        pytest.param(False, id='direct'),
+        pytest.param(True, id='in-tandem'),
+    ],
+)
+async def test_same_domain_delay_taken_by_throttler(*, in_tandem: bool) -> None:
+    """A `ThrottlingRequestManager` that paces every site takes `same_domain_delay`, also behind a tandem."""
+    throttler = ThrottlingRequestManager(
+        domains='all', throttle_by='registrable_domain', request_manager_opener=RequestQueue.open
+    )
+    request_manager = RequestManagerTandem(RequestList([]), throttler) if in_tandem else throttler
+    crawler = BasicCrawler(request_manager=request_manager, same_domain_delay=timedelta(seconds=1))
+
+    assert await crawler.get_request_manager() is request_manager
+    assert throttler._min_crawl_delay == timedelta(seconds=1)
+
+
+@pytest.mark.parametrize(
+    ('same_domain_delay', 'domains', 'match'),
+    [
+        pytest.param(timedelta(seconds=-1), None, 'must not be negative', id='negative-delay'),
+        pytest.param(timedelta(seconds=1), ['example.com'], "domains='all'", id='listed-domains'),
+    ],
+)
+def test_same_domain_delay_rejected(same_domain_delay: timedelta, domains: list[str] | None, match: str) -> None:
+    """`same_domain_delay` raises if it's negative or the request manager paces only the domains it lists."""
+    request_manager = None
+    if domains is not None:
+        request_manager = ThrottlingRequestManager(
+            domains=domains, throttle_by='registrable_domain', request_manager_opener=RequestQueue.open
+        )
+
+    with pytest.raises(ValueError, match=match):
+        BasicCrawler(request_manager=request_manager, same_domain_delay=same_domain_delay)
+
+
 async def test_sigint_without_loop_signal_handlers(caplog: pytest.LogCaptureFixture) -> None:
     """SIGINT pauses the crawl on event loops without `add_signal_handler`, as on Windows."""
     crawler = BasicCrawler(

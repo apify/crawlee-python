@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 
 from crawlee import ConcurrencySettings
 from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
@@ -6,8 +7,7 @@ from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
 
 async def main() -> None:
     # highlight-start
-    # `ConcurrencySettings` replaces Scrapy's `CONCURRENT_REQUESTS` and
-    # `DOWNLOAD_DELAY`.
+    # `ConcurrencySettings` replaces Scrapy's `CONCURRENT_REQUESTS`.
     concurrency_settings = ConcurrencySettings(
         # Start with this many parallel tasks.
         desired_concurrency=5,
@@ -20,6 +20,9 @@ async def main() -> None:
 
     crawler = ParselCrawler(
         concurrency_settings=concurrency_settings,
+        # `same_domain_delay` replaces `DOWNLOAD_DELAY`.
+        # highlight-next-line
+        same_domain_delay=timedelta(seconds=0.5),
         max_requests_per_crawl=50,
     )
 
