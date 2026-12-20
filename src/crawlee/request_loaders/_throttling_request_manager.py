@@ -263,8 +263,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         """Number of requests moved from `inner` into a sub-manager. Both stores count such a request, so the handled
         and total counts subtract it."""
         self._expected_request_processing_time: timedelta | None = None
-        """The longest `set_expected_request_processing_time` value since the last purge, kept for a default `inner` or
-        a sub-manager opened later."""
+        """The longest `set_expected_request_processing_time` value since the last purge or drop, kept for a default
+        `inner` or a sub-manager opened later."""
         self._exhausted_domains = TTLCache[str, bool](
             maxsize=float('inf'), ttl=_EXHAUSTED_DOMAIN_TTL.total_seconds(), timer=time.monotonic
         )
@@ -288,6 +288,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     @override
     async def drop(self) -> None:
+        """Drop the inner manager and all sub-managers, and reset transient throttle state as `purge()` does.
+
+        Any robots.txt-derived `crawl_delay` is preserved. The domains discovered under `domains='all'` are forgotten.
+        """
         await self._ensure_sub_managers()
         inner = await self._get_inner()
         await asyncio.gather(inner.drop(), *(sm.drop() for sm in self._sub_managers.values()))
@@ -295,8 +299,12 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._sub_managers.clear()
         self._sub_managers_ready = False
         self._in_flight_from_inner.clear()
+        self._migrated_from_inner = 0
         self._exhausted_domains.clear()
         self._domain_limit_message = None
+        self._expected_request_processing_time = None
+        for state in self._domain_states.values():
+            state.reset_throttling()
         if self._owns_inner:
             self._inner = None
         # The list only reopens sub-managers, and they are gone now.
