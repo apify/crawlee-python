@@ -92,6 +92,7 @@ def test_rejects_plain_statistics(factory: Callable[..., AdaptivePlaywrightCrawl
     ],
 )
 def test_import_error_handled(optional_module_name: str) -> None:
+    """Verify missing optional adaptive dependencies raise ImportError."""
     # Block the package and all its cached submodules to prevent submodule cache entries
     # from bypassing the blocked top-level package.
     blocked = {

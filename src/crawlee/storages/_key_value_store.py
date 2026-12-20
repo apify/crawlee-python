@@ -214,11 +214,16 @@ class KeyValueStore(Storage):
     ) -> None:
         """Set a value in the KVS.
 
+        If `key` has a value returned by `get_auto_saved_value`, a value stored as a JSON object replaces the content of
+        that mapping in place, so the next persist keeps the written record. Any other value leaves the mapping as it
+        is, and the next persist writes it back over the record.
+
         Args:
             key: Key of the record to set, at most 256 characters long and made of the characters `a-zA-Z0-9!-_.'()`.
             value: Value to set. `bytes`, `bytearray`, `memoryview` and `str` values are stored as they are, and any
                 other value is stored as JSON. Objects JSON doesn't support, such as a `datetime` or a Pydantic
-                model, are converted with `pydantic_core.to_jsonable_python`. `None` deletes the record.
+                model, are converted with `pydantic_core.to_jsonable_python`. `None` deletes the record, like
+                `delete_value`.
             content_type: The MIME content type string. If not provided, it's `application/octet-stream` for bytes,
                 `text/plain` for `str` and `application/json` for other values.
 
@@ -233,15 +238,25 @@ class KeyValueStore(Storage):
         if value is None:
             validate_key_not_empty(key)
             await self._backend.delete_value(key=key)
+            self._clear_autosaved_value(key)
             return
 
         validate_key(key)
 
         value_bytes, content_type = await serialize_value(value, content_type)
-        await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
+
+        recoverable_state = self._get_autosaved_state(key)
+        if recoverable_state is None:
+            await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
+            return
+
+        await self._set_autosaved_record(recoverable_state, key, value, value_bytes, content_type)
 
     async def delete_value(self, key: str) -> None:
         """Delete a value from the KVS.
+
+        If `key` has a value returned by `get_auto_saved_value`, that mapping is emptied in place, so the next persist
+        writes the record back as `{}`.
 
         Args:
             key: Key of the record to delete.
@@ -249,6 +264,7 @@ class KeyValueStore(Storage):
         validate_key_not_empty(key)
 
         await self._backend.delete_value(key=key)
+        self._clear_autosaved_value(key)
 
     async def iterate_keys(
         self,
@@ -441,6 +457,12 @@ class KeyValueStore(Storage):
     ) -> MutableMapping[str, JsonSerializable]:
         """Get a value from KVS that will be automatically saved on changes.
 
+        Each call for the same key returns the same mapping, which is saved on `PERSIST_STATE` events, by
+        `persist_autosaved_values` and when the store is closed. A `set_value` on the key replaces the content of the
+        mapping in place with a written JSON object, so the next persist keeps the record. A `set_value` of any other
+        value leaves the mapping as it is, and the next persist writes it back. A `delete_value` empties the mapping, so
+        the next persist writes the record back as `{}`.
+
         Args:
             key: Key of the record, to store the value.
             default_value: Value to be used if the record does not exist yet. Should be a dictionary.
@@ -479,6 +501,57 @@ class KeyValueStore(Storage):
         async with self._autosave_lock:
             for value in self._autosaved_values.values():
                 await value.persist_state()
+
+    def _get_autosaved_state(self, key: str) -> RecoverableState[AutosavedValue] | None:
+        """Get the loaded auto-saved value for `key` that a write to its record changes.
+
+        A write by the auto-saved value's own persist doesn't change it, so that it keeps the objects nested in it.
+        """
+        recoverable_state = self._autosaved_values.get(key)
+        if recoverable_state is None or not recoverable_state.is_initialized:
+            return None
+
+        if recoverable_state.is_persisting:
+            return None
+
+        return recoverable_state
+
+    async def _set_autosaved_record(
+        self,
+        recoverable_state: RecoverableState[AutosavedValue],
+        key: str,
+        value: Any,
+        value_bytes: bytes,
+        content_type: str,
+    ) -> None:
+        """Write the record of an auto-saved value, and update the value to it once the write succeeds.
+
+        A JSON object replaces the content of the auto-saved mapping in place. Any other value keeps the mapping, which
+        the next persist writes back over the record.
+        """
+        cached_value = recoverable_state.current_value.root
+        new_value = cached_value if value is cached_value else _parse_json_object(value_bytes, content_type)
+
+        await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
+
+        # The value may have been dropped by a purge during the write.
+        if self._get_autosaved_state(key) is not recoverable_state:
+            return
+
+        if new_value is not None and new_value is not cached_value:
+            cached_value.clear()
+            cached_value.update(new_value)
+
+        recoverable_state.mark_record_changed()
+
+    def _clear_autosaved_value(self, key: str) -> None:
+        """Empty the auto-saved mapping for `key` in place after its record was deleted."""
+        recoverable_state = self._get_autosaved_state(key)
+        if recoverable_state is None:
+            return
+
+        recoverable_state.current_value.root.clear()
+        recoverable_state.mark_record_changed()
 
     async def _iterate_key_pages(
         self,
@@ -552,3 +625,13 @@ class KeyValueStore(Storage):
                     await value.teardown()
 
             self._autosaved_values.clear()
+
+
+def _parse_json_object(value_bytes: bytes, content_type: str) -> dict[str, JsonSerializable] | None:
+    """Parse the stored bytes of a record, or return `None` if they aren't a JSON object."""
+    try:
+        value = parse_value(value_bytes, content_type)
+    except ValueError:
+        return None
+
+    return value if isinstance(value, dict) else None
