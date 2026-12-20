@@ -10,7 +10,7 @@ from logging import getLogger
 from typing import TYPE_CHECKING, Any, NotRequired, Self, cast
 
 from sqlalchemy import CursorResult, case, delete, exists, func, or_, select, update
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 from typing_extensions import override
 
@@ -25,7 +25,7 @@ from crawlee.storage_backends.models import (
     UnprocessedRequest,
 )
 
-from ._backend_mixin import MetadataUpdateParams, SqlBackendMixin
+from ._backend_mixin import TRANSIENT_ERRORS, MetadataUpdateParams, SqlBackendMixin
 from ._db_models import RequestDb, RequestQueueMetadataBufferDb, RequestQueueMetadataDb, RequestQueueStateDb
 
 if TYPE_CHECKING:
@@ -167,13 +167,13 @@ class SqlRequestQueueBackend(
             },
         )
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_metadata(self) -> RequestQueueMetadata:
         # The database is a single place of truth
         return await self._get_metadata(RequestQueueMetadata)
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def drop(self) -> None:
         """Delete this request queue and all its records from the database.
@@ -184,7 +184,7 @@ class SqlRequestQueueBackend(
 
         self._pending_fetch_cache.clear()
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def purge(self) -> None:
         """Remove all requests from this queue while keeping the queue.
@@ -243,14 +243,10 @@ class SqlRequestQueueBackend(
         async with self.get_session() as session:
             try:
                 result = await session.execute(stmt)
-            except ProgrammingError:
-                # A `ProgrammingError`, such as a missing table or permission on PostgreSQL, doesn't go away on a retry.
-                raise
-            except (TimeoutError, SQLAlchemyError, OSError) as e:
+            except TRANSIENT_ERRORS as e:
                 logger.debug('Failed to add requests to DB with error: %s', e)
-                # asyncpg raises connection errors as a plain `OSError` and a connect timeout as `TimeoutError`. Nothing
-                # has been written yet, so the caller can retry the whole batch. The rollback is best effort, so the
-                # batch comes back unprocessed even when the database is unreachable.
+                # Nothing has been written yet, so the caller can retry the whole batch. The rollback is best effort, so
+                # the batch comes back unprocessed even when the database is unreachable.
                 with suppress(TimeoutError, SQLAlchemyError, OSError):
                     await session.rollback()
                 return AddRequestsResponse(
@@ -380,10 +376,7 @@ class SqlRequestQueueBackend(
 
                 await session.commit()
                 processed_requests.extend(transaction_processed_requests)
-            except ProgrammingError:
-                # A `ProgrammingError`, such as a missing table or permission on PostgreSQL, doesn't go away on a retry.
-                raise
-            except (TimeoutError, SQLAlchemyError, OSError) as e:
+            except TRANSIENT_ERRORS as e:
                 logger.debug('Failed add requests to DB with error: %s', e)
                 # The rollback is best effort, so the requests come back unprocessed even when the database is
                 # unreachable.
@@ -410,7 +403,7 @@ class SqlRequestQueueBackend(
             unprocessed_requests=unprocessed_requests,
         )
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_request(self, unique_key: str) -> Request | None:
         request_id = self._get_int_id_from_unique_key(unique_key)
@@ -430,7 +423,7 @@ class SqlRequestQueueBackend(
 
         return Request.model_validate_json(request_db.data)
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def fetch_next_request(self) -> Request | None:
         if self._pending_fetch_cache:
@@ -527,7 +520,7 @@ class SqlRequestQueueBackend(
 
         return requests[0]
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def mark_request_as_handled(self, request: Request) -> ProcessedRequest | None:
         request_id = self._get_int_id_from_unique_key(request.unique_key)
@@ -571,7 +564,7 @@ class SqlRequestQueueBackend(
             was_already_handled=True,
         )
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def reclaim_request(
         self,
@@ -628,7 +621,7 @@ class SqlRequestQueueBackend(
             was_already_handled=False,
         )
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def is_empty(self) -> bool:
         # Requests buffered for fetching mean the queue is not empty.
@@ -657,7 +650,7 @@ class SqlRequestQueueBackend(
 
                 return not result.scalar()
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def is_finished(self) -> bool:
         # Requests locked by any client, this one's cached requests included, are unhandled too.
@@ -751,7 +744,7 @@ class SqlRequestQueueBackend(
         # Only raised, so a short expected processing time never cuts the default block.
         self._block_request_time = max(self._block_request_time, processing_time)
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def extend_request_processing_time(self, request: Request, delta: timedelta) -> bool:
         if delta <= timedelta(0):
