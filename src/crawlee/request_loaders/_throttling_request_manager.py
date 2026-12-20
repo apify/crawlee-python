@@ -528,9 +528,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             else:
                 url_text = f'https://[{domain}]'
 
+        # TODO: Drop `IndexError` once yarl raises `ValueError` for malformed authorities such as `http://[]@`.
+        # https://github.com/aio-libs/yarl/issues/1822
         try:
             host = URL(url_text).host
-        except ValueError:
+        except (ValueError, IndexError):
             host = None
 
         key = cls._normalize_domain(host) if host else ''

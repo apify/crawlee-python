@@ -213,6 +213,7 @@ async def test_malformed_sitemap_keeps_urls() -> None:
         pytest.param('http://not-exists.com:99999/page', id='port-out-of-range'),
         pytest.param('http://[::1', id='unclosed-ipv6-bracket'),
         pytest.param('http://xn--a.com/', id='invalid-idna-host'),
+        pytest.param('http://[]@', id='empty-host-after-bracketed-userinfo'),
     ],
 )
 async def test_unparsable_url_does_not_drop_rest_of_sitemap(unparsable_url: str) -> None:
@@ -904,6 +905,15 @@ async def test_discover_sitemap_url_without_host_skipped() -> None:
     http_client = _make_mock_client({})
 
     urls = [url async for url in discover_valid_sitemaps(['not-a-valid-url'], http_client=http_client)]
+
+    assert urls == []
+
+
+async def test_discover_sitemap_unparsable_url_skipped() -> None:
+    """URLs that cannot be parsed are skipped."""
+    http_client = _make_mock_client({})
+
+    urls = [url async for url in discover_valid_sitemaps(['//[]@'], http_client=http_client)]
 
     assert urls == []
 

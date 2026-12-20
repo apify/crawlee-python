@@ -150,16 +150,15 @@ def _matches_enqueue_strategy(
 
 
 def _to_url(value: str | URL) -> URL:
-    """Parse `value` into a `URL`, raising `ValueError` if it cannot be parsed.
-
-    yarl raises `IndexError` for some malformed authorities, such as `//[]@`.
-    """
+    """Parse `value` into a `URL`, raising `ValueError` if it cannot be parsed."""
     if isinstance(value, URL):
         return value
     try:
         return URL(value)
+    # TODO: Drop the `IndexError` handling once yarl raises `ValueError` for malformed authorities such as `//[]@`.
+    # https://github.com/aio-libs/yarl/issues/1822
     except IndexError as error:
-        raise ValueError(f'Invalid URL: {value!r}') from error
+        raise ValueError('Invalid URL') from error
 
 
 def _parse_url(value: str | URL) -> URL:

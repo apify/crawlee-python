@@ -234,6 +234,7 @@ async def test_domain_matching_normalizes_spelling(
         pytest.param('[::1', id='unclosed-ipv6-bracket'),
         pytest.param('*.example.com', id='subdomain-wildcard'),
         pytest.param('example.com:8080:9090', id='stray-colons'),
+        pytest.param('http://[]@', id='empty-host-after-bracketed-userinfo'),
     ],
 )
 async def test_unmatchable_domain_is_rejected(
