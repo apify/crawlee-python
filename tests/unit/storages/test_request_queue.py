@@ -1181,6 +1181,18 @@ async def test_reclaim_non_existent_request(rq: RequestQueue) -> None:
     assert result is None
 
 
+@pytest.mark.parametrize('forefront', [pytest.param(False, id='regular'), pytest.param(True, id='forefront')])
+async def test_reclaim_handled_request(rq: RequestQueue, *, forefront: bool) -> None:
+    """Test that a handled request isn't reclaimed and isn't fetched again."""
+    await rq.add_request('https://example.com')
+    request = await rq.fetch_next_request()
+    assert request is not None
+    await rq.mark_request_as_handled(request)
+
+    assert await rq.reclaim_request(request, forefront=forefront) is None
+    assert await rq.fetch_next_request() is None
+
+
 async def test_drop(
     storage_backend: StorageBackend,
 ) -> None:

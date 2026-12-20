@@ -114,7 +114,7 @@ class RequestQueueBackend(ABC):
             forefront: Whether to add the request to the head or the end of the queue.
 
         Returns:
-            Information about the queue operation. `None` if the given request was not in progress.
+            Information about the queue operation. `None` if the given request was not in progress in this client.
         """
 
     @abstractmethod

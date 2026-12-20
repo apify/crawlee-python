@@ -16,6 +16,7 @@ from typing_extensions import override
 
 from crawlee import Request
 from crawlee._utils.crypto import crypto_random_object_id
+from crawlee._utils.log import request_log_extra
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import RequestQueueBackend
 from crawlee.storage_backends.models import (
@@ -574,8 +575,12 @@ class SqlRequestQueueBackend(
     ) -> ProcessedRequest | None:
         request_id = self._get_int_id_from_unique_key(request.unique_key)
 
+        # Only the client whose `client_key` the request carries reclaims it, even after the lock expired. Marking a
+        # request as handled clears its `client_key`, so a handled request isn't reclaimed either.
         stmt = update(self._ITEM_TABLE).where(
-            self._ITEM_TABLE.request_queue_id == self._id, self._ITEM_TABLE.request_id == request_id
+            self._ITEM_TABLE.request_queue_id == self._id,
+            self._ITEM_TABLE.request_id == request_id,
+            self._ITEM_TABLE.client_key == self.client_key,
         )
 
         async with self.get_session(with_simple_commit=True) as session:
@@ -592,7 +597,6 @@ class SqlRequestQueueBackend(
                 stmt = stmt.values(
                     sequence_number=new_sequence,
                     time_blocked_until=block_until,
-                    client_key=self.client_key,
                     data=request.model_dump_json(by_alias=True),
                 )
             else:
@@ -607,7 +611,10 @@ class SqlRequestQueueBackend(
             result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
 
             if result.rowcount == 0:
-                logger.warning('Request %s not found in database.', request.unique_key)
+                logger.debug(
+                    "Skipping the reclaim of a request that isn't in progress in this client",
+                    extra=request_log_extra(request),
+                )
                 return None
             await self._add_buffer_record(session, update_modified_at=True)
 

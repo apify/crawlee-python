@@ -17,6 +17,7 @@ from crawlee import Request
 from crawlee._consts import METADATA_FILENAME
 from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.file import atomic_write, json_dumps, validate_subdirectory
+from crawlee._utils.log import request_log_extra
 from crawlee._utils.raise_if_too_many_kwargs import raise_if_too_many_kwargs
 from crawlee._utils.recoverable_state import RecoverableState
 from crawlee.storage_backends._base import RequestQueueBackend
@@ -560,7 +561,10 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
 
             # Check if the request is in progress.
             if request.unique_key not in state.in_progress_requests:
-                logger.info('Reclaiming request %s that is not in progress.', request.unique_key)
+                logger.debug(
+                    "Skipping the reclaim of a request that isn't in progress in this client",
+                    extra=request_log_extra(request),
+                )
                 return None
 
             request_path = self._get_request_path(request.unique_key)

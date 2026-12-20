@@ -828,6 +828,44 @@ async def test_extend_lock_of_another_client(
     assert await get_blocked_until(rq_backend) == blocked_until
 
 
+@pytest.mark.parametrize('forefront', [pytest.param(False, id='regular'), pytest.param(True, id='forefront')])
+async def test_reclaim_lock_of_another_client(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch, *, forefront: bool
+) -> None:
+    """Test that a request another client fetched after this client's lock expired isn't reclaimed."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+
+    with monkeypatch.context() as mp:
+        # A negative block time makes the fetch block the request only until a moment that has already passed.
+        mp.setattr(rq_backend, '_block_request_time', timedelta(milliseconds=-1))
+        request = await rq_backend.fetch_next_request()
+    assert request is not None
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rq_backend, 'client_key', 'another-client')
+        assert await rq_backend.fetch_next_request() is not None
+
+    assert await rq_backend.reclaim_request(request, forefront=forefront) is None
+    assert await rq_backend.fetch_next_request() is None
+
+    # The other client still holds the lock.
+    monkeypatch.setattr(rq_backend, 'client_key', 'another-client')
+    assert await rq_backend.extend_request_processing_time(request, timedelta(minutes=1)) is True
+
+
+async def test_reclaim_own_expired_lock(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a request whose lock expired is reclaimed while no other client has fetched it."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+
+    with monkeypatch.context() as mp:
+        # A negative block time makes the fetch block the request only until a moment that has already passed.
+        mp.setattr(rq_backend, '_block_request_time', timedelta(milliseconds=-1))
+        request = await rq_backend.fetch_next_request()
+    assert request is not None
+
+    assert await rq_backend.reclaim_request(request) is not None
+
+
 async def test_extend_expired_lock(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
     """Test that a lock that has already expired isn't extended."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])

@@ -11,8 +11,9 @@ local client_id = ARGV[5]
 local blocked_until_timestamp = tonumber(ARGV[6])
 
 -- A request no longer in progress may already be back in the queue, put there by an earlier attempt whose reply was
--- lost or by a stale reclaim
-if redis.call('hexists', in_progress_key, unique_key) == 0 then
+-- lost or by a stale reclaim. A request that another client fetched after this client's lock expired is left to it.
+local in_progress_entry = redis.call('hget', in_progress_key, unique_key)
+if not in_progress_entry or cjson.decode(in_progress_entry).client_id ~= client_id then
     return 0
 end
 

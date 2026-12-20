@@ -388,7 +388,8 @@ class RequestQueue(Storage, RequestManager):
                 Otherwise, it will be added to the end.
 
         Returns:
-            Information about the queue operation.
+            Information about the queue operation. `None` if the request isn't in progress in this client, for example
+            because another client fetched it after its lock expired.
 
         Raises:
             RuntimeError: If called inside a storage transaction.
