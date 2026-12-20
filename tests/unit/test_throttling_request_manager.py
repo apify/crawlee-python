@@ -17,12 +17,14 @@ from crawlee._service_locator import ServiceLocator
 from crawlee._utils.http import parse_retry_after_header
 from crawlee.configuration import Configuration
 from crawlee.request_loaders import MinIntervalSignal, PacingSignal, RateLimitedSignal, WaitingStatus
-from crawlee.request_loaders._throttling_request_manager import ThrottlingRequestManager
+from crawlee.request_loaders._throttling_request_manager import _EXHAUSTED_DOMAIN_TTL, ThrottlingRequestManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
 from crawlee.storages import KeyValueStore, RequestQueue
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
+
+    from crawlee.request_loaders import RequestLoaderStatus
 
 THROTTLED_DOMAIN = 'throttled.com'
 SECOND_THROTTLED_DOMAIN = 'slow.com'
@@ -132,6 +134,14 @@ async def all_sites_manager(
 def _make_request(url: str) -> Request:
     """Helper to create a Request object."""
     return Request.from_url(url)
+
+
+async def _add_and_handle(manager: ThrottlingRequestManager[RequestQueue], url: str) -> None:
+    """Add a request through the manager, then fetch it and mark it as handled, so its RQ has nothing left."""
+    await manager.add_request(url)
+    request = await manager.fetch_next_request()
+    assert request is not None
+    await manager.mark_request_as_handled(request)
 
 
 @contextmanager
@@ -774,6 +784,41 @@ async def test_backoff_escalates_under_a_long_crawl_delay(manager: ThrottlingReq
         assert state.backoff_until == clock.now.return_value + manager._base_delay * 2**4
 
 
+@pytest.mark.parametrize(
+    ('raised_after', 'expected_count'),
+    [
+        pytest.param(timedelta(milliseconds=100), 2, id='raised-during-backoff'),
+        pytest.param(timedelta(seconds=2.8), 2, id='raised-after-backoff-ends'),
+        pytest.param(timedelta(seconds=5), 1, id='raised-after-decay'),
+    ],
+)
+async def test_raised_crawl_delay_keeps_backoff_run(
+    manager: ThrottlingRequestManager[RequestQueue],
+    raised_after: timedelta,
+    expected_count: int,
+) -> None:
+    """A crawl-delay raised before a 429 run decays keeps the run going, and one raised later doesn't revive it."""
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+    manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=1), scope='hostname'))
+    state = manager._domain_states[THROTTLED_DOMAIN]
+    latency = timedelta(milliseconds=200)
+
+    with _frozen_clock() as clock:
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        clock.now.return_value += latency
+        manager.record_pacing_signal(RateLimitedSignal(url))
+        clock.now.return_value += raised_after
+        manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=10), scope='hostname'))
+
+        # The retry goes out once the raised crawl-delay allows it and comes back 429 too.
+        clock.now.return_value = max(clock.now.return_value, state.throttled_until)
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        clock.now.return_value += latency
+        manager.record_pacing_signal(RateLimitedSignal(url))
+
+        assert state.consecutive_429_count == expected_count
+
+
 async def test_min_crawl_delay_paces_dispatch(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:
     """`min_crawl_delay` holds a domain back after a dispatch without a robots.txt crawl-delay."""
     manager = ThrottlingRequestManager(
@@ -1035,6 +1080,111 @@ async def test_crawl_delay_runs_from_dispatch(manager: ThrottlingRequestManager[
         assert state.crawl_delay_until == clock.now.return_value + timedelta(seconds=30)
 
 
+@pytest.mark.parametrize(
+    'earlier',
+    [
+        pytest.param(timedelta(seconds=5), id='shorter-delay-before'),
+        pytest.param(None, id='no-delay-before'),
+    ],
+)
+async def test_raised_crawl_delay_runs_from_dispatch(
+    site_manager: ThrottlingRequestManager[RequestQueue],
+    earlier: timedelta | None,
+) -> None:
+    """A crawl-delay raised after a dispatch holds the domain for the new interval from that dispatch."""
+    if earlier is not None:
+        site_manager.record_pacing_signal(
+            MinIntervalSignal('https://www.example.com/', interval=earlier, scope='hostname')
+        )
+    await site_manager.add_requests(['https://www.example.com/page1', 'https://api.example.com/page1'])
+
+    with _frozen_clock() as clock:
+        assert await site_manager.fetch_next_request() is not None
+        clock.now.return_value += timedelta(seconds=1)
+        site_manager.record_pacing_signal(
+            MinIntervalSignal('https://api.example.com/', interval=timedelta(seconds=9), scope='hostname')
+        )
+        status = await site_manager.check_readiness()
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=9))
+
+
+async def test_empty_fetch_keeps_raised_crawl_delay(
+    site_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty fetch gives back its arm, but keeps a crawl-delay raised meanwhile from the last dispatch."""
+    site_manager.record_pacing_signal(
+        MinIntervalSignal('https://www.example.com/', interval=timedelta(seconds=5), scope='hostname')
+    )
+    await site_manager.add_request('https://www.example.com/page1')
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def empty_fetch() -> Request | None:
+        entered.set()
+        await release.wait()
+        return None
+
+    with _frozen_clock() as clock:
+        assert await site_manager.fetch_next_request() is not None
+        clock.now.return_value += timedelta(seconds=6)
+
+        sub_manager = site_manager._sub_managers['example.com']
+        monkeypatch.setattr(sub_manager, 'fetch_next_request', AsyncMock(side_effect=empty_fetch))
+        slow_fetch = asyncio.create_task(site_manager.fetch_next_request())
+        await entered.wait()
+        site_manager.record_pacing_signal(
+            MinIntervalSignal('https://api.example.com/', interval=timedelta(seconds=9), scope='hostname')
+        )
+        release.set()
+        assert await slow_fetch is None
+
+        await site_manager.add_request('https://api.example.com/page1')
+        status = await site_manager.check_readiness()
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=9))
+
+
+async def test_raised_crawl_delay_keeps_fetch_arm(
+    site_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A crawl-delay raised while a fetch is in flight doesn't shorten the window that fetch armed."""
+    site_manager.record_pacing_signal(
+        MinIntervalSignal('https://www.example.com/', interval=timedelta(seconds=5), scope='hostname')
+    )
+    await site_manager.add_requests(['https://www.example.com/page1', 'https://www.example.com/page2'])
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    with _frozen_clock() as clock:
+        assert await site_manager.fetch_next_request() is not None
+        clock.now.return_value += timedelta(seconds=6)
+
+        sub_manager = site_manager._sub_managers['example.com']
+        fetch = sub_manager.fetch_next_request
+
+        async def held_fetch() -> Request | None:
+            entered.set()
+            await release.wait()
+            return await fetch()
+
+        monkeypatch.setattr(sub_manager, 'fetch_next_request', AsyncMock(side_effect=held_fetch))
+        pending_fetch = asyncio.create_task(site_manager.fetch_next_request())
+        await entered.wait()
+        site_manager.record_pacing_signal(
+            MinIntervalSignal('https://api.example.com/', interval=timedelta(seconds=9), scope='hostname')
+        )
+        clock.now.return_value += timedelta(seconds=4)
+        status = await site_manager.check_readiness()
+
+        release.set()
+        assert await pending_fetch is not None
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=11))
+
+
 async def test_inner_dispatch_arms_crawl_delay(
     manager: ThrottlingRequestManager[RequestQueue],
     inner_queue: RequestQueue,
@@ -1048,6 +1198,27 @@ async def test_inner_dispatch_arms_crawl_delay(
 
     assert await manager.fetch_next_request() is not None
     assert await manager.fetch_next_request() is None
+
+
+async def test_raised_crawl_delay_runs_from_inner(
+    manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+) -> None:
+    """A crawl-delay raised after a dispatch from inner holds the domain from that dispatch."""
+    # Requests stored in inner before their domain was configured.
+    await inner_queue.add_requests([f'https://{THROTTLED_DOMAIN}/page1', f'https://{THROTTLED_DOMAIN}/page2'])
+
+    with _frozen_clock() as clock:
+        assert await manager.fetch_next_request() is not None
+        clock.now.return_value += timedelta(seconds=1)
+        manager.record_pacing_signal(
+            MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
+        )
+
+        assert await manager.fetch_next_request() is None
+        status = await manager.check_readiness()
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=30))
 
 
 async def test_expired_throttle_makes_the_domain_fetchable_again(
@@ -1115,6 +1286,353 @@ async def test_fetch_prefers_longest_overdue_domain(
 
     assert result is not None
     assert result.url == overdue_url
+
+
+async def test_exhausted_domain_not_probed(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A domain whose RQ reported `finished` isn't asked again while another domain has requests."""
+    await _add_and_handle(two_domain_manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await two_domain_manager.add_request(f'https://{SECOND_THROTTLED_DOMAIN}/page1')
+    assert (await two_domain_manager.check_readiness()).status == 'ready'
+
+    sub_manager = two_domain_manager._sub_managers[THROTTLED_DOMAIN]
+    check_readiness = AsyncMock(wraps=sub_manager.check_readiness)
+    fetch_next_request = AsyncMock(wraps=sub_manager.fetch_next_request)
+    monkeypatch.setattr(sub_manager, 'check_readiness', check_readiness)
+    monkeypatch.setattr(sub_manager, 'fetch_next_request', fetch_next_request)
+
+    await two_domain_manager.check_readiness()
+    await two_domain_manager.fetch_next_request()
+
+    check_readiness.assert_not_awaited()
+    fetch_next_request.assert_not_awaited()
+
+
+async def test_cooling_exhausted_domain_not_probed(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A domain in a cooldown whose RQ reported `finished` isn't asked again while the manager waits."""
+    for domain in (THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN):
+        two_domain_manager.record_pacing_signal(
+            MinIntervalSignal(f'https://{domain}/', interval=timedelta(seconds=30), scope='hostname')
+        )
+    await _add_and_handle(two_domain_manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await two_domain_manager.add_requests([f'https://{SECOND_THROTTLED_DOMAIN}/page{i}' for i in range(2)])
+    assert await two_domain_manager.fetch_next_request() is not None
+    assert (await two_domain_manager.check_readiness()).status == 'waiting'
+
+    sub_manager = two_domain_manager._sub_managers[THROTTLED_DOMAIN]
+    check_readiness = AsyncMock(wraps=sub_manager.check_readiness)
+    monkeypatch.setattr(sub_manager, 'check_readiness', check_readiness)
+
+    await two_domain_manager.check_readiness()
+
+    check_readiness.assert_not_awaited()
+
+
+async def test_migration_unmarks_exhausted_domain(
+    manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request moved from inner to a domain whose RQ reported `finished` is fetched once the cooldown ends."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    manager.record_pacing_signal(
+        MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
+    )
+    clock = MagicMock(now=Mock(return_value=CLOCK_START))
+    monkeypatch.setattr(f'{MANAGER_MODULE}.datetime', clock)
+
+    await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    assert (await manager.check_readiness()).status == 'finished'
+    # Stored in inner before the domain was configured, so it moves to the domain's RQ during the cooldown.
+    await inner_queue.add_request(url)
+    assert await manager.fetch_next_request() is None
+
+    clock.now.return_value += timedelta(seconds=31)
+    request = await manager.fetch_next_request()
+
+    assert request is not None
+    assert request.url == url
+
+
+@pytest.mark.parametrize(
+    ('stall', 'final_status'),
+    [
+        pytest.param(False, 'finished', id='finished'),
+        pytest.param(True, 'stalled', id='stalled'),
+    ],
+)
+async def test_final_status_probes_exhausted(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stall: bool,
+    final_status: str,
+) -> None:
+    """Before reporting `finished` or `stalled`, the manager asks every RQ again and finds what another client added."""
+    url = f'https://{SECOND_THROTTLED_DOMAIN}/page2'
+    await _add_and_handle(two_domain_manager, f'https://{SECOND_THROTTLED_DOMAIN}/page1')
+    clock = MagicMock(now=Mock(return_value=CLOCK_START))
+    monkeypatch.setattr(f'{MANAGER_MODULE}.datetime', clock)
+
+    if stall:
+        stalled_url = f'https://{THROTTLED_DOMAIN}/page1'
+        await two_domain_manager.add_request(stalled_url)
+        make_stalled(two_domain_manager, clock, stalled_url)
+    assert (await two_domain_manager.check_readiness()).status == final_status
+    # Added to the RQ directly, as another client sharing its store would.
+    await two_domain_manager._sub_managers[SECOND_THROTTLED_DOMAIN].add_request(url)
+
+    status = await two_domain_manager.check_readiness()
+    request = await two_domain_manager.fetch_next_request()
+
+    assert status.status == 'ready'
+    assert request is not None
+    assert request.url == url
+
+
+async def test_final_status_probes_once_no_skip(
+    manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A check that skipped no domain reports `finished` after asking `inner` and the domain's RQ once."""
+    await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    sub_manager = manager._sub_managers[THROTTLED_DOMAIN]
+    inner_check = AsyncMock(wraps=inner_queue.check_readiness)
+    sub_manager_check = AsyncMock(wraps=sub_manager.check_readiness)
+    monkeypatch.setattr(inner_queue, 'check_readiness', inner_check)
+    monkeypatch.setattr(sub_manager, 'check_readiness', sub_manager_check)
+
+    status = await manager.check_readiness()
+
+    assert status.status == 'finished'
+    inner_check.assert_awaited_once()
+    sub_manager_check.assert_awaited_once()
+
+
+async def test_exhausted_skip_expires(
+    inner_queue: RequestQueue,
+    service_locator: ServiceLocator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request that reaches a skipped domain's RQ other than through the manager is fetched once the skip expires."""
+    monotonic = Mock(return_value=0.0)
+    monkeypatch.setattr(f'{MANAGER_MODULE}.time', Mock(monotonic=monotonic))
+    manager = ThrottlingRequestManager(
+        inner_queue,
+        domains=[THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN],
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+    )
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await manager.add_request(f'https://{SECOND_THROTTLED_DOMAIN}/page1')
+    assert (await manager.check_readiness()).status == 'ready'
+    # Added to the RQ directly, as another client sharing its store would.
+    await manager._sub_managers[THROTTLED_DOMAIN].add_request(url)
+    assert await manager.fetch_next_request() is not None
+    assert await manager.fetch_next_request() is None
+
+    monotonic.return_value = _EXHAUSTED_DOMAIN_TTL.total_seconds()
+    status = await manager.check_readiness()
+    request = await manager.fetch_next_request()
+
+    assert status.status == 'ready'
+    assert request is not None
+    assert request.url == url
+
+
+async def test_add_during_pass_unmarks_domain(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request added to a domain after its RQ answered, while the same check still waits on another RQ, is fetched."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    other_url = f'https://{SECOND_THROTTLED_DOMAIN}/page1'
+    await _add_and_handle(two_domain_manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await two_domain_manager.add_request(other_url)
+    other_sub_manager = two_domain_manager._sub_managers[SECOND_THROTTLED_DOMAIN]
+    probe = other_sub_manager.check_readiness
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_probe() -> RequestLoaderStatus:
+        entered.set()
+        await release.wait()
+        return await probe()
+
+    monkeypatch.setattr(other_sub_manager, 'check_readiness', AsyncMock(side_effect=slow_probe))
+    readiness = asyncio.create_task(two_domain_manager.check_readiness())
+    await entered.wait()
+    assert THROTTLED_DOMAIN in two_domain_manager._exhausted_domains
+    await two_domain_manager.add_request(url)
+    release.set()
+    await readiness
+
+    fetched = [await two_domain_manager.fetch_next_request() for _ in range(2)]
+
+    assert {request.url for request in fetched if request is not None} == {url, other_url}
+
+
+@pytest.mark.parametrize(
+    'batch',
+    [
+        pytest.param(False, id='add-request'),
+        pytest.param(True, id='add-requests'),
+    ],
+)
+async def test_probe_during_add_unmarks_domain(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    batch: bool,
+) -> None:
+    """A readiness check that runs while a request is being added to the domain's RQ leaves the request fetchable."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    other_url = f'https://{SECOND_THROTTLED_DOMAIN}/page1'
+    await _add_and_handle(two_domain_manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await two_domain_manager.add_request(other_url)
+    sub_manager = two_domain_manager._sub_managers[THROTTLED_DOMAIN]
+    method = 'add_requests' if batch else 'add_request'
+    add = getattr(sub_manager, method)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_add(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        await release.wait()
+        return await add(*args, **kwargs)
+
+    monkeypatch.setattr(sub_manager, method, AsyncMock(side_effect=slow_add))
+    manager_add = two_domain_manager.add_requests([url]) if batch else two_domain_manager.add_request(url)
+    adding = asyncio.create_task(manager_add)
+    await entered.wait()
+    await two_domain_manager.check_readiness()
+    release.set()
+    await adding
+
+    fetched = [await two_domain_manager.fetch_next_request() for _ in range(2)]
+
+    assert {request.url for request in fetched if request is not None} == {url, other_url}
+
+
+@pytest.mark.parametrize(
+    'via',
+    [
+        pytest.param('add-request', id='add-request'),
+        pytest.param('add-requests', id='add-requests'),
+        pytest.param('migration', id='migration'),
+    ],
+)
+async def test_add_after_answer_unmarks_domain(
+    manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    via: str,
+) -> None:
+    """A request added between the RQ's `finished` and the check reading it leaves the check waiting and is fetched."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    manager.record_pacing_signal(
+        MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
+    )
+    clock = MagicMock(now=Mock(return_value=CLOCK_START))
+    monkeypatch.setattr(f'{MANAGER_MODULE}.datetime', clock)
+    await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    sub_manager = manager._sub_managers[THROTTLED_DOMAIN]
+    probe = sub_manager.check_readiness
+    answered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_probe() -> RequestLoaderStatus:
+        status = await probe()
+        answered.set()
+        await release.wait()
+        return status
+
+    monkeypatch.setattr(sub_manager, 'check_readiness', AsyncMock(side_effect=held_probe))
+    readiness = asyncio.create_task(manager.check_readiness(), name='readiness')
+    await answered.wait()
+    if via == 'add-request':
+        await manager.add_request(url)
+    elif via == 'add-requests':
+        await manager.add_requests([url])
+    else:
+        # Stored in inner directly, so a fetch during the cooldown moves it to the domain's RQ.
+        await inner_queue.add_request(url)
+        assert await manager.fetch_next_request() is None
+    release.set()
+    status = await readiness
+
+    clock.now.return_value += timedelta(seconds=31)
+    request = await manager.fetch_next_request()
+
+    assert status.status == 'waiting'
+    assert request is not None
+    assert request.url == url
+
+
+@pytest.mark.parametrize(
+    'batch',
+    [
+        pytest.param(False, id='add-request'),
+        pytest.param(True, id='add-requests'),
+    ],
+)
+async def test_failed_add_unmarks_domain(
+    manager: ThrottlingRequestManager[RequestQueue],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    batch: bool,
+) -> None:
+    """A request that the domain's RQ stored before the add raised is fetched."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await manager.check_readiness()
+    assert THROTTLED_DOMAIN in manager._exhausted_domains
+    sub_manager = manager._sub_managers[THROTTLED_DOMAIN]
+    method = 'add_requests' if batch else 'add_request'
+    add = getattr(sub_manager, method)
+
+    async def add_then_raise(*args: Any, **kwargs: Any) -> None:
+        await add(*args, **kwargs)
+        raise RuntimeError('A later batch failed.')
+
+    monkeypatch.setattr(sub_manager, method, AsyncMock(side_effect=add_then_raise))
+    manager_add = manager.add_requests([url]) if batch else manager.add_request(url)
+    with pytest.raises(RuntimeError, match='A later batch failed'):
+        await manager_add
+
+    request = await manager.fetch_next_request()
+
+    assert request is not None
+    assert request.url == url
+
+
+@pytest.mark.parametrize(
+    'reset',
+    [
+        pytest.param('purge', id='purge'),
+        pytest.param('drop', id='drop'),
+    ],
+)
+async def test_reset_forgets_exhausted_domains(
+    manager: ThrottlingRequestManager[RequestQueue],
+    reset: Literal['purge', 'drop'],
+) -> None:
+    """`purge()` and `drop()` forget which domains had no requests left."""
+    await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    await manager.check_readiness()
+    assert THROTTLED_DOMAIN in manager._exhausted_domains
+
+    await getattr(manager, reset)()
+
+    assert THROTTLED_DOMAIN not in manager._exhausted_domains
 
 
 # ── Delegation Tests ────────────────────────────────────
@@ -1397,6 +1915,20 @@ async def test_purge_clears_requests_and_resets_throttle_state(
     # Transient backoff state is reset.
     assert state.consecutive_429_count == 0
     assert state.throttled_until <= datetime.now(UTC)
+
+
+async def test_purge_forgets_last_dispatch(site_manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """After `purge()`, a raised crawl-delay doesn't hold the domain from a dispatch made before it."""
+    await site_manager.add_request('https://www.example.com/page1')
+    assert await site_manager.fetch_next_request() is not None
+
+    await site_manager.purge()
+    site_manager.record_pacing_signal(
+        MinIntervalSignal('https://api.example.com/', interval=timedelta(seconds=9), scope='hostname')
+    )
+    await site_manager.add_request('https://api.example.com/page1')
+
+    assert await site_manager.fetch_next_request() is not None
 
 
 async def test_processing_time_reaches_every_queue(

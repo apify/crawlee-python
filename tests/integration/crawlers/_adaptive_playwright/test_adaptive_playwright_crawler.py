@@ -30,7 +30,7 @@ from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler_statisti
 )
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawling_context import AdaptiveContextError
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
-from crawlee.errors import CriticalError, RequestThrottledError
+from crawlee.errors import CriticalError, HttpClientStatusCodeError, RequestThrottledError
 from crawlee.http_clients import HttpResponse, IHttpClient, ImpitHttpClient
 from crawlee.sessions import Session, SessionPool
 from crawlee.statistics import Statistics
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
     from yarl import URL
 
-    from crawlee._types import SkippedReason
+    from crawlee._types import BasicCrawlingContext, SkippedReason
 
 
 _H1_TEXT = 'Static'
@@ -1397,3 +1397,191 @@ async def test_enqueue_links_by_clicking_elements(server_url: URL) -> None:
 
     static_handler.assert_called_once_with()
     assert visited == [str(server_url / 'clicked')]
+
+
+@pytest.mark.parametrize('is_async', [pytest.param(False, id='sync'), pytest.param(True, id='async')])
+async def test_should_propagate_error_retries_without_browser_fallback(*, is_async: bool) -> None:
+    """Propagate static HTTP pipeline errors into normal retry handling without browser fallback."""
+    http_client = AsyncMock(spec=IHttpClient, active=True)
+    http_client.send_request.return_value = Mock(
+        spec=HttpResponse,
+        status_code=404,
+        headers={},
+        url='https://example.com/missing',
+        read=AsyncMock(return_value=b'Error'),
+    )
+
+    calls: list[tuple[Exception, BasicCrawlingContext]] = []
+
+    def sync_callback(error: Exception, context: BasicCrawlingContext) -> bool:
+        calls.append((error, context))
+        return True
+
+    async def async_callback(error: Exception, context: BasicCrawlingContext) -> bool:
+        await asyncio.sleep(0)
+        calls.append((error, context))
+        return True
+
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        http_client=http_client,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+        ),
+        should_propagate_error=async_callback if is_async else sync_callback,
+        max_request_retries=1,
+    )
+
+    browser_navigations = Mock()
+
+    @crawler.pre_navigation_hook
+    async def track_browser_navigation(context: AdaptivePlaywrightPreNavCrawlingContext) -> None:
+        with suppress(AdaptiveContextError):
+            context.page  # noqa:B018 Intentionally "useless expression". Raises outside the browser sub crawler.
+            browser_navigations()
+
+    failed_handler = AsyncMock()
+    crawler.failed_request_handler(failed_handler)
+
+    await crawler.run(['https://example.com/missing'])
+
+    assert len(calls) == 1
+    assert isinstance(calls[0][0], HttpClientStatusCodeError)
+    assert calls[0][1].request.url == 'https://example.com/missing'
+    failed_handler.assert_awaited_once()
+    assert isinstance(failed_handler.call_args.args[1], HttpClientStatusCodeError)
+    browser_navigations.assert_not_called()
+    assert crawler.statistics.state.http_only_request_handler_runs == 1
+    assert crawler.statistics.state.browser_request_handler_runs == 0
+    assert crawler.statistics.state.requests_failed == 1
+
+
+async def test_should_propagate_error_propagates_handler_exception() -> None:
+    """Propagate matching handler exceptions without falling back to the browser sub crawler."""
+    http_client = AsyncMock(spec=IHttpClient, active=True)
+    http_client.send_request.return_value = Mock(
+        spec=HttpResponse,
+        status_code=200,
+        headers={},
+        url='https://example.com/fatal',
+        read=AsyncMock(return_value=b'<h1>Static</h1>'),
+    )
+
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        http_client=http_client,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+        ),
+        should_propagate_error=lambda error, _context: isinstance(error, ValueError),
+        max_request_retries=0,
+    )
+
+    browser_navigations = Mock()
+
+    @crawler.pre_navigation_hook(playwright_only=True)
+    async def track_browser_navigation(context: AdaptivePlaywrightPreNavCrawlingContext) -> None:
+        browser_navigations(context.request.url)
+
+    @crawler.router.default_handler
+    async def request_handler(_context: AdaptivePlaywrightCrawlingContext) -> None:
+        raise ValueError('validation error')
+
+    await crawler.run(['https://example.com/fatal'])
+
+    browser_navigations.assert_not_called()
+    assert crawler.statistics.state.http_only_request_handler_runs == 1
+    assert crawler.statistics.state.browser_request_handler_runs == 0
+    assert crawler.statistics.state.requests_failed == 1
+
+
+async def test_should_propagate_error_callback_exception_fails_only_request() -> None:
+    """An exception raised inside `should_propagate_error` fails only that request and lets the crawl continue."""
+    http_client = AsyncMock(spec=IHttpClient, active=True)
+    http_client.send_request.side_effect = [
+        Mock(
+            spec=HttpResponse,
+            status_code=200,
+            headers={},
+            url='https://example.com/boom',
+            read=AsyncMock(return_value=b'<h1>Static</h1>'),
+        ),
+        Mock(
+            spec=HttpResponse,
+            status_code=200,
+            headers={},
+            url='https://example.com/ok',
+            read=AsyncMock(return_value=b'<h1>OK</h1>'),
+        ),
+    ]
+
+    def buggy_predicate(_error: Exception, _context: BasicCrawlingContext) -> bool:
+        raise KeyError('missing key')
+
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        http_client=http_client,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+        ),
+        should_propagate_error=buggy_predicate,
+        max_request_retries=0,
+    )
+
+    failed_handler = AsyncMock()
+    crawler.failed_request_handler(failed_handler)
+    succeeded = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        if context.request.url.endswith('/boom'):
+            raise ValueError('static boom')
+        succeeded(context.request.url)
+
+    await crawler.run(['https://example.com/boom', 'https://example.com/ok'])
+
+    failed_handler.assert_awaited_once()
+    assert failed_handler.call_args.args[0].request.url == 'https://example.com/boom'
+    assert isinstance(failed_handler.call_args.args[1], KeyError)
+    succeeded.assert_called_once_with('https://example.com/ok')
+    assert crawler.statistics.state.requests_failed == 1
+    assert crawler.statistics.state.requests_succeeded == 1
+    assert crawler.statistics.state.browser_request_handler_runs == 0
+
+
+async def test_static_redirect_outside_enqueue_strategy_skips_browser_and_callback() -> None:
+    """An out-of-scope redirect in the static pipeline marks the request handled without browser fallback."""
+    http_client = AsyncMock(spec=IHttpClient, active=True)
+    http_client.send_request.return_value = Mock(
+        spec=HttpResponse,
+        status_code=200,
+        headers={},
+        url='https://other-host.example/redirected',
+        read=AsyncMock(return_value=b'<h1>Redirected</h1>'),
+    )
+
+    should_propagate_error = Mock(return_value=False)
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        http_client=http_client,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+        ),
+        should_propagate_error=should_propagate_error,
+        max_request_retries=0,
+    )
+
+    browser_navigations = Mock()
+
+    @crawler.pre_navigation_hook
+    async def track_browser_navigation(context: AdaptivePlaywrightPreNavCrawlingContext) -> None:
+        with suppress(AdaptiveContextError):
+            context.page  # noqa:B018 Intentionally "useless expression". Raises outside the browser sub crawler.
+            browser_navigations()
+
+    await crawler.run([Request.from_url('https://example.com/start', enqueue_strategy='same-hostname')])
+
+    should_propagate_error.assert_not_called()
+    browser_navigations.assert_not_called()
+    assert crawler.statistics.state.http_only_request_handler_runs == 1
+    assert crawler.statistics.state.browser_request_handler_runs == 0
+    assert crawler.statistics.state.requests_succeeded == 0
+    assert crawler.statistics.state.requests_failed == 0
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.get_handled_count() == 1

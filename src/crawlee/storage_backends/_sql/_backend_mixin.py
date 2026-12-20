@@ -10,7 +10,8 @@ from sqlalchemy import CursorResult, delete, select, text, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as lite_insert
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from crawlee._utils.crypto import crypto_random_object_id
 from crawlee.storage_backends._utils import TimestampThrottle
@@ -40,6 +41,11 @@ if TYPE_CHECKING:
 
 
 logger = getLogger(__name__)
+
+# Errors that another attempt at the same database call can get past, such as a lost connection, a deadlock or a full
+# connection pool. asyncpg raises a refused connection as a plain `OSError` and a connect timeout as `TimeoutError`, a
+# subclass of `OSError`.
+TRANSIENT_ERRORS: tuple[type[Exception], ...] = (OperationalError, InterfaceError, PoolTimeoutError, OSError)
 
 TMetadataTable = TypeVar('TMetadataTable', bound='DatasetMetadataDb | KeyValueStoreMetadataDb | RequestQueueMetadataDb')
 TBufferTable = TypeVar(
@@ -207,8 +213,7 @@ class SqlBackendMixin(ABC, Generic[TMetadataTable, TBufferTable, TItemTable]):
                     try:
                         yield session
                         await session.commit()
-                    except SQLAlchemyError as e:
-                        logger.warning('Error occurred during session transaction: %s', e)
+                    except SQLAlchemyError:
                         await session.rollback()
                         raise
                 else:

@@ -288,7 +288,7 @@ The crawler gives the handling of a failed request `internal_timeout` to finish,
 
 ## The crawler makes fewer attempts at request manager and session pool calls
 
-The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, giving it back, and taking a session. Marking a request as handled gets a second attempt, since a mark can take effect and still fail, such as a database call that commits and then times out. A mark of a failed request gets no second attempt when the time for handling that request runs out first. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `SqlStorageBackend` and `RedisStorageBackend` make up to 3 attempts at a failed database call. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, and so does a failure of both attempts at a mark. Only an error in taking a session or in adding the requests from the request handler fails just that request. A custom request manager or request queue backend should also accept marking a request that's already handled without raising, since the second attempt can repeat a mark that took effect.
+The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, giving it back, and taking a session. Marking a request as handled gets a second attempt, since a mark can take effect and still fail, such as a database call that commits and then times out. A mark of a failed request gets no second attempt when the time for handling that request runs out first. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `RedisStorageBackend` makes up to 3 attempts at a failed database call, and `SqlStorageBackend` at one that fails with a transient error, such as a lost connection. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, and so does a failure of both attempts at a mark. Only an error in taking a session or in adding the requests from the request handler fails just that request. A custom request manager or request queue backend should also accept marking a request that's already handled without raising, since the second attempt can repeat a mark that took effect.
 
 ## An error in taking a session or storing the results retries the request
 
@@ -455,6 +455,16 @@ The request queue of `MemoryStorageBackend` stores a copy of each request it get
 On MySQL, creating the tables requires MySQL 8.0.17 or newer.
 
 A database created by v1 keeps its old columns, since `SqlStorageBackend` creates only the tables that are missing. When the database was created by another version of Crawlee, `SqlStorageBackend` issues a `UserWarning` that the versions don't match. To get the new columns, use a new database.
+
+### `SqlStorageBackend` retries only transient errors
+
+`SqlStorageBackend` now makes up to 3 attempts at a database call only when it fails with a transient error, such as a lost or refused connection, a deadlock or a full connection pool. Transient errors are SQLAlchemy's `OperationalError`, `InterfaceError` and `TimeoutError`, and `OSError`, which asyncpg raises for a refused connection. Any other error, such as an `IntegrityError` or a `ProgrammingError`, is raised after the first attempt. In v1, the backend retried every `SQLAlchemyError` but not an `OSError`.
+
+When adding requests fails with a transient error, the backend still returns them as unprocessed, and `RequestQueue.add_requests` tries them again. Any other error is now raised. In v1, only a `ProgrammingError` was raised, and the other database errors returned the requests as unprocessed.
+
+### The `sql_postgres` extra requires SQLAlchemy 2.1.10
+
+The `sql_postgres` extra requires SQLAlchemy 2.1.10 or newer. Older versions raise some transient PostgreSQL errors, such as too many connections, as a plain `DBAPIError` or an asyncpg exception, so `SqlStorageBackend` can't tell them from a permanent error. In v1, the extra accepted 2.0.0 and newer. If you pin SQLAlchemy to an older version, raise the pin.
 
 ### `RedisStorageBackend` keeps the request queue in a sorted set
 
@@ -1440,6 +1450,8 @@ The requests record is a gzipped JSON array of the requests, the same as in Craw
 
 If the first use of a `RequestList` fails or is cancelled while it reads the source to persist the requests or to skip to a restored position, every later call raises `RuntimeError` and the list persists no requests. To try again, create a new list. A failure before the list reads the source, such as a storage error, lets the next call load again. In v1, later calls went on as if the load had succeeded and served whatever the source had left.
 
+A position past the end of the list, such as a restored one after the source got shorter, raises `RuntimeError` too. In v1, a position saved at the end of the list restored without an error.
+
 ### Request counts
 
 `RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` without a `persist_requests_key` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
@@ -1545,6 +1557,8 @@ The crawler now reads a stall from the status, so it also sees a `ThrottlingRequ
 ### `RequestThrottledError` starts a backoff
 
 A `RequestThrottledError` you raise yourself now starts the domain's backoff and defers the request, if the request manager paces its domain. In v1, the request was deferred only while a `ThrottlingRequestManager` passed directly to the crawler held its domain back, after a 429, a robots.txt `Crawl-delay` or a `record_domain_delay` call. Otherwise, the error was an ordinary one. A deferred request never fails, so raise the error only when the server has refused the request. In `AdaptivePlaywrightCrawler`, such an error from the static run defers the request the same way, instead of falling back to the browser.
+
+In `AdaptivePlaywrightCrawler`, when the static sub crawler follows a redirect outside the request's `enqueue_strategy` (`ContextPipelineInterruptedError`), the request is now marked as handled without falling back to the browser sub crawler, matching Crawlee JS v4. In v1, it fell back to the browser. Use the new `should_propagate_error` option to opt specific static errors out of browser fallback as well.
 
 ### `base_delay` and `max_delay` must be positive
 
@@ -1957,6 +1971,8 @@ When the handling of a failed request that can still be retried times out, the c
 An error in taking a session or in storing the results of the request handler now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. In v1, an error in storing the results or in marking the request logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` A mark that fails on both attempts after the handler succeeded now ends the crawl without this ERROR, and `run()` raises its error. An error in storing the results also logs the new DEBUG message `Failed to store the request result` with the traceback. A commit that times out fails with `Committing the request handler result timed out after <seconds> seconds`. For details, see [An error in taking a session or storing the results retries the request](#an-error-in-taking-a-session-or-storing-the-results-retries-the-request).
 
 An error in a middleware cleanup now leads to the WARNING `Retrying request to <url> due to: <error>`, or to the ERROR `Request to <url> failed and reached maximum retries` once no retries are left. It also logs the new DEBUG message `An exception occurred during the finalization of crawling context` with the traceback. When another error or a cancellation takes the place of a cleanup error, the cleanup error is logged instead with the new WARNING `Failed to clean up a middleware for the request <url>` and its traceback. In v1, a cleanup error logged the ERROR `An exception occurred during handling of a request. This places the crawler and its underlying storages into an unknown state and crawling will be terminated.` For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
+
+`SqlStorageBackend` no longer logs the WARNING `Error occurred during session transaction: <error>` before it rolls back a failed transaction. The error is raised, or retried as described in [`SqlStorageBackend` retries only transient errors](#sqlstoragebackend-retries-only-transient-errors).
 
 The SQL request queue no longer recounts its requests after a failed add, since the add leaves the counts right. It no longer logs the DEBUG message `Failed to recount requests after a failed add: ...`.
 
