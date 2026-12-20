@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from logging import DEBUG, WARNING, getLogger
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeVar
 from urllib.parse import quote
@@ -270,12 +271,12 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._exhausted_domains = TTLCache[str, bool](
             maxsize=float('inf'), ttl=_EXHAUSTED_DOMAIN_TTL.total_seconds(), timer=time.monotonic
         )
-        """Domains whose sub-manager reported `finished`, skipped until a request is added to them through the manager,
-        a check finds work in their sub-manager, or the entry expires."""
+        """Domains whose sub-manager reported `finished`, skipped until a request is added to them through the manager
+        or such an add is committed, a check finds work in their sub-manager, or the entry expires."""
         self._domain_adds = Counter[str]()
         """How many adds through the manager each domain's sub-manager got, counting failed ones, which may have stored
-        requests too. A check of the sub-manager during which an add ended doesn't mark the domain, since its answer may
-        predate the add."""
+        requests too. An add that a storage transaction defers counts again when its requests are committed. A check of
+        the sub-manager during which an add ended doesn't mark the domain, since its answer may predate the add."""
         self._domain_limit_message: str | None = None
         """Message of the first refusal over `max_throttled_domains`. Fetching and readiness checks raise it from then
         on, so a crawl stops instead of failing every page that links to a new domain."""
@@ -372,8 +373,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             try:
                 return await sub_manager.add_request(request, forefront=forefront)
             finally:
-                self._domain_adds[domain] += 1
-                self._exhausted_domains.pop(domain, None)
+                self._count_domain_add(domain)
 
         inner = await self._get_inner()
         return await inner.add_request(request, forefront=forefront)
@@ -444,8 +444,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                     wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
                 )
             finally:
-                self._domain_adds[domain] += 1
-                self._exhausted_domains.pop(domain, None)
+                self._count_domain_add(domain)
 
         if over_limit:
             errors.append(self._refuse_domains(over_limit))
@@ -1048,8 +1047,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             await inner.reclaim_request(request, forefront=True)
             raise
         finally:
-            self._domain_adds[domain] += 1
-            self._exhausted_domains.pop(domain, None)
+            self._count_domain_add(domain)
 
         # A storage that refuses the request returns `None` instead of raising.
         if processed is None:
@@ -1058,6 +1056,21 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         await inner.mark_request_as_handled(request)
         self._migrated_from_inner += 1
+
+    def _count_domain_add(self, domain: str) -> None:
+        """Count an add to the domain's sub-manager and stop skipping the domain.
+
+        A storage transaction that defers RQ adds, such as that of an `AdaptivePlaywrightCrawler` run, only records the
+        requests. They reach the sub-manager when the transaction that holds them commits, which counts the add again.
+        """
+        from crawlee.storages._transaction import active_storage_transaction  # noqa: PLC0415 avoid circular import
+
+        self._domain_adds[domain] += 1
+        self._exhausted_domains.pop(domain, None)
+
+        transaction = active_storage_transaction()
+        if transaction is not None and transaction.defer_request_queue_adds:
+            transaction.after_commit(partial(self._count_domain_add, domain))
 
     def _fetchable_domains(self) -> list[str]:
         """Return the domains with a sub-manager that are neither exhausted nor in a cooldown, longest-overdue first."""
