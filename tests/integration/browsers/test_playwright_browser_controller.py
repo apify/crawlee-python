@@ -144,6 +144,17 @@ async def test_fingerprint_context_with_closed_page(browser: Browser, monkeypatc
         await controller.close(force=True)
 
 
+async def test_fingerprint_context_with_color_scheme_option(browser: Browser) -> None:
+    """Test that a fingerprinted context uses the `color_scheme` passed in the context options."""
+    controller = PlaywrightBrowserController(browser, fingerprint_generator=DefaultFingerprintGenerator())
+
+    try:
+        page = await controller.new_page(browser_new_context_options={'color_scheme': 'light'})
+        assert not await page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches")
+    finally:
+        await controller.close(force=True)
+
+
 async def test_browser_with_pre_existing_context(tmp_path: Path) -> None:
     """Test that using `Browser` with pre-existing active context reuses such context."""
     async with async_playwright() as pw:
