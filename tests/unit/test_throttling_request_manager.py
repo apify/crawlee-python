@@ -20,6 +20,7 @@ from crawlee.request_loaders import MinIntervalSignal, PacingSignal, RateLimited
 from crawlee.request_loaders._throttling_request_manager import _EXHAUSTED_DOMAIN_TTL, ThrottlingRequestManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
 from crawlee.storages import KeyValueStore, RequestQueue
+from crawlee.storages._transaction import StorageTransaction
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -2873,6 +2874,20 @@ async def test_all_domains_sub_manager_per_domain(
     assert await all_domains_manager._sub_managers[SECOND_THROTTLED_DOMAIN].get_total_count() == 1
     persisted = await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_all')
     assert persisted == [THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN]
+
+
+async def test_all_domains_list_saved_right_away(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    service_locator: ServiceLocator,
+) -> None:
+    """Under `domains='all'`, a domain found in a storage transaction is persisted right away, and stays on rollback."""
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await all_domains_manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+        transaction.rollback()
+
+    assert await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_all') == [THROTTLED_DOMAIN]
 
 
 async def test_all_domains_hostless_goes_to_inner(
