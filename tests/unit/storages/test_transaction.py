@@ -1,0 +1,411 @@
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from crawlee import Request
+from crawlee.storages import (
+    Dataset,
+    KeyValueStore,
+    RequestQueue,
+    StorageTransactionView,
+    direct_storage_access,
+    reject_in_storage_transaction,
+)
+from crawlee.storages._transaction import StorageTransaction
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+
+async def test_push_data_applied_once_on_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Items pushed in a transaction are stored only on commit, in one push to the dataset."""
+    dataset = await Dataset.open()
+    push_data = AsyncMock(wraps=dataset._backend.push_data)
+    monkeypatch.setattr(dataset._backend, 'push_data', push_data)
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await dataset.push_data({'n': 1})
+        await dataset.push_data([{'n': 2}, {'n': 3}])
+        assert (await dataset.get_data()).items == []
+
+        await transaction.commit()
+
+    assert (await dataset.get_data()).items == [{'n': 1}, {'n': 2}, {'n': 3}]
+    push_data.assert_called_once()
+
+
+async def test_rollback_drops_writes() -> None:
+    """A rolled back transaction stores nothing, and a later commit doesn't either."""
+    dataset = await Dataset.open()
+    kvs = await KeyValueStore.open()
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        await dataset.push_data({'n': 1})
+        await kvs.set_value('key', 'value')
+        await rq.add_request('https://example.com')
+
+        transaction.rollback()
+        await transaction.commit()
+
+    assert (await dataset.get_data()).items == []
+    assert await kvs.get_value('key') is None
+    assert await rq.get_total_count() == 0
+
+
+async def test_kvs_point_reads_see_own_writes() -> None:
+    """`get_value`, `get_record` and `record_exists` see the transaction's writes, while listings don't."""
+    kvs = await KeyValueStore.open()
+    await kvs.set_value('deleted', 'stored')
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await kvs.set_value('new', {'a': 1})
+        await kvs.set_value('deleted', None)
+
+        assert await kvs.get_value('new') == {'a': 1}
+        record = await kvs.get_record('new')
+        assert record is not None
+        assert record.content_type == 'application/json; charset=utf-8'
+        assert await kvs.record_exists('new')
+
+        assert await kvs.get_value('deleted', 'default') == 'default'
+        assert await kvs.get_record('deleted') is None
+        assert not await kvs.record_exists('deleted')
+
+        assert [record.key for record in await kvs.list_keys()] == ['deleted']
+
+        await transaction.commit()
+
+    assert [record.key for record in await kvs.list_keys()] == ['new']
+
+
+async def test_kvs_read_record_is_a_copy() -> None:
+    """Changing a record that `get_record` returns in a transaction doesn't change what's committed."""
+    kvs = await KeyValueStore.open()
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        record = await kvs.get_record('key')
+        assert record is not None
+        record.value = b'changed'
+
+        await transaction.commit()
+
+    assert await kvs.get_value('key') == 'value'
+
+
+@pytest.mark.parametrize(
+    ('key', 'value'),
+    [
+        pytest.param('a/b', 'value', id='invalid-key'),
+        pytest.param('', None, id='empty-key-deletion'),
+    ],
+)
+async def test_invalid_key_records_nothing(key: str, value: str | None) -> None:
+    """A `set_value` in a transaction raises for an invalid key and records no change."""
+    kvs = await KeyValueStore.open()
+    transaction = StorageTransaction()
+
+    with transaction.activate(), pytest.raises(ValueError, match='A key-value store key must'):
+        await kvs.set_value(key, value)
+
+    assert transaction.view().key_value_store_changes == {}
+
+
+async def test_view_holds_recorded_writes() -> None:
+    """The view holds the pushed items, the last record of each key or `None` for a deletion, and the deferred adds."""
+    dataset = await Dataset.open()
+    kvs = await KeyValueStore.open()
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        await dataset.push_data({'n': 1})
+        await kvs.set_value('key', 'first')
+        await kvs.set_value('key', 'last')
+        await kvs.set_value('deleted', None)
+        await rq.add_request('https://example.com')
+
+    view = transaction.view()
+    assert view.dataset_items == {dataset.id: [{'n': 1}]}
+    record = view.key_value_store_changes[kvs.id]['key']
+    assert record is not None
+    assert record.value == b'last'
+    assert view.key_value_store_changes[kvs.id]['deleted'] is None
+    assert [request.url for request in view.enqueued_requests[rq.id]] == ['https://example.com']
+
+
+@pytest.mark.parametrize(
+    'close',
+    [
+        pytest.param(lambda _transaction: None, id='committed'),
+        pytest.param(lambda transaction: transaction.rollback(), id='rolled-back'),
+        pytest.param(lambda transaction: StorageTransaction().absorb(transaction), id='taken-over'),
+    ],
+)
+async def test_closed_transaction_drops_writes(close: Callable[[StorageTransaction], None]) -> None:
+    """A committed, rolled back or taken over transaction no longer holds the writes it recorded."""
+    dataset = await Dataset.open()
+    kvs = await KeyValueStore.open()
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        await dataset.push_data({'n': 1})
+        await kvs.set_value('key', 'value')
+        await rq.add_request('https://example.com')
+
+    close(transaction)
+    await transaction.commit()
+
+    assert transaction.view() == StorageTransactionView(
+        dataset_items={}, enqueued_requests={}, key_value_store_changes={}
+    )
+
+
+async def test_reopened_store_shares_writes() -> None:
+    """A store opened by ID and by name inside a transaction reads and commits the same writes."""
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        by_name = await KeyValueStore.open(name='shared')
+        await by_name.set_value('first', 1)
+        by_id = await KeyValueStore.open(id=by_name.id)
+        await by_id.set_value('second', 2)
+        assert await by_id.get_value('first') == 1
+
+        await transaction.commit()
+
+    assert await by_name.get_value('first') == 1
+    assert await by_name.get_value('second') == 2
+
+
+async def test_commit_writes_kvs_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The commit sets the records first, then adds the requests and pushes the items last."""
+    dataset = await Dataset.open()
+    kvs = await KeyValueStore.open()
+    rq = await RequestQueue.open()
+    calls = Mock()
+    calls.push_data = AsyncMock()
+    calls.set_value = AsyncMock()
+    calls.add_batch_of_requests = AsyncMock(wraps=rq._backend.add_batch_of_requests)
+    monkeypatch.setattr(dataset._backend, 'push_data', calls.push_data)
+    monkeypatch.setattr(kvs._backend, 'set_value', calls.set_value)
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', calls.add_batch_of_requests)
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        await dataset.push_data({'n': 1})
+        await rq.add_request('https://example.com')
+        await kvs.set_value('key', 'value')
+
+        await transaction.commit()
+
+    assert [call[0] for call in calls.mock_calls] == ['set_value', 'add_batch_of_requests', 'push_data']
+
+
+async def test_failed_commit_writes_pass_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a failed commit, the transaction drops its writes, and later writes go straight to the storage."""
+    dataset = await Dataset.open()
+    kvs = await KeyValueStore.open()
+    error = RuntimeError('storage unavailable')
+    monkeypatch.setattr(kvs._backend, 'set_value', AsyncMock(side_effect=error))
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        await dataset.push_data({'n': 1})
+
+        with pytest.raises(RuntimeError) as exc_info:
+            await transaction.commit()
+        assert exc_info.value is error
+        assert transaction.view().dataset_items == {}
+
+        await dataset.push_data({'n': 2})
+        assert (await dataset.get_data()).items == [{'n': 2}]
+
+
+@pytest.mark.parametrize(
+    'handler_fails',
+    [
+        pytest.param(True, id='rolled-back-on-error'),
+        pytest.param(False, id='taken-over'),
+    ],
+)
+async def test_late_task_writes_pass_through(*, handler_fails: bool) -> None:
+    """A task that outlives its transaction writes straight to the storage once the transaction is closed."""
+    dataset = await Dataset.open()
+    transaction = StorageTransaction()
+    release = asyncio.Event()
+
+    async def push_later() -> None:
+        await release.wait()
+        await dataset.push_data({'n': 1})
+
+    with suppress(RuntimeError), transaction.activate():
+        task = asyncio.create_task(push_later())
+        if handler_fails:
+            raise RuntimeError('handler failed')
+
+    if not handler_fails:
+        StorageTransaction().absorb(transaction)
+
+    release.set()
+    await task
+    assert (await dataset.get_data()).items == [{'n': 1}]
+
+
+@pytest.mark.parametrize(
+    'operation',
+    [
+        pytest.param(lambda dataset, _kvs, _rq: dataset.drop(), id='dataset-drop'),
+        pytest.param(lambda dataset, _kvs, _rq: dataset.purge(), id='dataset-purge'),
+        pytest.param(lambda _dataset, kvs, _rq: kvs.drop(), id='kvs-drop'),
+        pytest.param(lambda _dataset, kvs, _rq: kvs.purge(), id='kvs-purge'),
+        pytest.param(lambda _dataset, _kvs, rq: rq.drop(), id='rq-drop'),
+        pytest.param(lambda _dataset, _kvs, rq: rq.purge(), id='rq-purge'),
+        pytest.param(lambda _dataset, _kvs, rq: rq.fetch_next_request(), id='rq-fetch-next-request'),
+        pytest.param(
+            lambda _dataset, _kvs, rq: rq.mark_request_as_handled(Request.from_url('https://example.com')),
+            id='rq-mark-request-as-handled',
+        ),
+        pytest.param(
+            lambda _dataset, _kvs, rq: rq.reclaim_request(Request.from_url('https://example.com')),
+            id='rq-reclaim-request',
+        ),
+    ],
+)
+async def test_operation_rejected_in_transaction(
+    operation: Callable[[Dataset, KeyValueStore, RequestQueue], Awaitable[object]],
+) -> None:
+    """An operation that can't be rolled back raises inside a transaction and runs inside `direct_storage_access`."""
+    dataset = await Dataset.open()
+    kvs = await KeyValueStore.open()
+    rq = await RequestQueue.open()
+    await rq.add_request('https://example.com')
+
+    with StorageTransaction().activate():
+        with pytest.raises(RuntimeError, match=r"can't be used inside a storage transaction"):
+            await operation(dataset, kvs, rq)
+
+        with direct_storage_access():
+            await operation(dataset, kvs, rq)
+
+
+def test_reject_raises_only_in_transaction() -> None:
+    """`reject_in_storage_transaction` raises inside a transaction, but not outside or in `direct_storage_access`."""
+    reject_in_storage_transaction('custom()')
+
+    with StorageTransaction().activate():
+        with pytest.raises(RuntimeError, match=r"custom\(\) can't be used inside a storage transaction"):
+            reject_in_storage_transaction('custom()')
+
+        with direct_storage_access():
+            reject_in_storage_transaction('custom()')
+
+
+async def test_direct_access_writes_right_away() -> None:
+    """Writes inside `direct_storage_access`, and in the tasks started there, aren't recorded by the transaction."""
+    dataset = await Dataset.open()
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        with direct_storage_access():
+            await dataset.push_data({'n': 1})
+            task = asyncio.create_task(dataset.push_data({'n': 2}))
+        await task
+
+        transaction.rollback()
+
+    assert (await dataset.get_data()).items == [{'n': 1}, {'n': 2}]
+
+
+async def test_deferred_adds_applied_on_commit() -> None:
+    """With deferred adds, requests are added only on commit, each once, and a later change of one isn't added."""
+    rq = await RequestQueue.open()
+    request = Request.from_url('https://example.com/1')
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        first = await rq.add_request(request)
+        duplicate = await rq.add_request('https://example.com/1')
+        await rq.add_requests(['https://example.com/2', 'https://example.com/3'], batch_size=1)
+        await rq.add_request('https://example.com/4', forefront=True)
+        request.user_data['changed'] = True
+
+        assert first is not None
+        assert not first.was_already_present
+        assert duplicate is not None
+        assert duplicate.was_already_present
+        fetched = await rq.get_request(request.unique_key)
+        assert fetched is not None
+        fetched.user_data['fetched'] = True
+        assert await rq.get_total_count() == 0
+
+        await transaction.commit()
+
+    assert await rq.get_total_count() == 4
+    stored = await rq.get_request(request.unique_key)
+    assert stored is not None
+    assert 'changed' not in stored.user_data
+    assert 'fetched' not in stored.user_data
+    next_request = await rq.fetch_next_request()
+    assert next_request is not None
+    assert next_request.url == 'https://example.com/4'
+
+
+async def test_deferred_readd_moves_to_front() -> None:
+    """A deferred forefront add of a request that the transaction holds puts it before the earlier forefront adds."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        await rq.add_request('https://example.com/b')
+        await rq.add_request('https://example.com/a', forefront=True)
+        await rq.add_request('https://example.com/b', forefront=True)
+
+        await transaction.commit()
+
+    first = await rq.fetch_next_request()
+    second = await rq.fetch_next_request()
+    assert first is not None
+    assert second is not None
+    assert [first.url, second.url] == ['https://example.com/b', 'https://example.com/a']
+
+
+async def test_rq_adds_right_away_by_default() -> None:
+    """Without deferred adds, a transaction adds requests to the queue right away, and a rollback keeps them."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await rq.add_request('https://example.com')
+        assert await rq.get_total_count() == 1
+
+        transaction.rollback()
+
+    assert await rq.get_total_count() == 1
+
+
+async def test_autosaved_value_saved_right_away() -> None:
+    """An autosaved value is saved right away inside a transaction, and stays after a rollback."""
+    kvs = await KeyValueStore.open()
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        state = await kvs.get_auto_saved_value('state', {'count': 0})
+        state['count'] = 1
+        await kvs.persist_autosaved_values()
+
+        transaction.rollback()
+
+    assert await kvs.get_value('state') == {'count': 1}

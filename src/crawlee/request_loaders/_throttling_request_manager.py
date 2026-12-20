@@ -176,6 +176,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             max_throttled_domains: How many domains `domains='all'` throttles before it refuses new ones, since each of
                 them holds a sub-manager of its own. Adding a request for a domain beyond this limit raises
                 `RuntimeError`, and from then on so do `fetch_next_request` and `check_readiness`, so a crawler stops.
+                A domain counts from the first request added for it, also when an `AdaptivePlaywrightCrawler` run that
+                added it is then dropped.
             persist_state_key: Key under which `domains='all'` keeps the domains it throttles in the default key-value
                 store, so a restart with `purge_on_start=False` reopens their sub-managers. Defaults to
                 `CRAWLEE_THROTTLED_DOMAINS_{id}`.
@@ -263,8 +265,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         """Number of requests moved from `inner` into a sub-manager. Both stores count such a request, so the handled
         and total counts subtract it."""
         self._expected_request_processing_time: timedelta | None = None
-        """The longest `set_expected_request_processing_time` value since the last purge, kept for a default `inner` or
-        a sub-manager opened later."""
+        """The longest `set_expected_request_processing_time` value since the last purge or drop, kept for a default
+        `inner` or a sub-manager opened later."""
         self._exhausted_domains = TTLCache[str, bool](
             maxsize=float('inf'), ttl=_EXHAUSTED_DOMAIN_TTL.total_seconds(), timer=time.monotonic
         )
@@ -288,6 +290,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     @override
     async def drop(self) -> None:
+        """Drop the inner manager and all sub-managers, and reset transient throttle state as `purge()` does.
+
+        Any robots.txt-derived `crawl_delay` is preserved. The domains discovered under `domains='all'` are forgotten.
+        """
         await self._ensure_sub_managers()
         inner = await self._get_inner()
         await asyncio.gather(inner.drop(), *(sm.drop() for sm in self._sub_managers.values()))
@@ -295,8 +301,12 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._sub_managers.clear()
         self._sub_managers_ready = False
         self._in_flight_from_inner.clear()
+        self._migrated_from_inner = 0
         self._exhausted_domains.clear()
         self._domain_limit_message = None
+        self._expected_request_processing_time = None
+        for state in self._domain_states.values():
+            state.reset_throttling()
         if self._owns_inner:
             self._inner = None
         # The list only reopens sub-managers, and they are gone now.
@@ -942,9 +952,14 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
             sub_manager = await self._open_sub_manager(domain)
 
+            from crawlee.storages import direct_storage_access  # noqa: PLC0415 avoid circular import
+
             # Persisted after the open, so a domain whose store can't be opened never reaches the list a restart
-            # reopens, and before the registration, so no request lands in a store the list doesn't name.
-            await self._domain_list_store.set_value(self._persist_state_key, [*self._discovered_domains, domain])
+            # reopens, and before the registration, so no request lands in a store the list doesn't name. It's saved
+            # right away, not with the storage writes of the request that found the domain, since requests can land in
+            # the store before that request finishes.
+            with direct_storage_access():
+                await self._domain_list_store.set_value(self._persist_state_key, [*self._discovered_domains, domain])
             self._discovered_domains[domain] = None
 
             # Created before the registration, so the sub-manager is fetched from at once, even if the processing-time

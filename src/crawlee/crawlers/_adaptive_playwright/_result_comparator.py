@@ -1,39 +1,41 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from crawlee._types import RequestHandlerRunResult
+    from crawlee import CrawlingRequest
+    from crawlee.storages import StorageTransactionView
+
+
+@docs_group('Other')
+@dataclass(frozen=True)
+class AdaptiveResultContext:
+    """Passed to the `result_checker` and `result_comparator` of `AdaptivePlaywrightCrawler` along with the results."""
+
+    request: CrawlingRequest
+    """The request whose handler produced the results."""
 
 
 def create_default_comparator(
-    result_checker: Callable[[RequestHandlerRunResult], bool] | None,
-) -> Callable[[RequestHandlerRunResult, RequestHandlerRunResult], bool]:
+    result_checker: Callable[[StorageTransactionView, AdaptiveResultContext], bool] | None,
+) -> Callable[[StorageTransactionView, StorageTransactionView, AdaptiveResultContext], bool]:
     """Create a default comparator function for evaluating request handler results."""
     if result_checker:
         # Fallback comparator if only user-specific checker is defined.
-        return lambda result_1, result_2: result_checker(result_1) and result_checker(result_2)
+        return lambda result_1, result_2, context: (
+            result_checker(result_1, context) and result_checker(result_2, context)
+        )
     # Fallback default comparator.
     return push_data_only_comparator
 
 
-def full_result_comparator(result_1: RequestHandlerRunResult, result_2: RequestHandlerRunResult) -> bool:
-    """Compare results by comparing all their parts.
-
-    Comparison of `add_requests_calls` will consider same url requests with different parameters as different
-    For example following two request will be considered as different requests:
-    https://sdk.apify.com/docs/guides/getting-started
-    https://sdk.apify.com/docs/guides/getting-started?__hsfp=1136113150&__hssc=7591405.1.173549427712
-    """
-    return (
-        (result_1.push_data_calls == result_2.push_data_calls)
-        and (result_1.add_requests_calls == result_2.add_requests_calls)
-        and (result_1.key_value_store_changes == result_2.key_value_store_changes)
-    )
-
-
-def push_data_only_comparator(result_1: RequestHandlerRunResult, result_2: RequestHandlerRunResult) -> bool:
-    """Compare results by comparing their push data calls. Ignore other parts of results in comparison."""
-    return result_1.push_data_calls == result_2.push_data_calls
+def push_data_only_comparator(
+    result_1: StorageTransactionView, result_2: StorageTransactionView, _context: AdaptiveResultContext
+) -> bool:
+    """Compare results by comparing their pushed items. Ignore other parts of results in comparison."""
+    return result_1.dataset_items == result_2.dataset_items

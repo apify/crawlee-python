@@ -1,13 +1,14 @@
 import asyncio
 
 from crawlee import Request
-from crawlee._types import RequestHandlerRunResult
 from crawlee.crawlers import (
     AdaptivePlaywrightCrawler,
+    AdaptiveResultContext,
     RenderingType,
     RenderingTypePrediction,
     RenderingTypePredictor,
 )
+from crawlee.storages import StorageTransactionView
 
 
 class CustomRenderingTypePredictor(RenderingTypePredictor):
@@ -41,21 +42,28 @@ class CustomRenderingTypePredictor(RenderingTypePredictor):
         # retrain
 
 
-def result_checker(result: RequestHandlerRunResult) -> bool:
-    # Some function that inspects produced `result` and returns `True` if the result
-    # is correct.
-    return bool(result)  # Check something on result
+def result_checker(
+    result: StorageTransactionView, context: AdaptiveResultContext
+) -> bool:
+    # Some function that inspects the storage writes of the HTTP-based sub crawler
+    # and returns `True` if the result is correct. For example, a detail page must
+    # push some data.
+    if context.request.label == 'DETAIL':
+        return bool(result.dataset_items)
+    return True
 
 
 def result_comparator(
-    result_1: RequestHandlerRunResult, result_2: RequestHandlerRunResult
+    result_1: StorageTransactionView,
+    result_2: StorageTransactionView,
+    _context: AdaptiveResultContext,
 ) -> bool:
     # Some function that inspects two results and returns `True` if they are
     # considered equivalent. It is used when comparing results produced by HTTP-based
     # sub crawler and playwright based sub crawler.
     return (
-        result_1.push_data_calls == result_2.push_data_calls
-    )  #  For example compare `push_data` calls.
+        result_1.dataset_items == result_2.dataset_items
+    )  # For example, compare the pushed items.
 
 
 async def main() -> None:

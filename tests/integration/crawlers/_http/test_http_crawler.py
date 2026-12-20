@@ -703,7 +703,6 @@ async def test_debug_logs_follow_request_lifecycle(server_url: URL, caplog: pyte
         'Request handled',
     ]
     assert cast('Any', lifecycle[1]).status_code == 200
-    assert cast('Any', lifecycle[2]).push_data_calls == 1
     assert all(cast('Any', record).retry_count == 0 for record in lifecycle)
 
 

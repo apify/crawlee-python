@@ -11,9 +11,10 @@ from crawlee import service_locator
 from crawlee._utils.docs import docs_group
 from crawlee._utils.wait import as_error_unless_cancelled
 from crawlee.request_loaders import FinishedStatus, ReadyStatus, RequestManager, WaitingStatus
-from crawlee.storage_backends.models import AddRequestsResponse
+from crawlee.storage_backends.models import AddRequestsResponse, ProcessedRequest
 
 from ._base import Storage
+from ._transaction import active_storage_transaction, reject_in_storage_transaction
 from ._utils import validate_storage_name
 
 if TYPE_CHECKING:
@@ -24,11 +25,15 @@ if TYPE_CHECKING:
     from crawlee.request_loaders import PacingSignal, RequestLoaderStatus
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends._base import RequestQueueBackend
-    from crawlee.storage_backends.models import ProcessedRequest, RequestQueueMetadata
+    from crawlee.storage_backends.models import RequestQueueMetadata
 
 logger = getLogger(__name__)
 
 _BACKGROUND_BATCH_ERROR_MESSAGE = 'Failed to add a batch of requests to the request queue in the background'
+
+_BASE_RETRY_WAIT = timedelta(seconds=1)
+"""The wait before the first retry of the requests that the storage backend didn't process, longer on each later
+retry."""
 
 
 @docs_group('Storages')
@@ -155,6 +160,8 @@ class RequestQueue(Storage, RequestManager):
 
     @override
     async def drop(self) -> None:
+        reject_in_storage_transaction('`RequestQueue.drop()`')
+
         # Remove from cache before dropping
         storage_instance_manager = service_locator.storage_instance_manager
         storage_instance_manager.remove_from_cache(self)
@@ -163,6 +170,7 @@ class RequestQueue(Storage, RequestManager):
 
     @override
     async def purge(self) -> None:
+        reject_in_storage_transaction('`RequestQueue.purge()`')
         await self._backend.purge()
         self._expected_request_processing_time = timedelta(0)
 
@@ -174,8 +182,16 @@ class RequestQueue(Storage, RequestManager):
         forefront: bool = False,
     ) -> ProcessedRequest | None:
         request = self._transform_request(request)
+
+        transaction = active_storage_transaction()
+        if transaction is not None and transaction.defer_request_queue_adds:
+            was_already_present = transaction.record_request_queue_add(self, request, forefront=forefront)
+            return ProcessedRequest(
+                unique_key=request.unique_key, was_already_present=was_already_present, was_already_handled=False
+            )
+
         # Route through `_process_batch` so a single add retries unprocessed requests just like a batched one.
-        response = await self._process_batch([request], base_retry_wait=timedelta(seconds=1), forefront=forefront)
+        response = await self._process_batch([request], forefront=forefront)
 
         if response.processed_requests:
             return response.processed_requests[0]
@@ -205,6 +221,13 @@ class RequestQueue(Storage, RequestManager):
             raise ValueError(f'`batch_size` must be at least 1, got {batch_size}.')
 
         transformed_requests = self._transform_requests(requests)
+
+        transaction = active_storage_transaction()
+        if transaction is not None and transaction.defer_request_queue_adds:
+            for request in transformed_requests:
+                transaction.record_request_queue_add(self, request, forefront=forefront)
+            return
+
         wait_time_secs = wait_time_between_batches.total_seconds()
 
         # Wait for the first batch to be added
@@ -212,7 +235,6 @@ class RequestQueue(Storage, RequestManager):
         if first_batch:
             await self._process_batch(
                 first_batch,
-                base_retry_wait=wait_time_between_batches,
                 forefront=forefront,
             )
 
@@ -225,7 +247,6 @@ class RequestQueue(Storage, RequestManager):
                     try:
                         await self._process_batch(
                             batch,
-                            base_retry_wait=wait_time_between_batches,
                             forefront=forefront,
                         )
                     except asyncio.CancelledError as exc:
@@ -300,7 +321,11 @@ class RequestQueue(Storage, RequestManager):
 
         Returns:
             The next request to process, or `None` if there are no more pending requests.
+
+        Raises:
+            RuntimeError: If called inside a storage transaction.
         """
+        reject_in_storage_transaction('`RequestQueue.fetch_next_request()`')
         return await self._backend.fetch_next_request()
 
     async def get_request(self, unique_key: str) -> Request | None:
@@ -312,6 +337,10 @@ class RequestQueue(Storage, RequestManager):
         Returns:
             The request with the specified ID, or `None` if no such request exists.
         """
+        transaction = active_storage_transaction()
+        if transaction is not None and (request := transaction.get_request_queue_add(self, unique_key)) is not None:
+            return request.model_copy(deep=True)
+
         return await self._backend.get_request(unique_key)
 
     async def mark_request_as_handled(self, request: Request) -> ProcessedRequest | None:
@@ -329,7 +358,11 @@ class RequestQueue(Storage, RequestManager):
 
         Returns:
             Information about the queue operation.
+
+        Raises:
+            RuntimeError: If called inside a storage transaction.
         """
+        reject_in_storage_transaction('`RequestQueue.mark_request_as_handled()`')
         handled_at = request.handled_at or datetime.now(UTC)
         request_copy = request.model_copy(update={'handled_at': handled_at})
         processed_request = await self._backend.mark_request_as_handled(request_copy)
@@ -357,7 +390,11 @@ class RequestQueue(Storage, RequestManager):
         Returns:
             Information about the queue operation. `None` if the request isn't in progress in this client, for example
             because another client fetched it after its lock expired.
+
+        Raises:
+            RuntimeError: If called inside a storage transaction.
         """
+        reject_in_storage_transaction('`RequestQueue.reclaim_request()`')
         return await self._backend.reclaim_request(request, forefront=forefront)
 
     @override
@@ -424,7 +461,6 @@ class RequestQueue(Storage, RequestManager):
         self,
         batch: Sequence[Request],
         *,
-        base_retry_wait: timedelta,
         attempt: int = 1,
         forefront: bool = False,
     ) -> AddRequestsResponse:
@@ -458,10 +494,9 @@ class RequestQueue(Storage, RequestManager):
         logger.debug('Retry to add requests.')
         unprocessed_requests_unique_keys = {request.unique_key for request in response.unprocessed_requests}
         retry_batch = [request for request in batch if request.unique_key in unprocessed_requests_unique_keys]
-        await asyncio.sleep((base_retry_wait * attempt).total_seconds())
+        await asyncio.sleep((_BASE_RETRY_WAIT * attempt).total_seconds())
         retry_response = await self._process_batch(
             retry_batch,
-            base_retry_wait=base_retry_wait,
             attempt=attempt + 1,
             forefront=forefront,
         )

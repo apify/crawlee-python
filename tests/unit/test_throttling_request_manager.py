@@ -20,6 +20,7 @@ from crawlee.request_loaders import MinIntervalSignal, PacingSignal, RateLimited
 from crawlee.request_loaders._throttling_request_manager import _EXHAUSTED_DOMAIN_TTL, ThrottlingRequestManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
 from crawlee.storages import KeyValueStore, RequestQueue
+from crawlee.storages._transaction import StorageTransaction
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -2119,6 +2120,43 @@ async def test_drop_keeps_passed_inner(manager: ThrottlingRequestManager[Request
     assert manager.inner is inner
 
 
+async def test_drop_resets_migrations(service_locator: ServiceLocator) -> None:
+    """Test that `drop()` clears the migration count, so requests added after it are counted right."""
+    manager = ThrottlingRequestManager(
+        domains=TEST_DOMAINS,
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+    )
+    await manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page1')
+    assert manager.inner is not None
+    # Stored in inner as if before the domain was configured, so a fetch in the cooldown moves it to the domain's RQ.
+    await manager.inner.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+    manager.record_pacing_signal(RateLimitedSignal(f'https://{THROTTLED_DOMAIN}/', wait=timedelta(seconds=60)))
+    assert await manager.fetch_next_request() is not None
+    assert await manager.fetch_next_request() is None
+
+    await manager.drop()
+    await manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page2')
+
+    assert await manager.get_total_count() == 1
+    assert await manager.get_handled_count() == 0
+
+
+async def test_drop_resets_backoff_keeps_delay(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """Test that `drop()` clears the 429 backoff of a domain and keeps its robots.txt crawl-delay."""
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+    manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=5), scope='hostname'))
+    manager.record_pacing_signal(RateLimitedSignal(url))
+    state = manager._domain_states[THROTTLED_DOMAIN]
+    assert state.throttled_until > datetime.now(UTC)
+
+    await manager.drop()
+
+    assert state.consecutive_429_count == 0
+    assert state.throttled_until <= datetime.now(UTC)
+    assert state.crawl_delay == timedelta(seconds=5)
+
+
 async def test_processing_time_reaches_default_inner(service_locator: ServiceLocator) -> None:
     """Test that an expected processing time set before the default `inner` opens is applied to it."""
     manager = ThrottlingRequestManager(
@@ -2838,6 +2876,20 @@ async def test_all_domains_sub_manager_per_domain(
     assert persisted == [THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN]
 
 
+async def test_all_domains_list_saved_right_away(
+    all_domains_manager: ThrottlingRequestManager[RequestQueue],
+    service_locator: ServiceLocator,
+) -> None:
+    """Under `domains='all'`, a domain found in a storage transaction is persisted right away, and stays on rollback."""
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await all_domains_manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+        transaction.rollback()
+
+    assert await _persisted_domains(service_locator, 'CRAWLEE_THROTTLED_DOMAINS_all') == [THROTTLED_DOMAIN]
+
+
 async def test_all_domains_hostless_goes_to_inner(
     all_domains_manager: ThrottlingRequestManager[RequestQueue],
     inner_queue: RequestQueue,
@@ -3311,11 +3363,19 @@ async def test_processing_time_reaches_new_domain(
     sub_manager.set_expected_request_processing_time.assert_awaited_once_with(timedelta(minutes=10))
 
 
-async def test_processing_time_reaches_new_domain_after_purge(
+@pytest.mark.parametrize(
+    'reset',
+    [
+        pytest.param('purge', id='purge'),
+        pytest.param('drop', id='drop'),
+    ],
+)
+async def test_processing_time_reaches_new_domain_after_reset(
     inner_queue: RequestQueue,
     service_locator: ServiceLocator,
+    reset: Literal['purge', 'drop'],
 ) -> None:
-    """A sub-manager opened after `purge()` gets the hint set after the purge."""
+    """A sub-manager opened after `purge()` or `drop()` gets the hint set after it."""
     sub_manager = AsyncMock(spec=RequestQueue)
     manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
         inner_queue,
@@ -3325,7 +3385,7 @@ async def test_processing_time_reaches_new_domain_after_purge(
     )
 
     await manager.set_expected_request_processing_time(timedelta(minutes=10))
-    await manager.purge()
+    await getattr(manager, reset)()
     await manager.set_expected_request_processing_time(timedelta(minutes=1))
     await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
 

@@ -296,19 +296,52 @@ async def test_add_requests_retry_preserves_forefront(
         )
 
     monkeypatch.setattr(rq._backend, 'add_batch_of_requests', patched_add_batch)
+    monkeypatch.setattr('crawlee.storages._request_queue.asyncio.sleep', AsyncMock())
 
     try:
-        await rq.add_requests(
-            ['https://example.com/a', 'https://example.com/b'],
-            forefront=forefront,
-            wait_time_between_batches=timedelta(seconds=0),
-        )
+        await rq.add_requests(['https://example.com/a', 'https://example.com/b'], forefront=forefront)
     finally:
         await rq.drop()
 
     assert forefront_calls == [forefront, forefront], (
         f'retry must propagate the original forefront={forefront} flag, got: {forefront_calls}'
     )
+
+
+@pytest.mark.parametrize('failing_batch', [pytest.param(0, id='first-batch'), pytest.param(1, id='later-batch')])
+async def test_add_requests_retry_waits_without_pause(monkeypatch: pytest.MonkeyPatch, failing_batch: int) -> None:
+    """A retry of unprocessed requests waits one second also when the pause between batches is zero."""
+    rq = await RequestQueue.open(storage_backend=MemoryStorageBackend())
+    requests = [Request.from_url(f'https://example.com/{index}') for index in range(failing_batch + 1)]
+    failing = requests[failing_batch]
+    processed = [
+        AddRequestsResponse(
+            processed_requests=[
+                ProcessedRequest(unique_key=request.unique_key, was_already_present=False, was_already_handled=False)
+            ],
+            unprocessed_requests=[],
+        )
+        for request in requests
+    ]
+    unprocessed = AddRequestsResponse(
+        processed_requests=[], unprocessed_requests=[UnprocessedRequest(unique_key=failing.unique_key, url=failing.url)]
+    )
+    add_batch = AsyncMock(side_effect=[*processed[:failing_batch], unprocessed, processed[failing_batch]])
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_batch)
+    sleep = AsyncMock()
+    monkeypatch.setattr('crawlee.storages._request_queue.asyncio.sleep', sleep)
+
+    try:
+        await rq.add_requests(
+            requests,
+            batch_size=1,
+            wait_time_between_batches=timedelta(0),
+            wait_for_all_requests_to_be_added=True,
+        )
+    finally:
+        await rq.drop()
+
+    sleep.assert_awaited_once_with(1)
 
 
 async def _no_sleep(_seconds: float) -> None:

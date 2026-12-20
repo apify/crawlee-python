@@ -75,7 +75,7 @@ from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
     from pathlib import Path
 
     from crawlee._types import JsonSerializable
@@ -807,46 +807,47 @@ async def test_lookup_in_exited_pool_ends_crawl() -> None:
 
 
 @pytest.mark.parametrize(
-    ('step', 'failing_call', 'pushed'),
+    ('storage_getter', 'method'),
     [
-        pytest.param('_commit_key_value_store_changes', 1, [1, 2], id='kvs'),
-        pytest.param('_add_requests', 1, [1, 2], id='rq'),
-        pytest.param('_push_data', 2, [1, 1, 2], id='dataset'),
+        pytest.param(lambda crawler: crawler.get_key_value_store(name='results'), 'set_value', id='kvs'),
+        pytest.param(lambda crawler: crawler.get_dataset(), 'push_data', id='dataset'),
     ],
 )
-async def test_failed_storage_step_retried(
-    monkeypatch: pytest.MonkeyPatch, step: str, failing_call: int, pushed: list[int]
+async def test_failed_commit_retried(
+    monkeypatch: pytest.MonkeyPatch,
+    storage_getter: Callable[[BasicCrawler], Awaitable[Dataset | KeyValueStore]],
+    method: str,
 ) -> None:
-    """A failed commit step retries the request without `mark_bad` and pushes the items stored before it again."""
-    crawler = BasicCrawler(
-        configure_logging=False,
-        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
-    )
+    """A commit that fails once retries the request without `mark_bad`, and the items are stored once."""
+    crawler = BasicCrawler(configure_logging=False)
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
-        if context.request.url == 'https://a.placeholder.com':
-            await context.add_requests(['https://b.placeholder.com'])
-            await context.push_data({'n': 1})
-            await context.push_data({'n': 2})
+        kvs = await context.get_key_value_store(name='results')
+        await kvs.set_value('key', 'value')
+        await context.push_data({'n': 1})
+        await context.push_data({'n': 2})
 
-    commit_step = getattr(crawler, step)
+    backend = (await storage_getter(crawler))._backend
+    backend_method = getattr(backend, method)
 
-    async def fail_step(*args: Any, **kwargs: Any) -> None:
-        if step_mock.await_count == failing_call:
+    async def fail_first_call(*args: Any, **kwargs: Any) -> None:
+        if method_mock.await_count == 1:
             raise RuntimeError('Storage failed')
-        await commit_step(*args, **kwargs)
+        await backend_method(*args, **kwargs)
 
-    step_mock = AsyncMock(side_effect=fail_step)
-    monkeypatch.setattr(crawler, step, step_mock)
+    method_mock = AsyncMock(side_effect=fail_first_call)
+    monkeypatch.setattr(backend, method, method_mock)
+    mark_bad_mock = Mock()
+    monkeypatch.setattr(Session, 'mark_bad', mark_bad_mock)
 
-    with patch.object(Session, 'mark_bad') as mark_bad_mock:
-        async with asyncio.timeout(10):
-            stats = await crawler.run(['https://a.placeholder.com'])
+    async with asyncio.timeout(10):
+        stats = await crawler.run(['https://a.placeholder.com'])
 
-    data = await crawler.get_data()
-    assert data.items == [{'n': n} for n in pushed]
-    assert stats.requests_succeeded == 2
+    assert (await crawler.get_data()).items == [{'n': 1}, {'n': 2}]
+    kvs = await crawler.get_key_value_store(name='results')
+    assert await kvs.get_value('key') == 'value'
+    assert stats.retry_histogram == [0, 1]
     mark_bad_mock.assert_not_called()
 
 
@@ -1104,15 +1105,15 @@ async def test_commit_timeout_retries_request(
         concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
         request_handler=AsyncMock(),
     )
-    commit_key_value_store_changes = crawler._commit_key_value_store_changes
+    commit_request_handler_result = crawler._commit_request_handler_result
 
     async def stall_first_commit(*args: Any, **kwargs: Any) -> None:
         if commit_mock.await_count == 1:
             await asyncio.sleep(5)
-        await commit_key_value_store_changes(*args, **kwargs)
+        await commit_request_handler_result(*args, **kwargs)
 
     commit_mock = AsyncMock(side_effect=stall_first_commit)
-    monkeypatch.setattr(crawler, '_commit_key_value_store_changes', commit_mock)
+    monkeypatch.setattr(crawler, '_commit_request_handler_result', commit_mock)
 
     with caplog.at_level(logging.WARNING, logger='crawlee'):
         stats = await crawler.run(['https://a.placeholder.com'])
@@ -1124,6 +1125,74 @@ async def test_commit_timeout_retries_request(
     messages = [record.getMessage() for record in caplog.records]
     assert len([message for message in messages if message.startswith(expected_warning)]) == 1
     assert stats.requests_succeeded == 1
+
+
+async def test_failed_request_drops_writes() -> None:
+    """The storage writes of a failed handler run are dropped, also in storages that the handler opens itself."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=1)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        attempt = context.request.retry_count
+        dataset = await Dataset.open(name='opened-in-handler')
+        await dataset.push_data({'attempt': attempt})
+        kvs = await context.get_key_value_store(name='results')
+        await kvs.set_value(f'attempt-{attempt}', attempt)
+        if attempt == 0:
+            raise RuntimeError('Handler failed')
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    dataset = await Dataset.open(name='opened-in-handler')
+    assert (await dataset.get_data()).items == [{'attempt': 1}]
+    kvs = await KeyValueStore.open(name='results')
+    assert await kvs.get_value('attempt-0') is None
+    assert await kvs.get_value('attempt-1') == 1
+
+
+async def test_context_add_requests_without_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`context.add_requests` adds its batches without a pause between them."""
+    crawler = BasicCrawler()
+    request_manager = await crawler.get_request_manager()
+    add_requests = AsyncMock(wraps=request_manager.add_requests)
+    monkeypatch.setattr(request_manager, 'add_requests', add_requests)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(['https://b.placeholder.com'])
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert add_requests.await_args is not None
+    added_urls = [request.url for request in add_requests.await_args.args[0]]
+    assert added_urls == ['https://b.placeholder.com']
+    assert add_requests.await_args.kwargs['wait_time_between_batches'] == timedelta(0)
+
+
+async def test_add_requests_failed_batch_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`context.add_requests` waits for every batch, so a batch that fails retries the request."""
+    crawler = BasicCrawler(configure_logging=False)
+    urls = [f'https://placeholder.com/{i}' for i in range(1001)]
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(urls, rq_name='links')
+
+    links = await RequestQueue.open(name='links')
+    add_batch_of_requests = links._backend.add_batch_of_requests
+
+    async def fail_second_batch(*args: Any, **kwargs: Any) -> Any:
+        if add_batch_mock.await_count == 2:
+            raise RuntimeError('Batch failed')
+        return await add_batch_of_requests(*args, **kwargs)
+
+    add_batch_mock = AsyncMock(side_effect=fail_second_batch)
+    monkeypatch.setattr(links._backend, 'add_batch_of_requests', add_batch_mock)
+
+    stats = await crawler.run(['https://a.placeholder.com'])
+
+    assert stats.retry_histogram == [0, 1]
+    assert await links.get_total_count() == len(urls)
 
 
 @pytest.mark.parametrize(
@@ -4518,6 +4587,26 @@ async def test_nested_run_cannot_extend_outer() -> None:
 
     # Only the timeout of the inner handler is extended, the outer one would be the second call.
     extend.assert_called_once()
+
+
+async def test_nested_run_keeps_its_writes() -> None:
+    """A crawler run from a request handler crawls its requests, and its writes stay when the outer request fails."""
+    outer_crawler = BasicCrawler(max_request_retries=0)
+    inner_crawler = BasicCrawler()
+
+    @inner_crawler.router.default_handler
+    async def inner_handler(context: BasicCrawlingContext) -> None:
+        await context.push_data({'url': context.request.url}, dataset_name='inner')
+
+    @outer_crawler.router.default_handler
+    async def outer_handler(_context: BasicCrawlingContext) -> None:
+        await inner_crawler.run(['https://b.placeholder.com'])
+        raise RuntimeError('Outer handler failed')
+
+    await outer_crawler.run(['https://a.placeholder.com'])
+
+    dataset = await Dataset.open(name='inner')
+    assert (await dataset.get_data()).items == [{'url': 'https://b.placeholder.com'}]
 
 
 @pytest.mark.parametrize(
