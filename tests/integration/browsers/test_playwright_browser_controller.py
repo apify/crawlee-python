@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
-from playwright.async_api import Browser, Playwright, async_playwright
+from playwright.async_api import Browser, Page, Playwright, async_playwright
+from playwright.async_api import Error as PlaywrightError
 
 from crawlee.browsers import PlaywrightBrowserController
+from crawlee.fingerprint_suite import DefaultFingerprintGenerator
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -123,6 +126,22 @@ async def test_max_open_pages_limit_error_on_concurrent_creation(controller: Pla
     """Test that max open pages limit is respected during concurrent page creation."""
     with pytest.raises(ValueError, match=r'Cannot open more pages in this browser.'):
         await asyncio.gather(controller.new_page(), controller.new_page(), controller.new_page())
+
+
+async def test_fingerprint_context_with_closed_page(browser: Browser, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a page closed right after it opens doesn't break the next calls of a fingerprinted context."""
+    # A call to a page that is already closed fails like this.
+    closed_page_error = PlaywrightError('Target page, context or browser has been closed')
+    monkeypatch.setattr(Page, 'emulate_media', AsyncMock(side_effect=closed_page_error))
+    controller = PlaywrightBrowserController(browser, fingerprint_generator=DefaultFingerprintGenerator())
+
+    try:
+        page = await controller.new_page()
+        await page.close()
+        other_page = await controller.new_page()
+        assert await other_page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches")
+    finally:
+        await controller.close(force=True)
 
 
 async def test_browser_with_pre_existing_context(tmp_path: Path) -> None:

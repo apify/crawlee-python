@@ -8,7 +8,8 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
-from browserforge.injectors.playwright import AsyncNewContext
+from browserforge.injectors.playwright.injector import _context_options
+from browserforge.injectors.utils import InjectFunction, only_injectable_headers
 from playwright.async_api import Browser, BrowserContext, Page, ProxySettings
 from playwright.async_api import BrowserType as PlaywrightBrowserType
 from typing_extensions import override
@@ -292,11 +293,16 @@ class PlaywrightBrowserController(BrowserController):
                 filtered_options['ignore_https_errors'] = True
 
         if self._fingerprint_generator:
-            return await AsyncNewContext(
-                browser=self._browser,
-                fingerprint=self._fingerprint_generator.generate(),
-                **filtered_options,
+            fingerprint = self._fingerprint_generator.generate()
+            # The steps of browserforge's `AsyncNewContext` without its `page` listener, which repeats the dark color
+            # scheme of the context options. When a page closes before the listener's call, Playwright raises the
+            # listener's error from the next call of any page.
+            context = await self._browser.new_context(**_context_options(fingerprint, filtered_options))
+            await context.set_extra_http_headers(
+                only_injectable_headers(fingerprint.headers, self._browser.browser_type.name)
             )
+            await context.add_init_script(InjectFunction(fingerprint))
+            return context
 
         if self._header_generator:
             extra_http_headers = dict(
