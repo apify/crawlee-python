@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any, Self, cast
 
 from sqlalchemy import CursorResult, delete, insert, select
 from sqlalchemy import func as sql_func
-from sqlalchemy.exc import SQLAlchemyError
 from typing_extensions import override
 
 from crawlee._types import JsonSerializable
@@ -17,7 +16,7 @@ from crawlee.storage_backends._base import DatasetBackend
 from crawlee.storage_backends._utils import warn_unsupported_list_options
 from crawlee.storage_backends.models import DatasetItemsListPage, DatasetMetadata
 
-from ._backend_mixin import MetadataUpdateParams, SqlBackendMixin
+from ._backend_mixin import TRANSIENT_ERRORS, MetadataUpdateParams, SqlBackendMixin
 from ._db_models import DatasetItemDb, DatasetMetadataBufferDb, DatasetMetadataDb
 
 if TYPE_CHECKING:
@@ -141,13 +140,13 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
             extra_metadata_fields={'item_count': 0},
         )
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_metadata(self) -> DatasetMetadata:
         # The database is a single place of truth
         return await self._get_metadata(DatasetMetadata)
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def drop(self) -> None:
         """Delete this dataset and all its items from the database.
@@ -156,7 +155,7 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
         """
         await self._drop()
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def purge(self) -> None:
         """Remove all items from this dataset while keeping the dataset.
@@ -170,7 +169,7 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
             # with pushes whose buffer records aren't applied yet.
             await self._add_buffer_record(session, update_modified_at=True, delta_item_count=-result.rowcount)
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def push_data(self, items: Sequence[Mapping[str, JsonSerializable]]) -> None:
         db_items = [{'dataset_id': self._id, 'data': item} for item in items]
@@ -182,7 +181,7 @@ class SqlDatasetBackend(DatasetBackend, SqlBackendMixin[DatasetMetadataDb, Datas
 
             await self._add_buffer_record(session, update_modified_at=True, delta_item_count=len(items))
 
-    @retry_on_error(SQLAlchemyError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_data(
         self,

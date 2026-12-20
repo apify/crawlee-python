@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextvars import ContextVar
 from datetime import timedelta
 from typing import TYPE_CHECKING, Generic, TypeVar
 
@@ -21,6 +22,9 @@ if TYPE_CHECKING:
 
 TStateModel = TypeVar('TStateModel', bound=BaseModel)
 T = TypeVar('T')
+
+_persisting_state: ContextVar[RecoverableState | None] = ContextVar('_persisting_state', default=None)
+"""The recoverable state whose record the current task is writing, if any."""
 
 
 class RecoverableState(Generic[TStateModel]):
@@ -111,6 +115,10 @@ class RecoverableState(Generic[TStateModel]):
         # The digest of the state that this object last wrote or loaded, or `None` when it doesn't know what the record
         # holds. A digest rather than a copy, since the state can be large.
         self._persisted_digest: bytes | None = None
+
+        # Counts the changes of the record by other writers, so that a persist doesn't keep its digest if one of them
+        # finished during its write and may have landed after it.
+        self._record_changes = 0
 
     async def initialize(self) -> TStateModel:
         """Initialize the recoverable state.
@@ -244,17 +252,37 @@ class RecoverableState(Generic[TStateModel]):
 
         # Cleared until the write succeeds, since a write that fails or is cancelled may still land.
         self._persisted_digest = None
+        record_changes = self._record_changes
 
-        await self._with_timeout(
-            lambda: key_value_store.set_value(
-                self._persist_state_key,
-                serialized_state,
-                content_type='application/json',
-            ),
-            'Persisting the state',
-        )
+        persisting_token = _persisting_state.set(self)
+        try:
+            await self._with_timeout(
+                lambda: key_value_store.set_value(
+                    self._persist_state_key,
+                    serialized_state,
+                    content_type='application/json',
+                ),
+                'Persisting the state',
+            )
+        finally:
+            _persisting_state.reset(persisting_token)
 
-        self._persisted_digest = digest
+        if self._record_changes == record_changes:
+            self._persisted_digest = digest
+
+    @property
+    def is_persisting(self) -> bool:
+        """Check if the current task is in the middle of writing this state to its key-value store."""
+        return _persisting_state.get() is self
+
+    def mark_record_changed(self) -> None:
+        """Note that another writer changed the persisted record, so that the next persist writes the state.
+
+        Without it, a persist on a PERSIST_STATE event skips a state that matches the one this object last wrote or
+        loaded, although the record no longer holds it.
+        """
+        self._persisted_digest = None
+        self._record_changes += 1
 
     @staticmethod
     async def _serialize_state(state: BaseModel) -> bytes:

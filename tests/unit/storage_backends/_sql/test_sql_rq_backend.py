@@ -5,11 +5,12 @@ import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import inspect, select, update
-from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from crawlee import Request
@@ -276,7 +277,7 @@ async def test_metadata_record_updates(rq_backend: SqlRequestQueueBackend, monke
 async def test_access_after_failed_add_recorded(
     rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read right after an add whose commit and recount fail records `accessed_at`."""
+    """A read right after an add whose commit fails records `accessed_at`."""
     metadata = await rq_backend.get_metadata()
 
     clock = Mock()
@@ -284,7 +285,8 @@ async def test_access_after_failed_add_recorded(
     clock.now.return_value = metadata.accessed_at + timedelta(seconds=1)
 
     with monkeypatch.context() as mp:
-        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=SQLAlchemyError('db error')))
+        error = OperationalError('COMMIT', {}, Exception('database is locked'))
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=error))
         await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
 
     read_time = metadata.accessed_at + timedelta(seconds=2)
@@ -331,54 +333,37 @@ async def test_data_persistence_across_reopens(configuration: Configuration) -> 
         await reopened_backend.drop()
 
 
-async def test_error_handling_on_get_metadata_failure(rq_backend: SqlRequestQueueBackend) -> None:
-    """Test that get_metadata properly handles SQL errors and retries."""
-    with patch(
-        'crawlee.storage_backends._sql._request_queue_backend.SqlRequestQueueBackend.get_session',
-    ) as mock_get_session:
-        mock_session = AsyncMock()
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session.execute = AsyncMock(side_effect=SQLAlchemyError('db error'))
-        mock_get_session.return_value = mock_session
+@pytest.mark.parametrize(
+    ('error', 'attempts'),
+    [
+        pytest.param(OperationalError('SELECT', {}, Exception('database is locked')), 3, id='operational-error'),
+        pytest.param(ConnectionRefusedError(), 3, id='connection-refused'),
+        pytest.param(TimeoutError(), 3, id='connect-timeout'),
+        pytest.param(InterfaceError('SELECT', {}, Exception('connection is closed')), 3, id='interface-error'),
+        pytest.param(PoolTimeoutError('QueuePool limit reached'), 3, id='pool-timeout'),
+        pytest.param(IntegrityError('INSERT', {}, Exception('duplicate key')), 1, id='integrity-error'),
+    ],
+)
+async def test_get_metadata_retries_transient_errors(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch, error: Exception, attempts: int
+) -> None:
+    """Test that `get_metadata` retries transient database errors and raises the others at once."""
+    execute = AsyncMock(side_effect=error)
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
 
-        with (
-            patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
-            pytest.raises(SQLAlchemyError),
-        ):
+    with monkeypatch.context() as mp:
+        mp.setattr(AsyncSession, 'execute', execute)
+        with pytest.raises(type(error)):
             await rq_backend.get_metadata()
 
-    # Verify that retry logic was attempted
-    assert mock_sleep.call_count == 2  # Assuming default max_attempts=3
-
-
-async def test_get_metadata_does_not_retry_on_unexpected_exception(rq_backend: SqlRequestQueueBackend) -> None:
-    """Test that get_metadata does not retry on unexpected exceptions."""
-    with patch(
-        'crawlee.storage_backends._sql._request_queue_backend.SqlRequestQueueBackend.get_session',
-    ) as mock_get_session:
-        mock_session = AsyncMock()
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session.execute = AsyncMock(side_effect=ValueError('unexpected error'))
-        mock_get_session.return_value = mock_session
-
-        with (
-            patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
-            pytest.raises(ValueError, match='unexpected error'),
-        ):
-            await rq_backend.get_metadata()
-
-    # Verify that retry logic was not attempted
-    assert mock_sleep.call_count == 0
+    assert execute.await_count == attempts
 
 
 @pytest.mark.parametrize(
     'error',
     [
-        pytest.param(SQLAlchemyError('db error'), id='sqlalchemy-error'),
+        pytest.param(OperationalError('SELECT', {}, Exception('database is locked')), id='operational-error'),
         pytest.param(ConnectionRefusedError(), id='connection-error'),
-        pytest.param(TimeoutError(), id='timeout'),
     ],
 )
 async def test_add_read_failure_unprocessed(
@@ -405,9 +390,8 @@ async def test_add_read_failure_unprocessed(
 @pytest.mark.parametrize(
     'error',
     [
-        pytest.param(SQLAlchemyError('db error'), id='sqlalchemy-error'),
+        pytest.param(OperationalError('COMMIT', {}, Exception('database is locked')), id='operational-error'),
         pytest.param(ConnectionResetError(), id='connection-error'),
-        pytest.param(TimeoutError(), id='timeout'),
     ],
 )
 async def test_add_write_failure_unprocessed(
@@ -440,9 +424,10 @@ async def test_failed_add_resets_timestamp_throttle(
     clock.now.return_value = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=1)
     monkeypatch.setattr(_backend_mixin, 'datetime', clock)
 
+    error = OperationalError('COMMIT', {}, Exception('database is locked'))
     with monkeypatch.context() as mp:
         # The commit after the reservation of sequence numbers passes, the one after the insert fails.
-        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=[None, SQLAlchemyError('db error')]))
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=[None, error]))
         response = await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
     assert response.unprocessed_requests
 
@@ -461,17 +446,23 @@ async def test_failed_add_resets_timestamp_throttle(
         pytest.param('commit', id='write'),
     ],
 )
-async def test_add_programming_error_raises(
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(ProgrammingError('SELECT', {}, Exception('relation does not exist')), id='programming-error'),
+        pytest.param(IntegrityError('INSERT', {}, Exception('duplicate key')), id='integrity-error'),
+    ],
+)
+async def test_add_permanent_error_raises(
     rq_backend: SqlRequestQueueBackend,
     monkeypatch: pytest.MonkeyPatch,
     method: str,
+    error: Exception,
 ) -> None:
     """Test that a permanent database error during an add is raised, not returned as unprocessed."""
-    error = ProgrammingError('SELECT', {}, Exception('relation does not exist'))
-
     with monkeypatch.context() as mp:
         mp.setattr(AsyncSession, method, AsyncMock(side_effect=error))
-        with pytest.raises(ProgrammingError):
+        with pytest.raises(type(error)):
             await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
 
 
