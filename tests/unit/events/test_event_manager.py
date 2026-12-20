@@ -18,6 +18,8 @@ import pytest
 from crawlee import service_locator
 from crawlee._utils.wait import wait_for_all_tasks_to_finish
 from crawlee.events import Event, EventManager, EventPersistStateData, EventSystemInfoData, LocalEventManager
+from crawlee.storages import Dataset
+from crawlee.storages._transaction import StorageTransaction
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator, Sequence
@@ -1311,3 +1313,24 @@ def test_forked_child_keeps_listeners_without_loop() -> None:
         inherited_listeners = pool.submit(_use_manager_in_child).result()
 
     assert inherited_listeners == 1
+
+
+async def test_emit_listener_writes_right_away(event_manager: EventManager) -> None:
+    """A listener of an event emitted inside a storage transaction writes to the storages right away."""
+    dataset = await Dataset.open()
+
+    async def listener(_event_data: EventPersistStateData) -> None:
+        await dataset.push_data({'saved': True})
+
+    event_manager.on(event=Event.PERSIST_STATE, listener=listener)
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        listener_tasks = event_manager.emit(
+            event=Event.PERSIST_STATE, event_data=EventPersistStateData(is_migrating=False)
+        )
+        await asyncio.gather(*listener_tasks)
+
+        transaction.rollback()
+
+    assert (await dataset.get_data()).items == [{'saved': True}]

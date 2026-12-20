@@ -61,5 +61,5 @@ async def test_crawl_from_robots_txt_sitemap(site_url: URL, request: pytest.Fixt
     assert skipped_requests == {(f'{site_url}private/terms', 'robots_txt')}
 
     # The broken link from the home page is the only failed request.
-    assert stats.requests_finished == len(allowed_paths)
+    assert stats.requests_succeeded == len(allowed_paths)
     assert stats.requests_failed == 1

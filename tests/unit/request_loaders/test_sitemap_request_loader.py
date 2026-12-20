@@ -53,7 +53,7 @@ def make_urlset(urls: list[str]) -> bytes:
 async def drain(loader: SitemapRequestLoader) -> list[str]:
     """Fetch and handle requests from `loader` until it is finished and return their URLs in order."""
     urls: list[str] = []
-    while not await loader.is_finished():
+    while not finished(await loader.check_readiness()):
         request = await loader.fetch_next_request()
         if request is not None:
             urls.append(request.url)
@@ -231,7 +231,7 @@ async def test_sitemap_loader_skips_unparsable_sitemap_url(invalid_url: str) -> 
     loader = SitemapRequestLoader([invalid_url, sitemap_url], http_client=client)
 
     urls = []
-    while not await loader.is_finished():
+    while not finished(await loader.check_readiness()):
         request = await loader.fetch_next_request()
         if request:
             urls.append(request.url)
@@ -260,7 +260,7 @@ async def test_restored_sitemap_loader_skips_unparsable_in_progress_sitemap_url(
     loader = SitemapRequestLoader([invalid_url, sitemap_url], http_client=client, persist_state_key=persist_key)
 
     urls = []
-    while not await loader.is_finished():
+    while not finished(await loader.check_readiness()):
         request = await loader.fetch_next_request()
         if request:
             urls.append(request.url)

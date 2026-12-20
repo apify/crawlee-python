@@ -126,7 +126,7 @@ async def test_crawl_linked_site(crawler_type: CrawlerType, site_url: URL) -> No
     stats = await crawler.run([str(site_url)])
 
     assert await get_sorted_items(crawler) == expected_items(site_url)
-    assert stats.requests_finished == len(PAGE_TITLES)
+    assert stats.requests_succeeded == len(PAGE_TITLES)
     assert stats.requests_failed == 1
     assert stats.requests_total == len(PAGE_TITLES) + 1
 
@@ -149,7 +149,7 @@ async def test_crawl_linked_site_with_storage_backend(
         stats = await crawler.run([str(site_url)])
 
         assert await get_sorted_items(crawler) == expected_items(site_url)
-        assert stats.requests_finished == len(PAGE_TITLES)
+        assert stats.requests_succeeded == len(PAGE_TITLES)
         assert stats.requests_failed == 1
 
 
@@ -180,5 +180,5 @@ async def test_crawl_resumes_after_restart(
     assert second_run_urls
     assert sorted(first_run_urls + second_run_urls) == [item['url'] for item in expected_items(site_url)]
     # The statistics are restored from the storage, so they cover both runs.
-    assert stats.requests_finished == len(PAGE_TITLES)
+    assert stats.requests_succeeded == len(PAGE_TITLES)
     assert stats.requests_failed == 1

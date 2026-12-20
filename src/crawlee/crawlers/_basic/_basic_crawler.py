@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import os
 import signal
@@ -20,7 +19,6 @@ from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, NotRequired, ParamSpec, Self, TypedDict, Unpack, cast
-from weakref import WeakKeyDictionary
 
 from cachetools import LRUCache
 from typing_extensions import TypeVar
@@ -36,11 +34,9 @@ from crawlee._types import (
     ExportDataCsvKwargs,
     ExportDataJsonKwargs,
     ExportDataKwargs,
-    GetKeyValueStoreFromRequestHandlerFunction,
     HttpHeaders,
     HttpPayload,
     LogLevel,
-    RequestHandlerRunResult,
     SendRequestFunction,
     SkippedReason,
 )
@@ -81,7 +77,8 @@ from crawlee.request_loaders import MinIntervalSignal, RateLimitedSignal
 from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import Statistics, StatisticsState
-from crawlee.storages import Dataset, KeyValueStore, RequestQueue
+from crawlee.storages import Dataset, KeyValueStore, RequestQueue, direct_storage_access
+from crawlee.storages._transaction import StorageTransaction
 
 from ._context_pipeline import ContextPipeline
 from ._crawler_run import CrawlerRun
@@ -517,10 +514,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         # Crawler callbacks
         self._status_message_callback = status_message_callback
 
-        # Context of each request with matching result of request handler.
-        # Inheritors can use this to override the result of individual request handler runs in `_run_request_handler`.
-        self._context_result_map = WeakKeyDictionary[BasicCrawlingContext, RequestHandlerRunResult]()
-
         # Context pipeline
         self._context_pipeline = (_context_pipeline or ContextPipeline[TCrawlingContext]()).compose(
             self._check_url_after_redirects
@@ -802,24 +795,6 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         self._dispatching_run.resume()
 
-    def _wrap_handler_with_error_context(
-        self, handler: Callable[[TCrawlingContext | BasicCrawlingContext, Exception], Awaitable[None]]
-    ) -> Callable[[TCrawlingContext | BasicCrawlingContext, Exception], Awaitable[None]]:
-        """Decorate error handlers to make their context helpers usable."""
-
-        @functools.wraps(handler)
-        async def wrapped_handler(context: TCrawlingContext | BasicCrawlingContext, exception: Exception) -> None:
-            # Original context helpers that are from `RequestHandlerRunResult` will not be committed as the request
-            # failed. Modified context provides context helpers with direct access to the storages.
-            error_context = context.create_modified_copy(
-                push_data=self._push_data,
-                get_key_value_store=self.get_key_value_store,
-                add_requests=functools.partial(self._add_requests, context),
-            )
-            await handler(error_context, exception)
-
-        return wrapped_handler
-
     def _stop_if_max_requests_count_exceeded(self) -> None:
         """Call `stop` when the maximum number of requests to crawl has been reached."""
         if self._max_requests_per_crawl is None or self._run.stop_requested:
@@ -936,7 +911,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         in storing its results, and before a retry attempt. To fail the request without a retry, set
         `context.request.no_retry` in the error handler.
         """
-        self._error_handler = self._wrap_handler_with_error_context(handler)
+        self._error_handler = handler
         return handler
 
     def failed_request_handler(
@@ -946,7 +921,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         The failed request handler is invoked when a request has failed all retry attempts.
         """
-        self._failed_request_handler = self._wrap_handler_with_error_context(handler)
+        self._failed_request_handler = handler
         return handler
 
     def on_skipped_request(self, callback: SkippedRequestCallback) -> SkippedRequestCallback:
@@ -982,6 +957,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             PersistentRateLimitError: If a domain throttled by a `ThrottlingRequestManager` has rate-limited every
                 request for longer than the manager's `max_domain_stall` and no other requests are left.
         """
+        # A crawler run from a request handler of another crawler isn't part of that request's storage transaction.
+        with direct_storage_access():
+            return await self._run_outside_transaction(requests)
+
+    async def _run_outside_transaction(self, requests: Sequence[str | Request] | None) -> FinalStatistics:
         if self._live_run is not None:
             raise RuntimeError(
                 'This crawler instance is already running, you can add more requests to it via `crawler.add_requests()`'
@@ -1719,17 +1699,21 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 ) from stray_error
 
     async def _handle_skipped_request(self, request: Request, reason: SkippedReason) -> None:
-        if self._on_skipped_request:
-            try:
-                await self._on_skipped_request(request, reason)
-            except Exception as e:
-                raise UserDefinedErrorHandlerError('Exception thrown in user-defined skipped request callback') from e
-            except CancelledError as e:
-                if (stray_error := as_error_unless_cancelled(e)) is None:
-                    raise
-                raise UserDefinedErrorHandlerError(
-                    'Exception thrown in user-defined skipped request callback'
-                ) from stray_error
+        # A skipped request isn't part of the request that found it, so its writes stay when that request fails.
+        with direct_storage_access():
+            if self._on_skipped_request:
+                try:
+                    await self._on_skipped_request(request, reason)
+                except Exception as e:
+                    raise UserDefinedErrorHandlerError(
+                        'Exception thrown in user-defined skipped request callback'
+                    ) from e
+                except CancelledError as e:
+                    if (stray_error := as_error_unless_cancelled(e)) is None:
+                        raise
+                    raise UserDefinedErrorHandlerError(
+                        'Exception thrown in user-defined skipped request callback'
+                    ) from stray_error
 
     def _get_message_from_error(self, error: Exception) -> str:
         """Get error message summary from exception.
@@ -1841,7 +1825,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
     async def _add_requests(
         self,
-        context: BasicCrawlingContext,
+        origin: CrawlingRequest,
         requests: Sequence[str | Request],
         *,
         rq_id: str | None = None,
@@ -1849,7 +1833,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
     ) -> None:
-        """Add requests method aware of the crawling context."""
+        """Add requests found while processing the `origin` request, and wait until every batch is processed."""
         if rq_id or rq_name or rq_alias:
             request_manager: RequestManager = await RequestQueue.open(
                 id=rq_id,
@@ -1863,9 +1847,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         limit = kwargs.get('limit')
         context_aware_requests = list[CrawlingRequest]()
-        base_url = kwargs.get('base_url') or context.request.loaded_url or context.request.url
+        base_url = kwargs.get('base_url') or origin.loaded_url or origin.url
         requests_iterator = self._convert_url_to_absolute_url_iterator(requests, base_url)
-        filter_requests_iterator = self._enqueue_links_filter_iterator(requests_iterator, context.request.url, **kwargs)
+        filter_requests_iterator = self._enqueue_links_filter_iterator(requests_iterator, origin.url, **kwargs)
         for dst in filter_requests_iterator:
             if limit is not None and len(context_aware_requests) >= limit:
                 break
@@ -1877,48 +1861,25 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                 else CrawlingRequest.from_url(dst, enqueue_strategy=kwargs.get('strategy'))
             )
             # Update the crawl depth of the request.
-            dst_request.crawl_depth = context.request.crawl_depth + 1
+            dst_request.crawl_depth = origin.crawl_depth + 1
 
             if self._max_crawl_depth is None or dst_request.crawl_depth <= self._max_crawl_depth:
                 context_aware_requests.append(dst_request)
 
-        return await request_manager.add_requests(context_aware_requests)
-
-    async def _commit_request_handler_result(self, context: BasicCrawlingContext) -> None:
-        """Commit request handler result for the input `context`. Result is taken from `_context_result_map`."""
-        result = self._context_result_map[context]
-
-        # A retry after a failed commit overwrites the records and the request queue skips the requests it already has,
-        # but the items would be pushed again. So the items go last.
-        await self._commit_key_value_store_changes(result, get_kvs=self.get_key_value_store)
-
-        for add_requests_call in result.add_requests_calls:
-            await self._add_requests(context, **add_requests_call)
-
-        for push_data_call in result.push_data_calls:
-            await self._push_data(**push_data_call)
-
-        self._logger.debug(
-            'Committed the request handler result',
-            extra={
-                **request_log_extra(context.request),
-                'add_requests_calls': len(result.add_requests_calls),
-                'push_data_calls': len(result.push_data_calls),
-            },
+        # The request succeeds only once every batch is added, so a batch that fails fails the request. The batches go
+        # without a pause, which would use up the time of the request handler.
+        return await request_manager.add_requests(
+            context_aware_requests,
+            wait_time_between_batches=timedelta(0),
+            wait_for_all_requests_to_be_added=True,
         )
 
-    @staticmethod
-    async def _commit_key_value_store_changes(
-        result: RequestHandlerRunResult, get_kvs: GetKeyValueStoreFromRequestHandlerFunction
+    async def _commit_request_handler_result(
+        self, context: BasicCrawlingContext, transaction: StorageTransaction
     ) -> None:
-        """Store key value store changes recorded in result."""
-        for (id, name, alias), changes in result.key_value_store_changes.items():
-            store = await get_kvs(id=id, name=name, alias=alias)
-            for key, value in changes.updates.items():
-                if value is None:
-                    await store.set_value(key, None)
-                else:
-                    await store.set_value(key, value.content, content_type=value.content_type)
+        """Apply the storage writes that processing the request of `context` recorded in `transaction`."""
+        await transaction.commit()
+        self._logger.debug('Committed the request handler result', extra=request_log_extra(context.request))
 
     async def __is_finished_function(self) -> bool:
         self._stop_if_max_requests_count_exceeded()
@@ -2082,7 +2043,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             session_error = error
             session = Session(id=request.session_id, retired=True)
         proxy_info = session.proxy_info
-        result = RequestHandlerRunResult(key_value_store_getter=self.get_key_value_store)
+        transaction = StorageTransaction()
         send_request = (
             self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append)
             if session_error is None
@@ -2094,15 +2055,14 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             session=session,
             proxy_info=proxy_info,
             send_request=send_request,
-            add_requests=result.add_requests,
-            push_data=result.push_data,
-            get_key_value_store=result.get_key_value_store,
+            add_requests=partial(self._add_requests, request),
+            push_data=self._push_data,
+            get_key_value_store=self.get_key_value_store,
             use_state=self.use_state,
             log=self._logger,
             register_deferred_cleanup=deferred_cleanup.append,
             extend_timeout=self._prepare_extend_timeout_function(request),
         )
-        self._context_result_map[context] = result
 
         self._statistics.record_request_processing_start(request.unique_key)
 
@@ -2118,7 +2078,9 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
                     raise RequestCollisionError(
                         f'The Session (id: {request.session_id}) bound to the Request is no longer usable'
                     )
-                await self._run_request_handler(context=context)
+                # The writes of a request that fails are dropped, and its error handlers write to the storages directly.
+                with transaction.activate():
+                    await self._run_request_handler(context=context)
             except TimeoutError as e:
                 raise RequestHandlerError(e, context) from e
 
@@ -2180,7 +2142,7 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         else:
             try:
                 await wait_for(
-                    partial(self._commit_request_handler_result, context),
+                    partial(self._commit_request_handler_result, context, transaction),
                     timeout=self._internal_timeout,
                     timeout_message='Committing the request handler result timed out after '
                     f'{self._internal_timeout.total_seconds()} seconds',

@@ -176,6 +176,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             max_throttled_domains: How many domains `domains='all'` throttles before it refuses new ones, since each of
                 them holds a sub-manager of its own. Adding a request for a domain beyond this limit raises
                 `RuntimeError`, and from then on so do `fetch_next_request` and `check_readiness`, so a crawler stops.
+                A domain counts from the first request added for it, also when an `AdaptivePlaywrightCrawler` run that
+                added it is then dropped.
             persist_state_key: Key under which `domains='all'` keeps the domains it throttles in the default key-value
                 store, so a restart with `purge_on_start=False` reopens their sub-managers. Defaults to
                 `CRAWLEE_THROTTLED_DOMAINS_{id}`.
@@ -952,9 +954,14 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
             sub_manager = await self._open_sub_manager(domain)
 
+            from crawlee.storages import direct_storage_access  # noqa: PLC0415 avoid circular import
+
             # Persisted after the open, so a domain whose store can't be opened never reaches the list a restart
-            # reopens, and before the registration, so no request lands in a store the list doesn't name.
-            await self._domain_list_store.set_value(self._persist_state_key, [*self._discovered_domains, domain])
+            # reopens, and before the registration, so no request lands in a store the list doesn't name. It's saved
+            # right away, not with the storage writes of the request that found the domain, since requests can land in
+            # the store before that request finishes.
+            with direct_storage_access():
+                await self._domain_list_store.set_value(self._persist_state_key, [*self._discovered_domains, domain])
             self._discovered_domains[domain] = None
 
             # Created before the registration, so the sub-manager is fetched from at once, even if the processing-time

@@ -140,7 +140,7 @@ async def test_default_statistics_restored_after_restart(
 
     crawler = create_crawler()
     async with crawler.statistics as statistics:
-        statistics.state.requests_finished = 2
+        statistics.state.requests_succeeded = 2
         statistics.state.http_only_request_handler_runs = 3
         statistics.state.browser_request_handler_runs = 4
         statistics.state.rendering_type_mispredictions = 5
@@ -152,7 +152,7 @@ async def test_default_statistics_restored_after_restart(
     async with restarted_crawler.statistics as restarted_statistics:
         restored_state = restarted_statistics.state
 
-    assert restored_state.requests_finished == 2
+    assert restored_state.requests_succeeded == 2
     assert restored_state.http_only_request_handler_runs == 3
     assert restored_state.browser_request_handler_runs == 4
     assert restored_state.rendering_type_mispredictions == 5
