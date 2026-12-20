@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
-from browserforge.injectors.playwright import AsyncNewContext
+from browserforge.injectors.utils import InjectFunction, only_injectable_headers
 from playwright.async_api import Browser, BrowserContext, Page, ProxySettings
 from playwright.async_api import BrowserType as PlaywrightBrowserType
 from typing_extensions import override
@@ -292,11 +292,31 @@ class PlaywrightBrowserController(BrowserController):
                 filtered_options['ignore_https_errors'] = True
 
         if self._fingerprint_generator:
-            return await AsyncNewContext(
-                browser=self._browser,
-                fingerprint=self._fingerprint_generator.generate(),
+            fingerprint = self._fingerprint_generator.generate()
+            # The steps of browserforge's `AsyncNewContext` without its `page` listener, which repeats the dark color
+            # scheme of the context options. When a page closes before the listener's call, Playwright raises the
+            # listener's error from the next call of any page.
+            context_options: dict[str, Any] = {
+                'user_agent': fingerprint.navigator.userAgent,
+                'color_scheme': 'dark',
+                'device_scale_factor': fingerprint.screen.devicePixelRatio,
                 **filtered_options,
+                'viewport': {
+                    'width': fingerprint.screen.width,
+                    'height': fingerprint.screen.height,
+                    **filtered_options.get('viewport', {}),
+                },
+                'extra_http_headers': {
+                    'accept-language': fingerprint.headers['Accept-Language'],
+                    **filtered_options.get('extra_http_headers', {}),
+                },
+            }
+            context = await self._browser.new_context(**context_options)
+            await context.set_extra_http_headers(
+                only_injectable_headers(fingerprint.headers, self._browser.browser_type.name)
             )
+            await context.add_init_script(InjectFunction(fingerprint))
+            return context
 
         if self._header_generator:
             extra_http_headers = dict(
