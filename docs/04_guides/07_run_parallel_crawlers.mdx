@@ -13,8 +13,12 @@ This guide shows how to run two parallel crawlers where one crawler processes li
 
 In some situations, you may need different approaches for scraping data from a website. For example, you might use <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> for navigating JavaScript-heavy pages and a faster, more lightweight <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> for processing static pages. One way to solve this is to use <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>, see the [Adaptive Playwright crawler](../concepts/adaptive-playwright-crawler) page to learn more.
 
-The code below demonstrates an alternative approach using two separate crawlers. Links are passed between crawlers via <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink> aliases. The `keep_alive` option allows the Playwright crawler to run in the background and wait for incoming links without stopping when its queue is empty. You can also use different storage backends for each crawler without losing the ability to pass links between queues. Learn more about available storage backends on the [Storage backends](../concepts/storage-backends) page.
+The code below demonstrates an alternative approach using two separate crawlers. Links are passed between crawlers via <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink> aliases. You can also use different storage backends for each crawler without losing the ability to pass links between queues. Learn more about available storage backends on the [Storage backends](../concepts/storage-backends) page.
 
 <RunnableCodeBlock className="language-python" language="python">
     {RunParallelCrawlersExample}
 </RunnableCodeBlock>
+
+By default, a crawler finishes as soon as its queue has nothing left to process. The Playwright crawler starts with an empty queue, and its queue empties again every time it catches up with the Parsel crawler. The `is_finished_function` option of <ApiLink to="class/BasicCrawler#__init__">`BasicCrawler`</ApiLink> replaces this check. Here it waits until the Parsel crawler is no longer `running` and the Playwright queue reports `finished`. At that point no new links can arrive and the Playwright crawler has handled every request it received. The function reads `running` before it asks the queue. In the other order, a link that the Parsel crawler adds right before its run ends could go unnoticed.
+
+The `is_finished_function` option can't be combined with `keep_alive`, which keeps a crawler running until `stop()` is called. Note that `stop()` doesn't drain the queue. It lets the requests in progress finish and leaves the rest in the queue.

@@ -205,6 +205,13 @@ class _BasicCrawlerOptions(TypedDict):
     keep_alive: NotRequired[bool]
     """Flag that can keep crawler running even when there are no requests in queue."""
 
+    is_task_ready_function: NotRequired[Callable[[], Awaitable[bool]]]
+    """Replaces the check of whether the request manager has a request ready to start."""
+
+    is_finished_function: NotRequired[Callable[[], Awaitable[bool]]]
+    """Replaces the check of whether the request manager is finished, which ends the run. Cannot be combined with
+    `keep_alive`."""
+
     additional_http_error_status_codes: NotRequired[Iterable[int]]
     """Additional HTTP status codes to treat as errors, triggering automatic retries when encountered."""
 
@@ -359,6 +366,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         statistics: Statistics[TStatisticsState] | None = None,
         abort_on_error: bool = False,
         keep_alive: bool = False,
+        is_task_ready_function: Callable[[], Awaitable[bool]] | None = None,
+        is_finished_function: Callable[[], Awaitable[bool]] | None = None,
         configure_logging: bool = True,
         logger: logging.Logger | None = None,
         statistics_log_format: Literal['table', 'inline'] = 'table',
@@ -423,6 +432,12 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 error in the request handler or in storing its results.
             keep_alive: If True, it will keep crawler alive even if there are no requests in queue.
                 Use `crawler.stop()` to exit the crawler.
+            is_task_ready_function: Replaces the check of whether the request manager has a request ready, which the
+                crawler makes whenever it has capacity for another request. Each True starts a task that fetches the
+                next request, so return True only when the request manager has one ready.
+            is_finished_function: Replaces the check of whether the request manager is finished, which the crawler
+                makes while none of its requests is in progress. The run ends when it returns True, so a crawler that
+                another crawler feeds can wait until the other one's run is over. Cannot be combined with `keep_alive`.
             configure_logging: If True, the crawler will set up logging infrastructure automatically, unless the root
                 logger already has handlers configured by the host application.
             logger: The logger the crawler and its components log to. Defaults to a logger named
@@ -447,14 +462,21 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
 
         Raises:
-            ValueError: If both `session_pool` and `proxy_configuration` are passed, or if `id` is already in use by
-                another live crawler.
+            ValueError: If both `session_pool` and `proxy_configuration`, both `concurrency_settings` and
+                `concurrency_system`, or both `keep_alive` and `is_finished_function` are passed, or if `id` is
+                malformed or already in use by another live crawler.
         """
         if session_pool is not None and proxy_configuration is not None:
             raise ValueError(
                 'Both `session_pool` and `proxy_configuration` were passed to the crawler, but a passed session pool '
                 'ignores the `proxy_configuration` of the crawler. Pass `proxy_configuration` to the `SessionPool` '
                 'instead.'
+            )
+
+        if keep_alive and is_finished_function is not None:
+            raise ValueError(
+                '`keep_alive` cannot be combined with `is_finished_function` - a crawler kept alive never finishes on '
+                'its own. Drop `keep_alive` and let `is_finished_function` decide when the crawl is over.'
             )
 
         if id is not None:
@@ -590,6 +612,9 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             func=self._crawler_state_task,
             delay=status_message_logging_interval,
         )
+
+        self._custom_is_task_ready_function = is_task_ready_function
+        self._custom_is_finished_function = is_finished_function
 
         # State flags
         self._keep_alive = keep_alive
@@ -733,6 +758,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     def statistics(self) -> Statistics[TStatisticsState]:
         """Statistics of the crawler's runs, which add up from one run to the next."""
         return self._statistics
+
+    @property
+    def running(self) -> bool:
+        """Whether a `run()` call is in progress on this instance."""
+        return self._live_run is not None
 
     @property
     def _run(self) -> CrawlerRun[TStatisticsState]:
@@ -1912,7 +1942,14 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             self._logger.error("Giving up the crawl because the request manager can't make progress.", exc_info=error)
             raise error
 
-        return readiness.status == 'finished'
+        if self._custom_is_finished_function is None:
+            return readiness.status == 'finished'
+
+        is_finished = await self._custom_is_finished_function()
+        if is_finished:
+            self._logger.info('The custom `is_finished_function` returned True, the crawler will shut down.')
+
+        return is_finished
 
     async def __is_task_ready_function(self) -> bool:
         self._stop_if_max_requests_count_exceeded()
@@ -1927,6 +1964,9 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         # The pool asks whether the run is finished only once nothing is in flight, so stop taking new requests here.
         if self._run.failed:
             return False
+
+        if self._custom_is_task_ready_function is not None:
+            return await self._custom_is_task_ready_function()
 
         request_manager = await self.get_request_manager()
         readiness = await request_manager.check_readiness()

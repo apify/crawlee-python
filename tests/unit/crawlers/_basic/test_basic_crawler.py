@@ -4784,6 +4784,90 @@ async def test_keep_alive(
     mocked_handler.assert_has_calls(expected_handler_calls)
 
 
+async def test_custom_is_finished_function(caplog: pytest.LogCaptureFixture) -> None:
+    """An idle crawler keeps running until `is_finished_function` returns True, and logs why it ends."""
+    is_finished = AsyncMock(side_effect=[False, True])
+    crawler = BasicCrawler(is_finished_function=is_finished)
+
+    with caplog.at_level(logging.INFO, logger='crawlee'):
+        await crawler.run()
+
+    assert is_finished.await_count == 2
+    assert 'The custom `is_finished_function` returned True' in caplog.text
+
+
+async def test_custom_is_task_ready_function() -> None:
+    """A queued request starts only once `is_task_ready_function` returns True."""
+    calls = Mock()
+    is_task_ready = AsyncMock(side_effect=[False, True, False])
+    handler = AsyncMock()
+    calls.attach_mock(is_task_ready, 'is_task_ready')
+    calls.attach_mock(handler, 'handler')
+    crawler = BasicCrawler(
+        request_handler=handler,
+        is_task_ready_function=is_task_ready,
+        # With a single slot, the next readiness check waits until the started request is done.
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+    )
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert calls.mock_calls == [call.is_task_ready(), call.is_task_ready(), call.handler(ANY), call.is_task_ready()]
+
+
+@pytest.mark.parametrize(
+    'create_crawler_kwargs',
+    [
+        pytest.param(lambda: {'is_finished_function': AsyncMock(return_value=False)}, id='never-finished'),
+        pytest.param(lambda: {'is_task_ready_function': AsyncMock(return_value=True)}, id='always-ready'),
+    ],
+)
+async def test_stop_overrides_custom_predicates(create_crawler_kwargs: Callable[[], dict[str, Any]]) -> None:
+    """`stop()` ends the run without starting a request, whatever the custom predicates return."""
+    handler = AsyncMock()
+    crawler = BasicCrawler(request_handler=handler, **create_crawler_kwargs())
+
+    run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
+    await asyncio.sleep(0)
+    crawler.stop()
+    await asyncio.wait_for(run_task, timeout=10)
+
+    handler.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    'create_crawler_kwargs',
+    [
+        pytest.param(lambda: {'is_finished_function': AsyncMock(return_value=False)}, id='never-finished'),
+        pytest.param(lambda: {'is_task_ready_function': AsyncMock(return_value=True)}, id='always-ready'),
+    ],
+)
+async def test_abort_on_error_beats_predicates(create_crawler_kwargs: Callable[[], dict[str, Any]]) -> None:
+    """A run aborted on an error ends, whatever the custom predicates return."""
+    handler = AsyncMock(side_effect=RuntimeError('request failed'))
+    # Without retries, the failed request doesn't go back to the queue for a task started before the abort.
+    crawler = BasicCrawler(
+        request_handler=handler, abort_on_error=True, max_request_retries=0, **create_crawler_kwargs()
+    )
+
+    await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=10)
+
+    handler.assert_awaited_once()
+
+
+async def test_running_only_during_run() -> None:
+    """`running` is True once `run()` starts, before it dispatches any request, and False after it returns."""
+    crawler = BasicCrawler()
+    assert not crawler.running
+
+    run_task = asyncio.create_task(crawler.run())
+    await asyncio.sleep(0)
+    assert crawler.running
+
+    await asyncio.wait_for(run_task, timeout=10)
+    assert not crawler.running
+
+
 @pytest.mark.parametrize(
     ('retire'),
     [
@@ -4969,13 +5053,33 @@ async def test_proxy_info_comes_from_session(
     assert contexts[0].proxy_info is contexts[0].session.proxy_info
 
 
-def test_rejects_pool_and_proxy_configuration() -> None:
-    """Test that the crawler refuses a `proxy_configuration` together with a passed session pool."""
-    with pytest.raises(ValueError, match=r'Pass `proxy_configuration` to the `SessionPool` instead'):
-        BasicCrawler(
-            session_pool=SessionPool(),
-            proxy_configuration=ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']),
-        )
+@pytest.mark.parametrize(
+    ('create_crawler_kwargs', 'match'),
+    [
+        pytest.param(
+            lambda: {
+                'session_pool': SessionPool(),
+                'proxy_configuration': ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']),
+            },
+            r'Pass `proxy_configuration` to the `SessionPool` instead',
+            id='session-pool-and-proxy-configuration',
+        ),
+        pytest.param(
+            lambda: {'concurrency_settings': ConcurrencySettings(), 'concurrency_system': ConcurrencySystem()},
+            '`concurrency_settings` cannot be combined with `concurrency_system`',
+            id='concurrency-settings-and-system',
+        ),
+        pytest.param(
+            lambda: {'keep_alive': True, 'is_finished_function': AsyncMock()},
+            '`keep_alive` cannot be combined with `is_finished_function`',
+            id='keep-alive-and-is-finished-function',
+        ),
+    ],
+)
+def test_conflicting_options_rejected(create_crawler_kwargs: Callable[[], dict[str, Any]], match: str) -> None:
+    """The crawler refuses an option together with another one that overrides it or makes it pointless."""
+    with pytest.raises(ValueError, match=match):
+        BasicCrawler(**create_crawler_kwargs())
 
 
 async def test_unusable_bound_session_reaches_failed_request_handler() -> None:
@@ -7018,12 +7122,6 @@ async def test_sigint_before_dispatch_ends_crawl() -> None:
         await crawler.run(['https://a.placeholder.com'])
 
     handler.assert_not_called()
-
-
-async def test_concurrency_system_excludes_settings() -> None:
-    """The settings configure the default concurrency system, so a supplied one leaves them nowhere to go."""
-    with pytest.raises(ValueError, match='cannot be combined'):
-        BasicCrawler(concurrency_settings=ConcurrencySettings(), concurrency_system=ConcurrencySystem())
 
 
 async def test_inactive_concurrency_system_refused() -> None:
