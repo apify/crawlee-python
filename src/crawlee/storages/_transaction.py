@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -7,6 +9,8 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Literal
 
 from crawlee._utils.docs import docs_group
+from crawlee._utils.wait import as_error_unless_cancelled, wait_for, wait_for_extendable
+from crawlee.errors import AfterCommitError, NonRetryableError
 
 from ._utils import DatasetItemSnapshots
 
@@ -14,7 +18,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping
 
     from crawlee import Request
-    from crawlee._types import JsonSerializable
+    from crawlee._types import AfterStorageCommitCallback, JsonSerializable
     from crawlee.storage_backends.models import KeyValueStoreRecord
 
     from ._dataset import Dataset
@@ -62,11 +66,17 @@ class StorageTransaction:
         """The deferred requests of each queue by unique key, each with its `forefront` flag and whether the add
         reported it as new to the queue."""
         self._after_commit_callbacks: list[Callable[[], None]] = []
+        self._after_storage_commit_callbacks: list[AfterStorageCommitCallback] = []
 
     @property
     def is_active(self) -> bool:
         """Whether the transaction records the writes, which is only while it's open."""
         return self._state == 'open'
+
+    @property
+    def is_committed(self) -> bool:
+        """Whether `commit` has applied the recorded writes, or another transaction has taken them over."""
+        return self._state == 'committed'
 
     @property
     def defer_request_queue_adds(self) -> bool:
@@ -132,13 +142,21 @@ class StorageTransaction:
     def after_commit(self, callback: Callable[[], None]) -> None:
         """Register a callback that `commit` calls after applying the recorded writes.
 
-        The callback is also called when applying the writes fails partway, and it must not raise. A transaction that
-        takes over the writes with `absorb` takes over the callback too. A rollback drops it.
+        The callback is also called when applying the writes fails partway, and it must not raise. It's called before
+        the `after_storage_commit` callbacks. A transaction that takes over the writes with `absorb` takes over the
+        callback too. A rollback drops it.
         """
         self._after_commit_callbacks.append(callback)
 
+    def after_storage_commit(self, callback: AfterStorageCommitCallback) -> None:
+        """Register a callback that `commit` calls with the error of applying the recorded writes, or with `None`.
+
+        A transaction that takes over the writes with `absorb` takes over the callback too. A rollback drops it.
+        """
+        self._after_storage_commit_callbacks.append(callback)
+
     def absorb(self, other: StorageTransaction) -> None:
-        """Take over the writes that `other` recorded and its `after_commit` callbacks, as if they were made here.
+        """Take over the writes that `other` recorded and its callbacks, as if they were made here.
 
         The writes are applied when this transaction commits. `other` stops recording, as if it had committed.
         """
@@ -155,6 +173,7 @@ class StorageTransaction:
                 recorded.setdefault(unique_key, request_add)
 
         self._after_commit_callbacks.extend(other._after_commit_callbacks)
+        self._after_storage_commit_callbacks.extend(other._after_storage_commit_callbacks)
         other._drop_records()
 
     def view(self) -> StorageTransactionView:
@@ -170,49 +189,78 @@ class StorageTransaction:
             },
         )
 
-    async def commit(self) -> None:
-        """Apply the recorded writes, unless the transaction is no longer open.
+    async def commit(self, *, timeout: timedelta | None = None) -> None:
+        """Apply the recorded writes and call the callbacks, unless the transaction is no longer open.
 
         The key-value stores are written first and the datasets last, since a retry after a failed commit sets the
         records and adds the requests again without a change, but would push the items twice.
+
+        The `after_storage_commit` callbacks are called in the order they were registered, and the first one that raises
+        stops the rest. When applying the writes fails, the error of that callback replaces the error of applying them.
+        Once the writes are applied, it's raised as an `AfterCommitError`, unless it's a `NonRetryableError`, since a
+        retry would apply them again.
+
+        Args:
+            timeout: The time limit for applying the writes, and another one for calling the `after_storage_commit`
+                callbacks. `None` sets no limit.
         """
         if self._state != 'open':
             return
 
         self._state = 'committing'
+        callbacks = self._after_storage_commit_callbacks.copy()
+        timeout_message = None
+        if timeout is not None:
+            timeout_message = f'Committing the request handler result timed out after {timeout.total_seconds()} seconds'
 
         try:
-            for key_value_store, changes in self._key_value_store_changes.items():
-                for key, record in changes.items():
-                    if record is None:
-                        await key_value_store.delete_value(key)
-                    else:
-                        await key_value_store.set_value(key, record.value, content_type=record.content_type)
-
-            for request_queue, requests in self._request_queue_adds.items():
-                for forefront in (False, True):
-                    batch = [
-                        request for request, request_forefront, _ in requests.values() if request_forefront is forefront
-                    ]
-                    if batch:
-                        await request_queue.add_requests(
-                            batch,
-                            forefront=forefront,
-                            wait_time_between_batches=timedelta(0),
-                            wait_for_all_requests_to_be_added=True,
-                        )
-
-            for dataset, items in self._dataset_items.items():
-                await dataset.push_data(items)
-        except BaseException:
-            self._state = 'failed'
+            try:
+                await wait_for(self._apply_writes, timeout=timeout, timeout_message=timeout_message)
+            except BaseException:
+                self._state = 'failed'
+                raise
+            finally:
+                for callback in self._after_commit_callbacks:
+                    callback()
+                self._drop_records()
+        except Exception as error:
+            # A callback that raises decides what the commit fails with.
+            await _call_after_storage_commit_callbacks(callbacks, error, timeout)
             raise
-        finally:
-            for callback in self._after_commit_callbacks:
-                callback()
-            self._drop_records()
 
         self._state = 'committed'
+
+        try:
+            await _call_after_storage_commit_callbacks(callbacks, None, timeout)
+        except NonRetryableError:
+            raise
+        except Exception as error:
+            raise AfterCommitError(str(error)) from error
+
+    async def _apply_writes(self) -> None:
+        """Write the recorded records, requests and items to the storages."""
+        for key_value_store, changes in self._key_value_store_changes.items():
+            for key, record in changes.items():
+                if record is None:
+                    await key_value_store.delete_value(key)
+                else:
+                    await key_value_store.set_value(key, record.value, content_type=record.content_type)
+
+        for request_queue, requests in self._request_queue_adds.items():
+            for forefront in (False, True):
+                batch = [
+                    request for request, request_forefront, _ in requests.values() if request_forefront is forefront
+                ]
+                if batch:
+                    await request_queue.add_requests(
+                        batch,
+                        forefront=forefront,
+                        wait_time_between_batches=timedelta(0),
+                        wait_for_all_requests_to_be_added=True,
+                    )
+
+        for dataset, items in self._dataset_items.items():
+            await dataset.push_data(items)
 
     def rollback(self) -> None:
         """Drop the recorded writes, unless the transaction is no longer open."""
@@ -226,6 +274,36 @@ class StorageTransaction:
         self._key_value_store_changes.clear()
         self._request_queue_adds.clear()
         self._after_commit_callbacks.clear()
+        self._after_storage_commit_callbacks.clear()
+
+
+async def _call_after_storage_commit_callbacks(
+    callbacks: list[AfterStorageCommitCallback], error: Exception | None, timeout: timedelta | None
+) -> None:
+    """Call the `after_storage_commit` callbacks in order with `error`, within `timeout`."""
+
+    async def call_all() -> None:
+        for callback in callbacks:
+            try:
+                result = callback(error)
+                if inspect.isawaitable(result):
+                    await result
+            except asyncio.CancelledError as e:
+                if (stray_error := as_error_unless_cancelled(e)) is None:
+                    raise
+                raise stray_error from e
+
+    if timeout is None:
+        await call_all()
+        return
+
+    await wait_for_extendable(
+        call_all,
+        timeout=timeout,
+        timeout_message=lambda total: (
+            f'Calling the `after_storage_commit` callbacks timed out after {total.total_seconds()} seconds'
+        ),
+    )
 
 
 def active_storage_transaction() -> StorageTransaction | None:
