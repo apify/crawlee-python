@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from redis.exceptions import BusyLoadingError, RedisError, ResponseError
 from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from crawlee import Request
 from crawlee.storage_backends import RedisStorageBackend
@@ -37,7 +38,7 @@ def _lose_first_reply(script: AsyncScript | None) -> AsyncMock:
     async def run_script(*args: Any, **kwargs: Any) -> Any:
         result = await script(*args, **kwargs)
         if lossy_script.await_count == 1:
-            raise RedisError('connection lost')
+            raise RedisConnectionError('connection lost')
         return result
 
     lossy_script.side_effect = run_script
@@ -286,44 +287,36 @@ async def test_deduplication(rq_backend: RedisRequestQueueBackend) -> None:
     assert request3 is None
 
 
-async def test_error_handling_on_get_metadata_failure(rq_backend: RedisRequestQueueBackend) -> None:
-    """Test that get_metadata properly handles Redis errors and retries."""
+@pytest.mark.parametrize(
+    ('error', 'attempts'),
+    [
+        pytest.param(RedisConnectionError('connection lost'), 3, id='connection-error'),
+        pytest.param(RedisTimeoutError('timeout reading from socket'), 3, id='timeout-error'),
+        pytest.param(BusyLoadingError('Redis is loading the dataset in memory'), 3, id='server-loading'),
+        pytest.param(ResponseError('WRONGTYPE Operation against a key holding the wrong kind'), 1, id='error-reply'),
+        pytest.param(ValueError('unexpected error'), 1, id='unexpected-error'),
+    ],
+)
+async def test_get_metadata_retries_transient_errors(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch, error: Exception, attempts: int
+) -> None:
+    """Test that `get_metadata` retries transient Redis errors and raises the others at once."""
     mock_pipe = MagicMock()
-    mock_pipe.execute = AsyncMock(side_effect=RedisError('connection lost'))
+    mock_pipe.execute = AsyncMock(side_effect=error)
 
     mock_pipeline_ctx = MagicMock()
     mock_pipeline_ctx.__aenter__ = AsyncMock(return_value=mock_pipe)
     mock_pipeline_ctx.__aexit__ = AsyncMock(return_value=None)
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
-        patch.object(rq_backend.redis, 'pipeline', return_value=mock_pipeline_ctx),
-        pytest.raises(RedisError),
-    ):
-        await rq_backend.get_metadata()
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
 
-    # Verify that retry logic was attempted
-    assert mock_sleep.call_count == 2  # Assuming default max_attempts=3
+    # Scoped, so the fixture drops the queue through the real pipeline.
+    with monkeypatch.context() as mp:
+        mp.setattr(rq_backend.redis, 'pipeline', Mock(return_value=mock_pipeline_ctx))
+        with pytest.raises(type(error)):
+            await rq_backend.get_metadata()
 
-
-async def test_get_metadata_does_not_retry_on_unexpected_exception(rq_backend: RedisRequestQueueBackend) -> None:
-    """Test that get_metadata does not retry on unexpected exceptions."""
-    mock_pipe = MagicMock()
-    mock_pipe.execute = AsyncMock(side_effect=ValueError('unexpected error'))
-
-    mock_pipeline_ctx = MagicMock()
-    mock_pipeline_ctx.__aenter__ = AsyncMock(return_value=mock_pipe)
-    mock_pipeline_ctx.__aexit__ = AsyncMock(return_value=None)
-
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
-        patch.object(rq_backend.redis, 'pipeline', return_value=mock_pipeline_ctx),
-        pytest.raises(ValueError, match='unexpected error'),
-    ):
-        await rq_backend.get_metadata()
-
-    # Verify that retry logic was not attempted
-    assert mock_sleep.call_count == 0
+    assert mock_pipe.execute.await_count == attempts
 
 
 async def test_mark_request_as_handled_concurrent_no_double_decrement(
@@ -353,7 +346,7 @@ async def test_mark_request_as_handled_concurrent_no_double_decrement(
 
 
 async def test_failed_mark_keeps_in_progress(
-    rq_backend: RedisRequestQueueBackend,
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Test that a failed `mark_request_as_handled` leaves the request in progress, so a later call can mark it."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/restore')])
@@ -361,14 +354,13 @@ async def test_failed_mark_keeps_in_progress(
     fetched = await rq_backend.fetch_next_request()
     assert fetched is not None
 
-    failing_script = AsyncMock(side_effect=RedisError('connection lost'))
+    failing_script = AsyncMock(side_effect=RedisConnectionError('connection lost'))
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        patch.object(rq_backend, '_mark_request_as_handled_script', failing_script),
-        pytest.raises(RedisError),
-    ):
-        await rq_backend.mark_request_as_handled(fetched)
+    with monkeypatch.context() as mp:
+        mp.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
+        mp.setattr(rq_backend, '_mark_request_as_handled_script', failing_script)
+        with pytest.raises(RedisError):
+            await rq_backend.mark_request_as_handled(fetched)
 
     in_progress = await await_redis_response(rq_backend.redis.hexists(rq_backend._in_progress_key, fetched.unique_key))
     assert in_progress
@@ -392,10 +384,7 @@ async def test_partial_mark_keeps_in_progress(
         last_dedup_key = rq_backend._pending_set_key
     await await_redis_response(rq_backend.redis.set(last_dedup_key, 'not a set'))
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        pytest.raises(RedisError),
-    ):
+    with pytest.raises(RedisError):
         await rq_backend.mark_request_as_handled(fetched)
 
     in_progress = await await_redis_response(rq_backend.redis.hexists(rq_backend._in_progress_key, fetched.unique_key))
@@ -418,10 +407,7 @@ async def test_mark_removes_in_progress_last(
     # A metadata key of the wrong type fails the script on the counters, after the data and dedup writes.
     await await_redis_response(rq_backend.redis.set(rq_backend.metadata_key, 'not a JSON document'))
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        pytest.raises(RedisError),
-    ):
+    with pytest.raises(RedisError):
         await rq_backend.mark_request_as_handled(fetched)
 
     in_progress = await await_redis_response(rq_backend.redis.hexists(rq_backend._in_progress_key, fetched.unique_key))
@@ -440,10 +426,7 @@ async def test_mark_writes_data_first(
     # A data hash of the wrong type fails the script on its first write.
     await await_redis_response(rq_backend.redis.set(rq_backend._data_key, 'not a hash'))
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        pytest.raises(RedisError),
-    ):
+    with pytest.raises(RedisError):
         await rq_backend.mark_request_as_handled(fetched)
 
     response = await rq_backend.add_batch_of_requests([fetched])
@@ -484,10 +467,7 @@ async def test_partial_reclaim_keeps_in_progress(
     # A queue of the wrong type fails the script on the queue write.
     await await_redis_response(rq_backend.redis.set(rq_backend._queue_key, 'not a sorted set'))
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        pytest.raises(RedisError),
-    ):
+    with pytest.raises(RedisError):
         await rq_backend.reclaim_request(fetched)
 
     in_progress = await await_redis_response(rq_backend.redis.hexists(rq_backend._in_progress_key, fetched.unique_key))
@@ -648,16 +628,15 @@ async def test_forefront_readd_purged_meanwhile(rq_backend: RedisRequestQueueBac
 
 
 async def test_add_lost_reply_counts_once(
-    rq_backend: RedisRequestQueueBackend,
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Test that an add retried after a lost reply returns the request as processed and counts it once."""
     request = Request.from_url('https://example.com/lost-reply')
     lossy_script = _lose_first_reply(rq_backend._add_requests_script)
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        patch.object(rq_backend, '_add_requests_script', lossy_script),
-    ):
+    with monkeypatch.context() as mp:
+        mp.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
+        mp.setattr(rq_backend, '_add_requests_script', lossy_script)
         response = await rq_backend.add_batch_of_requests([request])
 
     assert [processed.unique_key for processed in response.processed_requests] == [request.unique_key]
@@ -740,10 +719,7 @@ async def test_partial_add_keeps_request_new(rq_backend: RedisRequestQueueBacken
         # A missing metadata key fails the script on the counts, after the request is queued.
         await await_redis_response(rq_backend.redis.delete(rq_backend.metadata_key))
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        pytest.raises(RedisError),
-    ):
+    with pytest.raises(RedisError):
         await rq_backend.add_batch_of_requests([request])
 
     await await_redis_response(rq_backend.redis.delete(rq_backend._data_key))
@@ -753,7 +729,9 @@ async def test_partial_add_keeps_request_new(rq_backend: RedisRequestQueueBacken
     assert response.processed_requests[0].was_already_present is False
 
 
-async def test_add_failed_chunk_unprocessed(rq_backend: RedisRequestQueueBackend) -> None:
+async def test_add_failed_chunk_unprocessed(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Test that an add retries a failing chunk, then returns it and the later chunks as unprocessed."""
     requests = [Request.from_url(f'https://example.com/{i}') for i in range(5)]
     add_script = rq_backend._add_requests_script
@@ -766,11 +744,10 @@ async def test_add_failed_chunk_unprocessed(rq_backend: RedisRequestQueueBackend
 
     failing_script = AsyncMock(side_effect=add_first_chunk)
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        patch.object(rq_backend, '_MAX_BATCH_ADD_SIZE', 2),
-        patch.object(rq_backend, '_add_requests_script', failing_script),
-    ):
+    with monkeypatch.context() as mp:
+        mp.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
+        mp.setattr(rq_backend, '_MAX_BATCH_ADD_SIZE', 2)
+        mp.setattr(rq_backend, '_add_requests_script', failing_script)
         response = await rq_backend.add_batch_of_requests(requests)
 
     processed_keys = [request.unique_key for request in response.processed_requests]
@@ -778,8 +755,8 @@ async def test_add_failed_chunk_unprocessed(rq_backend: RedisRequestQueueBackend
     assert processed_keys == [request.unique_key for request in requests[:2]]
     assert unprocessed_keys == [request.unique_key for request in requests[2:]]
 
-    # The first chunk takes one call, the failing one three, and the last chunk none.
-    assert failing_script.await_count == 4
+    # The first chunk takes one call, the failing one six, and the last chunk none.
+    assert failing_script.await_count == 7
 
 
 async def test_partial_fetch_keeps_queued(rq_backend: RedisRequestQueueBackend) -> None:
@@ -790,10 +767,7 @@ async def test_partial_fetch_keeps_queued(rq_backend: RedisRequestQueueBackend) 
     # An in-progress hash of the wrong type fails the script before the request leaves the queue.
     await await_redis_response(rq_backend.redis.set(rq_backend._in_progress_key, 'not a hash'))
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        pytest.raises(RedisError),
-    ):
+    with pytest.raises(RedisError):
         await rq_backend.fetch_next_request()
 
     await await_redis_response(rq_backend.redis.delete(rq_backend._in_progress_key))

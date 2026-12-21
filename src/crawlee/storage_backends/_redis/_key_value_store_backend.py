@@ -3,7 +3,6 @@ from __future__ import annotations
 from logging import getLogger
 from typing import TYPE_CHECKING
 
-from redis.exceptions import RedisError
 from typing_extensions import override
 
 from crawlee._utils.retry import retry_on_error
@@ -15,7 +14,7 @@ from crawlee.storage_backends.models import (
     KeyValueStoreRecordMetadata,
 )
 
-from ._backend_mixin import MetadataUpdateParams, RedisBackendMixin
+from ._backend_mixin import TRANSIENT_ERRORS, MetadataUpdateParams, RedisBackendMixin
 from ._utils import await_redis_response, decode_strings, expect_bytes
 
 if TYPE_CHECKING:
@@ -114,17 +113,17 @@ class RedisKeyValueStoreBackend(KeyValueStoreBackend, RedisBackendMixin):
         await backend._index_unindexed_keys()  # noqa: SLF001
         return backend
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_metadata(self) -> KeyValueStoreMetadata:
         return await self._get_metadata(KeyValueStoreMetadata)
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def drop(self) -> None:
         await self._drop(extra_keys=[self._items_key, self._metadata_items_key, self._keys_key])
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def purge(self) -> None:
         await self._purge(
@@ -132,7 +131,7 @@ class RedisKeyValueStoreBackend(KeyValueStoreBackend, RedisBackendMixin):
             metadata_kwargs=MetadataUpdateParams(update_accessed_at=True, update_modified_at=True),
         )
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def set_value(self, *, key: str, value: bytes, content_type: str) -> None:
         item_metadata = KeyValueStoreRecordMetadata(
@@ -153,7 +152,7 @@ class RedisKeyValueStoreBackend(KeyValueStoreBackend, RedisBackendMixin):
             await await_redis_response(pipe.zadd(self._keys_key, {key: 0}))
             await self._update_metadata(pipe, **MetadataUpdateParams(update_accessed_at=True, update_modified_at=True))
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_value(self, *, key: str) -> KeyValueStoreRecord | None:
         # A single transaction, so the metadata and the value of the record always belong together.
@@ -177,7 +176,7 @@ class RedisKeyValueStoreBackend(KeyValueStoreBackend, RedisBackendMixin):
 
         return KeyValueStoreRecord(value=value_bytes, **metadata_item.model_dump())
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_values(self, *, keys: Sequence[str]) -> Mapping[str, KeyValueStoreRecord]:
         keys = list(keys)
@@ -208,7 +207,7 @@ class RedisKeyValueStoreBackend(KeyValueStoreBackend, RedisBackendMixin):
 
         return records
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def delete_value(self, *, key: str) -> None:
         async with self._get_pipeline() as pipe:
@@ -217,7 +216,7 @@ class RedisKeyValueStoreBackend(KeyValueStoreBackend, RedisBackendMixin):
             await await_redis_response(pipe.zrem(self._keys_key, key))
             await self._update_metadata(pipe, **MetadataUpdateParams(update_accessed_at=True, update_modified_at=True))
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def list_keys(
         self,
@@ -276,7 +275,7 @@ class RedisKeyValueStoreBackend(KeyValueStoreBackend, RedisBackendMixin):
     async def get_public_url(self, *, key: str) -> str:
         raise NotImplementedError('Public URLs are not supported for Redis key-value stores.')
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def record_exists(self, *, key: str) -> bool:
         async with self._get_pipeline(with_execute=False) as pipe:

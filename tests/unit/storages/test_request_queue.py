@@ -15,7 +15,7 @@ from crawlee.configuration import Configuration
 from crawlee.request_loaders import RateLimitedSignal
 from crawlee.storage_backends import MemoryStorageBackend
 from crawlee.storage_backends._base import RequestQueueBackend
-from crawlee.storage_backends.models import AddRequestsResponse, ProcessedRequest, UnprocessedRequest
+from crawlee.storage_backends.models import AddRequestsResponse, UnprocessedRequest
 from crawlee.storages import RequestQueue
 from crawlee.storages._storage_instance_manager import StorageInstanceManager
 from tests._utils import poll_until_condition
@@ -261,160 +261,29 @@ async def test_add_requests_with_forefront(rq: RequestQueue) -> None:
     assert next_request.url == 'https://example.com/priority'
 
 
-@pytest.mark.parametrize('forefront', [pytest.param(True, id='forefront'), pytest.param(False, id='not-forefront')])
-async def test_add_requests_retry_preserves_forefront(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    forefront: bool,
-) -> None:
-    """Regression test: when ``add_batch_of_requests`` returns unprocessed requests, the retry must preserve the
-    original `forefront` value rather than silently falling back to the parameter default."""
+async def test_add_request_unprocessed_warns(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a request the storage backend didn't add is logged as a warning and not added again."""
     rq = await RequestQueue.open(storage_backend=MemoryStorageBackend())
-    forefront_calls: list[bool] = []
-
-    async def patched_add_batch(
-        requests: Sequence[Request],
-        *,
-        forefront: bool = False,
-    ) -> AddRequestsResponse:
-        forefront_calls.append(forefront)
-        if len(forefront_calls) == 1:
-            return AddRequestsResponse(
-                processed_requests=[],
-                unprocessed_requests=[UnprocessedRequest(unique_key=r.unique_key, url=r.url) for r in requests],
-            )
-        return AddRequestsResponse(
-            processed_requests=[
-                ProcessedRequest(
-                    unique_key=r.unique_key,
-                    was_already_present=False,
-                    was_already_handled=False,
-                )
-                for r in requests
-            ],
-            unprocessed_requests=[],
-        )
-
-    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', patched_add_batch)
-    monkeypatch.setattr('crawlee.storages._request_queue.asyncio.sleep', AsyncMock())
-
-    try:
-        await rq.add_requests(['https://example.com/a', 'https://example.com/b'], forefront=forefront)
-    finally:
-        await rq.drop()
-
-    assert forefront_calls == [forefront, forefront], (
-        f'retry must propagate the original forefront={forefront} flag, got: {forefront_calls}'
-    )
-
-
-@pytest.mark.parametrize('failing_batch', [pytest.param(0, id='first-batch'), pytest.param(1, id='later-batch')])
-async def test_add_requests_retry_waits_without_pause(monkeypatch: pytest.MonkeyPatch, failing_batch: int) -> None:
-    """A retry of unprocessed requests waits one second also when the pause between batches is zero."""
-    rq = await RequestQueue.open(storage_backend=MemoryStorageBackend())
-    requests = [Request.from_url(f'https://example.com/{index}') for index in range(failing_batch + 1)]
-    failing = requests[failing_batch]
-    processed = [
-        AddRequestsResponse(
-            processed_requests=[
-                ProcessedRequest(unique_key=request.unique_key, was_already_present=False, was_already_handled=False)
-            ],
-            unprocessed_requests=[],
-        )
-        for request in requests
-    ]
-    unprocessed = AddRequestsResponse(
-        processed_requests=[], unprocessed_requests=[UnprocessedRequest(unique_key=failing.unique_key, url=failing.url)]
-    )
-    add_batch = AsyncMock(side_effect=[*processed[:failing_batch], unprocessed, processed[failing_batch]])
-    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_batch)
-    sleep = AsyncMock()
-    monkeypatch.setattr('crawlee.storages._request_queue.asyncio.sleep', sleep)
-
-    try:
-        await rq.add_requests(
-            requests,
-            batch_size=1,
-            wait_time_between_batches=timedelta(0),
-            wait_for_all_requests_to_be_added=True,
-        )
-    finally:
-        await rq.drop()
-
-    sleep.assert_awaited_once_with(1)
-
-
-async def _no_sleep(_seconds: float) -> None:
-    """Drop-in replacement for `asyncio.sleep` that returns immediately, to keep retry tests fast."""
-
-
-async def test_add_request_retries_unprocessed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`add_request` must retry an unprocessed request (like `add_requests`) instead of silently dropping it."""
-    rq = await RequestQueue.open(storage_backend=MemoryStorageBackend())
-    monkeypatch.setattr('crawlee.storages._request_queue.asyncio.sleep', _no_sleep)
-    calls = 0
-
-    async def patched_add_batch(
-        requests: Sequence[Request],
-        *,
-        forefront: bool = False,  # noqa: ARG001
-    ) -> AddRequestsResponse:
-        nonlocal calls
-        calls += 1
-        # First attempt reports the request as unprocessed; the retry succeeds.
-        if calls == 1:
-            return AddRequestsResponse(
-                processed_requests=[],
-                unprocessed_requests=[UnprocessedRequest(unique_key=r.unique_key, url=r.url) for r in requests],
-            )
-        return AddRequestsResponse(
-            processed_requests=[
-                ProcessedRequest(unique_key=r.unique_key, was_already_present=False, was_already_handled=False)
-                for r in requests
-            ],
-            unprocessed_requests=[],
-        )
-
-    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', patched_add_batch)
-
-    try:
-        result = await rq.add_request('https://example.com/retry')
-    finally:
-        await rq.drop()
-
-    assert calls == 2, f'expected one retry after the unprocessed response, got {calls} calls'
-    assert result is not None
-    assert result.was_already_present is False
-
-
-async def test_add_request_returns_none_after_exhausting_retries(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When a request stays unprocessed across all retries, `add_request` returns `None` rather than raising."""
-    rq = await RequestQueue.open(storage_backend=MemoryStorageBackend())
-    monkeypatch.setattr('crawlee.storages._request_queue.asyncio.sleep', _no_sleep)
-    calls = 0
-
-    async def patched_add_batch(
-        requests: Sequence[Request],
-        *,
-        forefront: bool = False,  # noqa: ARG001
-    ) -> AddRequestsResponse:
-        nonlocal calls
-        calls += 1
-        return AddRequestsResponse(
+    request = Request.from_url('https://example.com')
+    add_batch = AsyncMock(
+        return_value=AddRequestsResponse(
             processed_requests=[],
-            unprocessed_requests=[UnprocessedRequest(unique_key=r.unique_key, url=r.url) for r in requests],
+            unprocessed_requests=[UnprocessedRequest(unique_key=request.unique_key, url=request.url)],
         )
-
-    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', patched_add_batch)
+    )
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_batch)
 
     try:
-        result = await rq.add_request('https://example.com/doomed')
+        with caplog.at_level(logging.WARNING, logger='crawlee.storages._request_queue'):
+            result = await rq.add_request(request)
     finally:
         await rq.drop()
 
     assert result is None
-    # One initial attempt plus five retries; the mechanism stops once `attempt` exceeds `max_attempts`.
-    assert calls == 6, f'expected 6 attempts (1 initial + 5 retries), got {calls}'
+    add_batch.assert_awaited_once()
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert warnings[0].startswith('Following requests were not added to the request queue:')
 
 
 async def test_add_requests_mixed_forefront(rq: RequestQueue) -> None:

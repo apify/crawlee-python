@@ -3,19 +3,63 @@ from __future__ import annotations
 import bisect
 import itertools
 import logging
+from asyncio import sleep as _retry_sleep  # Using alias for testing purposes
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, TypeVar
+from functools import wraps
+from typing import TYPE_CHECKING, Any, TypeVar, cast
+
+from crawlee.storage_backends.models import AddRequestsResponse
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
     from datetime import datetime
 
+    from crawlee import Request
     from crawlee._utils.log import LoggerOnce
     from crawlee.storage_backends.models import KeyValueStoreRecordMetadata
 
 T = TypeVar('T')
+TAddBatch = TypeVar('TAddBatch', bound='Callable[..., Awaitable[AddRequestsResponse]]')
+
+logger = logging.getLogger(__name__)
 
 _TIMESTAMP_WRITE_INTERVAL = timedelta(seconds=5)
+
+_ADD_RETRIES = 5
+"""How many times a storage backend tries again the requests that it didn't add."""
+
+_ADD_RETRY_WAIT = timedelta(seconds=1)
+"""The wait before the first retry of an add, longer by as much before each later one."""
+
+
+def retry_unprocessed_requests(add_batch: TAddBatch) -> TAddBatch:
+    """Try again the requests that the decorated `add_batch_of_requests` returns as unprocessed."""
+
+    @wraps(add_batch)
+    async def wrapper(backend: Any, requests: Sequence[Request], *args: Any, **kwargs: Any) -> AddRequestsResponse:
+        response = await add_batch(backend, requests, *args, **kwargs)
+        processed_requests = list(response.processed_requests)
+
+        for retry in range(1, _ADD_RETRIES + 1):
+            if not response.unprocessed_requests:
+                break
+
+            unprocessed_keys = {request.unique_key for request in response.unprocessed_requests}
+            requests = [request for request in requests if request.unique_key in unprocessed_keys]
+            logger.debug(
+                'Adding %s unprocessed requests again (retry %s of %s)', len(unprocessed_keys), retry, _ADD_RETRIES
+            )
+            await _retry_sleep((_ADD_RETRY_WAIT * retry).total_seconds())
+
+            response = await add_batch(backend, requests, *args, **kwargs)
+            processed_requests.extend(response.processed_requests)
+
+        return AddRequestsResponse(
+            processed_requests=processed_requests,
+            unprocessed_requests=response.unprocessed_requests,
+        )
+
+    return cast('TAddBatch', wrapper)
 
 
 class TimestampThrottle:

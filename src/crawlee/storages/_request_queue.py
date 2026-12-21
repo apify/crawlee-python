@@ -11,7 +11,7 @@ from crawlee import service_locator
 from crawlee._utils.docs import docs_group
 from crawlee._utils.wait import as_error_unless_cancelled
 from crawlee.request_loaders import FinishedStatus, ReadyStatus, RequestManager, WaitingStatus
-from crawlee.storage_backends.models import AddRequestsResponse, ProcessedRequest
+from crawlee.storage_backends.models import ProcessedRequest
 
 from ._base import Storage
 from ._transaction import active_storage_transaction, reject_in_storage_transaction
@@ -25,15 +25,11 @@ if TYPE_CHECKING:
     from crawlee.request_loaders import PacingSignal, RequestLoaderStatus
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends._base import RequestQueueBackend
-    from crawlee.storage_backends.models import RequestQueueMetadata
+    from crawlee.storage_backends.models import AddRequestsResponse, RequestQueueMetadata
 
 logger = getLogger(__name__)
 
 _BACKGROUND_BATCH_ERROR_MESSAGE = 'Failed to add a batch of requests to the request queue in the background'
-
-_BASE_RETRY_WAIT = timedelta(seconds=1)
-"""The wait before the first retry of the requests that the storage backend didn't process, longer on each later
-retry."""
 
 
 @docs_group('Storages')
@@ -190,14 +186,14 @@ class RequestQueue(Storage, RequestManager):
                 unique_key=request.unique_key, was_already_present=was_already_present, was_already_handled=False
             )
 
-        # Route through `_process_batch` so a single add retries unprocessed requests just like a batched one.
+        # Route through `_process_batch` so a single add warns about an unprocessed request just like a batched one.
         response = await self._process_batch([request], forefront=forefront)
 
         if response.processed_requests:
             return response.processed_requests[0]
 
-        # `_process_batch` already warns about requests left unprocessed after retries; only an empty response
-        # (neither processed nor unprocessed) is unexpected here.
+        # `_process_batch` already warns about unprocessed requests; only an empty response (neither processed nor
+        # unprocessed) is unexpected here.
         if not response.unprocessed_requests:
             logger.warning(
                 'Request %s was not processed by storage backend "%s" (received an empty response).',
@@ -461,16 +457,9 @@ class RequestQueue(Storage, RequestManager):
         self,
         batch: Sequence[Request],
         *,
-        attempt: int = 1,
         forefront: bool = False,
     ) -> AddRequestsResponse:
-        """Process a batch of requests with automatic retry mechanism.
-
-        Returns:
-            A response aggregating all requests processed across attempts plus any still unprocessed once the
-            retries are exhausted.
-        """
-        max_attempts = 5
+        """Add a batch of requests and warn about the ones that the storage backend didn't add."""
         response = await self._backend.add_batch_of_requests(batch, forefront=forefront)
 
         request_count = len(batch) - len(response.unprocessed_requests)
@@ -479,30 +468,7 @@ class RequestQueue(Storage, RequestManager):
                 'Added %s requests to the queue. Processed requests: %s', request_count, response.processed_requests
             )
 
-        if not response.unprocessed_requests:
-            return response
+        if response.unprocessed_requests:
+            logger.warning('Following requests were not added to the request queue:\n%s', response.unprocessed_requests)
 
-        logger.debug('Following requests were not processed: %s.', response.unprocessed_requests)
-        if attempt > max_attempts:
-            logger.warning(
-                'Following requests were not processed even after %s attempts:\n%s',
-                max_attempts,
-                response.unprocessed_requests,
-            )
-            return response
-
-        logger.debug('Retry to add requests.')
-        unprocessed_requests_unique_keys = {request.unique_key for request in response.unprocessed_requests}
-        retry_batch = [request for request in batch if request.unique_key in unprocessed_requests_unique_keys]
-        await asyncio.sleep((_BASE_RETRY_WAIT * attempt).total_seconds())
-        retry_response = await self._process_batch(
-            retry_batch,
-            attempt=attempt + 1,
-            forefront=forefront,
-        )
-
-        # Merge the retry outcome: processed requests accumulate, unprocessed is whatever the last attempt left.
-        return AddRequestsResponse(
-            processed_requests=[*response.processed_requests, *retry_response.processed_requests],
-            unprocessed_requests=retry_response.unprocessed_requests,
-        )
+        return response

@@ -286,7 +286,7 @@ The crawler gives the handling of a failed request `internal_timeout` to finish,
 
 ## The crawler makes fewer attempts at request manager and session pool calls
 
-The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, giving it back, and taking a session. Marking a request as handled gets a second attempt, since a mark can take effect and still fail, such as a database call that commits and then times out. A mark of a failed request gets no second attempt when the time for handling that request runs out first. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `RedisStorageBackend` makes up to 3 attempts at a failed database call, and `SqlStorageBackend` at one that fails with a transient error, such as a lost connection. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, and so does a failure of both attempts at a mark. Only an error in taking a session or in adding the requests from the request handler fails just that request. A custom request manager or request queue backend should also accept marking a request that's already handled without raising, since the second attempt can repeat a mark that took effect.
+The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, giving it back, and taking a session. Marking a request as handled gets a second attempt, since a mark can take effect and still fail, such as a database call that commits and then times out. A mark of a failed request gets no second attempt when the time for handling that request runs out first. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `SqlStorageBackend` and `RedisStorageBackend` make up to 3 attempts at a call that fails with a transient error, such as a lost connection, and up to 6 attempts at adding requests. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, and so does a failure of both attempts at a mark. Only an error in taking a session or in adding the requests from the request handler fails just that request. A custom request manager or request queue backend should also accept marking a request that's already handled without raising, since the second attempt can repeat a mark that took effect.
 
 ## Storage writes of a failed request are dropped
 
@@ -527,11 +527,15 @@ A database created by v1 keeps its old columns, since `SqlStorageBackend` create
 
 `SqlStorageBackend` now makes up to 3 attempts at a database call only when it fails with a transient error, such as a lost or refused connection, a deadlock or a full connection pool. Transient errors are SQLAlchemy's `OperationalError`, `InterfaceError` and `TimeoutError`, and `OSError`, which asyncpg raises for a refused connection. Any other error, such as an `IntegrityError` or a `ProgrammingError`, is raised after the first attempt. In v1, the backend retried every `SQLAlchemyError` but not an `OSError`.
 
-When adding requests fails with a transient error, the backend still returns them as unprocessed, and `RequestQueue.add_requests` tries them again. Any other error is now raised. In v1, only a `ProgrammingError` was raised, and the other database errors returned the requests as unprocessed.
+When adding requests fails with a transient error, the backend tries them again up to 5 times and then returns them as unprocessed. For details, see [`RequestQueue.add_requests` no longer retries unprocessed requests](#requestqueueadd_requests-no-longer-retries-unprocessed-requests). Any other error is now raised. In v1, only a `ProgrammingError` was raised, and the other database errors returned the requests as unprocessed.
 
 ### The `sql_postgres` extra requires SQLAlchemy 2.1.10
 
 The `sql_postgres` extra requires SQLAlchemy 2.1.10 or newer. Older versions raise some transient PostgreSQL errors, such as too many connections, as a plain `DBAPIError` or an asyncpg exception, so `SqlStorageBackend` can't tell them from a permanent error. In v1, the extra accepted 2.0.0 and newer. If you pin SQLAlchemy to an older version, raise the pin.
+
+### `RedisStorageBackend` retries only transient errors
+
+`RedisStorageBackend` now makes up to 3 attempts at a Redis call only when it fails with a transient error, such as a lost or refused connection, a full connection pool or a server that's still loading its data. Transient errors are redis-py's `ConnectionError` and `TimeoutError`. Any other error, such as an error reply for a key of the wrong type, is raised after the first attempt. In v1, the backend retried every `RedisError`.
 
 ### `RedisStorageBackend` keeps the request queue in a sorted set
 
@@ -539,7 +543,11 @@ The `sql_postgres` extra requires SQLAlchemy 2.1.10 or newer. Older versions rai
 
 Adding a request that's already queued with `forefront=True` now moves it to the front of the queue, the same as with the other built-in storage backends. In v1, the Redis backend left it in place.
 
-When the connection to Redis keeps failing while the backend adds requests, `RequestQueue.add_requests` tries the requests it didn't add again up to 5 times, and logs a warning if they're still not added. For a request handler, the requests it added are then dropped, and its request is still marked as handled. In v1, the error was raised, even when part of the batch was already added.
+When the connection to Redis keeps failing while the backend adds requests, the backend tries the requests it didn't add again up to 5 times. If they're still not added, `RequestQueue.add_requests` logs a warning. For a request handler, the requests it added are then dropped, and its request is still marked as handled. In v1, the error was raised, even when part of the batch was already added.
+
+### `FileSystemStorageBackend` retries only transient write errors
+
+`FileSystemStorageBackend` now makes up to 3 attempts at writing a file only when the write fails with a transient error: too many open files, a timeout, or, on Windows, a file that another process, such as a virus scanner, holds open. It waits half a second before the second attempt and a second before the third. Any other error, such as a full disk, a missing directory or a denied permission outside Windows, is raised after the first attempt. In v1, it tried a write that failed with a `FileNotFoundError` or a `PermissionError` 3 more times without a pause, and raised any other error at once.
 
 ### Metadata timestamps are approximate
 
@@ -1545,9 +1553,9 @@ In v1, `RequestQueue.purge()` worked around a storage backend that didn't suppor
 
 `RequestQueue.add_requests()` raises a `ValueError` for a `batch_size` below 1 before it adds any request. In v1, a `batch_size` of 0 added no request, and a negative one left out the last requests. `crawler.add_requests()` passes `batch_size` to the queue, so it raises too.
 
-### `RequestQueue.add_requests` no longer waits `wait_time_between_batches` before a retry
+### `RequestQueue.add_requests` no longer retries unprocessed requests
 
-`RequestQueue.add_requests()` retries the requests that the storage backend didn't process up to 5 times. It now waits 1 second before the first retry, 2 seconds before the second, and so on, whatever `wait_time_between_batches` is. In v1, it waited `wait_time_between_batches` times the number of the attempt, so `crawler.add_requests()`, which passes no pause by default, retried at once.
+`RequestQueue.add_requests()` and `RequestQueue.add_request()` no longer try again the requests that the storage backend didn't process. They log a warning for them. `SqlStorageBackend` and `RedisStorageBackend` try the requests that failed with a transient error again up to 5 times, waiting 1 second before the first retry, 2 seconds before the second, and so on. In v1, `RequestQueue.add_requests()` retried them up to 5 times and waited `wait_time_between_batches` times the number of the attempt, so `crawler.add_requests()`, which passes no pause by default, retried at once. A custom request queue backend that can fail for a moment, such as over the network, should try the requests again itself.
 
 ### `SitemapRequestLoader` and requests in progress
 
@@ -2029,7 +2037,7 @@ Each dataset logs the warning about unsupported arguments once for each set of a
 
 `RequestQueue.purge()` no longer logs the `Storage client "..." does not support purging the request queue.` warnings. It raises `NotImplementedError` instead. For details, see [`RequestQueue.purge` raises when the storage backend can't purge](#requestqueuepurge-raises-when-the-storage-backend-cant-purge).
 
-When the connection to Redis keeps failing while `RedisStorageBackend` adds requests, `RequestQueue.add_requests` logs the WARNING `Following requests were not processed even after 5 attempts:`, followed by the requests on the next line. In v1, the error was raised instead. For details, see [`RedisStorageBackend` keeps the request queue in a sorted set](#redisstoragebackend-keeps-the-request-queue-in-a-sorted-set).
+When the storage backend returns requests that it didn't add, `RequestQueue.add_requests` logs the WARNING `Following requests were not added to the request queue:`, followed by the requests on the next line. In v1, it tried them again up to 5 times first and then logged the WARNING `Following requests were not processed even after 5 attempts:`, and `RedisStorageBackend` raised the error instead. The DEBUG messages `Following requests were not processed: ...` and `Retry to add requests.` are removed. `SqlStorageBackend` and `RedisStorageBackend` log the new DEBUG message `Adding <n> unprocessed requests again (retry <attempt> of 5)` before each retry. `RedisStorageBackend` logs no retry for an error reply, which it raises at once. For details, see [`RedisStorageBackend` retries only transient errors](#redisstoragebackend-retries-only-transient-errors) and [`RequestQueue.add_requests` no longer retries unprocessed requests](#requestqueueadd_requests-no-longer-retries-unprocessed-requests).
 
 `RequestQueue.add_requests()` with `wait_for_all_requests_to_be_added=True` no longer logs the WARNING `Task raised an exception: <error>` when a batch fails. It raises the error instead. Without the wait, or after the wait timed out or was cancelled, a batch that fails in the background logs the new ERROR `Failed to add a batch of requests to the request queue in the background` with the traceback. For details, see [`RequestQueue.add_requests` reports a failed batch](#requestqueueadd_requests-reports-a-failed-batch).
 

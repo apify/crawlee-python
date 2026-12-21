@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, NotRequired, cast
 
-from redis.exceptions import RedisError
 from typing_extensions import override
 
 from crawlee._types import JsonSerializable
@@ -14,7 +13,7 @@ from crawlee.storage_backends._base import DatasetBackend
 from crawlee.storage_backends._utils import warn_unsupported_list_options
 from crawlee.storage_backends.models import DatasetItemsListPage, DatasetMetadata
 
-from ._backend_mixin import MetadataUpdateParams, RedisBackendMixin
+from ._backend_mixin import TRANSIENT_ERRORS, MetadataUpdateParams, RedisBackendMixin
 from ._utils import await_redis_response
 
 if TYPE_CHECKING:
@@ -111,17 +110,17 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
             instance_kwargs={},
         )
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_metadata(self) -> DatasetMetadata:
         return await self._get_metadata(DatasetMetadata)
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def drop(self) -> None:
         await self._drop(extra_keys=[self._items_key])
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def purge(self) -> None:
         await self._purge(
@@ -131,7 +130,7 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
             ),
         )
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def push_data(self, items: Sequence[Mapping[str, JsonSerializable]]) -> None:
         async with self._get_pipeline() as pipe:
@@ -145,7 +144,7 @@ class RedisDatasetBackend(DatasetBackend, RedisBackendMixin):
                 ),
             )
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_data(
         self,

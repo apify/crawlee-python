@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+import errno
 from datetime import UTC, datetime
 from io import StringIO
 from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from crawlee._utils.file import export_csv_to_stream, json_dumps, parse_content_type_charset, validate_subdirectory
+from crawlee._utils import file as file_module
+from crawlee._utils.file import (
+    atomic_write,
+    export_csv_to_stream,
+    json_dumps,
+    parse_content_type_charset,
+    validate_subdirectory,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -289,3 +298,65 @@ def test_validate_subdirectory_rejects_invalid_segments(tmp_path: Path, subdirec
 def test_parse_content_type_charset(content_type: str | None, expected: str | None) -> None:
     """The charset parameter is read from a `Content-Type` header."""
     assert parse_content_type_charset(content_type) == expected
+
+
+@pytest.mark.parametrize(
+    ('error', 'platform'),
+    [
+        pytest.param(OSError(errno.EMFILE, 'Too many open files'), 'linux', id='too-many-open-files'),
+        pytest.param(OSError(errno.ENFILE, 'Too many open files in system'), 'linux', id='too-many-files-in-system'),
+        pytest.param(TimeoutError(errno.ETIMEDOUT, 'Connection timed out'), 'linux', id='timeout'),
+        pytest.param(PermissionError(errno.EACCES, 'Permission denied'), 'win32', id='windows-file-in-use'),
+    ],
+)
+async def test_atomic_write_retries_transient(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError, platform: str
+) -> None:
+    """Test that a write that fails with a transient error is tried again after a pause."""
+    write_file = Mock(side_effect=[error, None])
+    sleep = AsyncMock()
+    monkeypatch.setattr(file_module, '_write_file', write_file)
+    monkeypatch.setattr(file_module, '_retry_sleep', sleep)
+    monkeypatch.setattr(file_module, 'sys', Mock(platform=platform))
+
+    await atomic_write(tmp_path / 'file.json', 'data')
+
+    assert write_file.call_count == 2
+    sleep.assert_awaited_once_with(0.5)
+
+
+async def test_atomic_write_stops_retrying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a write that keeps failing with a transient error raises after 3 attempts."""
+    write_file = Mock(side_effect=OSError(errno.EMFILE, 'Too many open files'))
+    sleep = AsyncMock()
+    monkeypatch.setattr(file_module, '_write_file', write_file)
+    monkeypatch.setattr(file_module, '_retry_sleep', sleep)
+
+    with pytest.raises(OSError, match='Too many open files'):
+        await atomic_write(tmp_path / 'file.json', 'data')
+
+    assert write_file.call_count == 3
+    assert sleep.await_args_list == [call(0.5), call(1.0)]
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(OSError(errno.ENOSPC, 'No space left on device'), id='no-space'),
+        pytest.param(PermissionError(errno.EACCES, 'Permission denied'), id='permission-denied'),
+        pytest.param(FileNotFoundError(errno.ENOENT, 'No such file or directory'), id='missing-directory'),
+    ],
+)
+async def test_atomic_write_raises_permanent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError) -> None:
+    """Test that any other write error, such as a denied permission outside Windows, raises at once."""
+    write_file = Mock(side_effect=error)
+    sleep = AsyncMock()
+    monkeypatch.setattr(file_module, '_write_file', write_file)
+    monkeypatch.setattr(file_module, '_retry_sleep', sleep)
+    monkeypatch.setattr(file_module, 'sys', Mock(platform='linux'))
+
+    with pytest.raises(type(error)):
+        await atomic_write(tmp_path / 'file.json', 'data')
+
+    assert write_file.call_count == 1
+    sleep.assert_not_awaited()

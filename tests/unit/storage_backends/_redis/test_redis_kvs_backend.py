@@ -4,12 +4,13 @@ import json
 from datetime import UTC, datetime, timedelta
 from itertools import chain, repeat
 from typing import TYPE_CHECKING, Any
-from unittest.mock import DEFAULT, AsyncMock, MagicMock, Mock, patch
+from unittest.mock import DEFAULT, AsyncMock, MagicMock, Mock, create_autospec, patch
 
 import pytest
 from fakeredis import FakeAsyncRedis
 from redis.asyncio.client import Pipeline
-from redis.exceptions import RedisError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError
 
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import RedisStorageBackend
@@ -215,11 +216,12 @@ async def test_retried_write_records_timestamps(
     write_time = datetime.now(UTC) + timedelta(seconds=5)
     clock.now.return_value = write_time
 
-    execute_effects = chain([RedisError('connection lost')], repeat(DEFAULT))
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock),
-        patch.object(Pipeline, 'execute', autospec=True, side_effect=execute_effects, wraps=Pipeline.execute),
-    ):
+    execute_effects = chain([RedisConnectionError('connection lost')], repeat(DEFAULT))
+    with monkeypatch.context() as mp:
+        mp.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
+        mp.setattr(
+            Pipeline, 'execute', create_autospec(Pipeline.execute, side_effect=execute_effects, wraps=Pipeline.execute)
+        )
         await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
 
     metadata = await kvs_backend.get_metadata()
@@ -227,44 +229,34 @@ async def test_retried_write_records_timestamps(
     assert metadata.modified_at == write_time
 
 
-async def test_error_handling_on_set_failure(kvs_backend: RedisKeyValueStoreBackend) -> None:
-    """Test that set_value properly handles Redis errors and retries."""
+@pytest.mark.parametrize(
+    ('error', 'attempts'),
+    [
+        pytest.param(RedisConnectionError('connection lost'), 3, id='connection-error'),
+        pytest.param(ResponseError('WRONGTYPE Operation against a key holding the wrong kind'), 1, id='error-reply'),
+        pytest.param(ValueError('unexpected error'), 1, id='unexpected-error'),
+    ],
+)
+async def test_set_value_retries_transient_errors(
+    kvs_backend: RedisKeyValueStoreBackend, monkeypatch: pytest.MonkeyPatch, error: Exception, attempts: int
+) -> None:
+    """Test that `set_value` retries transient Redis errors and raises the others at once."""
     mock_pipe = MagicMock()
-    mock_pipe.execute = AsyncMock(side_effect=RedisError('connection lost'))
+    mock_pipe.execute = AsyncMock(side_effect=error)
 
     mock_pipeline_ctx = MagicMock()
     mock_pipeline_ctx.__aenter__ = AsyncMock(return_value=mock_pipe)
     mock_pipeline_ctx.__aexit__ = AsyncMock(return_value=None)
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
-        patch.object(kvs_backend.redis, 'pipeline', return_value=mock_pipeline_ctx),
-        pytest.raises(RedisError),
-    ):
-        await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
 
-    # Verify that retry logic was attempted
-    assert mock_sleep.call_count == 2  # Assuming default max_attempts=3
+    # Scoped, so the fixture drops the store through the real pipeline.
+    with monkeypatch.context() as mp:
+        mp.setattr(kvs_backend.redis, 'pipeline', Mock(return_value=mock_pipeline_ctx))
+        with pytest.raises(type(error)):
+            await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
 
-
-async def test_set_value_does_not_retry_on_unexpected_exception(kvs_backend: RedisKeyValueStoreBackend) -> None:
-    """Test that set_value does not retry on unexpected exceptions."""
-    mock_pipe = MagicMock()
-    mock_pipe.execute = AsyncMock(side_effect=ValueError('unexpected error'))
-
-    mock_pipeline_ctx = MagicMock()
-    mock_pipeline_ctx.__aenter__ = AsyncMock(return_value=mock_pipe)
-    mock_pipeline_ctx.__aexit__ = AsyncMock(return_value=None)
-
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
-        patch.object(kvs_backend.redis, 'pipeline', return_value=mock_pipeline_ctx),
-        pytest.raises(ValueError, match='unexpected error'),
-    ):
-        await kvs_backend.set_value(key='test', value=b'test-value', content_type='text/plain')
-
-    # Verify that retry logic was not attempted
-    assert mock_sleep.call_count == 0
+    assert mock_pipe.execute.await_count == attempts
 
 
 async def test_get_value_during_rewrite(kvs_backend: RedisKeyValueStoreBackend) -> None:
