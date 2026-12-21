@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import itertools
 import json
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable
@@ -26,6 +27,10 @@ if TYPE_CHECKING:
     from ._types import RequestLoaderStatus
 
 logger = getLogger(__name__)
+
+# The most items that one read takes from a sync source. A load that persists the requests transforms them without a
+# pause, so a larger read would hold up the event loop for longer.
+_MAX_READ_SIZE = 1000
 
 
 def _retrieve_exception(read: asyncio.Future[Any]) -> None:
@@ -131,6 +136,9 @@ class RequestList(RequestLoader):
         else:
             self._requests = self._iterate_in_threadpool(requests)
 
+        # The number of items the next read takes from a sync source. Only a load takes more than one, since serving is
+        # lazy.
+        self._read_size = 1
         self._requests_lock: asyncio.Lock | None = None
         self._pending_read: asyncio.Future[str | Request] | None = None
         self._initialized = False
@@ -202,6 +210,7 @@ class RequestList(RequestLoader):
                 # Not `self._unique_keys`, since the requests after the position are read through it again.
                 unique_keys = set[str]()
                 self._source_read_started = True
+                self._read_size = _MAX_READ_SIZE
                 async for processing_request in self._requests:
                     try:
                         request = self._to_unique_request(processing_request, unique_keys, len(requests_data.requests))
@@ -219,7 +228,7 @@ class RequestList(RequestLoader):
 
             fetched_requests = requests_data.requests[: state.next_index]
             fetched_count = len(fetched_requests)
-            self._requests = self._iterate_in_threadpool(requests_data.requests[state.next_index :])
+            self._requests = self._iterate_in_memory(requests_data.requests[state.next_index :])
         # If not using persistent request data, advance the request iterator
         else:
             # Only the in-progress requests are kept, so that skipping a large source doesn't hold all of it in memory.
@@ -397,6 +406,7 @@ class RequestList(RequestLoader):
 
     async def _dequeue_requests(self, count: int) -> AsyncGenerator[Request]:
         while count > 0:
+            self._read_size = min(count, _MAX_READ_SIZE)
             try:
                 processing_request = await self._read_source()
                 try:
@@ -457,24 +467,30 @@ class RequestList(RequestLoader):
             return await self._read_source()
         return read.result()
 
+    @staticmethod
+    async def _iterate_in_memory(requests: list[Request]) -> AsyncIterator[str | Request]:
+        for request in requests:
+            yield request
+
     async def _iterate_in_threadpool(self, iterable: Iterable[str | Request]) -> AsyncIterator[str | Request]:
-        """Inspired by a function of the same name from encode/starlette."""
+        """Iterate over a sync source, reading up to `_read_size` items at once in a worker thread."""
         iterator = iter(iterable)
 
-        class _StopIteration(Exception):  # noqa: N818
-            pass
+        def read_batch(size: int) -> list[str | Request]:
+            batch = list[str | Request]()
+            for item in itertools.islice(iterator, size):
+                batch.append(item)
+                # A cancelled load doesn't stop the worker thread, and nothing takes the items of a failed load.
+                if self._load_error is not None:
+                    break
+            return batch
 
-        def _next() -> str | Request:
-            # We can't raise `StopIteration` from within the threadpool iterator
-            # and catch it outside that context, so we coerce them into a different
-            # exception type.
-            try:
-                return next(iterator)
-            except StopIteration:
-                raise _StopIteration  # noqa: B904
-
-        try:
-            while True:
-                yield await asyncio.to_thread(_next)
-        except _StopIteration:
-            return
+        while True:
+            read_size = self._read_size
+            batch = await asyncio.to_thread(read_batch, read_size)
+            for item in batch:
+                yield item
+            # A short batch means that the source has ended or the load has failed. Not every iterator allows a read
+            # after its end.
+            if len(batch) < read_size:
+                return

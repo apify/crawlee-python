@@ -21,6 +21,7 @@ from crawlee.storage_backends import MemoryStorageBackend
 from crawlee.storages import KeyValueStore
 
 URLS = ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
+MANY_URLS = [f'https://placeholder.com/{index}' for index in range(2500)]
 
 
 async def _read_persisted_requests(key: str) -> list[dict[str, Any]]:
@@ -356,6 +357,19 @@ async def test_persist_requests_key_with_sync_iterable() -> None:
     assert [request['url'] for request in persisted_requests] == urls
 
 
+async def test_named_list_reads_sync_source_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A named list reads a sync source in batches of 1000 and serves the persisted requests without worker threads."""
+    # The file system backend works in worker threads too, which the count would include.
+    service_locator.set_storage_backend(MemoryStorageBackend())
+    to_thread = Mock(wraps=asyncio.to_thread)
+    monkeypatch.setattr(asyncio, 'to_thread', to_thread)
+
+    assert await drain(RequestList(MANY_URLS, name='my-list')) == MANY_URLS
+
+    # The third batch is short, so the source isn't read again after its end.
+    assert [call.args[1] for call in to_thread.call_args_list] == [1000, 1000, 1000]
+
+
 async def test_persist_requests_key_with_empty_iterator() -> None:
     """Test behavior when persist_requests_key is provided but the iterator is empty."""
     persist_key = 'test_empty_iterator'
@@ -642,6 +656,20 @@ async def test_restore_skips_fetched_requests(
     assert await drain(restored_list) == expected_rest
 
 
+async def test_restore_skips_sync_source_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restoring the position reads the requests before it from a sync source in batches of 1000."""
+    to_thread = Mock(wraps=asyncio.to_thread)
+    monkeypatch.setattr(asyncio, 'to_thread', to_thread)
+    request_list = RequestList(MANY_URLS, state=RequestListState(next_index=1500))
+
+    request = await request_list.fetch_next_request()
+
+    assert request is not None
+    assert request.url == MANY_URLS[1500]
+    # Two batches before the position, then a read for each of the two requests the list reads ahead.
+    assert [call.args[1] for call in to_thread.call_args_list] == [1000, 500, 1, 1]
+
+
 async def test_duplicates_served_once(caplog: pytest.LogCaptureFixture) -> None:
     """Only the first request with a given unique key is served and counted, and the rest are skipped silently."""
     source = [
@@ -807,6 +835,50 @@ async def test_failed_load_persists_no_requests(*, cancel_load: bool) -> None:
 
     kvs = await KeyValueStore.open()
     assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is None
+
+
+async def test_failing_sync_source_persists_no_requests() -> None:
+    """Test that a load persists no requests when a sync source raises in the middle of a batch."""
+
+    def source() -> Iterator[str]:
+        yield URLS[0]
+        raise RuntimeError('The source failed.')
+
+    with pytest.raises(RuntimeError, match=r'The source failed\.'):
+        await RequestList(source(), persist_requests_key='requests').fetch_next_request()
+
+    kvs = await KeyValueStore.open()
+    assert await kvs.get_value('requests') is None
+
+
+@pytest.mark.parametrize(
+    'options',
+    [
+        pytest.param({'persist_requests_key': 'requests'}, id='persist-requests'),
+        pytest.param({'state': RequestListState(next_index=3)}, id='restore-position'),
+    ],
+)
+def test_cancelled_load_stops_worker_thread(options: dict[str, Any]) -> None:
+    """Test that cancelling a load that reads a sync source in a worker thread stops the thread after its item."""
+    reached = threading.Event()
+    release = threading.Event()
+    source = _gated_sync_source(reached, release)
+
+    async def cancel_load() -> None:
+        request_list = RequestList(source, **options)
+        fetch = asyncio.create_task(request_list.fetch_next_request())
+        try:
+            assert await asyncio.to_thread(reached.wait, 5)
+            fetch.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await fetch
+        finally:
+            release.set()
+
+    # `asyncio.run()` returns only after the worker thread has ended.
+    asyncio.run(cancel_load())
+
+    assert list(source) == URLS[2:]
 
 
 async def _source_failing_after_first() -> AsyncGenerator[str]:
@@ -1036,6 +1108,17 @@ async def test_reads_requests_record_as_json_object() -> None:
 
     assert request is not None
     assert request.url == URLS[0]
+
+
+async def test_record_keeps_unpaired_surrogate() -> None:
+    """A request with an unpaired surrogate, such as an emoji cut in half, is persisted and restored unchanged."""
+    source = [Request.from_url(URLS[0], user_data={'title': 'cut emoji \ud83d'})]
+    await drain(RequestList(source, persist_requests_key='requests'))
+
+    request = await RequestList([], persist_requests_key='requests').fetch_next_request()
+
+    assert request is not None
+    assert request.user_data['title'] == 'cut emoji \ud83d'
 
 
 async def test_explicit_persist_requests_key_overrides_name() -> None:
