@@ -316,6 +316,16 @@ Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
 
+## `context.html_to_text()` breaks lines at more elements and skips more content
+
+The `context.html_to_text()` helper of `BeautifulSoupCrawler` and `ParselCrawler` now follows the rules of `htmlToText` in Crawlee JS, so it can return different text for the same page:
+
+- When the document has a `<body>`, only the `<body>` is converted. Text after `</body>` is left out, except with `BeautifulSoupCrawler(parser='html5lib')`, because `html5lib` moves that text into the `<body>`.
+- `<th>` cells end with a tab, like `<td>` cells.
+- More block elements start a new line: `article`, `aside`, `caption`, `details`, `dialog`, `dd`, `dt`, `figcaption`, `figure`, `footer`, `header`, `hgroup`, `hr`, `legend`, `main`, `menu`, `nav`, `section` and `summary`.
+- Whitespace is kept in elements nested in `<pre>`, such as `<pre><code>`, and the newline right after `<pre>` is dropped.
+- The content of `template`, `iframe`, `noembed` and `noframes` is skipped.
+
 ## Storage backends
 
 ### Storage data uses camelCase keys
@@ -876,16 +886,6 @@ async def main() -> None:
     )
     await crawler.run(['https://crawlee.dev/'])
 ```
-
-### `html_to_text` follows the JS version
-
-`html_to_text`, also available as `context.html_to_text()` in `BeautifulSoupCrawler` and `ParselCrawler`, now follows the rules of `htmlToText` in Crawlee JS:
-
-- Only `<body>` is converted when the document has one, so text outside it, such as text after `</body>`, is left out.
-- `<th>` cells end with a tab, like `<td>` cells.
-- More block elements start a new line: `article`, `aside`, `caption`, `details`, `dialog`, `dd`, `dt`, `figcaption`, `figure`, `footer`, `header`, `hgroup`, `hr`, `legend`, `main`, `menu`, `nav`, `section` and `summary`.
-- Whitespace is kept in elements nested in `<pre>`, such as `<pre><code>`, and the newline right after `<pre>` is dropped.
-- The content of `template`, `iframe`, `noembed` and `noframes` is skipped.
 
 ## Sessions
 

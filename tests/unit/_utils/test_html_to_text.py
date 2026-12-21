@@ -301,7 +301,7 @@ def test_html_to_text_beautifulsoup_pre_newline(features: str) -> None:
 
 
 def test_html_to_text_beautifulsoup_body_inside_head() -> None:
-    """With `html.parser`, a `<body>` that ends up inside an unclosed `<head>` is still converted."""
-    soup = BeautifulSoup('<html><head><title>T</title><body><p>Hello</p></body></html>', features='html.parser')
+    """With `html.parser`, only the `<body>` is converted even when it ends up inside an unclosed `<head>`."""
+    soup = BeautifulSoup('<html><head>stray<body><p>Hello</p></body></html>', features='html.parser')
 
     assert html_to_text_beautifulsoup(soup) == 'Hello'
