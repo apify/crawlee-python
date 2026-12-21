@@ -121,7 +121,19 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
             self._browser_launch_options['args'] = _with_automation_controlled_disabled(
                 self._browser_launch_options.get('args')
             )
-        self._browser_new_context_options = browser_new_context_options or {}
+        self._browser_new_context_options = dict(browser_new_context_options or {})
+        if browser_type == 'chromium':
+            launch_user_agent = next(
+                (
+                    arg.split('=', 1)[1]
+                    for arg in self._browser_launch_options['args']
+                    if arg.startswith('--user-agent=')
+                ),
+                None,
+            )
+            if launch_user_agent is not None:
+                # Browser contexts keep the user agent of a `--user-agent` launch argument.
+                self._browser_new_context_options.setdefault('user_agent', launch_user_agent)
         self._max_open_pages_per_browser = max_open_pages_per_browser
         self._use_incognito_pages = use_incognito_pages
         self._user_data_dir = user_data_dir

@@ -180,3 +180,23 @@ async def test_firefox_launch_args_unchanged() -> None:
     plugin = PlaywrightBrowserPlugin(browser_type='firefox', browser_launch_options={'args': ['--kiosk']})
 
     assert plugin.browser_launch_options['args'] == ['--kiosk']
+
+
+@pytest.mark.parametrize(
+    ('context_options', 'expected_user_agent'),
+    [
+        pytest.param(None, 'MyBot/1.0', id='launch-arg'),
+        pytest.param({'user_agent': 'Mine/1.0'}, 'Mine/1.0', id='explicit-context-option'),
+    ],
+)
+async def test_chromium_user_agent_arg_kept_in_contexts(
+    context_options: dict[str, str] | None, expected_user_agent: str
+) -> None:
+    """The user agent of a `--user-agent` launch argument is used for the browser contexts."""
+    plugin = PlaywrightBrowserPlugin(
+        browser_type='chromium',
+        browser_launch_options={'args': ['--user-agent=MyBot/1.0']},
+        browser_new_context_options=context_options,
+    )
+
+    assert plugin.browser_new_context_options['user_agent'] == expected_user_agent

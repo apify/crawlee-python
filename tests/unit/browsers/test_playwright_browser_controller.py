@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from playwright.async_api import Browser, BrowserContext, Page
+from playwright.async_api import Error as PlaywrightError
 
 from crawlee._types import HttpHeaders
 from crawlee.browsers import PlaywrightBrowserController, PlaywrightPersistentBrowser
@@ -91,7 +92,9 @@ def _mocked_browser() -> AsyncMock:
     browser.contexts = []
     browser.browser_type.name = 'chromium'
     context = AsyncMock(spec=BrowserContext)
-    context.new_page.return_value = AsyncMock(spec=Page)
+    page = AsyncMock(spec=Page)
+    page.context = context
+    context.new_page.return_value = page
     browser.new_context.return_value = context
     return browser
 
@@ -143,3 +146,62 @@ async def test_persistent_context_keeps_launch_user_agent() -> None:
     await controller.new_page()
 
     assert mocked_browser_type.launch_persistent_context.call_args.kwargs['user_agent'] == 'Launch/1.0'
+
+
+async def test_user_agent_data_follows_generated_client_hints() -> None:
+    """In Chromium, `navigator.userAgentData` gets the brands and platform of the generated client hint headers."""
+    header_generator = Mock(spec=HeaderGenerator)
+    header_generator.get_specific_headers.return_value = HttpHeaders(
+        {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/156.0.7392.54 Safari/537.36',
+            'sec-ch-ua': '"Chromium";v="156", "Google Chrome";v="156", "Not.A/Brand";v="99"',
+            'sec-ch-ua-mobile': '?0',
+            'sec-ch-ua-platform': '"Windows"',
+        }
+    )
+    browser = _mocked_browser()
+    controller = PlaywrightBrowserController(browser, header_generator=header_generator)
+
+    page = await controller.new_page()
+
+    context = browser.new_context.return_value
+    context.new_cdp_session.assert_awaited_once_with(page)
+    method, params = context.new_cdp_session.return_value.send.call_args.args
+    assert method == 'Emulation.setUserAgentOverride'
+    assert params['userAgent'] == header_generator.get_specific_headers.return_value['User-Agent']
+    metadata = params['userAgentMetadata']
+    assert metadata['brands'] == [
+        {'brand': 'Chromium', 'version': '156'},
+        {'brand': 'Google Chrome', 'version': '156'},
+        {'brand': 'Not.A/Brand', 'version': '99'},
+    ]
+    assert metadata['fullVersionList'] == [
+        {'brand': 'Chromium', 'version': '156.0.7392.54'},
+        {'brand': 'Google Chrome', 'version': '156.0.7392.54'},
+        {'brand': 'Not.A/Brand', 'version': '99.0.0.0'},
+    ]
+    assert metadata['platform'] == 'Windows'
+    assert metadata['mobile'] is False
+
+
+async def test_user_agent_data_unchanged_with_explicit_user_agent() -> None:
+    """With a `user_agent` in the context options, `navigator.userAgentData` is left to the browser."""
+    browser = _mocked_browser()
+    controller = PlaywrightBrowserController(browser)
+
+    await controller.new_page(browser_new_context_options={'user_agent': 'Mine/1.0'})
+
+    browser.new_context.return_value.new_cdp_session.assert_not_called()
+
+
+async def test_failed_user_agent_override_still_returns_page() -> None:
+    """A page whose client hints can't be applied, such as one that closed right away, is still returned."""
+    browser = _mocked_browser()
+    context = browser.new_context.return_value
+    context.new_cdp_session.side_effect = PlaywrightError('Target page, context or browser has been closed')
+    controller = PlaywrightBrowserController(browser)
+
+    page = await controller.new_page()
+
+    assert page is context.new_page.return_value
+    assert controller.pages == [page]
