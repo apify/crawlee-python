@@ -94,6 +94,7 @@ def _mocked_browser() -> AsyncMock:
     context = AsyncMock(spec=BrowserContext)
     page = AsyncMock(spec=Page)
     page.context = context
+    page.is_closed.return_value = False
     context.new_page.return_value = page
     browser.new_context.return_value = context
     return browser
@@ -165,6 +166,8 @@ async def test_user_agent_data_follows_generated_client_hints() -> None:
     page = await controller.new_page()
 
     context = browser.new_context.return_value
+    # The `user_agent` option would empty the brands in workers.
+    assert 'user_agent' not in browser.new_context.call_args.kwargs
     context.new_cdp_session.assert_awaited_once_with(page)
     method, params = context.new_cdp_session.return_value.send.call_args.args
     assert method == 'Emulation.setUserAgentOverride'
@@ -194,14 +197,31 @@ async def test_user_agent_data_unchanged_with_explicit_user_agent() -> None:
     browser.new_context.return_value.new_cdp_session.assert_not_called()
 
 
-async def test_failed_user_agent_override_still_returns_page() -> None:
-    """A page whose client hints can't be applied, such as one that closed right away, is still returned."""
+async def test_page_closed_during_user_agent_override_is_not_tracked() -> None:
+    """A page that closes while its user agent is applied is returned, but doesn't stay in `pages`."""
     browser = _mocked_browser()
     context = browser.new_context.return_value
-    context.new_cdp_session.side_effect = PlaywrightError('Target page, context or browser has been closed')
+    page = context.new_page.return_value
+
+    async def close_page(_: Page) -> None:
+        page.is_closed.return_value = True
+        raise PlaywrightError('Target page, context or browser has been closed')
+
+    context.new_cdp_session.side_effect = close_page
+    controller = PlaywrightBrowserController(browser)
+
+    assert await controller.new_page() is page
+    assert controller.pages == []
+    assert controller.has_free_capacity
+
+
+async def test_failed_user_agent_override_keeps_open_page() -> None:
+    """A page whose user agent can't be applied, but that stays open, is returned and tracked."""
+    browser = _mocked_browser()
+    context = browser.new_context.return_value
+    context.new_cdp_session.side_effect = PlaywrightError('Protocol error')
     controller = PlaywrightBrowserController(browser)
 
     page = await controller.new_page()
 
-    assert page is context.new_page.return_value
     assert controller.pages == [page]

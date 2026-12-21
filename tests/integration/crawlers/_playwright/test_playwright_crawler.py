@@ -255,11 +255,20 @@ async def test_chromium_headless_headers(
 
         page_values.update(
             await context.page.evaluate(
-                """() => ({
-                    userAgent: navigator.userAgent,
-                    webdriver: navigator.webdriver,
-                    brands: navigator.userAgentData.brands,
-                })"""
+                """async () => {
+                    const code = 'postMessage([navigator.userAgent, navigator.userAgentData.brands])';
+                    const worker = new Worker(URL.createObjectURL(new Blob([code])));
+                    const [workerUserAgent, workerBrands] = await new Promise((resolve) => {
+                        worker.onmessage = (event) => resolve(event.data);
+                    });
+                    return {
+                        userAgent: navigator.userAgent,
+                        webdriver: navigator.webdriver,
+                        brands: navigator.userAgentData.brands,
+                        workerUserAgent,
+                        workerBrands,
+                    };
+                }"""
             )
         )
 
@@ -284,6 +293,11 @@ async def test_chromium_headless_headers(
     assert page_values['userAgent'] == headers['user-agent']
     header_brands = re.findall(r'"([^"]*)";\s*v="([^"]*)"', headers['sec-ch-ua'])
     assert [(brand['brand'], brand['version']) for brand in page_values['brands']] == header_brands
+
+    # The scripts of a fingerprint run only in the page, not in its workers.
+    if fingerprint_generator is None:
+        assert page_values['workerUserAgent'] == headers['user-agent']
+        assert page_values['workerBrands'] == page_values['brands']
 
 
 @pytest.mark.run_alone
