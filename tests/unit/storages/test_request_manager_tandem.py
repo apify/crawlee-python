@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
-from unittest.mock import create_autospec
+from typing import Any, Literal
+from unittest.mock import DEFAULT, AsyncMock, create_autospec
 
 import pytest
 
@@ -21,6 +22,7 @@ from crawlee.request_loaders import (
     StalledStatus,
     WaitingStatus,
 )
+from crawlee.storage_backends.models import ProcessedRequest
 from crawlee.storages import RequestQueue
 
 
@@ -28,7 +30,7 @@ from crawlee.storages import RequestQueue
 class TestInput:
     __test__ = False
 
-    request_loader_items: list[str | Request | None]
+    request_loader_items: list[Request | None]
     request_manager_items: list[str | Request]
     discovered_items: list[Request]
     expected_result: set[str]
@@ -39,7 +41,10 @@ class TestInput:
     argvalues=[
         pytest.param(
             TestInput(
-                request_loader_items=['https://a.placeholder.com', 'https://b.placeholder.com'],
+                request_loader_items=[
+                    Request.from_url('https://a.placeholder.com'),
+                    Request.from_url('https://b.placeholder.com'),
+                ],
                 request_manager_items=[],
                 discovered_items=[Request.from_url('https://c.placeholder.com')],
                 expected_result={
@@ -163,21 +168,41 @@ async def test_transfers_only_when_loader_ready() -> None:
     loader.fetch_next_request.assert_not_awaited()
 
 
-async def test_failed_transfer_fetches_from_manager() -> None:
-    """Test that a request the manager refuses is dropped, and the fetch still returns the manager's next request."""
+@pytest.mark.parametrize(
+    ('add_error', 'expected_log'),
+    [
+        pytest.param(
+            RuntimeError('refused'),
+            'Adding request from the RequestLoader to the RequestManager failed, the request has been dropped',
+            id='add-raises',
+        ),
+        pytest.param(
+            None,
+            'The RequestManager did not add the request from the RequestLoader, the request has been dropped',
+            id='add-returns-none',
+        ),
+    ],
+)
+async def test_failed_transfer_fetches_from_manager(
+    add_error: Exception | None, expected_log: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that a refused request is dropped with an error log, and the fetch returns the manager's next request."""
     loader = create_autospec(RequestLoader, instance=True, spec_set=True)
     loader.check_readiness.return_value = ReadyStatus()
     refused = Request.from_url('https://refused.placeholder.com')
     loader.fetch_next_request.return_value = refused
     manager = create_autospec(RequestManager, instance=True, spec_set=True)
-    manager.add_request.side_effect = RuntimeError('refused')
+    manager.add_request.side_effect = add_error
+    manager.add_request.return_value = None
     manager.fetch_next_request.return_value = Request.from_url('https://a.placeholder.com')
 
-    request = await RequestManagerTandem(loader, manager).fetch_next_request()
+    with caplog.at_level(logging.ERROR):
+        request = await RequestManagerTandem(loader, manager).fetch_next_request()
 
     assert request is not None
     assert request.url == 'https://a.placeholder.com'
     loader.mark_request_as_handled.assert_awaited_once_with(refused)
+    assert [record.getMessage() for record in caplog.records] == [expected_log]
 
 
 async def test_fetch_skips_handled_requests() -> None:
@@ -195,18 +220,20 @@ async def test_fetch_skips_handled_requests() -> None:
     assert request.url == 'https://c.placeholder.com'
 
 
-def _hold_fetch(source: RequestLoader, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
-    """Hold the fetches of `source`. Returns an event set once a fetch is held, and one that releases the fetches."""
+def _hold_calls(
+    source: RequestLoader, method: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the calls of `method` on `source`. Returns an event set once a call is held, and one that releases them."""
     held = asyncio.Event()
     released = asyncio.Event()
-    fetch_next_request = source.fetch_next_request
+    call = getattr(source, method)
 
-    async def held_fetch() -> Request | None:
+    async def held_call(*args: Any, **kwargs: Any) -> Any:
         held.set()
         await released.wait()
-        return await fetch_next_request()
+        return await call(*args, **kwargs)
 
-    monkeypatch.setattr(source, 'fetch_next_request', held_fetch)
+    monkeypatch.setattr(source, method, held_call)
     return held, released
 
 
@@ -226,7 +253,7 @@ async def test_readiness_waits_for_transfer(
     tandem = RequestManagerTandem(loader, manager)
     # A fetch that has ended doesn't affect the wait for the next one.
     assert await tandem.fetch_next_request() is not None
-    held, released = _hold_fetch(loader if held_source == 'loader' else manager, monkeypatch)
+    held, released = _hold_calls(loader if held_source == 'loader' else manager, 'fetch_next_request', monkeypatch)
 
     fetch = asyncio.create_task(tandem.fetch_next_request())
     await held.wait()
@@ -247,7 +274,7 @@ async def test_readiness_waits_for_skipping_fetch(monkeypatch: pytest.MonkeyPatc
     assert handled is not None
     await manager.mark_request_as_handled(handled)
     tandem = RequestManagerTandem(RequestList(['https://a.placeholder.com']), manager)
-    held, released = _hold_fetch(manager, monkeypatch)
+    held, released = _hold_calls(manager, 'fetch_next_request', monkeypatch)
 
     fetch = asyncio.create_task(tandem.fetch_next_request())
     await held.wait()
@@ -291,7 +318,7 @@ async def test_transfer_keeps_loader_ready(monkeypatch: pytest.MonkeyPatch) -> N
     """The loader's next request is reported as ready while another one is still moving to the manager."""
     manager = await RequestQueue.open()
     tandem = RequestManagerTandem(RequestList(['https://a.placeholder.com', 'https://b.placeholder.com']), manager)
-    held, released = _hold_fetch(manager, monkeypatch)
+    held, released = _hold_calls(manager, 'fetch_next_request', monkeypatch)
 
     fetch = asyncio.create_task(tandem.fetch_next_request())
     await held.wait()
@@ -303,27 +330,108 @@ async def test_transfer_keeps_loader_ready(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize(
-    'held_source',
+    ('held_source', 'held_method'),
     [
-        pytest.param('loader', id='leaving-loader'),
-        pytest.param('manager', id='moving-to-manager'),
+        pytest.param('loader', 'fetch_next_request', id='leaving-loader'),
+        pytest.param('manager', 'add_request', id='adding-to-manager'),
+        pytest.param('loader', 'mark_request_as_handled', id='marking-in-loader'),
+        pytest.param('manager', 'fetch_next_request', id='moving-to-manager'),
     ],
 )
 async def test_readiness_after_cancelled_fetch(
-    held_source: Literal['loader', 'manager'], monkeypatch: pytest.MonkeyPatch
+    held_source: Literal['loader', 'manager'], held_method: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A fetch cancelled on the way leaves its request ready, and the readiness check doesn't wait for that fetch."""
+    """A cancelled fetch leaves its request ready at once, and the tandem finishes after the next fetch handles it."""
     loader = RequestList(['https://a.placeholder.com'])
     manager = await RequestQueue.open()
     tandem = RequestManagerTandem(loader, manager)
-    held, _ = _hold_fetch(loader if held_source == 'loader' else manager, monkeypatch)
+    held, released = _hold_calls(loader if held_source == 'loader' else manager, held_method, monkeypatch)
 
     fetch = asyncio.create_task(tandem.fetch_next_request())
     await held.wait()
     fetch.cancel()
-    await asyncio.wait([fetch])
+    await asyncio.wait([fetch], timeout=5)
 
+    assert fetch.cancelled()
     assert (await asyncio.wait_for(tandem.check_readiness(), timeout=5)).status == 'ready'
+    released.set()
+    request = await tandem.fetch_next_request()
+    assert request is not None
+    assert request.url == 'https://a.placeholder.com'
+    await tandem.mark_request_as_handled(request)
+    assert (await tandem.check_readiness()).status == 'finished'
+
+
+async def test_cancelled_fetches_keep_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The requests of several fetches cancelled while adding them to the manager all go to later fetches."""
+    urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
+    manager = await RequestQueue.open()
+    tandem = RequestManagerTandem(RequestList(urls), manager)
+    held, released = _hold_calls(manager, 'add_request', monkeypatch)
+
+    fetches = list[asyncio.Task[Request | None]]()
+    for _ in urls:
+        held.clear()
+        fetches.append(asyncio.create_task(tandem.fetch_next_request()))
+        await held.wait()
+    for fetch in fetches:
+        fetch.cancel()
+    await asyncio.wait(fetches, timeout=5)
+    assert all(fetch.cancelled() for fetch in fetches)
+    released.set()
+
+    served = set[str]()
+    for _ in urls:
+        request = await tandem.fetch_next_request()
+        assert request is not None
+        served.add(request.url)
+        await tandem.mark_request_as_handled(request)
+
+    assert served == set(urls)
+    assert (await tandem.check_readiness()).status == 'finished'
+
+
+async def test_failed_mark_keeps_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch whose mark in the loader fails raises the error, and the next fetch moves the request again."""
+    loader = RequestList(['https://a.placeholder.com'])
+    manager = await RequestQueue.open()
+    tandem = RequestManagerTandem(loader, manager)
+    monkeypatch.setattr(
+        loader,
+        'mark_request_as_handled',
+        AsyncMock(wraps=loader.mark_request_as_handled, side_effect=[RuntimeError('mark failed'), DEFAULT]),
+    )
+
+    with pytest.raises(RuntimeError, match='mark failed'):
+        await tandem.fetch_next_request()
+    request = await tandem.fetch_next_request()
+
+    assert request is not None
+    assert request.url == 'https://a.placeholder.com'
+    await tandem.mark_request_as_handled(request)
+    assert (await tandem.check_readiness()).status == 'finished'
+
+
+async def test_moved_request_stays_unhandled() -> None:
+    """The request the manager gets stays unhandled when the loader's mark sets `handled_at` on the loader's request."""
+
+    async def mark_as_handled(request: Request) -> None:
+        request.handled_at = READY_AT
+
+    loader = create_autospec(RequestLoader, instance=True, spec_set=True)
+    loader.check_readiness.return_value = ReadyStatus()
+    loader.fetch_next_request.return_value = Request.from_url('https://a.placeholder.com')
+    loader.mark_request_as_handled.side_effect = mark_as_handled
+    manager = create_autospec(RequestManager, instance=True, spec_set=True)
+    manager.add_request.return_value = ProcessedRequest(
+        unique_key='https://a.placeholder.com', was_already_present=False, was_already_handled=False
+    )
+
+    await RequestManagerTandem(loader, manager).fetch_next_request()
+
+    added = manager.add_request.await_args.args[0]
+    assert added.url == 'https://a.placeholder.com'
+    assert added.handled_at is None
 
 
 async def test_total_count_counts_moved_once() -> None:
@@ -390,3 +498,28 @@ async def test_extend_forwards_to_manager() -> None:
     assert await RequestManagerTandem(loader, manager).extend_request_processing_time(request, timedelta(minutes=1))
     manager.extend_request_processing_time.assert_awaited_once_with(request, timedelta(minutes=1))
     assert loader.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    ('method', 'was_already_handled'),
+    [
+        pytest.param('mark_request_as_handled', True, id='mark'),
+        pytest.param('reclaim_request', False, id='reclaim'),
+    ],
+)
+async def test_mark_and_reclaim_return_result(
+    method: Literal['mark_request_as_handled', 'reclaim_request'], *, was_already_handled: bool
+) -> None:
+    """Test that the tandem returns the manager's result of marking or reclaiming a request."""
+    loader = create_autospec(RequestLoader, instance=True, spec_set=True)
+    manager = create_autospec(RequestManager, instance=True, spec_set=True)
+    request = Request.from_url('https://example.com/1')
+    processed = ProcessedRequest(
+        unique_key=request.unique_key, was_already_present=True, was_already_handled=was_already_handled
+    )
+    getattr(manager, method).return_value = processed
+    tandem = RequestManagerTandem(loader, manager)
+
+    result = await getattr(tandem, method)(request)
+
+    assert result is processed

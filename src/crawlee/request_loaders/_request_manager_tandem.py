@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ from typing_extensions import override
 from crawlee._utils.docs import docs_group
 from crawlee.request_loaders import RequestManager
 
+from ._types import ReadyStatus
 from ._utils import join_request_source_statuses
 
 if TYPE_CHECKING:
@@ -69,7 +71,12 @@ class RequestManagerTandem(RequestManager):
 
         self._transfers = _InFlight()
         """Fetches moving requests to the manager. Each ends by taking a request, which the manager reports as ready
-        until then.
+        until then, or, when interrupted, by leaving it in the manager or in `_unmoved`.
+        """
+
+        self._unmoved: deque[Request] = deque()
+        """Requests that interrupted fetches, such as cancelled ones, took from the loader without finishing their move.
+        The loader still holds them in progress, so the next fetches move them first.
         """
 
     @override
@@ -101,6 +108,9 @@ class RequestManagerTandem(RequestManager):
             return loader_readiness
 
         await self._transfers.wait_until_idle()
+        if self._unmoved:
+            return ReadyStatus()
+
         manager_readiness = await self._read_write_manager.check_readiness()
         return join_request_source_statuses(loader_readiness, manager_readiness)
 
@@ -137,19 +147,12 @@ class RequestManagerTandem(RequestManager):
 
         with self._transfers:
             while request:
-                processed: ProcessedRequest | None = None
                 try:
-                    processed = await self._read_write_manager.add_request(request, forefront=True)
-                except Exception:
-                    logger.exception(
-                        'Adding request from the RequestLoader to the RequestManager failed, '
-                        'the request has been dropped',
-                        extra={'url': request.url, 'unique_key': request.unique_key},
-                    )
-                finally:
-                    # Mark it as processed so that the `request` doesn't get stuck in the `in_progress` status
-                    # in `RequestLoader`
-                    await self._read_only_loader.mark_request_as_handled(request)
+                    processed = await self._move_to_manager(request)
+                except BaseException:
+                    # The loader can't take the request back, so the next fetch finishes the move.
+                    self._unmoved.append(request)
+                    raise
 
                 if processed is None or not processed.was_already_handled:
                     break
@@ -159,7 +162,32 @@ class RequestManagerTandem(RequestManager):
 
             return await self._read_write_manager.fetch_next_request()
 
+    async def _move_to_manager(self, request: Request) -> ProcessedRequest | None:
+        processed: ProcessedRequest | None = None
+        try:
+            # A copy, since a manager may keep the object it's given, and the loader's mark may change it.
+            processed = await self._read_write_manager.add_request(request.model_copy(deep=True), forefront=True)
+        except Exception:
+            logger.exception(
+                'Adding request from the RequestLoader to the RequestManager failed, the request has been dropped',
+                extra={'url': request.url, 'unique_key': request.unique_key},
+            )
+        else:
+            if processed is None:
+                logger.error(
+                    'The RequestManager did not add the request from the RequestLoader, the request has been dropped',
+                    extra={'url': request.url, 'unique_key': request.unique_key},
+                )
+
+        # Mark it as processed so that the `request` doesn't get stuck in the `in_progress` status in `RequestLoader`
+        await self._read_only_loader.mark_request_as_handled(request)
+        return processed
+
     async def _fetch_from_loader(self) -> Request | None:
+        # Taken without an await, so `check_readiness` sees the request either here or in a fetch it waits for.
+        if self._unmoved:
+            return self._unmoved.popleft()
+
         with self._loader_reads:
             # Only the loader's own readiness decides the transfer, so a loader that's still loading doesn't block the
             # manager's requests.
@@ -169,8 +197,8 @@ class RequestManagerTandem(RequestManager):
         return None
 
     @override
-    async def reclaim_request(self, request: Request, *, forefront: bool = False) -> None:
-        await self._read_write_manager.reclaim_request(request, forefront=forefront)
+    async def reclaim_request(self, request: Request, *, forefront: bool = False) -> ProcessedRequest | None:
+        return await self._read_write_manager.reclaim_request(request, forefront=forefront)
 
     @override
     def record_pacing_signal(self, signal: PacingSignal) -> bool:
@@ -178,8 +206,8 @@ class RequestManagerTandem(RequestManager):
         return self._read_write_manager.record_pacing_signal(signal)
 
     @override
-    async def mark_request_as_handled(self, request: Request) -> None:
-        await self._read_write_manager.mark_request_as_handled(request)
+    async def mark_request_as_handled(self, request: Request) -> ProcessedRequest | None:
+        return await self._read_write_manager.mark_request_as_handled(request)
 
     @override
     async def drop(self) -> None:
