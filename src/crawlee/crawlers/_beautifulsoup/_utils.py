@@ -33,6 +33,9 @@ def html_to_text(source: str | Tag) -> str:
     else:
         raise TypeError('Source must be either a string or a `BeautifulSoup` object.')
 
+    # lxml and `html.parser` keep the newline right after `<pre>` that browsers drop, html5lib drops it already.
+    strip_pre_newline = soup.builder.NAME != 'html5lib'
+
     parts: list[str] = []
     # Last emitted character, so the whitespace checks never have to read the growing output back.
     last = ''
@@ -57,11 +60,11 @@ def html_to_text(source: str | Tag) -> str:
                         text = page_element.get_text()
                         parent = page_element.parent
                         if (
-                            isinstance(parent, Tag)
+                            strip_pre_newline
+                            and isinstance(parent, Tag)
                             and parent.name.lower() == 'pre'
                             and parent.contents[0] is page_element
                         ):
-                            # Strip the single newline right after `<pre>` that the parser keeps
                             text = _LEADING_NEWLINE.sub('', text)
                         push(text)
                         continue
@@ -87,8 +90,6 @@ def html_to_text(source: str | Tag) -> str:
                     if is_block_tag and last != '\n':
                         push('\n')
 
-    # If the document has a body, convert only the body, otherwise convert the whole document
-    root = soup.body or soup
-    _page_element_to_text(root.children)
+    _page_element_to_text(soup.children)
 
     return ''.join(parts).strip()

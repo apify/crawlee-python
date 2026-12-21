@@ -224,7 +224,8 @@ But,
         pytest.param(
             '<pre><code>def f():\n    return  1</code></pre>', 'def f():\n    return  1', id='keep-pre-code-whitespace'
         ),
-        pytest.param('<pre>\nfirst line\n  second</pre>', 'first line\n  second', id='pre-leading-newline'),
+        pytest.param('<p>Above</p><pre>\n\nfirst</pre>', 'Above\n\nfirst', id='pre-leading-newline'),
+        pytest.param('a<pre> x</pre>', 'a\n x', id='pre-leading-space'),
         pytest.param(
             '<div>Before</div><template>Template</template><div>After</div>', 'Before\nAfter', id='skip-template'
         ),
@@ -233,10 +234,14 @@ But,
             '<div>Before</div><noembed>No embed</noembed><div>After</div>', 'Before\nAfter', id='skip-noembed'
         ),
         pytest.param(
-            '<html><head><meta name="description" content="x"><style>p {}</style></head>'
+            '<div>Before</div><noframes>No frames</noframes><div>After</div>', 'Before\nAfter', id='skip-noframes'
+        ),
+        pytest.param('<html><body><p>a</p></body></html>\n<div>footer</div>', 'a\nfooter', id='content-after-body'),
+        pytest.param(
+            '<html><head><title>Title</title><meta name="description" content="x"></head>'
             '<body><p>Body text</p></body></html>',
             'Body text',
-            id='body-only',
+            id='skip-head',
         ),
     ],
 )
@@ -291,3 +296,11 @@ def test_html_to_text_is_linear_in_node_count(html_to_text: Callable[[str], str]
         large_runs.append(convert(80_000))
 
     assert min(large_runs) / min(small_runs) < 10
+
+
+@pytest.mark.parametrize('features', [pytest.param('lxml', id='lxml'), pytest.param('html5lib', id='html5lib')])
+def test_html_to_text_beautifulsoup_pre_newline(features: str) -> None:
+    """Only the newline right after `<pre>` is dropped, whether or not the parser drops it itself."""
+    soup = BeautifulSoup('<p>x</p><pre>\n\nsecond</pre>', features=features)
+
+    assert html_to_text_beautifulsoup(soup) == 'x\n\nsecond'

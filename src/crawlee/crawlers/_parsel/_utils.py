@@ -58,7 +58,8 @@ def html_to_text(source: str | Selector) -> str:
                     # Keep white spaces inside pre block, including nested elements like `<pre><code>`
                     text = str(element.root)
                     if index == 0 and pre_start:
-                        # Strip the single newline right after `<pre>` that the parser keeps
+                        # Strip the single newline right after `<pre>` that lxml keeps and browsers drop. Parsel text
+                        # nodes are plain strings without a parent, so the position comes from the caller.
                         text = _LEADING_NEWLINE.sub('', text)
                     push(text)
                     continue
@@ -88,7 +89,6 @@ def html_to_text(source: str | Selector) -> str:
                 if is_block_tag and last != '\n':
                     push('\n')
 
-    # If the document has a body, convert only the body, otherwise convert the whole document
-    _extract_text(selector.xpath('//body')[:1] or selector.xpath('/*'))
+    _extract_text(selector.xpath('/*'))
 
     return ''.join(parts).strip()
