@@ -56,6 +56,7 @@ from crawlee.events import (
 from crawlee.http_clients import HttpResponse, IHttpClient, ImpitHttpClient
 from crawlee.proxy_configuration import IProxyConfiguration, ProxyConfiguration, ProxyInfo
 from crawlee.request_loaders import (
+    AddRequestsResult,
     FinishedStatus,
     MinIntervalSignal,
     RateLimitedSignal,
@@ -80,7 +81,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from crawlee._types import JsonSerializable
-    from crawlee.storage_backends.models import ProcessedRequest
+    from crawlee.storage_backends.models import ProcessedRequest, RequestQueueMetadata
 
 
 async def test_processes_requests_from_explicit_queue() -> None:
@@ -2619,9 +2620,10 @@ async def test_destroy_before_dispatching_ends_run(monkeypatch: pytest.MonkeyPat
     adding_started = asyncio.Event()
     adding_released = asyncio.Event()
 
-    async def add_requests(*_: object, **__: object) -> None:
+    async def add_requests(*_: object, **__: object) -> AddRequestsResult:
         adding_started.set()
         await adding_released.wait()
+        return AddRequestsResult()
 
     monkeypatch.setattr(crawler, 'add_requests', add_requests)
     run_task = asyncio.create_task(crawler.run(['https://b.placeholder.com']))
@@ -2986,13 +2988,279 @@ async def test_max_requests_per_crawl(*, use_failed_requests: bool) -> None:
             raise RuntimeError('Arbitrary crash for testing purposes')
         processed_urls.append(context.request.url)
 
-    stats = await crawler.run(start_urls)
+    # Added past the crawler, which would leave out the requests over `max_requests_per_crawl`.
+    request_manager = await crawler.get_request_manager()
+    await request_manager.add_requests(start_urls)
+    stats = await crawler.run()
 
     # Verify that only 3 out of the 5 provided URLs were made
     if not use_failed_requests:
         assert len(processed_urls) == 3
         assert stats.requests_succeeded == 3
     assert stats.requests_total == 3
+
+
+@pytest.mark.parametrize(
+    'kwargs',
+    [
+        pytest.param(EnqueueLinksKwargs(), id='no-call-limit'),
+        pytest.param(EnqueueLinksKwargs(limit=2), id='call-limit-above-the-rest'),
+    ],
+)
+async def test_handler_adds_stop_at_crawl_limit(kwargs: EnqueueLinksKwargs) -> None:
+    """Handled and pending requests use up `max_requests_per_crawl` for handler adds, and the rest is skipped."""
+    # One request at a time, so the first request is handled before the second one adds the links.
+    crawler = BasicCrawler(
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        max_requests_per_crawl=3,
+    )
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+    results = list[AddRequestsResult]()
+    start_url = 'https://someplace.com/start'
+    links = [start_url, 'https://someplace.com/1', 'https://someplace.com/2', 'https://someplace.com/3']
+
+    @crawler.router.handler('start')
+    async def start_handler(context: BasicCrawlingContext) -> None:
+        results.append(await context.add_requests(links, **kwargs))
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        pass
+
+    await crawler.run(['https://someplace.com/first', Request.from_url(start_url, label='start')])
+
+    # One request is handled and the adding one is pending, so the limit leaves room for one new request.
+    [result] = results
+    assert {request.unique_key: request.was_already_present for request in result.processed_requests} == {
+        links[0]: True,
+        links[1]: False,
+    }
+    assert [request.url for request in result.requests_over_limit] == links[2:]
+    assert [(call.args[0].url, call.args[1]) for call in on_skipped.await_args_list] == [
+        (url, 'limit') for url in links[2:]
+    ]
+
+
+async def test_crawl_limit_skips_other_queue() -> None:
+    """Handler adds to another queue don't count towards `max_requests_per_crawl`."""
+    crawler = BasicCrawler(max_requests_per_crawl=1)
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+    links = ['https://someplace.com/1', 'https://someplace.com/2']
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(links, rq_name='other-queue')
+
+    await crawler.run(['https://someplace.com/start'])
+
+    other_queue = await RequestQueue.open(name='other-queue')
+    assert await other_queue.get_total_count() == 2
+    on_skipped.assert_not_awaited()
+
+
+async def test_add_requests_stops_at_crawl_limit() -> None:
+    """`crawler.add_requests()` waits for every batch and adds only the new requests `max_requests_per_crawl` leaves."""
+    crawler = BasicCrawler(max_requests_per_crawl=2)
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+    urls = [f'https://someplace.com/{index}' for index in range(4)]
+
+    result = await crawler.add_requests(urls, batch_size=1)
+
+    assert [request.unique_key for request in result.processed_requests] == urls[:2]
+    assert [request.url for request in result.requests_over_limit] == urls[2:]
+    assert [(call.args[0].url, call.args[1]) for call in on_skipped.await_args_list] == [
+        (url, 'limit') for url in urls[2:]
+    ]
+
+
+async def test_add_requests_timeout_needs_wait() -> None:
+    """Under `max_requests_per_crawl`, a timeout without `wait_for_all_requests_to_be_added` cancels no batch."""
+    crawler = BasicCrawler(max_requests_per_crawl=10)
+    urls = [f'https://someplace.com/{index}' for index in range(4)]
+
+    result = await crawler.add_requests(urls, batch_size=1, wait_for_all_requests_to_be_added_timeout=timedelta(0))
+
+    assert [request.unique_key for request in result.processed_requests] == urls
+
+
+@pytest.mark.parametrize(
+    ('limit', 'expected_over_limit'),
+    [
+        pytest.param(1, ['https://someplace.com/2'], id='stored-request-not-counted'),
+        pytest.param(-1, ['https://someplace.com/1', 'https://someplace.com/2'], id='negative-adds-nothing'),
+    ],
+)
+async def test_add_requests_limit_counts_new(
+    caplog: pytest.LogCaptureFixture, limit: int, expected_over_limit: list[str]
+) -> None:
+    """`limit` counts only new requests and a negative one adds nothing, without the crawl limit log."""
+    crawler = BasicCrawler(max_requests_per_crawl=100)
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+    links = ['https://someplace.com/start', 'https://someplace.com/1', 'https://someplace.com/2']
+
+    @crawler.router.handler('start')
+    async def start_handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(links, limit=limit)
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        pass
+
+    with caplog.at_level(logging.INFO):
+        await crawler.run([Request.from_url(links[0], label='start')])
+
+    assert [(call.args[0].url, call.args[1]) for call in on_skipped.await_args_list] == [
+        (url, 'limit') for url in expected_over_limit
+    ]
+    assert not [record for record in caplog.records if 'requests per crawl' in record.getMessage()]
+
+
+async def test_adds_past_exceeded_crawl_limit() -> None:
+    """With more pending requests than `max_requests_per_crawl`, an add leaves out all its requests."""
+    rq = await RequestQueue.open()
+    await rq.add_requests(['https://someplace.com/1', 'https://someplace.com/2'])
+    crawler = BasicCrawler(request_manager=rq, max_requests_per_crawl=1)
+
+    result = await crawler.add_requests(['https://someplace.com/3'])
+
+    assert [request.url for request in result.requests_over_limit] == ['https://someplace.com/3']
+    assert await rq.get_total_count() == 2
+
+
+async def test_crawl_limit_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    """Adding requests over `max_requests_per_crawl` logs once that the crawler reached the limit."""
+    crawler = BasicCrawler(max_requests_per_crawl=1)
+
+    with caplog.at_level(logging.INFO):
+        await crawler.add_requests(['https://someplace.com/1', 'https://someplace.com/2'])
+        await crawler.add_requests(['https://someplace.com/3'])
+
+    assert [record.getMessage() for record in caplog.records if 'requests per crawl' in record.getMessage()] == [
+        'The crawler reached its limit of 1 requests per crawl, so it adds no more requests.'
+    ]
+
+
+def _yield_after_metadata_read(rq: RequestQueue, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the backend of `rq` yield after reading its metadata, as a backend that awaits I/O does."""
+    get_metadata = rq._backend.get_metadata
+
+    async def read_then_yield() -> RequestQueueMetadata:
+        metadata = await get_metadata()
+        await asyncio.sleep(0)
+        return metadata
+
+    monkeypatch.setattr(rq._backend, 'get_metadata', AsyncMock(side_effect=read_then_yield))
+
+
+async def test_concurrent_adds_share_crawl_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent `crawler.add_requests()` calls together add only the new requests `max_requests_per_crawl` leaves."""
+    rq = await RequestQueue.open()
+    _yield_after_metadata_read(rq, monkeypatch)
+    crawler = BasicCrawler(request_manager=rq, max_requests_per_crawl=2)
+    urls = [f'https://someplace.com/{index}' for index in range(4)]
+
+    _, second_result = await asyncio.gather(crawler.add_requests(urls[:2]), crawler.add_requests(urls[2:]))
+
+    assert await rq.get_total_count() == 2
+    assert [request.url for request in second_result.requests_over_limit] == urls[2:]
+
+
+async def test_handler_adds_share_crawl_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Request handlers that add at the same time together add only the new requests `max_requests_per_crawl` leaves."""
+    rq = await RequestQueue.open()
+    _yield_after_metadata_read(rq, monkeypatch)
+    crawler = BasicCrawler(
+        request_manager=rq,
+        concurrency_settings=ConcurrencySettings(min_concurrency=2, desired_concurrency=2, max_concurrency=2),
+        max_requests_per_crawl=4,
+    )
+    both_started = asyncio.Barrier(2)
+
+    @crawler.router.handler('start')
+    async def start_handler(context: BasicCrawlingContext) -> None:
+        await both_started.wait()
+        await context.add_requests([f'{context.request.url}/1', f'{context.request.url}/2'])
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        pass
+
+    await crawler.run([Request.from_url(f'https://someplace.com/{index}', label='start') for index in range(2)])
+
+    # The two requests are pending while their handlers add, so the limit leaves room for two new requests.
+    assert await rq.get_total_count() == 4
+
+
+async def test_add_limit_spans_runs() -> None:
+    """Adds count the earlier runs towards `max_requests_per_crawl`, so a repeated `run()` skips its requests."""
+    crawler = BasicCrawler(request_handler=AsyncMock(), max_requests_per_crawl=1)
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+
+    await crawler.run(['https://someplace.com/1'])
+    await crawler.run(['https://someplace.com/2'])
+
+    assert [(call.args[0].url, call.args[1]) for call in on_skipped.await_args_list] == [
+        ('https://someplace.com/2', 'limit')
+    ]
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.get_total_count() == 1
+
+
+async def test_over_limit_kept_for_next_run() -> None:
+    """Requests over the crawl limit that a handler adds to the queue itself are left for the crawler of a later run."""
+    request_queue = await RequestQueue.open(name='crawled-in-parts')
+    handled_urls = list[str]()
+    over_limit_urls = list[str]()
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        handled_urls.append(context.request.url)
+        if context.request.label == 'start':
+            result = await context.add_requests([f'https://someplace.com/{i}' for i in range(3)])
+            over_limit_urls.extend(request.url for request in result.requests_over_limit)
+            await request_queue.add_requests(result.requests_over_limit)
+
+    for _ in range(2):
+        crawler = BasicCrawler(
+            request_manager=request_queue,
+            request_handler=handler,
+            max_requests_per_crawl=2,
+            concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        )
+        await crawler.run([Request.from_url('https://someplace.com/start', label='start')])
+
+    assert over_limit_urls == ['https://someplace.com/1', 'https://someplace.com/2']
+    assert handled_urls == ['https://someplace.com/start', *(f'https://someplace.com/{i}' for i in range(3))]
+
+
+async def test_add_requests_while_run_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`crawler.add_requests()` adds requests under `max_requests_per_crawl` while a starting run loads statistics."""
+    crawler = BasicCrawler(max_requests_per_crawl=1, keep_alive=True)
+    crawler.router.default_handler(AsyncMock())
+    state = crawler.statistics._state
+    load_state = state._load_saved_state
+    release_load = asyncio.Event()
+
+    async def load_on_release() -> None:
+        await release_load.wait()
+        await load_state()
+
+    monkeypatch.setattr(state, '_load_saved_state', AsyncMock(side_effect=load_on_release))
+    run_task = asyncio.create_task(crawler.run())
+
+    try:
+        await poll_until_condition(lambda: crawler.statistics.active)
+        result = await crawler.add_requests(['https://someplace.com/1'])
+    finally:
+        release_load.set()
+        crawler.stop()
+        await run_task
+
+    assert [request.unique_key for request in result.processed_requests] == ['https://someplace.com/1']
 
 
 async def test_max_crawl_depth() -> None:
@@ -3081,7 +3349,10 @@ async def test_request_limit_spans_runs() -> None:
     crawler = BasicCrawler(request_handler=handler, max_requests_per_crawl=1)
 
     await crawler.run(['https://a.placeholder.com'])
-    await crawler.run(['https://b.placeholder.com'])
+    # Added past the crawler, which would leave out the request over `max_requests_per_crawl`.
+    request_manager = await crawler.get_request_manager()
+    await request_manager.add_request('https://b.placeholder.com')
+    await crawler.run()
 
     handler.assert_awaited_once()
 
@@ -3471,6 +3742,17 @@ async def test_crawler_over_exhausted_queue_warns(caplog: pytest.LogCaptureFixtu
     assert 'holds 2 requests,' in warnings[0]
 
 
+async def test_run_past_crawl_limit_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
+    """A repeated run that starts with `max_requests_per_crawl` reached doesn't suggest purging the queue."""
+    crawler = BasicCrawler(request_handler=AsyncMock(), max_requests_per_crawl=1)
+    await crawler.run(['https://a.placeholder.com'])
+
+    with caplog.at_level(logging.WARNING):
+        await crawler.run(['https://b.placeholder.com'])
+
+    assert processed_no_requests_warnings(caplog) == []
+
+
 async def test_run_with_nothing_to_crawl_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
     """A run over an empty queue processes nothing without warning."""
     crawler = BasicCrawler()
@@ -3734,8 +4016,11 @@ async def test_stop_logged_once(caplog: pytest.LogCaptureFixture) -> None:
         # Finish one by one, so that the crawler is asked for new requests several times after the limit is reached.
         await asyncio.sleep(0.05 * start_urls.index(context.request.url))
 
+    # Added past the crawler, which would leave out the requests over `max_requests_per_crawl`.
+    request_manager = await crawler.get_request_manager()
+    await request_manager.add_requests(start_urls)
     with caplog.at_level(logging.INFO, logger='crawlee'):
-        await crawler.run(start_urls)
+        await crawler.run()
 
     assert caplog.text.count('Crawler.stop() was called') == 1
     assert caplog.text.count('No new requests are allowed') == 1
@@ -6406,7 +6691,9 @@ async def test_max_requests_per_crawl_precedes_stall() -> None:
             )
         )
 
-    stats = await crawler.run([THROTTLED_URL, 'https://free.placeholder.com/slow'])
+    # Added past the crawler, which would leave out the request over `max_requests_per_crawl`.
+    await throttler.add_requests([THROTTLED_URL, 'https://free.placeholder.com/slow'])
+    stats = await crawler.run()
 
     assert stall_live == [True]
     assert stats.requests_succeeded == 1

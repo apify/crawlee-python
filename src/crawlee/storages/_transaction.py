@@ -58,8 +58,9 @@ class StorageTransaction:
         self._defer_request_queue_adds = defer_request_queue_adds
         self._dataset_items: dict[Dataset, DatasetItemSnapshots] = {}
         self._key_value_store_changes: dict[KeyValueStore, dict[str, KeyValueStoreRecord | None]] = {}
-        self._request_queue_adds: dict[RequestQueue, dict[str, tuple[Request, bool]]] = {}
-        """The deferred requests of each queue by unique key, each with its `forefront` flag."""
+        self._request_queue_adds: dict[RequestQueue, dict[str, tuple[Request, bool, bool]]] = {}
+        """The deferred requests of each queue by unique key, each with its `forefront` flag and whether the add
+        reported it as new to the queue."""
         self._after_commit_callbacks: list[Callable[[], None]] = []
 
     @property
@@ -98,27 +99,35 @@ class StorageTransaction:
         """Return the records recorded for `key_value_store` by key, with `None` for a deleted record."""
         return self._key_value_store_changes.get(key_value_store, {})
 
-    def record_request_queue_add(self, request_queue: RequestQueue, request: Request, *, forefront: bool) -> bool:
+    def record_request_queue_add(
+        self, request_queue: RequestQueue, request: Request, *, forefront: bool, is_new: bool
+    ) -> bool:
         """Record a request added to `request_queue`, and return whether the transaction already holds it.
 
         A request already held isn't recorded again, as the queue doesn't add a request it already has. A forefront add
-        moves it to the front, as the queue does.
+        moves it to the front, as the queue does. `is_new` tells whether the add reports the request as new to the
+        queue.
         """
         requests = self._request_queue_adds.setdefault(request_queue, {})
         if request.unique_key in requests:
             if forefront:
-                recorded_request, _ = requests.pop(request.unique_key)
-                requests[request.unique_key] = (recorded_request, True)
+                recorded_request, _, was_new = requests.pop(request.unique_key)
+                requests[request.unique_key] = (recorded_request, True, was_new)
             return True
 
         # A copy, so that a change to the request after the call doesn't change what's added.
-        requests[request.unique_key] = (request.model_copy(deep=True), forefront)
+        requests[request.unique_key] = (request.model_copy(deep=True), forefront, is_new)
         return False
 
     def get_request_queue_add(self, request_queue: RequestQueue, unique_key: str) -> Request | None:
         """Return the request recorded for `request_queue` under `unique_key`, if any."""
         recorded = self._request_queue_adds.get(request_queue, {}).get(unique_key)
         return None if recorded is None else recorded[0]
+
+    def count_new_request_queue_adds(self, request_queue: RequestQueue) -> int:
+        """Return how many of the requests recorded for `request_queue` the adds reported as new to it."""
+        requests = self._request_queue_adds.get(request_queue, {})
+        return sum(is_new for _, _, is_new in requests.values())
 
     def after_commit(self, callback: Callable[[], None]) -> None:
         """Register a callback that `commit` calls after applying the recorded writes.
@@ -153,7 +162,7 @@ class StorageTransaction:
         return StorageTransactionView(
             dataset_items={dataset.id: list(items) for dataset, items in self._dataset_items.items()},
             enqueued_requests={
-                request_queue.id: [request for request, _ in requests.values()]
+                request_queue.id: [request for request, _, _ in requests.values()]
                 for request_queue, requests in self._request_queue_adds.items()
             },
             key_value_store_changes={
@@ -183,7 +192,7 @@ class StorageTransaction:
             for request_queue, requests in self._request_queue_adds.items():
                 for forefront in (False, True):
                     batch = [
-                        request for request, request_forefront in requests.values() if request_forefront is forefront
+                        request for request, request_forefront, _ in requests.values() if request_forefront is forefront
                     ]
                     if batch:
                         await request_queue.add_requests(

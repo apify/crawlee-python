@@ -196,6 +196,11 @@ class RecoverableState(Generic[TStateModel]):
         """Check if `initialize` has finished loading the state and `teardown` wasn't called since."""
         return self._initialized
 
+    @property
+    def is_loaded(self) -> bool:
+        """Check if `initialize` has loaded the state. The state stays loaded after `teardown`."""
+        return self._record_loaded
+
     def reset(self) -> None:
         """Reset the in-memory state to the default values, leaving any persisted record alone.
 

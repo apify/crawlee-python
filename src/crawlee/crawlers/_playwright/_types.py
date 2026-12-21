@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from crawlee import RequestTransformAction
     from crawlee._request import RequestOptions
     from crawlee._types import EnqueueLinksKwargs, JsonSerializable
+    from crawlee.request_loaders import AddRequestsResult
 
 
 @docs_group('Functions')
@@ -83,7 +84,7 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> None:
+    ) -> AddRequestsResult:
         """Call dunder method.
 
         Args:
@@ -107,6 +108,9 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
                 can be provided.
             **kwargs: Options for filtering the requests. As with `enqueue_links`, the `strategy` defaults to
                 `same-hostname`.
+
+        Returns:
+            The requests the call processed and the requests over `limit` or `max_requests_per_crawl`.
         """
 
 

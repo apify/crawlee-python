@@ -18,6 +18,7 @@ from crawlee.storage_backends._base import RequestQueueBackend
 from crawlee.storage_backends.models import AddRequestsResponse, ProcessedRequest, UnprocessedRequest
 from crawlee.storages import RequestQueue
 from crawlee.storages._storage_instance_manager import StorageInstanceManager
+from crawlee.storages._transaction import StorageTransaction
 from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
@@ -690,10 +691,13 @@ async def test_get_request_by_id(rq: RequestQueue) -> None:
     assert retrieved_request.url == 'https://example.com'
 
 
-async def test_get_non_existent_request(rq: RequestQueue) -> None:
-    """Test retrieving a request that doesn't exist."""
-    non_existent_request = await rq.get_request('non-existent-id')
+async def test_get_non_existent_request(rq: RequestQueue, caplog: pytest.LogCaptureFixture) -> None:
+    """Test retrieving a request that doesn't exist, which logs no warning."""
+    with caplog.at_level(logging.WARNING):
+        non_existent_request = await rq.get_request('non-existent-id')
+
     assert non_existent_request is None
+    assert [record.message for record in caplog.records] == []
 
 
 async def test_reclaim_request(rq: RequestQueue) -> None:
@@ -1207,6 +1211,215 @@ async def test_batch_size_below_one_raises(rq: RequestQueue, monkeypatch: pytest
     add_batch.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ('batch_size', 'known'),
+    [
+        pytest.param(1, False, id='batch-per-request'),
+        pytest.param(1000, False, id='one-batch'),
+        pytest.param(1000, True, id='known-request'),
+    ],
+)
+async def test_add_requests_stops_at_max_new(rq: RequestQueue, batch_size: int, *, known: bool) -> None:
+    """Test that only `max_new_requests` new requests are added, stored ones don't count, and the rest is returned."""
+    await rq.add_request('https://example.com/stored')
+    if not known:
+        # This queue doesn't know the stored request, so the storage backend tells that it isn't new.
+        rq = RequestQueue(rq._backend, id=rq.id, name=rq.name)
+    urls = ['https://example.com/stored', 'https://example.com/1', 'https://example.com/2', 'https://example.com/3']
+
+    result = await rq.add_requests(
+        urls,
+        batch_size=batch_size,
+        wait_time_between_batches=timedelta(0),
+        wait_for_all_requests_to_be_added=True,
+        max_new_requests=2,
+    )
+
+    assert {request.unique_key: request.was_already_present for request in result.processed_requests} == {
+        'https://example.com/stored': True,
+        'https://example.com/1': False,
+        'https://example.com/2': False,
+    }
+    assert [request.url for request in result.requests_over_limit] == ['https://example.com/3']
+    assert await rq.get_total_count() == 3
+
+
+@pytest.mark.parametrize(
+    ('deferred', 'forefront'),
+    [
+        pytest.param(False, False, id='added-right-away'),
+        pytest.param(True, False, id='deferred'),
+        pytest.param(True, True, id='deferred-forefront'),
+    ],
+)
+async def test_known_requests_not_over_limit(
+    monkeypatch: pytest.MonkeyPatch, *, deferred: bool, forefront: bool
+) -> None:
+    """Test that once the limit is used up, only the unknown requests are over it, without a storage backend call."""
+    rq = await RequestQueue.open(storage_backend=MemoryStorageBackend())
+    await rq.add_request('https://example.com/known')
+    urls = ['https://example.com/new', 'https://example.com/known', 'https://example.com/just-added']
+
+    with StorageTransaction(defer_request_queue_adds=True).activate() if deferred else nullcontext():
+        await rq.add_request('https://example.com/just-added')
+        add_batch = AsyncMock(wraps=rq._backend.add_batch_of_requests)
+        monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_batch)
+        get_request = AsyncMock(wraps=rq._backend.get_request)
+        monkeypatch.setattr(rq._backend, 'get_request', get_request)
+
+        result = await rq.add_requests(urls, forefront=forefront, max_new_requests=0)
+
+    assert [(request.unique_key, request.was_already_present) for request in result.processed_requests] == [
+        ('https://example.com/known', True),
+        ('https://example.com/just-added', True),
+    ]
+    assert [request.url for request in result.requests_over_limit] == ['https://example.com/new']
+    add_batch.assert_not_awaited()
+    get_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ('max_new_requests', 'over_limit'),
+    [
+        pytest.param(0, ['https://example.com/new-1', 'https://example.com/new-2'], id='limit-used-up'),
+        pytest.param(1, ['https://example.com/new-2'], id='room-for-one'),
+    ],
+)
+async def test_forefront_moves_known_past_limit(rq: RequestQueue, max_new_requests: int, over_limit: list[str]) -> None:
+    """Test that a forefront add moves every known request to the front, whatever `max_new_requests` leaves."""
+    known_urls = ['https://example.com/known-1', 'https://example.com/known-2']
+    await rq.add_requests(['https://example.com/first', *known_urls])
+
+    result = await rq.add_requests(
+        ['https://example.com/new-1', known_urls[0], 'https://example.com/new-2', known_urls[1]],
+        forefront=True,
+        batch_size=1,
+        wait_time_between_batches=timedelta(0),
+        wait_for_all_requests_to_be_added=True,
+        max_new_requests=max_new_requests,
+    )
+
+    assert [request.url for request in result.requests_over_limit] == over_limit
+    present_keys = {request.unique_key for request in result.processed_requests if request.was_already_present}
+    assert present_keys == set(known_urls)
+    fetched_urls = []
+    while request := await rq.fetch_next_request():
+        fetched_urls.append(request.url)
+    assert len(fetched_urls) == 3 + max_new_requests
+    assert fetched_urls[-1] == 'https://example.com/first'
+
+
+async def test_forefront_past_limit_without_wait(rq: RequestQueue) -> None:
+    """Test that a call that doesn't wait leaves known requests out of those over the limit and moves them later."""
+    known_urls = ['https://example.com/known-1', 'https://example.com/known-2']
+    await rq.add_requests(['https://example.com/first', *known_urls])
+
+    result = await rq.add_requests(
+        ['https://example.com/new', *known_urls],
+        forefront=True,
+        batch_size=1,
+        wait_time_between_batches=timedelta(0),
+        max_new_requests=0,
+    )
+
+    assert [request.unique_key for request in result.processed_requests] == known_urls[:1]
+    assert [request.url for request in result.requests_over_limit] == ['https://example.com/new']
+    await poll_until_condition(lambda: not rq._add_requests_tasks)
+    request = await rq.fetch_next_request()
+    assert request is not None
+    assert request.url == known_urls[1]
+
+
+async def test_unreached_limit_keeps_forefront_order(rq: RequestQueue) -> None:
+    """Test that with `max_new_requests` that isn't reached, a forefront add orders new and known requests as given."""
+    await rq.add_requests(['https://example.com/first', 'https://example.com/known'])
+
+    await rq.add_requests(
+        ['https://example.com/new-1', 'https://example.com/known', 'https://example.com/new-2'],
+        forefront=True,
+        wait_time_between_batches=timedelta(0),
+        wait_for_all_requests_to_be_added=True,
+        max_new_requests=10,
+    )
+
+    fetched_urls = []
+    while request := await rq.fetch_next_request():
+        fetched_urls.append(request.url)
+    # The last request added to the front is fetched first.
+    assert fetched_urls == [
+        'https://example.com/new-2',
+        'https://example.com/known',
+        'https://example.com/new-1',
+        'https://example.com/first',
+    ]
+
+
+@pytest.mark.parametrize(
+    'eager_tasks',
+    [
+        pytest.param(False, id='default-task-factory'),
+        pytest.param(True, id='eager-task-factory'),
+    ],
+)
+async def test_add_requests_reports_first_batch(rq: RequestQueue, *, eager_tasks: bool) -> None:
+    """Test that the result covers only the first batch when the call doesn't wait for every batch."""
+    if eager_tasks and sys.version_info < (3, 12):
+        pytest.skip('`asyncio.eager_task_factory` was added in Python 3.12.')
+
+    urls = [f'https://example.com/{i}' for i in range(4)]
+    loop = asyncio.get_running_loop()
+    original_task_factory = loop.get_task_factory()
+    if eager_tasks:
+        loop.set_task_factory(asyncio.eager_task_factory)
+
+    try:
+        result = await rq.add_requests(urls, batch_size=2, wait_time_between_batches=timedelta(0), max_new_requests=3)
+    finally:
+        loop.set_task_factory(original_task_factory)
+
+    await poll_until_condition(lambda: not rq._add_requests_tasks)
+    assert await rq.get_total_count() == 3
+    assert {request.unique_key for request in result.processed_requests} == set(urls[:2])
+    assert result.requests_over_limit == []
+
+
+async def test_add_requests_result_after_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that after the wait times out, the result covers every batch added until then."""
+    rq = await RequestQueue.open(storage_backend=MemoryStorageBackend())
+    add_batch = rq._backend.add_batch_of_requests
+
+    async def block_third_batch(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/3':
+            await asyncio.Event().wait()
+        return await add_batch(requests, forefront=forefront)
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', AsyncMock(side_effect=block_third_batch))
+
+    result = await rq.add_requests(
+        [f'https://example.com/{i}' for i in range(1, 6)],
+        batch_size=1,
+        wait_time_between_batches=timedelta(0),
+        wait_for_all_requests_to_be_added=True,
+        wait_for_all_requests_to_be_added_timeout=timedelta(seconds=0.1),
+        max_new_requests=3,
+    )
+
+    processed_keys = [request.unique_key for request in result.processed_requests]
+    assert processed_keys == ['https://example.com/1', 'https://example.com/2']
+    assert result.requests_over_limit == []
+
+
+async def test_negative_max_new_raises(rq: RequestQueue, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a negative `max_new_requests` raises before any request is added."""
+    add_batch = AsyncMock(wraps=rq._backend.add_batch_of_requests)
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_batch)
+
+    with pytest.raises(ValueError, match='must not be negative'):
+        await rq.add_requests(['https://example.com/1', 'https://example.com/2'], max_new_requests=-1)
+
+    add_batch.assert_not_awaited()
+
+
 async def test_get_pending_count(rq: RequestQueue) -> None:
     """Test that the pending count leaves out the handled requests."""
     await rq.add_requests(['https://example.com/1', 'https://example.com/2', 'https://example.com/3'])
@@ -1216,6 +1429,56 @@ async def test_get_pending_count(rq: RequestQueue) -> None:
     await rq.mark_request_as_handled(request)
 
     assert await rq.get_pending_count() == 2
+
+
+async def test_pending_count_includes_adds_in_progress(rq: RequestQueue, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that the pending count includes each request that calls in progress are adding once."""
+    add_batch = rq._backend.add_batch_of_requests
+    both_adding = asyncio.Barrier(3)
+    release = asyncio.Event()
+
+    async def add_on_release(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        await both_adding.wait()
+        await release.wait()
+        return await add_batch(requests, forefront=forefront)
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', AsyncMock(side_effect=add_on_release))
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        group.create_task(rq.add_requests(['https://example.com/1', 'https://example.com/2']))
+        group.create_task(rq.add_requests(['https://example.com/2', 'https://example.com/3']))
+        await both_adding.wait()
+        assert await rq.get_pending_count() == 3
+        release.set()
+
+    assert await rq.get_pending_count() == 3
+
+
+async def test_pending_count_during_forefront_readd(rq: RequestQueue, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that the pending count includes a known request once while a forefront add moves it."""
+    await rq.add_request('https://example.com')
+    add_batch = rq._backend.add_batch_of_requests
+    pending_counts = list[int]()
+
+    async def count_and_add(requests: Sequence[Request], *, forefront: bool = False) -> AddRequestsResponse:
+        pending_counts.append(await rq.get_pending_count())
+        return await add_batch(requests, forefront=forefront)
+
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', AsyncMock(side_effect=count_and_add))
+
+    await rq.add_request('https://example.com', forefront=True)
+
+    assert pending_counts == [1]
+
+
+async def test_pending_count_drops_failed_add(rq: RequestQueue, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that the pending count doesn't include the requests of an add that failed."""
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', AsyncMock(side_effect=RuntimeError('Add failed')))
+
+    with pytest.raises(RuntimeError, match='Add failed'):
+        await rq.add_requests(['https://example.com/1'])
+
+    assert await rq.get_pending_count() == 0
 
 
 async def test_mark_sets_handled_at_on_success(rq: RequestQueue) -> None:

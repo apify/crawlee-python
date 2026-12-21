@@ -450,7 +450,7 @@ class SqlRequestQueueBackend(
             request_db = result.scalar_one_or_none()
 
             if request_db is None:
-                logger.warning('Request with ID "%s" not found in the queue.', unique_key)
+                logger.debug('Request with ID "%s" not found in the queue.', unique_key)
                 return None
 
             await self._add_buffer_record(session)
