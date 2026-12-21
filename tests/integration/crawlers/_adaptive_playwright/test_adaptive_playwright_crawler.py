@@ -1455,6 +1455,34 @@ async def test_enqueue_links_by_clicking_elements(server_url: URL) -> None:
     assert visited == [str(server_url / 'clicked')]
 
 
+async def test_list_downloads(server_url: URL) -> None:
+    """Test that the downloads are available in the browser sub crawler, and raise in the static one."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        max_request_retries=0,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([0])),
+    )
+    static_handler = Mock()
+    names = list[str]()
+
+    @crawler.router.default_handler
+    async def handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            list_downloads = context.list_downloads
+        except AdaptiveContextError:
+            static_handler()
+            raise
+        async with context.page.expect_download():
+            await context.page.click('a')
+        names.extend(download.suggested_filename for download in list_downloads())
+
+    file_url = (server_url / 'file').with_query(content_disposition='attachment; filename="report.bin"')
+    content = f"<a href='{file_url}'>file</a>"
+    await crawler.run([str((server_url / 'echo_content').with_query(content=content))])
+
+    static_handler.assert_called_once_with()
+    assert names == ['report.bin']
+
+
 @pytest.mark.parametrize('is_async', [pytest.param(False, id='sync'), pytest.param(True, id='async')])
 async def test_should_propagate_error_retries_without_browser_fallback(*, is_async: bool) -> None:
     """Propagate static HTTP pipeline errors into normal retry handling without browser fallback."""

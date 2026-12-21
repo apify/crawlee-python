@@ -59,6 +59,7 @@ from crawlee.errors import (
     ContextPipelineInitializationError,
     ContextPipelineInterruptedError,
     CriticalError,
+    DownloadStartedError,
     HttpClientStatusCodeError,
     HttpStatusCodeError,
     NonRetryableError,
@@ -1673,8 +1674,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             context.request.state = RequestState.ERROR
             raise
 
-        # A session error has already retired the session.
-        if mark_session_bad and not isinstance(error, SessionError):
+        # A session error has already retired the session, and a download says nothing about the session.
+        if mark_session_bad and not isinstance(error, (SessionError, DownloadStartedError)):
             context.session.mark_bad()
 
     async def _handle_failed_request(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:

@@ -1,0 +1,52 @@
+import asyncio
+
+from crawlee.crawlers import (
+    BasicCrawlingContext,
+    PlaywrightCrawler,
+    PlaywrightCrawlingContext,
+)
+from crawlee.errors import DownloadStartedError
+from crawlee.storages import sanitize_key
+
+
+async def main() -> None:
+    crawler = PlaywrightCrawler(
+        max_requests_per_crawl=10,  # Limit the max requests per crawl.
+    )
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        context.log.info('Processing %s ...', context.request.url)
+
+        # List the files that the page started to download.
+        for download in context.list_downloads():
+            context.log.info('The page downloads %s', download.suggested_filename)
+
+    # The URL of a file has no page, so the request ends up here.
+    @crawler.error_handler
+    async def error_handler(context: BasicCrawlingContext, error: Exception) -> None:
+        if not isinstance(error, DownloadStartedError) or error.download is None:
+            return
+
+        # Wait for the download to finish and save the file to the default
+        # key-value store.
+        path = await error.download.path()
+        kvs = await context.get_key_value_store()
+        await kvs.set_value(
+            key=sanitize_key(error.download.suggested_filename),
+            value=await asyncio.to_thread(path.read_bytes),
+        )
+
+        # The file is saved, so there is no need for another attempt.
+        context.request.no_retry = True
+
+    await crawler.run(
+        [
+            'https://github.com/apify/crawlee-python',
+            'https://github.com/apify/crawlee-python/archive/refs/tags/v1.0.0.zip',
+        ]
+    )
+
+
+if __name__ == '__main__':
+    asyncio.run(main())

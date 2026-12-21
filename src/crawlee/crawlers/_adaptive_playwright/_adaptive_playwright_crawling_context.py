@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
     from typing import Self
 
-    from playwright.async_api import Page, Response
+    from playwright.async_api import Download, Page, Response
 
     from crawlee.crawlers._playwright._types import (
         BlockRequestsFunction,
@@ -48,6 +48,7 @@ class AdaptivePlaywrightCrawlingContext(
 
     _response: Response | None = None
     _infinite_scroll: Callable[[], Awaitable[None]] | None = None
+    _list_downloads: Callable[[], list[Download]] | None = None
     _enqueue_links_by_clicking_elements: EnqueueLinksByClickingElementsFunction | None = None
     _page: Page | None = None
 
@@ -71,6 +72,16 @@ class AdaptivePlaywrightCrawlingContext(
         if not self._infinite_scroll:
             raise AdaptiveContextError('Page was not crawled with PlaywrightCrawler.')
         return self._infinite_scroll
+
+    @property
+    def list_downloads(self) -> Callable[[], list[Download]]:
+        """A function to get the Playwright `Download` objects of the files that the page started to download.
+
+        Raises `AdaptiveContextError` if accessed during static crawling.
+        """
+        if not self._list_downloads:
+            raise AdaptiveContextError('Page was not crawled with PlaywrightCrawler.')
+        return self._list_downloads
 
     @property
     def enqueue_links_by_clicking_elements(self) -> EnqueueLinksByClickingElementsFunction:
@@ -202,6 +213,7 @@ class AdaptivePlaywrightCrawlingContext(
         context_kwargs['_response'] = context_kwargs.pop('response')
         context_kwargs['_page'] = context_kwargs.pop('page')
         context_kwargs['_infinite_scroll'] = context_kwargs.pop('infinite_scroll')
+        context_kwargs['_list_downloads'] = context_kwargs.pop('list_downloads')
         context_kwargs['_enqueue_links_by_clicking_elements'] = context_kwargs.pop('enqueue_links_by_clicking_elements')
         # This might not be always available.
         protocol_guess = await context_kwargs['_page'].evaluate('() => performance.getEntries()[0]?.nextHopProtocol')
@@ -309,6 +321,8 @@ class AdaptivePlaywrightPostNavCrawlingContext(HttpCrawlingContext):
         # block_requests and goto_options are useful only on pre-navigation contexts.
         context_kwargs.pop('block_requests', None)
         context_kwargs.pop('goto_options', None)
+        # The downloads are available on the crawling context.
+        context_kwargs.pop('list_downloads', None)
 
         if isinstance(context, PlaywrightPostNavCrawlingContext):
             protocol_guess = await context_kwargs['_page'].evaluate(

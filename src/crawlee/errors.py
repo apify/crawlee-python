@@ -1,17 +1,21 @@
 from __future__ import annotations
 
-from typing import Generic
+from typing import TYPE_CHECKING, Generic
 
 from typing_extensions import TypeVar, override
 
 from crawlee._types import BasicCrawlingContext
 from crawlee._utils.docs import docs_group
 
+if TYPE_CHECKING:
+    from playwright.async_api import Download
+
 __all__ = [
     'ContextPipelineFinalizationError',
     'ContextPipelineInitializationError',
     'ContextPipelineInterruptedError',
     'CriticalError',
+    'DownloadStartedError',
     'HttpClientStatusCodeError',
     'HttpStatusCodeError',
     'NonRetryableError',
@@ -99,6 +103,22 @@ class ServiceConflictError(Exception):
 @docs_group('Errors')
 class ProxyError(SessionError):
     """Raised when a proxy is being blocked or malfunctions."""
+
+
+@docs_group('Errors')
+class DownloadStartedError(Exception):
+    """Raised when a browser navigation starts a file download, so there is no page to pass to the request handler.
+
+    The request is retried like after any other error, but the session isn't marked as bad.
+    """
+
+    def __init__(self, message: str, download: Download | None = None) -> None:
+        super().__init__(message)
+        self.download = download
+        """The Playwright `Download` object of the file, or `None` if the browser didn't report it in time.
+
+        Save the file in the error handler or in the failed request handler. It may be deleted after they finish.
+        """
 
 
 @docs_group('Errors')
