@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, NotRequired, Self, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, Self, cast
 
 from sqlalchemy import CursorResult, case, delete, exists, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -50,6 +50,16 @@ class _QueueMetadataUpdateParams(MetadataUpdateParams):
     delta_handled_request_count: NotRequired[int]
     delta_pending_request_count: NotRequired[int]
     delta_total_request_count: NotRequired[int]
+
+
+class _CachedRequest(NamedTuple):
+    """A request that this client has locked in the database and keeps for a later fetch."""
+
+    request: Request
+
+    blocked_until: tuple[datetime, ...]
+    """The lock expiries this client may have written for the request last: the one of the fetch or forefront reclaim,
+    and those of the re-locks whose outcome isn't known."""
 
 
 class SqlRequestQueueBackend(
@@ -97,7 +107,12 @@ class SqlRequestQueueBackend(
     """Human-readable storage type for error messages."""
 
     _DEFAULT_BLOCK_REQUEST_TIME = timedelta(minutes=3)
-    """How long a fetched request stays blocked unless a longer expected processing time is set."""
+    """How long a fetched request stays blocked unless the expected processing time plus `_BATCH_LOCK_SLACK` is
+    longer."""
+
+    _BATCH_LOCK_SLACK = timedelta(minutes=1)
+    """How much longer than the expected processing time a fetched batch stays blocked. A cached request handed out
+    within this time of the fetch keeps its lock, others are locked again."""
 
     _BUFFER_TABLE = RequestQueueMetadataBufferDb
     """SQLAlchemy model for metadata buffer."""
@@ -114,8 +129,8 @@ class SqlRequestQueueBackend(
         """
         super().__init__(id=id, storage_backend=storage_backend)
 
-        self._pending_fetch_cache: deque[Request] = deque()
-        """Cache for requests: ordered by sequence number."""
+        self._pending_fetch_cache: deque[_CachedRequest] = deque()
+        """Requests locked by this client for later fetches, in queue order."""
 
         self._fetch_lock = asyncio.Lock()
         """Lets one batch fetch of this client run at a time, so that a concurrent fetch takes from the batch instead of
@@ -427,37 +442,87 @@ class SqlRequestQueueBackend(
     @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def fetch_next_request(self) -> Request | None:
-        if self._pending_fetch_cache:
-            return self._pending_fetch_cache.popleft()
+        while True:
+            while self._pending_fetch_cache:
+                cached_request = self._pending_fetch_cache.popleft()
+                lock_left = min(cached_request.blocked_until) - datetime.now(UTC)
+                if lock_left >= self._block_request_time - self._BATCH_LOCK_SLACK:
+                    return cached_request.request
+                if await self._relock_cached_request(cached_request):
+                    return cached_request.request
 
-        async with self._fetch_lock:
-            # The batch fetched while this call waited for the lock may have filled the cache.
-            if self._pending_fetch_cache:
-                return self._pending_fetch_cache.popleft()
+            async with self._fetch_lock:
+                # The batch fetched while this call waited for the lock may have filled the cache. Its requests are
+                # handed out outside the lock, so that concurrent calls don't wait for each other's re-locks.
+                if not self._pending_fetch_cache:
+                    return await self._fetch_batch()
 
-            return await self._fetch_batch()
+    async def _relock_cached_request(self, cached_request: _CachedRequest) -> bool:
+        """Lock a cached request for the whole block time from now, unless this client no longer holds the lock.
+
+        The lock expiry must still be the one this client wrote, so a request that another client or a later batch of
+        this client fetched after the lock expired isn't handed out again.
+        """
+        request_id = self._get_int_id_from_unique_key(cached_request.request.unique_key)
+        relocked_until = None
+
+        try:
+            async with self.get_session(with_simple_commit=True) as session:
+                # Waiting for a connection from the pool mustn't shorten the lock.
+                await session.connection()
+                relocked_until = datetime.now(UTC) + self._block_request_time
+                stmt = (
+                    update(self._ITEM_TABLE)
+                    .where(
+                        self._ITEM_TABLE.request_queue_id == self._id,
+                        self._ITEM_TABLE.request_id == request_id,
+                        self._ITEM_TABLE.client_key == self.client_key,
+                        self._ITEM_TABLE.time_blocked_until.in_(cached_request.blocked_until),
+                    )
+                    .values(time_blocked_until=relocked_until)
+                )
+                result = await session.execute(stmt)
+        except BaseException:
+            # A re-lock that failed may still have committed, so its expiry is accepted when the retry re-locks.
+            blocked_until = cached_request.blocked_until
+            if relocked_until is not None:
+                blocked_until = (*blocked_until, relocked_until)
+            self._pending_fetch_cache.appendleft(_CachedRequest(cached_request.request, blocked_until))
+            raise
+
+        result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
+        if result.rowcount == 1:
+            return True
+
+        logger.debug(
+            'Skipping a fetched request whose lock this client lost',
+            extra=request_log_extra(cached_request.request),
+        )
+        return False
 
     async def _fetch_batch(self) -> Request | None:
         """Block the next batch of requests for this client, cache all but the first one and return the first one."""
-        now = datetime.now(UTC)
-        block_until = now + self._block_request_time
         dialect = self._storage_backend.get_dialect_name()
-
-        # Get available requests not blocked by another client
-        stmt = (
-            select(self._ITEM_TABLE)
-            .where(
-                self._ITEM_TABLE.request_queue_id == self._id,
-                self._ITEM_TABLE.is_handled == False,  # noqa: E712
-                or_(self._ITEM_TABLE.time_blocked_until.is_(None), self._ITEM_TABLE.time_blocked_until < now),
-            )
-            .order_by(self._ITEM_TABLE.sequence_number.asc())
-            .limit(self._MAX_BATCH_FETCH_SIZE)
-        )
-
         requests_db = None
 
         async with self.get_session(with_simple_commit=True) as session:
+            # Waiting for a connection from the pool mustn't shorten the lock.
+            await session.connection()
+            now = datetime.now(UTC)
+            block_until = now + self._block_request_time
+
+            # Get available requests not blocked by another client
+            stmt = (
+                select(self._ITEM_TABLE)
+                .where(
+                    self._ITEM_TABLE.request_queue_id == self._id,
+                    self._ITEM_TABLE.is_handled == False,  # noqa: E712
+                    or_(self._ITEM_TABLE.time_blocked_until.is_(None), self._ITEM_TABLE.time_blocked_until < now),
+                )
+                .order_by(self._ITEM_TABLE.sequence_number.asc())
+                .limit(self._MAX_BATCH_FETCH_SIZE)
+            )
+
             # We use the `skip_locked` database mechanism to prevent the 'interception' of requests by another client
             if dialect in {'postgresql', 'mysql', 'mariadb'}:
                 stmt = stmt.with_for_update(skip_locked=True)
@@ -517,7 +582,7 @@ class SqlRequestQueueBackend(
         if not requests:
             return None
 
-        self._pending_fetch_cache.extend(requests[1:])
+        self._pending_fetch_cache.extend(_CachedRequest(request, (block_until,)) for request in requests[1:])
 
         return requests[0]
 
@@ -589,10 +654,10 @@ class SqlRequestQueueBackend(
             # Release the state row lock before updating the request, as in `add_batch_of_requests`.
             await session.commit()
 
+            block_until = datetime.now(UTC) + self._block_request_time
+
             # Update sequence number if changing priority
             if forefront:
-                now = datetime.now(UTC)
-                block_until = now + self._block_request_time
                 # Extend blocking for forefront request, it is considered blocked by the current client.
                 stmt = stmt.values(
                     sequence_number=new_sequence,
@@ -620,7 +685,7 @@ class SqlRequestQueueBackend(
 
         # put the forefront request at the beginning of the cache
         if forefront:
-            self._pending_fetch_cache.appendleft(request)
+            self._pending_fetch_cache.appendleft(_CachedRequest(request, (block_until,)))
 
         return ProcessedRequest(
             unique_key=request.unique_key,
@@ -721,7 +786,7 @@ class SqlRequestQueueBackend(
     @override
     async def set_expected_request_processing_time(self, processing_time: timedelta) -> None:
         # Only raised, so a short expected processing time never cuts the default block.
-        self._block_request_time = max(self._block_request_time, processing_time)
+        self._block_request_time = max(self._block_request_time, processing_time + self._BATCH_LOCK_SLACK)
 
     @retry_on_error(*TRANSIENT_ERRORS)
     @override
