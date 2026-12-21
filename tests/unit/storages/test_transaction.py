@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, Mock
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from crawlee import Request
+from crawlee._utils.time import extend_active_timeouts
+from crawlee.errors import AfterCommitError, NonRetryableError
 from crawlee.storages import (
     Dataset,
     KeyValueStore,
@@ -173,17 +176,21 @@ async def test_closed_transaction_drops_writes(close: Callable[[StorageTransacti
 
 
 async def test_absorb_takes_over_after_commit() -> None:
-    """A transaction that takes over another calls its `after_commit` callbacks on its commit."""
+    """A transaction that takes over another calls both kinds of its callbacks on its commit."""
     transaction = StorageTransaction()
     callback = Mock()
+    storage_callback = Mock()
     transaction.after_commit(callback)
+    transaction.after_storage_commit(storage_callback)
     request_transaction = StorageTransaction()
 
     request_transaction.absorb(transaction)
     callback.assert_not_called()
+    storage_callback.assert_not_called()
     await request_transaction.commit()
 
     callback.assert_called_once()
+    storage_callback.assert_called_once_with(None)
 
 
 async def test_after_commit_runs_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,6 +208,166 @@ async def test_after_commit_runs_on_failure(monkeypatch: pytest.MonkeyPatch) -> 
             await transaction.commit()
 
     callback.assert_called_once()
+
+
+async def test_after_storage_commit_runs_in_order() -> None:
+    """The `after_storage_commit` callbacks, sync and async, are called in the order they were registered."""
+    transaction = StorageTransaction()
+    calls = Mock()
+    calls.first = Mock()
+    calls.second = AsyncMock()
+    transaction.after_storage_commit(calls.first)
+    transaction.after_storage_commit(calls.second)
+
+    await transaction.commit()
+
+    assert calls.mock_calls == [call.first(None), call.second(None)]
+    calls.second.assert_awaited_once()
+
+
+async def _stall(*_args: Any, **_kwargs: Any) -> None:
+    await asyncio.sleep(10)
+
+
+@pytest.mark.parametrize(
+    ('set_value_effect', 'timeout', 'expected_type', 'expected_message'),
+    [
+        pytest.param(
+            RuntimeError('storage unavailable'), None, RuntimeError, r'^storage unavailable$', id='write-error'
+        ),
+        pytest.param(
+            _stall,
+            timedelta(seconds=0.1),
+            TimeoutError,
+            r'^Committing the request handler result timed out after 0.1 seconds$',
+            id='write-timeout',
+        ),
+    ],
+)
+async def test_after_storage_commit_gets_error(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    set_value_effect: Exception | Callable[..., Awaitable[None]],
+    timeout: timedelta | None,
+    expected_type: type[Exception],
+    expected_message: str,
+) -> None:
+    """An `after_storage_commit` callback gets the error of applying the writes, and the commit raises it."""
+    kvs = await KeyValueStore.open()
+    monkeypatch.setattr(kvs._backend, 'set_value', AsyncMock(side_effect=set_value_effect))
+    transaction = StorageTransaction()
+    callback = AsyncMock()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        transaction.after_storage_commit(callback)
+
+    with pytest.raises(expected_type, match=expected_message) as exc_info:
+        await transaction.commit(timeout=timeout)
+
+    callback.assert_awaited_once_with(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ('fail_writes', 'callback_error_type', 'expected_type'),
+    [
+        pytest.param(False, RuntimeError, AfterCommitError, id='applied-wrapped'),
+        pytest.param(False, NonRetryableError, NonRetryableError, id='applied-non-retryable'),
+        pytest.param(True, RuntimeError, RuntimeError, id='failed-replaced'),
+    ],
+)
+async def test_after_storage_commit_callback_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_writes: bool,
+    callback_error_type: type[Exception],
+    expected_type: type[Exception],
+) -> None:
+    """The first callback that raises stops the rest and sets the commit error, wrapped only after applied writes."""
+    kvs = await KeyValueStore.open()
+    if fail_writes:
+        monkeypatch.setattr(kvs._backend, 'set_value', AsyncMock(side_effect=RuntimeError('storage unavailable')))
+    callback_error = callback_error_type('callback failed')
+    next_callback = Mock()
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        transaction.after_storage_commit(Mock(side_effect=callback_error))
+        transaction.after_storage_commit(next_callback)
+
+    with pytest.raises(expected_type, match=r'^callback failed$') as exc_info:
+        await transaction.commit()
+
+    assert type(exc_info.value) is expected_type
+    raised = exc_info.value.__cause__ if expected_type is AfterCommitError else exc_info.value
+    assert raised is callback_error
+    next_callback.assert_not_called()
+
+
+async def test_after_storage_commit_stray_cancel() -> None:
+    """A `CancelledError` that no cancellation explains is raised from a callback as an `AfterCommitError`."""
+    transaction = StorageTransaction()
+    transaction.after_storage_commit(Mock(side_effect=asyncio.CancelledError()))
+
+    with pytest.raises(AfterCommitError) as exc_info:
+        await transaction.commit()
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert isinstance(exc_info.value.__cause__.__cause__, asyncio.CancelledError)
+
+
+async def test_after_storage_commit_timeout_wrapped() -> None:
+    """`after_storage_commit` callbacks that run out of the commit timeout raise an `AfterCommitError`."""
+    transaction = StorageTransaction()
+    transaction.after_storage_commit(AsyncMock(side_effect=_stall))
+
+    message = r'^Calling the `after_storage_commit` callbacks timed out after 0.1 seconds$'
+    with pytest.raises(AfterCommitError, match=message) as exc_info:
+        await transaction.commit(timeout=timedelta(seconds=0.1))
+
+    assert isinstance(exc_info.value.__cause__, TimeoutError)
+
+
+async def test_after_storage_commit_own_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `after_storage_commit` callbacks get a time limit of their own, apart from the one of the writes."""
+    kvs = await KeyValueStore.open()
+    set_value = kvs._backend.set_value
+
+    async def slow_set_value(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(0.6)
+        await set_value(*args, **kwargs)
+
+    async def slow_callback(_error: Exception | None) -> None:
+        await asyncio.sleep(0.6)
+
+    monkeypatch.setattr(kvs._backend, 'set_value', AsyncMock(side_effect=slow_set_value))
+    callback = AsyncMock(side_effect=slow_callback)
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        transaction.after_storage_commit(callback)
+
+    await transaction.commit(timeout=timedelta(seconds=1))
+
+    callback.assert_awaited_once_with(None)
+
+
+async def test_after_storage_commit_timeout_extended() -> None:
+    """A callback that extends the active timeouts gets more time than the commit timeout."""
+
+    async def extend_and_sleep(_error: Exception | None) -> None:
+        extend_active_timeouts(timedelta(seconds=1))
+        await asyncio.sleep(0.6)
+
+    callback = AsyncMock(side_effect=extend_and_sleep)
+    transaction = StorageTransaction()
+    transaction.after_storage_commit(callback)
+
+    await transaction.commit(timeout=timedelta(seconds=0.3))
+
+    callback.assert_awaited_once_with(None)
 
 
 async def test_reopened_store_shares_writes() -> None:
@@ -239,10 +406,17 @@ async def test_commit_writes_kvs_first(monkeypatch: pytest.MonkeyPatch) -> None:
         await rq.add_request('https://example.com')
         await kvs.set_value('key', 'value')
         transaction.after_commit(calls.after_commit)
+        transaction.after_storage_commit(calls.after_storage_commit)
 
         await transaction.commit()
 
-    assert [call[0] for call in calls.mock_calls] == ['set_value', 'add_batch_of_requests', 'push_data', 'after_commit']
+    assert [call[0] for call in calls.mock_calls] == [
+        'set_value',
+        'add_batch_of_requests',
+        'push_data',
+        'after_commit',
+        'after_storage_commit',
+    ]
 
 
 async def test_failed_commit_writes_pass_through(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,6 +4,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from itertools import cycle
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -493,6 +494,27 @@ async def test_result_comparator_gets_run_writes(test_urls: list[str]) -> None:
     assert static_result.dataset_items == {dataset.id: [{'handler': 'bs'}]}
     assert browser_result.dataset_items == {dataset.id: [{'handler': 'pw'}]}
     assert result_context.request.url == test_urls[0]
+
+
+async def test_after_storage_commit_only_kept_run(test_urls: list[str]) -> None:
+    """Only the `after_storage_commit` callbacks of the sub crawler run whose writes are kept are called."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(),
+    )
+    callback = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            context.page  # noqa:B018 Intentionally "useless expression". Can trigger exception.
+            handler = 'pw'
+        except AdaptiveContextError:
+            handler = 'bs'
+        context.after_storage_commit(partial(callback, handler))
+
+    await crawler.run(test_urls[:1])
+
+    callback.assert_called_once_with('pw', None)
 
 
 @pytest.mark.parametrize(

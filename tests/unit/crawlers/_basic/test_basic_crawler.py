@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import chain, product, repeat
 from multiprocessing import get_context
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -35,6 +36,7 @@ from crawlee.configuration import Configuration
 from crawlee.crawlers import BasicCrawler, ContextPipeline, HttpCrawlingContext
 from crawlee.crawlers._basic._crawler_run import CrawlerRun
 from crawlee.errors import (
+    AfterCommitError,
     ContextPipelineInterruptedError,
     CriticalError,
     MissingRouteError,
@@ -72,7 +74,7 @@ from crawlee.router import Router
 from crawlee.sessions import ISession, ISessionPool, Session, SessionCookies, SessionPool
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
-from crawlee.storages import Dataset, KeyValueStore, RequestQueue, use_state
+from crawlee.storages import Dataset, KeyValueStore, RequestQueue, direct_storage_access, use_state
 from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
@@ -1174,17 +1176,22 @@ async def test_commit_timeout_retries_request(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
         concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
-        request_handler=AsyncMock(),
     )
-    commit_request_handler_result = crawler._commit_request_handler_result
 
-    async def stall_first_commit(*args: Any, **kwargs: Any) -> None:
-        if commit_mock.await_count == 1:
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.push_data({'n': 1}, dataset_name='results')
+
+    dataset = await Dataset.open(name='results')
+    push_data = dataset._backend.push_data
+
+    async def stall_first_push(*args: Any, **kwargs: Any) -> None:
+        if push_data_mock.await_count == 1:
             await asyncio.sleep(5)
-        await commit_request_handler_result(*args, **kwargs)
+        await push_data(*args, **kwargs)
 
-    commit_mock = AsyncMock(side_effect=stall_first_commit)
-    monkeypatch.setattr(crawler, '_commit_request_handler_result', commit_mock)
+    push_data_mock = AsyncMock(side_effect=stall_first_push)
+    monkeypatch.setattr(dataset._backend, 'push_data', push_data_mock)
 
     with caplog.at_level(logging.WARNING, logger='crawlee'):
         stats = await crawler.run(['https://a.placeholder.com'])
@@ -1219,6 +1226,130 @@ async def test_failed_request_drops_writes() -> None:
     kvs = await KeyValueStore.open(name='results')
     assert await kvs.get_value('attempt-0') is None
     assert await kvs.get_value('attempt-1') == 1
+
+
+async def test_after_storage_commit_sees_writes() -> None:
+    """A callback runs after the writes are stored and before mark-as-handled, and its own writes are stored at once."""
+    crawler = BasicCrawler(configure_logging=False)
+    observe = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        dataset = await Dataset.open(name='results')
+        await dataset.push_data({'n': 1})
+
+        async def callback(error: Exception | None) -> None:
+            await dataset.push_data({'n': 2})
+            stored = await dataset.get_data()
+            request_manager = await crawler.get_request_manager()
+            handled_count = await request_manager.get_handled_count()
+            observe(error, stored.items, handled_count)
+
+        context.after_storage_commit(callback)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    observe.assert_called_once_with(None, [{'n': 1}, {'n': 2}], 0)
+
+
+async def test_after_storage_commit_error_no_retry() -> None:
+    """A callback that raises after the writes are stored fails the request without a retry, and the writes stay."""
+    failed_request_handler = AsyncMock()
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=2)
+    crawler.failed_request_handler(failed_request_handler)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.push_data({'n': 1})
+        context.after_storage_commit(Mock(side_effect=RuntimeError('Callback failed')))
+
+    stats = await crawler.run(['https://a.placeholder.com'])
+
+    assert stats.retry_histogram == [1]
+    assert (await crawler.get_data()).items == [{'n': 1}]
+    assert isinstance(failed_request_handler.call_args.args[1], AfterCommitError)
+
+
+@pytest.mark.parametrize(
+    ('fail_first_push', 'expected_callback_calls', 'expected_state', 'expected_failed'),
+    [
+        pytest.param(False, 1, RequestState.ERROR, 1, id='writes-stored'),
+        pytest.param(True, 2, RequestState.DONE, 0, id='writes-failed'),
+    ],
+)
+async def test_after_storage_commit_critical_error_rerun(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_first_push: bool,
+    expected_callback_calls: int,
+    expected_state: RequestState,
+    expected_failed: int,
+) -> None:
+    """A callback's `CriticalError` fails a request with stored writes and reruns one whose writes failed."""
+    queue = await RequestQueue.open()
+    crawler = BasicCrawler(configure_logging=False, request_manager=queue)
+    request = Request.from_url('https://a.placeholder.com')
+    dataset = await Dataset.open(name='results')
+    push_data = dataset._backend.push_data
+
+    async def fail_first(*args: Any, **kwargs: Any) -> None:
+        if fail_first_push and push_data_mock.await_count == 1:
+            raise RuntimeError('Storage unavailable')
+        await push_data(*args, **kwargs)
+
+    push_data_mock = AsyncMock(side_effect=fail_first)
+    monkeypatch.setattr(dataset._backend, 'push_data', push_data_mock)
+    callback = Mock(side_effect=[CriticalError('Quota exceeded'), None])
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.push_data({'n': 1}, dataset_name='results')
+        context.after_storage_commit(callback)
+
+    with pytest.raises(CriticalError, match=r'Quota exceeded'):
+        await crawler.run([request])
+    await crawler.run()
+
+    assert callback.call_count == expected_callback_calls
+    assert (await dataset.get_data()).items == [{'n': 1}]
+    assert crawler.statistics.state.requests_failed == expected_failed
+    stored_request = await queue.get_request(request.unique_key)
+    assert stored_request is not None
+    assert CrawlingRequest.from_request(stored_request).state == expected_state
+
+
+async def test_after_storage_commit_skipped_on_error() -> None:
+    """A callback registered by a handler run that fails isn't called, also not after a successful retry."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=1)
+    callback = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        context.after_storage_commit(partial(callback, context.request.retry_count))
+        if context.request.retry_count == 0:
+            raise RuntimeError('Handler failed')
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    callback.assert_called_once_with(1, None)
+
+
+async def test_after_storage_commit_needs_transaction() -> None:
+    """`after_storage_commit` raises outside of a storage transaction."""
+    failed_request_handler = AsyncMock()
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=0)
+    crawler.failed_request_handler(failed_request_handler)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        with direct_storage_access():
+            context.after_storage_commit(Mock())
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    error = failed_request_handler.call_args.args[1]
+    assert isinstance(error, RuntimeError)
+    assert str(error) == '`after_storage_commit()` needs an active storage transaction, such as in a request handler.'
 
 
 async def test_context_add_requests_without_pause(monkeypatch: pytest.MonkeyPatch) -> None:

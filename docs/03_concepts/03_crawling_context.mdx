@@ -9,6 +9,7 @@ import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 
 import ContextHelpersExample from '!!raw-loader!roa-loader!./code_examples/crawling_context/context_helpers.py';
 import BufferedResultsExample from '!!raw-loader!roa-loader!./code_examples/crawling_context/buffered_results.py';
+import AfterStorageCommitExample from '!!raw-loader!roa-loader!./code_examples/crawling_context/after_storage_commit.py';
 
 Every request handler receives a single argument, the crawling context. It holds the request being processed, the session and proxy used for it, and a set of helper functions for storing data and adding new requests. The crawler creates a new context for each request, so handlers don't share it.
 
@@ -46,7 +47,8 @@ The context provides helpers that operate on the crawler's storages and request 
 - `get_key_value_store` opens a key-value store, the default one unless you pass `id`, `name` or `alias`.
 - `use_state` returns a dictionary shared by all handler calls of the crawler. The crawler keeps it in the default key-value store and saves it automatically. This helper is experimental and its interface may change.
 - `send_request` sends an extra HTTP request through the crawler's HTTP client, with the session and proxy of the current request. Its response isn't parsed, and the request doesn't go through the request queue.
-- `extend_timeout` gives the running request handler, error handler or navigation hook more time and keeps the request locked in the request queue for longer. For details, see [Handler timeouts](./request-router#handler-timeouts).
+- `extend_timeout` gives the running request handler, error handler, navigation hook or `after_storage_commit` callback more time and keeps the request locked in the request queue for longer. For details, see [Handler timeouts](./request-router#handler-timeouts).
+- `after_storage_commit` registers a callback that the crawler calls once it stores the writes of the request, or fails to. For details, see [Results are committed after the handler succeeds](#results-are-committed-after-the-handler-succeeds).
 
 The following example uses most of these helpers in a <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> handler and reads the results back from the crawler once the run finishes.
 
@@ -81,3 +83,13 @@ A few operations take effect right away and stay in place when the handler fails
 Operations that can't be rolled back raise a `RuntimeError` in the handler. Such operations include `drop` and `purge` of every storage, and `fetch_next_request`, `mark_request_as_handled` and `reclaim_request` of a request queue. To run one, call it inside `direct_storage_access()`. To make an operation of your own raise the same way, call `reject_in_storage_transaction()` from `crawlee.storages` at its start.
 
 Error handlers and failed request handlers run after the crawler has dropped the writes of the failed request, so their writes take effect right away. For details, see [Error handling](./error-handling).
+
+To run code once the writes are stored, register a callback with `after_storage_commit`. The crawler calls it after the commit and before it marks the request as handled, with the error of the commit, or with `None` when the writes are stored. The callback can be a plain function or a coroutine defined with `async def`, and it runs outside the transaction, so its own writes take effect right away. Use it for side effects that must match what was stored, such as a counter in the state from `use_state`, which would otherwise count the items of a request that fails later.
+
+A callback that raises after the writes are stored fails the request without a retry, since a retry would store the writes again. Its error is wrapped in an <ApiLink to="class/AfterCommitError">`AfterCommitError`</ApiLink>, unless it's a <ApiLink to="class/NonRetryableError">`NonRetryableError`</ApiLink>. When the commit fails, the error that a callback raises replaces the error of the commit, so the callback decides what the request fails with. A <ApiLink to="class/CriticalError">`CriticalError`</ApiLink> ends the crawl. When it comes after the writes are stored, the crawler marks the request as failed, so a later `run()` doesn't store them again. The first callback that raises stops the rest. The callbacks together get `internal_timeout` to finish, which `extend_timeout` extends. The callbacks aren't called when the handler fails. In <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>, only the callbacks of the sub crawler run that the crawler keeps are called.
+
+The example counts the stored items in the crawler state, and fails a request without a retry when its item isn't stored.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {AfterStorageCommitExample}
+</RunnableCodeBlock>

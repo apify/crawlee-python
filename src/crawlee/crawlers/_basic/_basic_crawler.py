@@ -969,8 +969,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         Raises:
             RuntimeError: If the crawler is already running, an object passed to it, such as a `SessionPool`, isn't
                 entered, or its statistics are already active.
-            CriticalError: If the request handler, a navigation hook, the error handler or the failed request handler
-                raised it, once the requests in progress finish.
+            CriticalError: If the request handler, a navigation hook, the error handler, the failed request handler or
+                an `after_storage_commit` callback raised it, once the requests in progress finish.
             PersistentRateLimitError: If a domain throttled by a `ThrottlingRequestManager` has rate-limited every
                 request for longer than the manager's `max_domain_stall` and no other requests are left.
         """
@@ -1976,7 +1976,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         self, context: BasicCrawlingContext, transaction: StorageTransaction
     ) -> None:
         """Apply the storage writes that processing the request of `context` recorded in `transaction`."""
-        await transaction.commit()
+        await transaction.commit(timeout=self._internal_timeout)
         self._logger.debug('Committed the request handler result', extra=request_log_extra(context.request))
 
     async def __is_finished_function(self) -> bool:
@@ -2238,16 +2238,17 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         else:
             try:
-                await wait_for(
-                    partial(self._commit_request_handler_result, context, transaction),
-                    timeout=self._internal_timeout,
-                    timeout_message='Committing the request handler result timed out after '
-                    f'{self._internal_timeout.total_seconds()} seconds',
-                )
+                await self._commit_request_handler_result(context, transaction)
             except Exception as storage_error:
                 self._logger.debug(
                     'Failed to store the request result', exc_info=storage_error, extra=request_log_extra(request)
                 )
+                # The writes are stored, so the request is marked as failed rather than processed again by a later run.
+                if isinstance(storage_error, CriticalError) and transaction.is_committed:
+                    request.state = RequestState.ERROR
+                    await self._mark_request_as_handled(request)
+                    self._statistics.record_request_processing_failure(request.unique_key)
+                    raise
                 # A storage error isn't the session's fault.
                 await self._handle_request_error(context, storage_error, mark_session_bad=False)
                 return

@@ -328,11 +328,11 @@ The crawler now makes one attempt at each call to its request manager and its se
 
 ## Storage writes of a failed request are dropped
 
-The crawler runs each request in a storage transaction. Items pushed to a `Dataset` and records set or deleted in a `KeyValueStore` are stored only once the request handler succeeds, and dropped when the request fails. The transaction covers every storage that the handler or a navigation hook writes to, also one it opens itself, such as with `Dataset.open()`. In v1, only `context.push_data` and the key-value store from `context.get_key_value_store()` waited for the handler, and a storage opened in the handler was written right away. Error handlers, failed request handlers, the `on_skipped_request` callback and event listeners write right away, and changes to the state from `use_state` stay when the request fails, as in v1. `enqueue_links` in an error handler or a failed request handler now adds its links. In v1, it added nothing.
+The crawler runs each request in a storage transaction. Items pushed to a `Dataset` and records set or deleted in a `KeyValueStore` are stored only once the request handler succeeds, and dropped when the request fails. The transaction covers every storage that the handler or a navigation hook writes to, also one it opens itself, such as with `Dataset.open()`. In v1, only `context.push_data` and the key-value store from `context.get_key_value_store()` waited for the handler, and a storage opened in the handler was written right away. Error handlers, failed request handlers, the `on_skipped_request` callback and event listeners write right away, and changes to the state from `use_state` stay when the request fails, as in v1. To change the state only once the writes of the request are stored, do it in a callback registered with the new `context.after_storage_commit()`. `enqueue_links` in an error handler or a failed request handler now adds its links. In v1, it added nothing.
 
 In the handler, `get_value`, `get_record` and `record_exists` see the records that the handler has set or deleted. Listing the keys of a key-value store and reading the items of a dataset, such as with `iterate_keys`, `get_data` or `export_to`, return only the stored data, without the writes of the handler. `context.get_key_value_store()` now returns a `KeyValueStore`, so all of its methods are available.
 
-For a storage that the handler opens itself, an error of the storage backend, such as a size limit, now comes when the writes are stored after the handler. A `try`/`except` around `push_data` or `set_value` no longer catches it, and the request is retried. Invalid data still raises at the call. The recorded items and records also stay in memory until the handler succeeds. To store a large amount of data, or to handle the error of the backend yourself, write inside `direct_storage_access()`. For details, see [Operations that can't be rolled back raise](#operations-that-cant-be-rolled-back-raise).
+For a storage that the handler opens itself, an error of the storage backend, such as a size limit, now comes when the writes are stored after the handler. A `try`/`except` around `push_data` or `set_value` no longer catches it, and the request is retried. A callback registered with `context.after_storage_commit()` gets the error of storing the writes and can choose the error that the request fails with, but the request still fails. Invalid data still raises at the call. The recorded items and records also stay in memory until the handler succeeds. To store a large amount of data, or to handle the error of the backend yourself, write inside `direct_storage_access()`. For details, see [Operations that can't be rolled back raise](#operations-that-cant-be-rolled-back-raise).
 
 ### Requests are added right away
 
@@ -415,7 +415,7 @@ Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of
 
 ## `PersistentRateLimitError` is a `CriticalError`
 
-`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
+`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler, the failed request handler or an `after_storage_commit` callback can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
 
 ## A request with no matching handler fails without a retry
 
