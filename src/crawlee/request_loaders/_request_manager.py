@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 from crawlee._utils.docs import docs_group
 from crawlee.request_loaders._request_loader import RequestLoader
 
+from ._types import AddRequestsResult
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -82,7 +84,8 @@ class RequestManager(RequestLoader, ABC):
         wait_time_between_batches: timedelta = timedelta(seconds=1),  # noqa: ARG002
         wait_for_all_requests_to_be_added: bool = False,  # noqa: ARG002
         wait_for_all_requests_to_be_added_timeout: timedelta | None = None,  # noqa: ARG002
-    ) -> None:
+        max_new_requests: int | None = None,
+    ) -> AddRequestsResult:
         """Add requests to the manager in batches.
 
         Args:
@@ -95,10 +98,34 @@ class RequestManager(RequestLoader, ABC):
                 batch is awaited, and a later batch that fails is logged.
             wait_for_all_requests_to_be_added_timeout: Timeout for waiting for all requests to be added. `None` waits
                 without a limit, zero cancels the requests still being added right away.
+            max_new_requests: The maximum number of requests to add that the manager doesn't hold yet. Once it's
+                reached, no more new requests are added. `None` means no limit.
+
+        Returns:
+            The requests the call processed and the requests over `max_new_requests`.
         """
+        if max_new_requests is not None and max_new_requests < 0:
+            raise ValueError(f'`max_new_requests` must not be negative, got {max_new_requests}.')
+
         # Default and dumb implementation.
-        for request in requests:
-            await self.add_request(request, forefront=forefront)
+        result = AddRequestsResult()
+        remaining = max_new_requests
+        # Deduplicated up front, so that a later copy of a request added before the limit isn't over it.
+        transformed_requests = self._transform_requests(requests)
+        for index, request in enumerate(transformed_requests):
+            if remaining == 0:
+                result.requests_over_limit.extend(transformed_requests[index:])
+                break
+
+            processed_request = await self.add_request(request, forefront=forefront)
+            if processed_request is None:
+                continue
+
+            result.processed_requests.append(processed_request)
+            if remaining is not None and not processed_request.was_already_present:
+                remaining -= 1
+
+        return result
 
     @abstractmethod
     async def reclaim_request(self, request: Request, *, forefront: bool = False) -> ProcessedRequest | None:

@@ -11,7 +11,7 @@ from typing_extensions import override
 from crawlee import service_locator
 from crawlee._utils.docs import docs_group
 from crawlee._utils.wait import as_error_unless_cancelled
-from crawlee.request_loaders import FinishedStatus, ReadyStatus, RequestManager, WaitingStatus
+from crawlee.request_loaders import AddRequestsResult, FinishedStatus, ReadyStatus, RequestManager, WaitingStatus
 from crawlee.storage_backends.models import ProcessedRequest
 
 from ._base import Storage
@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends._base import RequestQueueBackend
     from crawlee.storage_backends.models import AddRequestsResponse, RequestQueueMetadata
+
+    from ._transaction import StorageTransaction
 
 logger = getLogger(__name__)
 
@@ -55,10 +57,11 @@ class RequestQueue(Storage, RequestManager):
     is currently being handled, or is waiting in the queue. Each URL in the queue is uniquely identified
     by a `unique_key` property, which prevents duplicate processing unless explicitly configured otherwise.
 
-    The queue remembers up to a million requests that it added, reclaimed or marked as handled. Adding one of them again
-    doesn't call the storage backend, unless `forefront=True` has to move it to the front. When several clients share
-    the queue, it doesn't notice that another client purged or dropped it, so adding such a request again can have no
-    effect. It also doesn't notice that another client handled one, so `add_request` can report it as not handled yet.
+    The queue remembers up to a million requests that it added, reclaimed, marked as handled or looked up to apply
+    `max_new_requests`. Adding one of them again doesn't call the storage backend, unless `forefront=True` has to move
+    it to the front. When several clients share the queue, it doesn't notice that another client purged or dropped it,
+    so adding such a request again can have no effect. It also doesn't notice that another client handled one, so an add
+    can report it as not handled yet.
 
     The class supports both breadth-first and depth-first crawling strategies through its `forefront` parameter
     when adding requests. It also provides mechanisms for error handling and request reclamation when
@@ -112,6 +115,9 @@ class RequestQueue(Storage, RequestManager):
         self._known_requests: LRUCache[str, _KnownRequest] = LRUCache(maxsize=_MAX_KNOWN_REQUESTS)
         """The requests that the storage backend already has, by unique key."""
 
+        self._unique_keys_being_added = set[str]()
+        """The unique keys of the requests that the backend is adding."""
+
         self._expected_request_processing_time = timedelta(0)
         """The longest expected processing time passed to the backend since the last purge."""
 
@@ -127,7 +133,19 @@ class RequestQueue(Storage, RequestManager):
 
     @override
     async def get_metadata(self) -> RequestQueueMetadata:
-        return await self._backend.get_metadata()
+        metadata = await self._backend.get_metadata()
+
+        # The new requests that the current storage transaction holds back until it commits count as added.
+        deferred_count = len(self._get_new_deferred_keys())
+        if deferred_count == 0:
+            return metadata
+
+        return metadata.model_copy(
+            update={
+                'pending_request_count': metadata.pending_request_count + deferred_count,
+                'total_request_count': metadata.total_request_count + deferred_count,
+            }
+        )
 
     @override
     async def get_handled_count(self) -> int:
@@ -136,13 +154,21 @@ class RequestQueue(Storage, RequestManager):
 
     @override
     async def get_total_count(self) -> int:
-        metadata = await self._backend.get_metadata()
+        metadata = await self.get_metadata()
         return metadata.total_request_count
 
     @override
     async def get_pending_count(self) -> int:
         metadata = await self._backend.get_metadata()
-        return metadata.total_request_count - metadata.handled_request_count
+        # The backend counts a request only once it's added, so concurrent adds would each see room for their requests.
+        being_added = {key for key in self._unique_keys_being_added if key not in self._known_requests}
+        deferred = self._get_new_deferred_keys() - being_added
+        # The backend may already hold some of the requests being added, and the queue can't tell which. As many of them
+        # as it holds without the queue knowing them don't count, since a request counted twice takes up room for a new
+        # one, which is then left out for good.
+        unknown_count = max(0, metadata.total_request_count - len(self._known_requests))
+        new_count = max(0, len(being_added) - unknown_count) + len(deferred)
+        return metadata.total_request_count - metadata.handled_request_count + new_count
 
     @override
     @classmethod
@@ -209,19 +235,12 @@ class RequestQueue(Storage, RequestManager):
 
         transaction = active_storage_transaction()
         if transaction is not None and transaction.defer_request_queue_adds:
-            was_already_present = transaction.record_request_queue_add(self, request, forefront=forefront)
-            return ProcessedRequest(
-                unique_key=request.unique_key, was_already_present=was_already_present, was_already_handled=False
-            )
+            known_request = self._get_known_request(request, forefront=False)
+            return self._record_request(transaction, request, forefront=forefront, stored_request=known_request)
 
         known_request = self._get_known_request(request, forefront=forefront)
         if known_request is not None:
-            return ProcessedRequest(
-                id=known_request.id,
-                unique_key=request.unique_key,
-                was_already_present=True,
-                was_already_handled=known_request.was_already_handled,
-            )
+            return known_request
 
         # Route through `_process_batch` so a single add warns about an unprocessed request just like a batched one.
         response = await self._process_batch([request], forefront=forefront)
@@ -249,44 +268,92 @@ class RequestQueue(Storage, RequestManager):
         wait_time_between_batches: timedelta = timedelta(seconds=1),
         wait_for_all_requests_to_be_added: bool = False,
         wait_for_all_requests_to_be_added_timeout: timedelta | None = None,
-    ) -> None:
+        max_new_requests: int | None = None,
+    ) -> AddRequestsResult:
         if batch_size < 1:
             raise ValueError(f'`batch_size` must be at least 1, got {batch_size}.')
+        if max_new_requests is not None and max_new_requests < 0:
+            raise ValueError(f'`max_new_requests` must not be negative, got {max_new_requests}.')
 
         transformed_requests = self._transform_requests(requests)
 
         transaction = active_storage_transaction()
         if transaction is not None and transaction.defer_request_queue_adds:
-            for request in transformed_requests:
-                transaction.record_request_queue_add(self, request, forefront=forefront)
-            return
+            return await self._record_requests(
+                transaction,
+                transformed_requests,
+                forefront=forefront,
+                batch_size=batch_size,
+                max_new_requests=max_new_requests,
+            )
 
-        # Left out before batching, so that known requests don't make up batches with a pause after each.
-        transformed_requests = [
-            request for request in transformed_requests if self._get_known_request(request, forefront=forefront) is None
-        ]
+        processed_requests = list[ProcessedRequest]()
+        requests_to_add: list[Request] = []
+
+        # Known requests are left out before batching, so that they don't make up batches with a pause after each.
+        for request in transformed_requests:
+            known_request = self._get_known_request(request, forefront=forefront)
+            if known_request is None:
+                requests_to_add.append(request)
+            else:
+                processed_requests.append(known_request)
 
         wait_time_secs = wait_time_between_batches.total_seconds()
+        next_index = 0
+        remaining = max_new_requests
+        requests_over_limit: list[Request] = []
+
+        def leave_out_over_limit() -> None:
+            """Once the limit is used up, keep only the known requests, which a forefront add still moves."""
+            nonlocal requests_to_add, next_index
+            if remaining != 0:
+                return
+
+            rest = requests_to_add[next_index:]
+            requests_to_add = [request for request in rest if request.unique_key in self._known_requests]
+            requests_over_limit.extend(request for request in rest if request.unique_key not in self._known_requests)
+            next_index = 0
+
+        def take_batch() -> list[Request]:
+            nonlocal next_index
+            # A batch never holds more requests than the limit still allows, so it can't overshoot it.
+            size = min(batch_size, remaining) if remaining else batch_size
+            batch = requests_to_add[next_index : next_index + size]
+            next_index += len(batch)
+            return batch
+
+        async def add_batch(batch: list[Request]) -> None:
+            nonlocal remaining
+            response = await self._process_batch(batch, forefront=forefront)
+            processed_requests.extend(response.processed_requests)
+            if remaining is not None:
+                new_count = sum(not request.was_already_present for request in response.processed_requests)
+                remaining = max(0, remaining - new_count)
+                leave_out_over_limit()
+
+        def build_result() -> AddRequestsResult:
+            return AddRequestsResult(
+                processed_requests=list(processed_requests), requests_over_limit=list(requests_over_limit)
+            )
+
+        leave_out_over_limit()
 
         # Wait for the first batch to be added
-        first_batch = transformed_requests[:batch_size]
+        first_batch = take_batch()
         if first_batch:
-            await self._process_batch(
-                first_batch,
-                forefront=forefront,
-            )
+            await add_batch(first_batch)
+
+        # Taken before the background task starts, which an eager task factory does right away.
+        first_batch_result = build_result()
 
         async def _process_remaining_batches() -> None:
             # An eager task factory runs this before `remaining_batches_task` is assigned.
             task = cast('asyncio.Task[None]', asyncio.current_task())
-            for i in range(batch_size, len(transformed_requests), batch_size):
-                batch = transformed_requests[i : i + batch_size]
+            sent_since_pause = 0
+            while batch := take_batch():
                 try:
                     try:
-                        await self._process_batch(
-                            batch,
-                            forefront=forefront,
-                        )
+                        await add_batch(batch)
                     except asyncio.CancelledError as exc:
                         # A backend that awaits a future that something else cancelled raises a `CancelledError` that
                         # no cancel of this task explains. It fails the batch like any other error.
@@ -301,7 +368,10 @@ class RequestQueue(Storage, RequestManager):
                 # A backend can swallow the cancel of this task or turn it into an error, and the task stops anyway.
                 if task.cancelling():
                     return
-                if i + batch_size < len(transformed_requests):
+                # A limit makes the batches smaller, so the pause comes after at least `batch_size` requests.
+                sent_since_pause += len(batch)
+                if next_index < len(requests_to_add) and sent_since_pause >= batch_size:
+                    sent_since_pause = 0
                     await asyncio.sleep(wait_time_secs)
 
         # Create and start the task to process remaining batches in the background
@@ -344,6 +414,10 @@ class RequestQueue(Storage, RequestManager):
             else:
                 logger.warning('Waiting timeout reached; canceling unfinished tasks.')
                 await _cancel_remaining_batches()
+
+            return build_result()
+
+        return first_batch_result
 
     async def fetch_next_request(self) -> Request | None:
         """Return the next request in the queue to be processed.
@@ -499,15 +573,30 @@ class RequestQueue(Storage, RequestManager):
         """
         return await self._backend.extend_request_processing_time(request, delta)
 
-    def _get_known_request(self, request: Request, *, forefront: bool) -> _KnownRequest | None:
-        """Return the known request if adding it again changes nothing in the queue."""
+    def _get_new_deferred_keys(self) -> set[str]:
+        """Return the unique keys of the requests that the current transaction holds back and the queue doesn't know."""
+        transaction = active_storage_transaction()
+        if transaction is None:
+            return set()
+        return {key for key in transaction.get_request_queue_add_keys(self) if key not in self._known_requests}
+
+    def _get_known_request(self, request: Request, *, forefront: bool) -> ProcessedRequest | None:
+        """Return the result of adding a known request again, or `None` if the storage backend has to add it."""
         known_request = self._known_requests.get(request.unique_key)
 
-        # A forefront add moves a request that isn't handled yet to the front.
-        if known_request is not None and forefront and not known_request.was_already_handled:
+        if known_request is None:
             return None
 
-        return known_request
+        # A forefront add moves a request that isn't handled yet to the front.
+        if forefront and not known_request.was_already_handled:
+            return None
+
+        return ProcessedRequest(
+            id=known_request.id,
+            unique_key=request.unique_key,
+            was_already_present=True,
+            was_already_handled=known_request.was_already_handled,
+        )
 
     async def _remember_result(
         self, request: Request, backend_call: Awaitable[ProcessedRequest | None], *, was_already_handled: bool
@@ -532,6 +621,89 @@ class RequestQueue(Storage, RequestManager):
         """Replace the known requests, so that a call that's still running doesn't add removed requests to them."""
         self._known_requests = LRUCache(maxsize=_MAX_KNOWN_REQUESTS)
 
+    def _record_request(
+        self,
+        transaction: StorageTransaction,
+        request: Request,
+        *,
+        forefront: bool,
+        stored_request: ProcessedRequest | None,
+    ) -> ProcessedRequest:
+        """Record the request in a transaction that defers the adds, as new to the queue without `stored_request`.
+
+        A stored request is recorded too, since the commit moves it to the front for a forefront add.
+        """
+        was_recorded = transaction.record_request_queue_add(self, request, forefront=forefront)
+        return ProcessedRequest(
+            unique_key=request.unique_key,
+            was_already_present=was_recorded or stored_request is not None,
+            was_already_handled=stored_request is not None and stored_request.was_already_handled,
+        )
+
+    async def _record_requests(
+        self,
+        transaction: StorageTransaction,
+        requests: list[Request],
+        *,
+        forefront: bool,
+        batch_size: int,
+        max_new_requests: int | None,
+    ) -> AddRequestsResult:
+        """Record the requests in a transaction that defers the adds, up to `max_new_requests` new ones.
+
+        With a limit, a request that neither the transaction nor the queue knows is looked up in the storage backend,
+        since only a new one counts.
+        """
+        processed_requests = list[ProcessedRequest]()
+        requests_over_limit: list[Request] = []
+        remaining = max_new_requests
+
+        for index, request in enumerate(requests):
+            stored_request = self._get_known_request(request, forefront=False)
+            is_recorded = transaction.get_request_queue_add(self, request.unique_key) is not None
+            if remaining is not None and stored_request is None and not is_recorded:
+                if remaining == 0:
+                    requests_over_limit.append(request)
+                    continue
+                stored_request = await self._look_up_request(request)
+
+            if not transaction.is_active:
+                # The transaction closed during the lookup, and a closed transaction lets the writes through.
+                result = await self.add_requests(
+                    requests[index:],
+                    forefront=forefront,
+                    batch_size=batch_size,
+                    wait_time_between_batches=timedelta(0),
+                    wait_for_all_requests_to_be_added=True,
+                    max_new_requests=remaining,
+                )
+                return AddRequestsResult(
+                    processed_requests=[*processed_requests, *result.processed_requests],
+                    requests_over_limit=result.requests_over_limit,
+                )
+
+            processed_request = self._record_request(
+                transaction, request, forefront=forefront, stored_request=stored_request
+            )
+            processed_requests.append(processed_request)
+            if remaining is not None and not processed_request.was_already_present:
+                remaining -= 1
+
+        return AddRequestsResult(processed_requests=processed_requests, requests_over_limit=requests_over_limit)
+
+    async def _look_up_request(self, request: Request) -> ProcessedRequest | None:
+        """Return the result of adding the request again if the storage backend already has it."""
+        known_requests = self._known_requests
+        stored_request = await self._backend.get_request(request.unique_key)
+        if stored_request is None:
+            return None
+
+        # An add or a mark during the lookup knows the request better.
+        known_requests.setdefault(
+            request.unique_key, _KnownRequest(id=None, was_already_handled=stored_request.handled_at is not None)
+        )
+        return self._get_known_request(request, forefront=False)
+
     async def _process_batch(
         self,
         batch: Sequence[Request],
@@ -540,7 +712,12 @@ class RequestQueue(Storage, RequestManager):
     ) -> AddRequestsResponse:
         """Add a batch of requests and warn about the ones that the storage backend didn't add."""
         known_requests = self._known_requests
-        response = await self._backend.add_batch_of_requests(batch, forefront=forefront)
+        unique_keys = {request.unique_key for request in batch}
+        self._unique_keys_being_added |= unique_keys
+        try:
+            response = await self._backend.add_batch_of_requests(batch, forefront=forefront)
+        finally:
+            self._unique_keys_being_added -= unique_keys
 
         for processed_request in response.processed_requests:
             known_request = known_requests.get(processed_request.unique_key)

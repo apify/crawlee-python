@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import DEFAULT, AsyncMock, Mock, patch
@@ -597,6 +598,7 @@ async def test_broken_request_file_is_skipped(
     expected_warning: str,
 ) -> None:
     """A missing or invalid request file is logged and skipped by `fetch_next_request` and `get_request`."""
+    caplog.set_level(logging.DEBUG)
     broken_request = Request.from_url('https://example.com/broken')
     valid_request = Request.from_url('https://example.com/valid')
     await rq_backend.add_batch_of_requests([broken_request, valid_request])
