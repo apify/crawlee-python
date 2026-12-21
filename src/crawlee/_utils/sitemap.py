@@ -828,9 +828,11 @@ async def discover_valid_sitemaps(
 
     grouped_urls = defaultdict(list)
     for url in urls:
+        # TODO: Drop `IndexError` once yarl raises `ValueError` for malformed authorities such as `//[]@`.
+        # https://github.com/aio-libs/yarl/issues/1822
         try:
             hostname = URL(url).host
-        except ValueError:
+        except (ValueError, IndexError):
             logger.warning(f'Invalid URL {url} skipped')
             continue
 

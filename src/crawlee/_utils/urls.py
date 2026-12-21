@@ -28,7 +28,7 @@ _HTTP_URL_ADAPTER: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 
 def is_url_absolute(url: str) -> bool:
     """Check if a URL is absolute."""
-    url_parsed = URL(url)
+    url_parsed = _to_url(url)
 
     # We don't use .absolute because in yarl.URL, it is always True for links that start with '//'
     return bool(url_parsed.scheme) and bool(url_parsed.raw_authority)
@@ -36,7 +36,7 @@ def is_url_absolute(url: str) -> bool:
 
 def convert_to_absolute_url(base_url: str, relative_url: str) -> str:
     """Convert a relative URL to an absolute URL using a base URL."""
-    return str(URL(base_url).join(URL(relative_url)))
+    return str(_to_url(base_url).join(_to_url(relative_url)))
 
 
 def to_absolute_url_iterator(base_url: str, urls: Iterator[str], logger: Logger | None = None) -> Iterator[str]:
@@ -150,7 +150,15 @@ def _matches_enqueue_strategy(
 
 
 def _to_url(value: str | URL) -> URL:
-    return URL(value) if isinstance(value, str) else value
+    """Parse `value` into a `URL`, raising `ValueError` if it cannot be parsed."""
+    if isinstance(value, URL):
+        return value
+    try:
+        return URL(value)
+    # TODO: Drop the `IndexError` handling once yarl raises `ValueError` for malformed authorities such as `//[]@`.
+    # https://github.com/aio-libs/yarl/issues/1822
+    except IndexError as error:
+        raise ValueError('Invalid URL') from error
 
 
 def _parse_url(value: str | URL) -> URL:

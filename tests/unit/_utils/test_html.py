@@ -567,7 +567,7 @@ async def test_unsubmittable_forms_skipped(extract_form_requests: ExtractFormReq
     """Dialog forms and forms whose action isn't a valid HTTP(S) URL are skipped."""
     html = (
         '<form action="javascript:void(0)"></form><form action="mailto:a@b.c"></form>'
-        '<form action="http://[bad"></form><form action="https://exa mple.com/"></form>'
+        '<form action="http://[bad"></form><form action="//[]@"></form><form action="https://exa mple.com/"></form>'
         '<form action="http:x"></form><form method="dialog"><button>Close</button></form><form action="/ok"></form>'
     )
 
