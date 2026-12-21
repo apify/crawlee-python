@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import gzip
-import json
+import threading
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable, Iterator
 from logging import getLogger
 from typing import TYPE_CHECKING, Annotated, Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_camel
 from typing_extensions import override
 
@@ -26,6 +26,12 @@ if TYPE_CHECKING:
     from ._types import RequestLoaderStatus
 
 logger = getLogger(__name__)
+
+# The most items that one read of the source takes. The list transforms the items of a read at once, so a larger read
+# would hold up the event loop for longer.
+_MAX_READ_SIZE = 1000
+
+_REQUESTS_ADAPTER = TypeAdapter(list[Request])
 
 
 def _retrieve_exception(read: asyncio.Future[Any]) -> None:
@@ -123,16 +129,19 @@ class RequestList(RequestLoader):
         self._unique_keys = set[str]()
         self._kept_count = 0
 
-        self._requests: AsyncIterator[str | Request]
+        self._requests: Iterable[str | Request] | AsyncIterator[str | Request]
         if isinstance(requests, AsyncIterable):
             self._requests = requests.__aiter__()
         elif requests is None:
-            self._requests = self._iterate_in_threadpool([])
+            self._requests = []
         else:
-            self._requests = self._iterate_in_threadpool(requests)
+            self._requests = requests
 
+        self._sync_iterator: Iterator[str | Request] | None = None
+        self._source_buffer = deque[str | Request]()
+        self._source_ended = False
         self._requests_lock: asyncio.Lock | None = None
-        self._pending_read: asyncio.Future[str | Request] | None = None
+        self._pending_read: asyncio.Future[list[str | Request]] | None = None
         self._initialized = False
         self._load_error: BaseException | None = None
         self._source_read_started = False
@@ -168,6 +177,9 @@ class RequestList(RequestLoader):
                     except BaseException as error:
                         if self._source_read_started:
                             self._load_error = error
+                            # Nothing reads the source after a failed load, so the load cancels a read it left running.
+                            if self._pending_read is not None:
+                                self._pending_read.cancel()
                         raise
                     finally:
                         # A list closed before its first use had no listener to remove then, so it's removed right away.
@@ -180,7 +192,7 @@ class RequestList(RequestLoader):
     def _parse_persisted_requests(value: Any) -> RequestListData:
         """Parse the requests record: a gzipped JSON array of requests, or a JSON object with a `requests` field."""
         if isinstance(value, bytes):
-            return RequestListData(requests=json.loads(gzip.decompress(value)))
+            return RequestListData(requests=_REQUESTS_ADAPTER.validate_json(gzip.decompress(value)))
         return RequestListData.model_validate(value)
 
     async def _initialize(self) -> None:
@@ -202,14 +214,18 @@ class RequestList(RequestLoader):
                 # Not `self._unique_keys`, since the requests after the position are read through it again.
                 unique_keys = set[str]()
                 self._source_read_started = True
-                async for processing_request in self._requests:
-                    try:
-                        request = self._to_unique_request(processing_request, unique_keys, len(requests_data.requests))
-                    except ValidationError:
-                        logger.warning('Invalid request encountered in the request list: %s', processing_request)
-                        continue
-                    if request is not None:
-                        requests_data.requests.append(request)
+                # Not through `_read_source`, where `close()` ends the source, which would persist only a part of it.
+                while not self._source_ended:
+                    for processing_request in await self._read_items(_MAX_READ_SIZE):
+                        try:
+                            request = self._to_unique_request(
+                                processing_request, unique_keys, len(requests_data.requests)
+                            )
+                        except ValidationError:
+                            logger.warning('Invalid request encountered in the request list: %s', processing_request)
+                            continue
+                        if request is not None:
+                            requests_data.requests.append(request)
                 requests_to_persist = requests_data
             else:
                 requests_data = self._parse_persisted_requests(persisted_requests)
@@ -219,7 +235,9 @@ class RequestList(RequestLoader):
 
             fetched_requests = requests_data.requests[: state.next_index]
             fetched_count = len(fetched_requests)
-            self._requests = self._iterate_in_threadpool(requests_data.requests[state.next_index :])
+            # The persisted requests take the place of the source, so the rest is served from memory.
+            self._source_buffer.extend(requests_data.requests[state.next_index :])
+            self._source_ended = True
         # If not using persistent request data, advance the request iterator
         else:
             # Only the in-progress requests are kept, so that skipping a large source doesn't hold all of it in memory.
@@ -255,12 +273,10 @@ class RequestList(RequestLoader):
                 storage_backend=self._service_locator.get_storage_backend(),
             )
             # A gzipped JSON array of the requests, the same as in Crawlee JS, keeps the record of a large list small.
-            serialized_requests = json.dumps(
-                [request.model_dump(mode='json', by_alias=True) for request in requests_to_persist.requests]
-            )
+            serialized_requests = _REQUESTS_ADAPTER.dump_json(requests_to_persist.requests, by_alias=True)
             await key_value_store.set_value(
                 self._persist_requests_key,
-                gzip.compress(serialized_requests.encode()),
+                gzip.compress(serialized_requests),
                 content_type='application/octet-stream',
             )
 
@@ -380,6 +396,9 @@ class RequestList(RequestLoader):
         # that has ended.
         if self._pending_read is not None and not self._pending_read.done():
             self._pending_read.cancel()
+            # Not every cancel ends the source, such as one that an async iterator ignores or one before the read
+            # starts, so the list stops reading it here.
+            self._source_ended = True
             await asyncio.wait([self._pending_read])
 
     async def _ensure_next_request(self) -> None:
@@ -398,7 +417,7 @@ class RequestList(RequestLoader):
     async def _dequeue_requests(self, count: int) -> AsyncGenerator[Request]:
         while count > 0:
             try:
-                processing_request = await self._read_source()
+                processing_request = await self._read_source(count)
                 try:
                     request = self._to_unique_request(processing_request, self._unique_keys, self._kept_count)
                 except ValidationError:
@@ -434,15 +453,22 @@ class RequestList(RequestLoader):
         unique_keys.add(request.unique_key)
         return request
 
-    async def _read_source(self) -> str | Request:
+    async def _read_source(self, read_size: int) -> str | Request:
         """Read the next item of the source, raising `StopAsyncIteration` at its end.
 
-        A cancelled call leaves the read running and the next call takes its item, so that the cancel neither loses the
-        item nor closes the source.
+        Up to `read_size` items are read at once and buffered. A failed read loses the items read with it, so only a
+        load, which a failure makes final, reads more than one. A cancelled call leaves the read running and the next
+        call takes its items, so that the cancel neither loses them nor closes the source.
         """
         self._source_read_started = True
+        if self._source_buffer:
+            return self._source_buffer.popleft()
+
+        # A read that `close()` couldn't stop still hands over its items, so the end counts only without one.
         if self._pending_read is None:
-            self._pending_read = asyncio.ensure_future(self._requests.__anext__())
+            if self._source_ended:
+                raise StopAsyncIteration
+            self._pending_read = asyncio.ensure_future(self._read_items(min(read_size, _MAX_READ_SIZE)))
             # A list abandoned after a cancelled read never takes its result, so asyncio would log its exception.
             self._pending_read.add_done_callback(_retrieve_exception)
 
@@ -452,29 +478,53 @@ class RequestList(RequestLoader):
 
         read = self._pending_read
         self._pending_read = None
-        # A read cancelled by `close()` or by the end of its event loop has no item, so a new read takes its place.
+        # A cancelled read returns no items, so a new read takes its place, unless the source has ended, as it does on
+        # `close()` and after a cancelled read of a sync source.
         if read.cancelled():
-            return await self._read_source()
-        return read.result()
+            return await self._read_source(read_size)
 
-    async def _iterate_in_threadpool(self, iterable: Iterable[str | Request]) -> AsyncIterator[str | Request]:
-        """Inspired by a function of the same name from encode/starlette."""
-        iterator = iter(iterable)
+        self._source_buffer.extend(read.result())
+        if not self._source_buffer:
+            raise StopAsyncIteration
+        return self._source_buffer.popleft()
 
-        class _StopIteration(Exception):  # noqa: N818
-            pass
-
-        def _next() -> str | Request:
-            # We can't raise `StopIteration` from within the threadpool iterator
-            # and catch it outside that context, so we coerce them into a different
-            # exception type.
+    async def _read_items(self, count: int) -> list[str | Request]:
+        """Read up to `count` items of the source, fewer only at its end. A sync source is read in a worker thread."""
+        source = self._requests
+        if isinstance(source, AsyncIterator):
+            items = list[str | Request]()
+            while len(items) < count:
+                try:
+                    items.append(await anext(source))
+                except StopAsyncIteration:
+                    break
+        else:
+            stop = threading.Event()
             try:
-                return next(iterator)
-            except StopIteration:
-                raise _StopIteration  # noqa: B904
+                items = await asyncio.to_thread(self._read_sync_items, source, count, stop)
+            except asyncio.CancelledError:
+                # The cancel doesn't stop the worker thread, so `stop` makes it return after the item it's reading. Any
+                # item it has read is lost, so the source ends here, since reading on past the gap would make a saved
+                # position point at the wrong request.
+                stop.set()
+                self._source_ended = True
+                raise
 
-        try:
-            while True:
-                yield await asyncio.to_thread(_next)
-        except _StopIteration:
-            return
+        if len(items) < count:
+            self._source_ended = True
+        return items
+
+    def _read_sync_items(
+        self, source: Iterable[str | Request], count: int, stop: threading.Event
+    ) -> list[str | Request]:
+        """Read up to `count` items of a sync source, stopping early once `stop` is set."""
+        if self._sync_iterator is None:
+            # Created on the first read, so that a source that a requests record replaces is never iterated.
+            self._sync_iterator = iter(source)
+
+        items = list[str | Request]()
+        for item in self._sync_iterator:
+            items.append(item)
+            if len(items) == count or stop.is_set():
+                break
+        return items
