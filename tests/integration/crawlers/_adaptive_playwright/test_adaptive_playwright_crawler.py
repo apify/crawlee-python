@@ -1950,3 +1950,33 @@ async def test_static_missing_route_skips_browser_and_callback() -> None:
     failed_request_handler.assert_awaited_once()
     _, error = failed_request_handler.await_args_list[0].args
     assert isinstance(error, MissingRouteError)
+
+
+async def test_save_snapshot_based_on_rendering_type(test_urls: list[str]) -> None:
+    """Checks that `save_snapshot` works after a browser crawl and raises after a static crawl."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['static', 'client only']), detection_probability_recommendation=cycle([0])
+        ),
+    )
+    rendering_types = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            await context.save_snapshot(key='adaptive')
+        except AdaptiveContextError:
+            rendering_types('static')
+        else:
+            rendering_types('client only')
+
+    await crawler.run(test_urls[:2])
+
+    assert [c.args[0] for c in rendering_types.call_args_list] == ['static', 'client only']
+
+    kvs = await crawler.get_key_value_store()
+    screenshot = await kvs.get_value('adaptive.jpg')
+    assert screenshot is not None
+    assert isinstance(screenshot, bytes)
+    assert screenshot.startswith(b'\xff\xd8')
+    assert await kvs.get_value('adaptive.html') is not None
