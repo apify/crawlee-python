@@ -236,12 +236,7 @@ But,
         pytest.param(
             '<div>Before</div><noframes>No frames</noframes><div>After</div>', 'Before\nAfter', id='skip-noframes'
         ),
-        pytest.param(
-            '<html><head><title>Title</title><meta name="description" content="x"></head>'
-            '<body><p>Body text</p></body></html>',
-            'Body text',
-            id='skip-head',
-        ),
+        pytest.param('<html><body><p>a</p></body></html>\n<div>footer</div>', 'a', id='body-only'),
     ],
 )
 def test_html_to_text(source: str, expected_text: str, html_to_text: Callable[[str], str]) -> None:
@@ -305,20 +300,8 @@ def test_html_to_text_beautifulsoup_pre_newline(features: str) -> None:
     assert html_to_text_beautifulsoup(soup) == 'x\n\nsecond'
 
 
-@pytest.mark.parametrize(
-    'html_to_text',
-    [
-        pytest.param(html_to_text_parsel, id='parsel'),
-        pytest.param(
-            html_to_text_beautifulsoup,
-            id='beautifulsoup',
-            marks=pytest.mark.skipif(
-                'after' not in str(BeautifulSoup('<html></html><p>after</p>', features='lxml')),
-                reason='The lxml tree builder of BeautifulSoup drops content after `</html>` before libxml2 2.14',
-            ),
-        ),
-    ],
-)
-def test_html_to_text_keeps_content_after_body(html_to_text: Callable[[str], str]) -> None:
-    """Text after `</body>` is converted too, as browsers move it into the body."""
-    assert html_to_text('<html><body><p>a</p></body></html>\n<div>footer</div>') == 'a\nfooter'
+def test_html_to_text_beautifulsoup_body_inside_head() -> None:
+    """With `html.parser`, a `<body>` that ends up inside an unclosed `<head>` is still converted."""
+    soup = BeautifulSoup('<html><head><title>T</title><body><p>Hello</p></body></html>', features='html.parser')
+
+    assert html_to_text_beautifulsoup(soup) == 'Hello'

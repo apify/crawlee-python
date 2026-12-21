@@ -6,10 +6,8 @@ import re
 # Tags based on Javascript implementation of htmlToText from:
 # https://github.com/apify/crawlee/blob/master/packages/utils/src/internals/cheerio.ts#L11
 # Originally added here: https://github.com/apify/apify-ts/commit/4c0e5e3e7377536a449bb7b205132348ad3b0fe9
-# The fallback content of `iframe`, `noembed` and `noframes` is raw text that browsers don't show. JS converts only
-# `<body>`, and its HTML parser moves content after `</body>` into it, so everything but `<head>` is converted here.
+# The fallback content of `iframe`, `noembed` and `noframes` is raw text that browsers don't show.
 SKIP_TAGS = {
-    'head',
     'script',
     'style',
     'canvas',

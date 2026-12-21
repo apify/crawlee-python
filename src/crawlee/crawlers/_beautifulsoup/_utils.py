@@ -90,6 +90,8 @@ def html_to_text(source: str | Tag) -> str:
                     if is_block_tag and last != '\n':
                         push('\n')
 
-    _page_element_to_text(soup.children)
+    # Like JS, convert only the body when there is one
+    root = soup.body or soup
+    _page_element_to_text(root.children)
 
     return ''.join(parts).strip()

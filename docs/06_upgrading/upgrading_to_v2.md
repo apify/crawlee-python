@@ -877,6 +877,16 @@ async def main() -> None:
     await crawler.run(['https://crawlee.dev/'])
 ```
 
+### `html_to_text` follows the JS version
+
+`html_to_text`, also available as `context.html_to_text()` in `BeautifulSoupCrawler` and `ParselCrawler`, now follows the rules of `htmlToText` in Crawlee JS:
+
+- Only `<body>` is converted when the document has one, so text outside it, such as text after `</body>`, is left out.
+- `<th>` cells end with a tab, like `<td>` cells.
+- More block elements start a new line: `article`, `aside`, `caption`, `details`, `dialog`, `dd`, `dt`, `figcaption`, `figure`, `footer`, `header`, `hgroup`, `hr`, `legend`, `main`, `menu`, `nav`, `section` and `summary`.
+- Whitespace is kept in elements nested in `<pre>`, such as `<pre><code>`, and the newline right after `<pre>` is dropped.
+- The content of `template`, `iframe`, `noembed` and `noframes` is skipped.
+
 ## Sessions
 
 ### `use_session_pool` is removed

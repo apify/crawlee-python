@@ -89,6 +89,7 @@ def html_to_text(source: str | Selector) -> str:
                 if is_block_tag and last != '\n':
                     push('\n')
 
-    _extract_text(selector.xpath('/*'))
+    # Like JS, convert only the body when there is one
+    _extract_text(selector.xpath('//body')[:1] or selector.xpath('/*'))
 
     return ''.join(parts).strip()
