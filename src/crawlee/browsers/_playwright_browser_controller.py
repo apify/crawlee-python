@@ -3,25 +3,28 @@
 from __future__ import annotations
 
 import inspect
+import re
 from asyncio import Lock
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
+from weakref import WeakKeyDictionary
 
 from browserforge.injectors.utils import InjectFunction, only_injectable_headers
-from playwright.async_api import Browser, BrowserContext, Page, ProxySettings
+from playwright.async_api import Browser, BrowserContext, CDPSession, Page, ProxySettings
 from playwright.async_api import BrowserType as PlaywrightBrowserType
+from playwright.async_api import Error as PlaywrightError
 from typing_extensions import override
 
 from crawlee._utils.docs import docs_group
 from crawlee.browsers._browser_controller import BrowserController
+from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
 from crawlee.fingerprint_suite import HeaderGenerator
 from crawlee.fingerprint_suite._header_generator import fingerprint_browser_type_from_playwright_browser_type
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
     from crawlee.browsers._types import BrowserType
     from crawlee.fingerprint_suite import FingerprintGenerator
     from crawlee.proxy_configuration import ProxyInfo
@@ -29,6 +32,49 @@ if TYPE_CHECKING:
 from logging import getLogger
 
 logger = getLogger(__name__)
+
+
+# Client hint values that the generated headers don't carry, per `sec-ch-ua-platform`.
+_PLATFORM_HINTS: dict[str, tuple[str, str]] = {
+    'Windows': ('10.0.0', 'x86'),
+    'macOS': ('14.0.0', 'arm'),
+    'Linux': ('', 'x86'),
+    'Chrome OS': ('', 'x86'),
+}
+
+
+def _user_agent_metadata(headers: Mapping[str, str], user_agent: str) -> dict[str, Any] | None:
+    """Return the `navigator.userAgentData` values that match the client hint headers, if there are any."""
+    hints = {name.lower(): value for name, value in headers.items()}
+    brands = [
+        {'brand': brand, 'version': version}
+        for brand, version in re.findall(r'"([^"]*)";\s*v="([^"]*)"', hints.get('sec-ch-ua', ''))
+    ]
+    if not brands:
+        return None
+    match = re.search(r'(?:Chrome|Chromium|Edg)/(\d+)\.([\d.]+)', user_agent)
+    full_version = f'{match.group(1)}.{match.group(2)}' if match else ''
+    platform = hints.get('sec-ch-ua-platform', '').strip('"')
+    platform_version, architecture = _PLATFORM_HINTS.get(platform, ('', 'x86'))
+    return {
+        'brands': brands,
+        'fullVersionList': [
+            {
+                'brand': brand['brand'],
+                'version': full_version
+                if match and brand['version'] == match.group(1)
+                else f'{brand["version"]}.0.0.0',
+            }
+            for brand in brands
+        ],
+        'fullVersion': full_version,
+        'platform': platform,
+        'platformVersion': platform_version,
+        'architecture': architecture,
+        'bitness': '64',
+        'model': '',
+        'mobile': hints.get('sec-ch-ua-mobile') == '?1',
+    }
 
 
 # Cache Playwright signatures to avoid overhead in critical path
@@ -92,6 +138,10 @@ class PlaywrightBrowserController(BrowserController):
         )
         self._pages = list[Page]()
         self._last_page_opened_at = datetime.now(UTC)
+        # `Emulation.setUserAgentOverride` parameters of the contexts with a generated Chromium user agent, and the
+        # CDP sessions that keep the override applied to their pages.
+        self._user_agent_overrides = WeakKeyDictionary[BrowserContext, dict[str, Any]]()
+        self._user_agent_sessions = WeakKeyDictionary[Page, CDPSession]()
 
         self._total_opened_pages = 0
         self._opening_pages_count = 0
@@ -203,11 +253,13 @@ class PlaywrightBrowserController(BrowserController):
                         )
                 page = await self._browser_context.new_page()
 
-            # Handle page close event
-            page.on(event='close', f=self.register_page_closed)
+            await self._apply_user_agent_override(page)
 
-            # Update internal state
-            self._pages.append(page)
+            # A page that closed in the meantime has already emitted its close event, so it must not be tracked.
+            if not page.is_closed():
+                page.on(event='close', f=self.register_page_closed)
+                self._pages.append(page)
+
             self._last_page_opened_at = datetime.now(UTC)
 
             self._total_opened_pages += 1
@@ -267,6 +319,12 @@ class PlaywrightBrowserController(BrowserController):
                 filtered[key] = value
 
         return filtered
+
+    def _launch_options_set_user_agent(self) -> bool:
+        """Whether a persistent browser has `user_agent` in its launch options, which its context then uses."""
+        if not isinstance(self._browser, PlaywrightPersistentBrowser):
+            return False
+        return 'user_agent' in self._browser._browser_launch_options  # noqa: SLF001
 
     async def _create_browser_context(
         self,
@@ -336,10 +394,43 @@ class PlaywrightBrowserController(BrowserController):
                         'sec-ch-ua-platform',
                     },
                     browser_type=fingerprint_browser_type_from_playwright_browser_type(self.browser_type),
+                    # The page keeps a desktop viewport and platform, so a mobile user agent would not fit it.
+                    device='desktop',
                 )
             )
         else:
             extra_http_headers = None
 
         filtered_options['extra_http_headers'] = filtered_options.get('extra_http_headers', extra_http_headers)
-        return await self._browser.new_context(**filtered_options)
+        headers = filtered_options['extra_http_headers'] or {}
+        user_agent = next((value for name, value in headers.items() if name.lower() == 'user-agent'), None)
+        metadata: dict[str, Any] | None = None
+
+        # Scripts see the same browser as the `User-Agent` header, not `HeadlessChrome`.
+        if user_agent and 'user_agent' not in filtered_options and not self._launch_options_set_user_agent():
+            if self.browser_type == 'chromium':
+                metadata = _user_agent_metadata(headers, user_agent)
+            # The `user_agent` option doesn't cover `navigator.userAgentData`, and it empties its brands in workers.
+            # With client hints, the user agent is applied to each page over CDP instead.
+            if metadata is None:
+                filtered_options['user_agent'] = user_agent
+
+        context = await self._browser.new_context(**filtered_options)
+        if metadata is not None:
+            self._user_agent_overrides[context] = {'userAgent': user_agent, 'userAgentMetadata': metadata}
+        return context
+
+    async def _apply_user_agent_override(self, page: Page) -> None:
+        """Make the user agent of a Chromium page and its dedicated workers match the generated headers."""
+        override = self._user_agent_overrides.get(page.context)
+        if override is None:
+            return
+        try:
+            session = await page.context.new_cdp_session(page)
+            await session.send('Emulation.setUserAgentOverride', override)
+        except PlaywrightError as exc:
+            # For example, the page closed right after it opened.
+            logger.debug('Could not apply the generated user agent to a page: %s', exc)
+            return
+        # The override lasts as long as the session, so the session is kept open for the life of the page.
+        self._user_agent_sessions[page] = session

@@ -24,7 +24,7 @@ from ._fingerprint_generator import FingerprintGenerator
 if TYPE_CHECKING:
     from browserforge.headers import Browser
 
-    from ._types import HeaderGeneratorOptions, ScreenOptions, SupportedBrowserType
+    from ._types import HeaderGeneratorOptions, ScreenOptions, SupportedBrowserType, SupportedDevices
 
 
 class PatchedHeaderGenerator(bf_HeaderGenerator):
@@ -273,9 +273,11 @@ class BrowserforgeHeaderGenerator:
     def __init__(self) -> None:
         self._generator = PatchedHeaderGenerator(locale=['en-US', 'en'])
 
-    def generate(self, browser_type: SupportedBrowserType = 'chrome') -> dict[str, str]:
-        """Generate headers."""
-        return self._generator.generate(browser=[browser_type])
+    def generate(
+        self, browser_type: SupportedBrowserType = 'chrome', device: SupportedDevices | None = None
+    ) -> dict[str, str]:
+        """Generate headers, for any device if `device` is `None`."""
+        return self._generator.generate(browser=[browser_type], device=device)
 
 
 def _pick_interchangeable_user_agent(generated_user_agent: str, allowed_user_agents: frozenset[str]) -> str | None:
