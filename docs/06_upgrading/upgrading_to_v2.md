@@ -1249,6 +1249,17 @@ When a navigation fails with a proxy error code of Chromium or Firefox, such as 
 
 The proxy of the new session applies to the retry only with `use_incognito_pages=True`. For details, see [Sessions carry their proxy](#sessions-carry-their-proxy).
 
+## Browser pages hide signs of automation
+
+`PlaywrightCrawler` and `PlaywrightBrowserPlugin` launch Chromium with the `AutomationControlled` feature disabled, so `navigator.webdriver` is `false`. Without a fingerprint generator, the browser identity also changes:
+
+- `navigator.userAgent` matches the generated `User-Agent` header, and in Chromium, `navigator.userAgentData` matches the generated client hint headers. In v1, they described the launched browser, such as `HeadlessChrome`. To use your own user agent, pass `user_agent` in `browser_new_context_options`.
+- The generated headers describe desktop browsers only.
+
+`PlaywrightCrawler` uses a fingerprint generator by default, and the fingerprint already sets these values in the page.
+
+If you override `HeaderGenerator.get_specific_headers()`, accept the new `device` keyword argument.
+
 ## HTTP clients
 
 The HTTP clients follow the design of Crawlee JS v4. A client sends a single request, and the base class handles redirects and cookies the same way for every client. The base class `HttpClient` is now `BaseHttpClient`, because it only helps implement the new `IHttpClient` protocol. Update your imports and subclasses.
