@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import errno
 import json
 import os
 import re
 import sys
 import tempfile
+from asyncio import sleep as _retry_sleep  # Using alias for testing purposes
+from datetime import timedelta
 from logging import getLogger
 from pathlib import Path
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -18,6 +21,12 @@ if TYPE_CHECKING:
     from crawlee._types import ExportDataCsvKwargs, ExportDataJsonKwargs, JsonSerializable
 
 logger = getLogger(__name__)
+
+_WRITE_ATTEMPTS = 3
+"""How many attempts `atomic_write` makes at a write that keeps failing with a transient error."""
+
+_WRITE_RETRY_DELAY = timedelta(milliseconds=500)
+"""The wait before the second attempt at a write, doubled before each later one."""
 
 if sys.platform == 'win32':
 
@@ -139,29 +148,17 @@ async def json_dumps(obj: Any) -> str:
     return await asyncio.to_thread(json.dumps, obj, ensure_ascii=False, indent=2, default=str)
 
 
-@overload
-async def atomic_write(
-    path: Path,
-    data: str,
-    *,
-    retry_count: int = 0,
-) -> None: ...
-
-
-@overload
-async def atomic_write(
-    path: Path,
-    data: bytes,
-    *,
-    retry_count: int = 0,
-) -> None: ...
+def _is_transient_write_error(error: OSError) -> bool:
+    """Return whether another attempt at the write can get past the error."""
+    # Windows refuses the write while another process, such as a virus scanner, holds the file open.
+    if sys.platform == 'win32' and isinstance(error, PermissionError):
+        return True
+    return isinstance(error, TimeoutError) or error.errno in {errno.EMFILE, errno.ENFILE}
 
 
 async def atomic_write(
     path: Path,
     data: str | bytes,
-    *,
-    retry_count: int = 0,
 ) -> None:
     """Write data to a file atomically to prevent data corruption or partial writes.
 
@@ -170,25 +167,31 @@ async def atomic_write(
     writing by creating a temporary file and then atomically replacing the target file,
     which prevents data corruption if the process is interrupted during the write operation.
 
+    A write that fails with a transient error, such as too many open files, is tried again up to 2 times.
+
     Args:
         path: The path to the destination file.
         data: The data to write to the file (string or bytes).
-        retry_count: Internal parameter to track the number of retry attempts (default: 0).
     """
-    max_retries = 3
-
-    try:
-        # Use the platform-specific write function resolved at import time.
-        await asyncio.to_thread(_write_file, path, data)
-    except (FileNotFoundError, PermissionError):
-        if retry_count < max_retries:
-            return await atomic_write(
+    for attempt in range(_WRITE_ATTEMPTS):
+        try:
+            # Use the platform-specific write function resolved at import time.
+            await asyncio.to_thread(_write_file, path, data)
+        except OSError as error:
+            if attempt == _WRITE_ATTEMPTS - 1 or not _is_transient_write_error(error):
+                raise
+            delay = (_WRITE_RETRY_DELAY * 2**attempt).total_seconds()
+            logger.debug(
+                'Writing %s: attempt %s/%s failed. Retrying in %.2f seconds.',
                 path,
-                data,
-                retry_count=retry_count + 1,
+                attempt + 1,
+                _WRITE_ATTEMPTS,
+                delay,
+                exc_info=error,
             )
-        # If we reach the maximum number of retries, raise the exception.
-        raise
+            await _retry_sleep(delay)
+        else:
+            return
 
 
 async def export_json_to_stream(

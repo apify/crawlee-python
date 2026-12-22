@@ -48,6 +48,9 @@ class RequestQueueBackend(ABC):
         This method adds a batch of requests to the queue. Each request is processed based on its uniqueness
         (determined by `unique_key`). Duplicates will be identified but not re-added to the queue.
 
+        `RequestQueue` only logs a warning for the unprocessed requests, so a backend that can fail for a moment, such
+        as over the network, should try them again itself.
+
         Args:
             requests: The collection of requests to add to the queue.
             forefront: Whether to put the added requests at the beginning (True) or the end (False) of the queue.

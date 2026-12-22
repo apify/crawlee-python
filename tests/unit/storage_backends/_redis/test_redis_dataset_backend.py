@@ -3,10 +3,11 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
-from redis.exceptions import RedisError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError
 
 from crawlee.storage_backends import RedisStorageBackend
 from crawlee.storage_backends._redis import _backend_mixin
@@ -180,44 +181,34 @@ async def test_metadata_record_updates(dataset_backend: RedisDatasetBackend, mon
     assert metadata.modified_at == push_time
 
 
-async def test_error_handling_on_push_failure(dataset_backend: RedisDatasetBackend) -> None:
-    """Test that push_data properly handles Redis errors and retries."""
+@pytest.mark.parametrize(
+    ('error', 'attempts'),
+    [
+        pytest.param(RedisConnectionError('connection lost'), 3, id='connection-error'),
+        pytest.param(ResponseError('WRONGTYPE Operation against a key holding the wrong kind'), 1, id='error-reply'),
+        pytest.param(ValueError('unexpected error'), 1, id='unexpected-error'),
+    ],
+)
+async def test_push_data_retries_transient_errors(
+    dataset_backend: RedisDatasetBackend, monkeypatch: pytest.MonkeyPatch, error: Exception, attempts: int
+) -> None:
+    """Test that `push_data` retries transient Redis errors and raises the others at once."""
     mock_pipe = MagicMock()
-    mock_pipe.execute = AsyncMock(side_effect=RedisError('connection lost'))
+    mock_pipe.execute = AsyncMock(side_effect=error)
 
     mock_pipeline_ctx = MagicMock()
     mock_pipeline_ctx.__aenter__ = AsyncMock(return_value=mock_pipe)
     mock_pipeline_ctx.__aexit__ = AsyncMock(return_value=None)
 
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
-        patch.object(dataset_backend.redis, 'pipeline', return_value=mock_pipeline_ctx),
-        pytest.raises(RedisError),
-    ):
-        await dataset_backend.push_data([{'test': 'data'}])
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
 
-    # Verify that retry logic was attempted
-    assert mock_sleep.call_count == 2  # Assuming default max_attempts=3
+    # Scoped, so the fixture drops the dataset through the real pipeline.
+    with monkeypatch.context() as mp:
+        mp.setattr(dataset_backend.redis, 'pipeline', Mock(return_value=mock_pipeline_ctx))
+        with pytest.raises(type(error)):
+            await dataset_backend.push_data([{'test': 'data'}])
 
-
-async def test_push_data_does_not_retry_on_unexpected_exception(dataset_backend: RedisDatasetBackend) -> None:
-    """Test that push_data does not retry on unexpected exceptions."""
-    mock_pipe = MagicMock()
-    mock_pipe.execute = AsyncMock(side_effect=ValueError('unexpected error'))
-
-    mock_pipeline_ctx = MagicMock()
-    mock_pipeline_ctx.__aenter__ = AsyncMock(return_value=mock_pipe)
-    mock_pipeline_ctx.__aexit__ = AsyncMock(return_value=None)
-
-    with (
-        patch('crawlee._utils.retry._retry_sleep', new_callable=AsyncMock) as mock_sleep,
-        patch.object(dataset_backend.redis, 'pipeline', return_value=mock_pipeline_ctx),
-        pytest.raises(ValueError, match='unexpected error'),
-    ):
-        await dataset_backend.push_data([{'test': 'data'}])
-
-    # Verify that retry logic was not attempted
-    assert mock_sleep.call_count == 0
+    assert mock_pipe.execute.await_count == attempts
 
 
 @pytest.mark.parametrize(
