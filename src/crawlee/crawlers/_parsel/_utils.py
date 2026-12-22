@@ -89,7 +89,9 @@ def html_to_text(source: str | Selector) -> str:
                 if is_block_tag and last != '\n':
                     push('\n')
 
-    # Like JS, convert only the body when there is one
-    _extract_text(selector.xpath('//body')[:1] or selector.xpath('/*'))
+    # Like JS, convert only the body when there is one. Malformed documents can have more bodies. A nested body is
+    # converted as part of the outer one.
+    bodies = selector.xpath('//body[not(ancestor::body)]')
+    _extract_text(bodies or selector.xpath('/*'))
 
     return ''.join(parts).strip()

@@ -237,6 +237,10 @@ But,
             '<div>Before</div><noframes>No frames</noframes><div>After</div>', 'Before\nAfter', id='skip-noframes'
         ),
         pytest.param('<html><body><p>a</p></body></html>\n<div>footer</div>', 'a', id='body-only'),
+        pytest.param(
+            '<html><body><p>a</p></body></html><html><body><p>b</p></body></html>', 'a\nb', id='multiple-bodies'
+        ),
+        pytest.param('<body><p>a</p><body><p>b</p></body></body>', 'a\nb', id='nested-bodies'),
     ],
 )
 def test_html_to_text(source: str, expected_text: str, html_to_text: Callable[[str], str]) -> None:

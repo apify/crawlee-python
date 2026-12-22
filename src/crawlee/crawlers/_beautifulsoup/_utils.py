@@ -90,8 +90,9 @@ def html_to_text(source: str | Tag) -> str:
                     if is_block_tag and last != '\n':
                         push('\n')
 
-    # Like JS, convert only the body when there is one
-    root = soup.body or soup
-    _page_element_to_text(root.children)
+    # Like JS, convert only the body when there is one. Malformed documents can have more bodies. A nested body is
+    # converted as part of the outer one.
+    bodies = [body for body in soup.find_all('body') if body.find_parent('body') is None]
+    _page_element_to_text(bodies or soup.children)
 
     return ''.join(parts).strip()
