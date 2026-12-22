@@ -1191,6 +1191,33 @@ async def test_failed_relock_keeps_request(
     assert flaky_script.await_count == 2
 
 
+async def test_resent_relock_hands_out_request(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a cached request is handed out when the Redis client resends its re-lock after a lost reply."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    assert await rq_backend.fetch_next_request() is not None
+
+    # The cached request is handed out over a minute after the fetch, so the fetch locks it again.
+    handed_out_at = datetime.now(UTC) + timedelta(seconds=90)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+    relock_script = rq_backend._relock_script
+    assert relock_script is not None
+
+    async def run_twice(*args: Any, **kwargs: Any) -> Any:
+        # The reply of the first run is lost, so the client sends the same command again.
+        await relock_script(*args, **kwargs)
+        return await relock_script(*args, **kwargs)
+
+    monkeypatch.setattr(rq_backend, '_relock_script', AsyncMock(side_effect=run_twice))
+
+    fetched = await rq_backend.fetch_next_request()
+
+    assert fetched is not None
+    assert fetched.unique_key == requests[1].unique_key
+
+
 async def test_fetch_after_batch_wait_relocks(
     rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:

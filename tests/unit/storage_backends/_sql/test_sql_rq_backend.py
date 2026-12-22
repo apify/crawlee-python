@@ -886,6 +886,7 @@ async def test_extend_expired_lock(rq_backend: SqlRequestQueueBackend, monkeypat
     [
         pytest.param(None, timedelta(seconds=30), None, id='within-slack'),
         pytest.param(timedelta(minutes=5), timedelta(seconds=90), timedelta(minutes=6), id='after-slack'),
+        pytest.param(None, timedelta(minutes=4), timedelta(minutes=3), id='expired-lock'),
     ],
 )
 async def test_cached_request_relocked_after_slack(
