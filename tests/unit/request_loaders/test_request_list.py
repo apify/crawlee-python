@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import gzip
+import itertools
 import json
 import logging
 import threading
@@ -612,19 +613,135 @@ async def test_restore_drops_in_progress_keys_not_fetched(caplog: pytest.LogCapt
     )
 
 
-async def test_restore_skips_invalid_requests_before_position() -> None:
-    """Restoring the position skips the fetched requests, not the invalid entries among them."""
-    source = ['https://a.placeholder.com', 'invalid-url.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
-    first_list = RequestList(source, persist_state_key='state')
+@pytest.mark.parametrize(
+    ('source', 'keep_duplicate_urls', 'expected_rest'),
+    [
+        pytest.param([URLS[0], 'invalid-url.com', URLS[1], URLS[2]], False, [URLS[2]], id='invalid-url'),
+        pytest.param([URLS[0], URLS[0], URLS[1], URLS[0], URLS[2]], False, [URLS[2]], id='duplicates'),
+        pytest.param(
+            [URLS[0], URLS[0], URLS[1], URLS[0], URLS[2]],
+            True,
+            [URLS[1], URLS[0], URLS[2]],
+            id='keep-duplicate-urls',
+        ),
+    ],
+)
+async def test_restore_skips_fetched_requests(
+    *, source: list[str], keep_duplicate_urls: bool, expected_rest: list[str]
+) -> None:
+    """Restoring the position skips the fetched requests, not the invalid or duplicate entries among them."""
+    first_list = RequestList(source, persist_state_key='state', keep_duplicate_urls=keep_duplicate_urls)
     for _ in range(2):
         request = await first_list.fetch_next_request()
         assert request is not None
         await first_list.mark_request_as_handled(request)
-    await first_list._state.persist_state()
+    await first_list.persist_state()
 
-    restored_list = RequestList(source, persist_state_key='state')
+    restored_list = RequestList(source, persist_state_key='state', keep_duplicate_urls=keep_duplicate_urls)
 
-    assert await drain(restored_list) == ['https://c.placeholder.com']
+    assert await drain(restored_list) == expected_rest
+
+
+async def test_duplicates_served_once(caplog: pytest.LogCaptureFixture) -> None:
+    """Only the first request with a given unique key is served and counted, and the rest are skipped silently."""
+    source = [
+        URLS[0],
+        Request.from_url(URLS[1], label='first'),
+        URLS[0],
+        Request.from_url(URLS[1], label='second'),
+        URLS[2],
+    ]
+    request_list = RequestList(source)
+
+    served = []
+    with caplog.at_level(logging.WARNING):
+        while (request := await request_list.fetch_next_request()) is not None:
+            served.append((request.url, request.label))
+            await request_list.mark_request_as_handled(request)
+
+    assert served == [(URLS[0], None), (URLS[1], 'first'), (URLS[2], None)]
+    assert await request_list.get_total_count() == 3
+    assert not caplog.records
+
+
+async def test_persisted_requests_deduplicated() -> None:
+    """The requests persisted from the source hold each unique key once."""
+    request_list = RequestList([URLS[0], URLS[1], URLS[0]], persist_requests_key='requests')
+    await request_list.fetch_next_request()
+
+    persisted_requests = await _read_persisted_requests('requests')
+    assert [request['url'] for request in persisted_requests] == URLS[:2]
+
+
+@pytest.mark.parametrize(
+    'persist_requests_key',
+    [
+        pytest.param(None, id='source'),
+        pytest.param('requests', id='persisted-requests'),
+    ],
+)
+async def test_keep_duplicate_urls_serves_strings(
+    caplog: pytest.LogCaptureFixture, persist_requests_key: str | None
+) -> None:
+    """Each URL string gets its position as a unique key prefix, and a duplicate `Request` is skipped with a warning."""
+    request = Request.from_url(URLS[1])
+    request_list = RequestList(
+        [URLS[0], request, request, URLS[0]], persist_requests_key=persist_requests_key, keep_duplicate_urls=True
+    )
+
+    served = []
+    with caplog.at_level(logging.WARNING):
+        while (fetched := await request_list.fetch_next_request()) is not None:
+            served.append(fetched.unique_key)
+            await request_list.mark_request_as_handled(fetched)
+
+    assert served == [f'0|{URLS[0]}', URLS[1], f'2|{URLS[0]}']
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 1
+    assert messages[0].startswith('Duplicate unique key')
+
+
+async def test_keep_duplicate_urls_endless_source() -> None:
+    """With `keep_duplicate_urls`, an endless source of repeated URL strings is served without recording their keys."""
+    request_list = RequestList(itertools.cycle(URLS[:2]), keep_duplicate_urls=True)
+
+    served = []
+    for _ in range(4):
+        request = await asyncio.wait_for(request_list.fetch_next_request(), timeout=5)
+        assert request is not None
+        served.append(request.url)
+        await request_list.mark_request_as_handled(request)
+
+    assert served == [URLS[0], URLS[1], URLS[0], URLS[1]]
+    assert not request_list._unique_keys
+
+
+async def test_restore_skips_record_duplicates() -> None:
+    """A position over a requests record that holds a unique key twice, as one from v1 can, counts the key once."""
+    kvs = await KeyValueStore.open()
+    requests = [Request.from_url(url).model_dump(mode='json', by_alias=True) for url in [URLS[0], URLS[0], URLS[1]]]
+    await kvs.set_value('requests', {'requests': requests})
+    first_list = RequestList([], persist_state_key='state', persist_requests_key='requests')
+    request = await first_list.fetch_next_request()
+    assert request is not None
+    await first_list.mark_request_as_handled(request)
+    await first_list.persist_state()
+
+    restored_list = RequestList([], persist_state_key='state', persist_requests_key='requests')
+
+    assert await drain(restored_list) == [URLS[1]]
+
+
+async def test_mark_handled_twice_raises() -> None:
+    """Marking a request that isn't in progress, such as one already handled, raises `ValueError`."""
+    request_list = RequestList(URLS)
+    request = await request_list.fetch_next_request()
+    assert request is not None
+    await request_list.mark_request_as_handled(request)
+
+    with pytest.raises(ValueError, match='not being processed'):
+        await request_list.mark_request_as_handled(request)
 
 
 @pytest.mark.parametrize(
