@@ -251,13 +251,18 @@ class Session:
             self._retired = True
 
     def retire(self) -> None:
-        """Permanently retire the session and add `max_error_score` to its error score, unless it is already retired.
+        """Permanently retire the session, adding `max_error_score` to its error score and incrementing its usage count.
+
+        A session that is already retired and blocked is left unchanged.
 
         This method should be used if the session usage was unsuccessful and you are sure that it is because of
         the session configuration and not any external matters. For example when server returns 403 status code.
         If the session does not work due to some external factors as server error such as 5XX you probably want
         to use `mark_bad` method.
         """
-        if not self._retired:
-            self._retired = True
-            self._error_score += self._max_error_score
+        if self._retired and self.is_blocked:
+            return
+
+        self._error_score += self._max_error_score
+        self._usage_count += 1
+        self._retired = True
