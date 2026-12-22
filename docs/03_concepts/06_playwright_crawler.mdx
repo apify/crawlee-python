@@ -124,9 +124,9 @@ You can replace the default patterns with your own by providing `url_patterns`, 
 
 The <ApiLink to="class/PlaywrightCrawlingContext#list_downloads">`list_downloads`</ApiLink> helper returns the [downloads](https://playwright.dev/python/docs/api/class-download) that the page has started, during the navigation or later in the request handler.
 
-When the URL of a request is itself a file that the browser downloads, there is no page to process, so the request handler doesn't run. The navigation fails with a <ApiLink to="class/DownloadStartedError">`DownloadStartedError`</ApiLink>, which has the file in its `download` attribute. Save it in the error handler and set `no_retry` to skip another attempt. The failed request handler still runs for such a request. Unlike other errors, this one doesn't mark the session as bad.
+When the URL of a request is itself a file that the browser downloads, there is no page to process, so the request handler doesn't run. The navigation fails with a <ApiLink to="class/DownloadStartedError">`DownloadStartedError`</ApiLink>, which has the file in its `download` attribute. Set `no_retry` in the error handler to skip another attempt, and save the file in the failed request handler. The error handler doesn't run on the last attempt, but the failed request handler always runs for such a request. Unlike other errors, this one doesn't mark the session as bad, unless the browser reports no file and `download` is `None`.
 
-A download can fail before it finishes, and then its `path` and `save_as` methods raise Playwright's `Error`. Catch it in the error handler, since an exception raised there stops the crawler.
+A download can fail before it finishes, and then its `path` and `save_as` methods raise Playwright's `Error`. Check its `failure` method first, since an exception raised in these handlers stops the crawler.
 
 The browser may delete the files once the request is processed, so save them in the handlers. If you know in advance that the URLs are files and don't need a browser, use <ApiLink to="class/FileDownloadCrawler">`FileDownloadCrawler`</ApiLink>, which is much faster.
 

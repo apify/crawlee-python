@@ -1,7 +1,5 @@
 import asyncio
 
-from playwright.async_api import Error as PlaywrightError
-
 from crawlee.crawlers import (
     BasicCrawlingContext,
     PlaywrightCrawler,
@@ -28,29 +26,35 @@ async def main() -> None:
         for download in context.list_downloads():
             context.log.info('The page downloads %s', download.suggested_filename)
 
-    # The URL of a file has no page, so the request ends up here.
+    # The URL of a file has no page, so the request ends up in the error handlers.
     @crawler.error_handler
     async def error_handler(context: BasicCrawlingContext, error: Exception) -> None:
         if not isinstance(error, DownloadStartedError) or error.download is None:
             return
 
-        # Wait for the download to finish. If it fails, return, so that the request
-        # is retried.
-        try:
-            path = await error.download.path()
-        except PlaywrightError as exc:
-            context.log.warning('Download of %s failed: %s', context.request.url, exc)
+        # Wait for the download to finish. Skip another attempt if it succeeded.
+        if await error.download.failure() is None:
+            context.request.no_retry = True
+
+    # This handler runs after the last attempt, so it saves the file.
+    @crawler.failed_request_handler
+    async def failed_request_handler(
+        context: BasicCrawlingContext, error: Exception
+    ) -> None:
+        if not isinstance(error, DownloadStartedError) or error.download is None:
+            return
+
+        if failure := await error.download.failure():
+            context.log.warning('Download of %s failed: %s', context.request.url, failure)
             return
 
         # Save the file to the default key-value store.
+        path = await error.download.path()
         kvs = await context.get_key_value_store()
         await kvs.set_value(
             key=sanitize_key(error.download.suggested_filename),
             value=await asyncio.to_thread(path.read_bytes),
         )
-
-        # The file is saved, so there is no need for another attempt.
-        context.request.no_retry = True
 
     await crawler.run(
         [
