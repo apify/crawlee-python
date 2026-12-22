@@ -1586,6 +1586,18 @@ If the first use of a `RequestList` fails or is cancelled while it reads the sou
 
 A position past the end of the list, such as a restored one after the source got shorter, raises `RuntimeError` too. In v1, a position saved at the end of the list restored without an error.
 
+### `RequestList` serves each unique key once
+
+A `RequestList` serves only the first request with a given unique key, and its counts include each unique key once. In v1, it served every duplicate. To serve a URL each time it appears in the list, pass `keep_duplicate_urls=True`, which prefixes the unique key of each URL given as a string with its position among the requests the list serves. A `Request` keeps its own unique key, so give such requests distinct unique keys yourself.
+
+A list without a `persist_requests_key`, which reads its source lazily, now keeps the unique keys it has read in memory. With `keep_duplicate_urls`, it keeps none for URL strings. An endless source that repeats URL strings needs the option. Without it, the list never serves the last new URL of such a source, since it reads one request ahead, and a fetch waits forever.
+
+A position that v1 persisted for a list with a duplicate at or before it no longer fits the list, so restoring it raises `RuntimeError`.
+
+Turning `keep_duplicate_urls` on or off changes the unique keys, so it needs a fresh persisted state and requests record. A requests record keeps the unique keys it was saved with. Without one, a saved position no longer fits the list, so restoring it raises `RuntimeError`, or drops the requests in progress if the position is at the end of the list.
+
+`mark_request_as_handled` raises `ValueError` for a request that isn't in progress. In v1, it raised `KeyError`, also for the second of two duplicates in progress at the same time.
+
 ### Request counts
 
 `RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` without a `persist_requests_key` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.

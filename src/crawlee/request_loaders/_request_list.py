@@ -65,11 +65,13 @@ class RequestList(RequestLoader):
         persist_state_key: str | None = None,
         persist_requests_key: str | None = None,
         state: RequestListState | None = None,
+        keep_duplicate_urls: bool = False,
     ) -> None:
         """Initialize a new instance.
 
         Args:
-            requests: The request objects (or their string representations) to be added to the provider.
+            requests: The request objects (or their string representations) to be added to the provider. The list
+                serves only the first request with a given unique key.
             name: A name of the request list.
             persist_state_key: A key for persisting the progress information of the RequestList. If you do not pass a
                 key but pass a `name`, the key is `CRAWLEE_REQUEST_LIST_STATE_{name}`. Otherwise, state will not be
@@ -82,6 +84,10 @@ class RequestList(RequestLoader):
                 persisting the requests.
             state: The crawling position to start from when there is no persisted state to restore, such as one
                 returned by `get_state`.
+            keep_duplicate_urls: Prefix the unique key of each URL given as a string with its position among the
+                requests the list serves, so that a URL listed more than once is served each time. A `Request` keeps
+                its unique key. An endless source that repeats URL strings needs this option. Turning it on or off
+                changes the unique keys, so it needs a fresh persisted state and requests record.
 
         Raises:
             ValueError: If a persistence key, including one built from `name`, isn't a valid key-value store key.
@@ -113,6 +119,9 @@ class RequestList(RequestLoader):
             validate_key(persist_requests_key)
 
         self._persist_requests_key = persist_requests_key
+        self._keep_duplicate_urls = keep_duplicate_urls
+        self._unique_keys = set[str]()
+        self._kept_count = 0
 
         self._requests: AsyncIterator[str | Request]
         if isinstance(requests, AsyncIterable):
@@ -190,17 +199,22 @@ class RequestList(RequestLoader):
 
             if persisted_requests is None:
                 requests_data = RequestListData(requests=[])
+                # Not `self._unique_keys`, since the requests after the position are read through it again.
+                unique_keys = set[str]()
                 self._source_read_started = True
                 async for processing_request in self._requests:
                     try:
-                        request = self._transform_request(processing_request)
+                        request = self._to_unique_request(processing_request, unique_keys, len(requests_data.requests))
                     except ValidationError:
                         logger.warning('Invalid request encountered in the request list: %s', processing_request)
                         continue
-                    requests_data.requests.append(request)
+                    if request is not None:
+                        requests_data.requests.append(request)
                 requests_to_persist = requests_data
             else:
                 requests_data = self._parse_persisted_requests(persisted_requests)
+                # A record that v1 persisted can hold a unique key more than once.
+                requests_data.requests = self._transform_requests(requests_data.requests)
                 logger.debug('Restored the requests of the request list from the key %s.', self._persist_requests_key)
 
             fetched_requests = requests_data.requests[: state.next_index]
@@ -326,7 +340,15 @@ class RequestList(RequestLoader):
 
     @override
     async def mark_request_as_handled(self, request: Request) -> None:
+        """Mark a request as successfully handled.
+
+        Raises:
+            ValueError: If the request isn't being processed.
+        """
         state = await self._get_state()
+        if request.unique_key not in state.in_progress:
+            raise ValueError(f'The request is not being processed (unique key: {request.unique_key}).')
+
         state.in_progress.remove(request.unique_key)
 
     async def get_state(self) -> RequestListState:
@@ -378,14 +400,39 @@ class RequestList(RequestLoader):
             try:
                 processing_request = await self._read_source()
                 try:
-                    request = self._transform_request(processing_request)
+                    request = self._to_unique_request(processing_request, self._unique_keys, self._kept_count)
                 except ValidationError:
                     logger.warning('Invalid request encountered in the request list: %s', processing_request)
                     continue
+                if request is None:
+                    continue
+                self._kept_count += 1
                 yield request
             except StopAsyncIteration:
                 return
             count -= 1
+
+    def _to_unique_request(self, item: str | Request, unique_keys: set[str], position: int) -> Request | None:
+        """Transform a source item into a request and add its key to `unique_keys`, or return `None` if it's there.
+
+        A URL string under `keep_duplicate_urls` gets `position` as a key prefix instead, which makes the key unique and
+        different from the key of any URL.
+        """
+        request = self._transform_request(item)
+        if self._keep_duplicate_urls and isinstance(item, str):
+            return request.model_copy(update={'unique_key': f'{position}|{request.unique_key}'})
+
+        if request.unique_key in unique_keys:
+            if self._keep_duplicate_urls:
+                logger.warning(
+                    'Duplicate unique key %s found while `keep_duplicate_urls` is set. Check the unique keys of your '
+                    'requests.',
+                    request.unique_key,
+                )
+            return None
+
+        unique_keys.add(request.unique_key)
+        return request
 
     async def _read_source(self) -> str | Request:
         """Read the next item of the source, raising `StopAsyncIteration` at its end.

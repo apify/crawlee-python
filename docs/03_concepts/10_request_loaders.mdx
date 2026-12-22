@@ -114,6 +114,8 @@ To learn how to use request loaders in your crawlers, see the [Request manager t
 
 The <ApiLink to="class/RequestList">`RequestList`</ApiLink> can accept an asynchronous generator as input, allowing requests to be streamed rather than loading them all into memory at once. This can significantly reduce memory usage, especially when working with large sets of URLs.
 
+The list serves only the first request with a given unique key, so it keeps the unique keys it has read in memory. To serve a URL given as a string each time it appears, pass `keep_duplicate_urls=True`. A list without a `persist_requests_key` then keeps no keys of such URLs, so the option also suits an endless source that repeats URL strings. The list reads one request ahead, so a fetch waits until the source yields the next request with a new unique key. Without the option, the list never serves the last new URL of an endless source that repeats URL strings, and a fetch waits forever.
+
 Here is a basic example of working with the <ApiLink to="class/RequestList">`RequestList`</ApiLink>:
 
 <RunnableCodeBlock className="language-python" language="python">
