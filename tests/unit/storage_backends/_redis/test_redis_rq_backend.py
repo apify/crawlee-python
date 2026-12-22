@@ -909,8 +909,8 @@ async def test_reset_clears_fetch_cache(
     [
         pytest.param([], timedelta(minutes=3), id='default'),
         pytest.param([timedelta(minutes=1)], timedelta(minutes=3), id='shorter-keeps-default'),
-        pytest.param([timedelta(minutes=10)], timedelta(minutes=10), id='longer-raises'),
-        pytest.param([timedelta(minutes=10), timedelta(minutes=5)], timedelta(minutes=10), id='never-lowered'),
+        pytest.param([timedelta(minutes=10)], timedelta(minutes=11), id='longer-raises'),
+        pytest.param([timedelta(minutes=10), timedelta(minutes=5)], timedelta(minutes=11), id='never-lowered'),
     ],
 )
 async def test_block_follows_processing_time(
@@ -918,7 +918,7 @@ async def test_block_follows_processing_time(
     processing_times: list[timedelta],
     expected_block_time: timedelta,
 ) -> None:
-    """Test that a fetched request is blocked for the longest of the default and the expected processing times."""
+    """Test that a fetched request is blocked for the longer of the default time and a minute over the expected time."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
     for processing_time in processing_times:
         await rq_backend.set_expected_request_processing_time(processing_time)
@@ -938,7 +938,7 @@ async def test_block_follows_processing_time(
     ('processing_times_after_purge', 'expected_block_time'),
     [
         pytest.param([], timedelta(minutes=3), id='restores-default'),
-        pytest.param([timedelta(minutes=5)], timedelta(minutes=5), id='accepts-shorter-after'),
+        pytest.param([timedelta(minutes=5)], timedelta(minutes=6), id='accepts-shorter-after'),
         pytest.param([timedelta(minutes=1)], timedelta(minutes=3), id='shorter-than-default-keeps-default'),
     ],
 )
@@ -1037,6 +1037,238 @@ async def test_extend_expired_lock(rq_backend: RedisRequestQueueBackend, monkeyp
     monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=after_expiry)))
 
     assert await rq_backend.extend_request_processing_time(request, timedelta(minutes=10)) is False
+
+
+@pytest.mark.parametrize(
+    ('processing_time', 'handed_out_after', 'relocked_for'),
+    [
+        pytest.param(None, timedelta(seconds=30), None, id='within-slack'),
+        pytest.param(timedelta(minutes=5), timedelta(seconds=90), timedelta(minutes=6), id='after-slack'),
+        pytest.param(None, timedelta(minutes=4), timedelta(minutes=3), id='expired-lock'),
+    ],
+)
+async def test_cached_request_relocked_after_slack(
+    rq_backend: RedisRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    processing_time: timedelta | None,
+    handed_out_after: timedelta,
+    relocked_for: timedelta | None,
+) -> None:
+    """Test that a cached request is locked again only when it's handed out over a minute after the fetch."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    if processing_time is not None:
+        await rq_backend.set_expected_request_processing_time(processing_time)
+    assert await rq_backend.fetch_next_request() is not None
+    blocked_until = await get_blocked_until(rq_backend, requests[1])
+
+    handed_out_at = datetime.now(UTC) + handed_out_after
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == requests[1].unique_key
+    expected_blocked_until = blocked_until
+    if relocked_for is not None:
+        expected_blocked_until = int((handed_out_at + relocked_for).timestamp() * 1000)
+    assert await get_blocked_until(rq_backend, requests[1]) == expected_blocked_until
+
+
+async def test_forefront_reclaim_relocked(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a request reclaimed to the front is locked again when it's handed out over a minute later."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+    request = await rq_backend.fetch_next_request()
+    assert request is not None
+    assert await rq_backend.reclaim_request(request, forefront=True) is not None
+
+    handed_out_at = datetime.now(UTC) + timedelta(seconds=90)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+
+    assert await rq_backend.fetch_next_request() is not None
+    relocked_until = int((handed_out_at + timedelta(minutes=3)).timestamp() * 1000)
+    assert await get_blocked_until(rq_backend, request) == relocked_until
+
+
+@pytest.mark.parametrize(
+    'taken_by_this_client',
+    [
+        pytest.param(False, id='another-client-same-expiry'),
+        pytest.param(True, id='later-batch-of-this-client'),
+    ],
+)
+async def test_cached_request_lost_lock_skipped(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch, *, taken_by_this_client: bool
+) -> None:
+    """Test that a cached request whose lock was taken again isn't handed out."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    first = await rq_backend.fetch_next_request()
+    assert first is not None
+    await rq_backend.mark_request_as_handled(first)
+
+    # The cached request was taken again: by a later batch of this client, with a new expiry, or by another client that
+    # happens to set the same one.
+    blocked_until = await get_blocked_until(rq_backend, requests[1])
+    if taken_by_this_client:
+        client_id = rq_backend.client_key
+        taken_until = blocked_until + int(timedelta(minutes=3).total_seconds() * 1000)
+    else:
+        client_id = 'another-client'
+        taken_until = blocked_until
+    lock = json.dumps({'client_id': client_id, 'blocked_until_timestamp': taken_until})
+    await await_redis_response(rq_backend.redis.hset(rq_backend._in_progress_key, requests[1].unique_key, lock))
+
+    # The cached request is handed out over a minute after the fetch, so the fetch tries to lock it again.
+    handed_out_at = datetime.fromtimestamp(blocked_until / 1000, tz=UTC) - timedelta(seconds=30)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+    assert await rq_backend.fetch_next_request() is None
+    assert await get_blocked_until(rq_backend, requests[1]) == taken_until
+
+
+async def test_requeued_cached_request_served_once(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a cached request whose expired lock went back to the queue is handed out once."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+
+    with monkeypatch.context() as mp:
+        # A negative block time makes the fetch block the requests only until a moment that has already passed.
+        mp.setattr(rq_backend, '_block_request_time', timedelta(milliseconds=-1))
+        first = await rq_backend.fetch_next_request()
+    assert first is not None
+    await rq_backend.mark_request_as_handled(first)
+    await rq_backend._reclaim_stale_requests()
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == requests[1].unique_key
+    assert await rq_backend.fetch_next_request() is None
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(RedisConnectionError, id='not-run'),
+        pytest.param(asyncio.CancelledError, id='cancelled'),
+        pytest.param(None, id='reply-lost'),
+    ],
+)
+async def test_failed_relock_keeps_request(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch, error: type[BaseException] | None
+) -> None:
+    """Test that a cached request whose re-lock fails or is cancelled is handed out by the next attempt."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    assert await rq_backend.fetch_next_request() is not None
+
+    # The cached request is handed out over a minute after the fetch, so the fetch locks it again.
+    handed_out_at = datetime.now(UTC) + timedelta(seconds=90)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+    relock_script = rq_backend._relock_script
+    assert relock_script is not None
+
+    async def fail_before_first_run(*args: Any, **kwargs: Any) -> Any:
+        if flaky_script.await_count == 1 and error is not None:
+            raise error
+        return await relock_script(*args, **kwargs)
+
+    # The first re-lock raises `error` before it runs, or runs and loses its reply.
+    flaky_script = AsyncMock(side_effect=fail_before_first_run) if error else _lose_first_reply(relock_script)
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
+    monkeypatch.setattr(rq_backend, '_relock_script', flaky_script)
+
+    if error is asyncio.CancelledError:
+        # A cancelled fetch isn't retried, so the next fetch hands the request out.
+        with pytest.raises(asyncio.CancelledError):
+            await rq_backend.fetch_next_request()
+    fetched = await rq_backend.fetch_next_request()
+
+    assert fetched is not None
+    assert fetched.unique_key == requests[1].unique_key
+    assert flaky_script.await_count == 2
+
+
+async def test_resent_relock_hands_out_request(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a cached request is handed out when the Redis client resends its re-lock after a lost reply."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    assert await rq_backend.fetch_next_request() is not None
+
+    # The cached request is handed out over a minute after the fetch, so the fetch locks it again.
+    handed_out_at = datetime.now(UTC) + timedelta(seconds=90)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+    relock_script = rq_backend._relock_script
+    assert relock_script is not None
+
+    async def run_twice(*args: Any, **kwargs: Any) -> Any:
+        # The reply of the first run is lost, so the client sends the same command again.
+        await relock_script(*args, **kwargs)
+        return await relock_script(*args, **kwargs)
+
+    monkeypatch.setattr(rq_backend, '_relock_script', AsyncMock(side_effect=run_twice))
+
+    fetched = await rq_backend.fetch_next_request()
+
+    assert fetched is not None
+    assert fetched.unique_key == requests[1].unique_key
+
+
+async def test_fetch_after_batch_wait_relocks(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a fetch that waited for a batch locks the cached request again over a minute after the fetch."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    handed_out_at = datetime.now(UTC) + timedelta(seconds=90)
+    now = Mock(return_value=datetime.now(UTC))
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=now))
+
+    fetch_script = rq_backend._fetch_script
+    assert fetch_script is not None
+    released = asyncio.Event()
+
+    async def held_fetch_script(*args: Any, **kwargs: Any) -> Any:
+        await released.wait()
+        requests_json = await fetch_script(*args, **kwargs)
+        # The cached request is handed out over a minute after the batch fetch.
+        now.return_value = handed_out_at
+        return requests_json
+
+    monkeypatch.setattr(rq_backend, '_fetch_script', held_fetch_script)
+
+    fetches = asyncio.gather(rq_backend.fetch_next_request(), rq_backend.fetch_next_request())
+    # Lets the second fetch start waiting for the batch of the first one.
+    await asyncio.sleep(0)
+    released.set()
+
+    await fetches
+    relocked_until = int((handed_out_at + timedelta(minutes=3)).timestamp() * 1000)
+    assert await get_blocked_until(rq_backend, requests[1]) == relocked_until
+
+
+async def test_failed_fetch_stamp_claims_nothing(
+    rq_backend: RedisRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a fetch retried after a failed metadata update gets the requests the failed attempt didn't claim."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+    update_metadata = rq_backend._update_metadata
+
+    async def fail_first_update(*args: Any, **kwargs: Any) -> None:
+        if flaky_update.await_count == 1:
+            raise RedisConnectionError('connection lost')
+        await update_metadata(*args, **kwargs)
+
+    flaky_update = AsyncMock(side_effect=fail_first_update)
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
+    monkeypatch.setattr(rq_backend, '_update_metadata', flaky_update)
+
+    assert await rq_backend.fetch_next_request() is not None
+    assert flaky_update.await_count == 2
 
 
 @pytest.mark.parametrize(
