@@ -172,6 +172,37 @@ async def test_closed_transaction_drops_writes(close: Callable[[StorageTransacti
     )
 
 
+async def test_absorb_takes_over_after_commit() -> None:
+    """A transaction that takes over another calls its `after_commit` callbacks on its commit."""
+    transaction = StorageTransaction()
+    callback = Mock()
+    transaction.after_commit(callback)
+    request_transaction = StorageTransaction()
+
+    request_transaction.absorb(transaction)
+    callback.assert_not_called()
+    await request_transaction.commit()
+
+    callback.assert_called_once()
+
+
+async def test_after_commit_runs_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A callback registered with `after_commit` is called when applying the writes fails."""
+    kvs = await KeyValueStore.open()
+    monkeypatch.setattr(kvs._backend, 'set_value', AsyncMock(side_effect=RuntimeError('storage unavailable')))
+    transaction = StorageTransaction()
+    callback = Mock()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        transaction.after_commit(callback)
+
+        with pytest.raises(RuntimeError, match=r'storage unavailable'):
+            await transaction.commit()
+
+    callback.assert_called_once()
+
+
 async def test_reopened_store_shares_writes() -> None:
     """A store opened by ID and by name inside a transaction reads and commits the same writes."""
     transaction = StorageTransaction()
@@ -190,7 +221,7 @@ async def test_reopened_store_shares_writes() -> None:
 
 
 async def test_commit_writes_kvs_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The commit sets the records first, then adds the requests and pushes the items last."""
+    """The commit sets the records first, then adds the requests and pushes the items, and calls the callbacks last."""
     dataset = await Dataset.open()
     kvs = await KeyValueStore.open()
     rq = await RequestQueue.open()
@@ -207,10 +238,11 @@ async def test_commit_writes_kvs_first(monkeypatch: pytest.MonkeyPatch) -> None:
         await dataset.push_data({'n': 1})
         await rq.add_request('https://example.com')
         await kvs.set_value('key', 'value')
+        transaction.after_commit(calls.after_commit)
 
         await transaction.commit()
 
-    assert [call[0] for call in calls.mock_calls] == ['set_value', 'add_batch_of_requests', 'push_data']
+    assert [call[0] for call in calls.mock_calls] == ['set_value', 'add_batch_of_requests', 'push_data', 'after_commit']
 
 
 async def test_failed_commit_writes_pass_through(monkeypatch: pytest.MonkeyPatch) -> None:
