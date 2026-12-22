@@ -209,10 +209,72 @@ But,
             id='table',
         ),
         pytest.param('<span>&aacute; &eacute;</span>', 'á é', id='html-entities'),
+        pytest.param(
+            '<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>',
+            'A\tB\t\n1\t2',
+            id='table-header-cells',
+        ),
+        pytest.param(
+            '<article>One</article><section>Two</section><header>Three</header><footer>Four</footer>',
+            'One\nTwo\nThree\nFour',
+            id='html5-block-elements',
+        ),
+        pytest.param('<dl><dt>Term</dt><dd>Definition</dd></dl>', 'Term\nDefinition', id='definition-list'),
+        pytest.param('Above<hr>Below', 'Above\nBelow', id='horizontal-rule'),
+        pytest.param(
+            '<pre><code>def f():\n    return  1</code></pre>', 'def f():\n    return  1', id='keep-pre-code-whitespace'
+        ),
+        pytest.param('<p>Above</p><pre>\n\nfirst</pre>', 'Above\n\nfirst', id='pre-leading-newline'),
+        pytest.param('a<pre> x</pre>', 'a\n x', id='pre-leading-space'),
+        pytest.param('<p>x</p><pre><b>a</b>\nb</pre>', 'x\na\nb', id='pre-newline-after-element'),
+        pytest.param(
+            '<div>Before</div><template>Template</template><div>After</div>', 'Before\nAfter', id='skip-template'
+        ),
+        pytest.param('<div>Before</div><iframe>Fallback</iframe><div>After</div>', 'Before\nAfter', id='skip-iframe'),
+        pytest.param(
+            '<div>Before</div><noembed>No embed</noembed><div>After</div>', 'Before\nAfter', id='skip-noembed'
+        ),
+        pytest.param(
+            '<div>Before</div><noframes>No frames</noframes><div>After</div>', 'Before\nAfter', id='skip-noframes'
+        ),
+        pytest.param('<html><body><p>a</p></body></html>\n<div>footer</div>', 'a', id='body-only'),
+        pytest.param('<body><p>a</p><body><p>b</p></body></body>', 'a\nb', id='nested-bodies'),
     ],
 )
 def test_html_to_text(source: str, expected_text: str, html_to_text: Callable[[str], str]) -> None:
     assert html_to_text(source) == expected_text
+
+
+@pytest.mark.parametrize(
+    'html_to_text',
+    [pytest.param(html_to_text_parsel, id='parsel'), pytest.param(html_to_text_beautifulsoup, id='beautifulsoup')],
+)
+@pytest.mark.parametrize(
+    'tag',
+    [
+        pytest.param('article', id='article'),
+        pytest.param('aside', id='aside'),
+        pytest.param('caption', id='caption'),
+        pytest.param('dd', id='dd'),
+        pytest.param('details', id='details'),
+        pytest.param('dialog', id='dialog'),
+        pytest.param('dt', id='dt'),
+        pytest.param('figcaption', id='figcaption'),
+        pytest.param('figure', id='figure'),
+        pytest.param('footer', id='footer'),
+        pytest.param('header', id='header'),
+        pytest.param('hgroup', id='hgroup'),
+        pytest.param('legend', id='legend'),
+        pytest.param('main', id='main'),
+        pytest.param('menu', id='menu'),
+        pytest.param('nav', id='nav'),
+        pytest.param('section', id='section'),
+        pytest.param('summary', id='summary'),
+    ],
+)
+def test_html_to_text_block_tag(tag: str, html_to_text: Callable[[str], str]) -> None:
+    """A block element between inline texts starts and ends with a new line."""
+    assert html_to_text(f'a<{tag}>b</{tag}>c') == 'a\nb\nc'
 
 
 @pytest.mark.parametrize(
@@ -262,3 +324,33 @@ def test_html_to_text_is_linear_in_node_count(html_to_text: Callable[[str], str]
         large_runs.append(convert(80_000))
 
     assert min(large_runs) / min(small_runs) < 10
+
+
+@pytest.mark.parametrize('features', [pytest.param('lxml', id='lxml'), pytest.param('html5lib', id='html5lib')])
+def test_html_to_text_beautifulsoup_pre_newline(features: str) -> None:
+    """Only the newline right after `<pre>` is dropped, whether or not the parser drops it itself."""
+    soup = BeautifulSoup('<p>x</p><pre>\n\nsecond</pre>', features=features)
+
+    assert html_to_text_beautifulsoup(soup) == 'x\n\nsecond'
+
+
+def test_html_to_text_parsel_multiple_bodies() -> None:
+    """Every `<body>` of a document with more of them is converted."""
+    source = '<html><body><p>a</p></body></html><html><body><p>b</p></body></html>'
+
+    assert html_to_text_parsel(source) == 'a\nb'
+
+
+def test_html_to_text_beautifulsoup_multiple_bodies() -> None:
+    """Every `<body>` is converted. `html.parser` keeps all of them, lxml can drop the content after `</html>`."""
+    source = '<html><body><p>a</p></body></html><html><body><p>b</p></body></html>'
+    soup = BeautifulSoup(source, features='html.parser')
+
+    assert html_to_text_beautifulsoup(soup) == 'a\nb'
+
+
+def test_html_to_text_beautifulsoup_body_inside_head() -> None:
+    """With `html.parser`, only the `<body>` is converted even when it ends up inside an unclosed `<head>`."""
+    soup = BeautifulSoup('<html><head>stray<body><p>Hello</p></body></html>', features='html.parser')
+
+    assert html_to_text_beautifulsoup(soup) == 'Hello'
