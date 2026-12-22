@@ -119,6 +119,15 @@ def test_not_retire_on_not_block_status_code(session: Session) -> None:
     assert result is False
 
 
+def test_empty_blocked_status_codes() -> None:
+    """An empty list of blocked status codes is kept, also after restoring the session from its state."""
+    session = Session(blocked_status_codes=[])
+    restored = Session.from_model(session.get_state(as_dict=False))
+
+    for checked_session in (session, restored):
+        assert not checked_session.is_blocked_status_code(status_code=403)
+
+
 def test_session_expiration() -> None:
     """Test the expiration logic of the session."""
     session = Session(created_at=datetime.now(timezone.utc) - timedelta(hours=1))
