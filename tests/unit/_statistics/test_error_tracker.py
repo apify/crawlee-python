@@ -1,12 +1,17 @@
 import traceback
+from contextvars import copy_context
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from crawlee._service_locator import ServiceLocator, active_service_locator
+from crawlee._types import PageSnapshot
 from crawlee.statistics import Statistics
 from crawlee.statistics._error_snapshotter import ErrorSnapshotter
 from crawlee.statistics._error_tracker import ErrorTracker
+from crawlee.storage_backends import MemoryStorageBackend
+from crawlee.storages import KeyValueStore
 
 
 @pytest.mark.parametrize(
@@ -193,3 +198,19 @@ async def test_statistics_reset_keeps_error_snapshots(monkeypatch: pytest.Monkey
 
     assert statistics.error_tracker.total == 1
     assert capture_snapshot.await_count == 2
+
+
+async def test_snapshot_store_taken_at_creation() -> None:
+    """An error snapshot goes to the storage backend of the service locator active when the snapshotter is created."""
+    storage_backend = MemoryStorageBackend()
+    context = copy_context()
+    context.run(active_service_locator.set, ServiceLocator(storage_backend=storage_backend))
+    snapshotter = context.run(ErrorSnapshotter)
+    crawling_context = Mock(get_snapshot=AsyncMock(return_value=PageSnapshot(html='<p>Error</p>')))
+
+    await snapshotter.capture_snapshot('Some error', 'file.py:1', crawling_context)
+
+    kvs = await KeyValueStore.open(storage_backend=storage_backend)
+    keys = [metadata.key async for metadata in kvs.iterate_keys()]
+    assert len(keys) == 1
+    assert keys[0].startswith(ErrorSnapshotter.SNAPSHOT_PREFIX)

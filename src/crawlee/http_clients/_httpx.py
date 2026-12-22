@@ -161,14 +161,6 @@ class HttpxHttpClient(BaseHttpClient):
             headers=async_client_kwargs.pop('headers', None),
         )
 
-        # `httpx2` logs one INFO line per request, which is too noisy for the default log level. Silence it down to
-        # WARNING unless the user has explicitly opted into DEBUG, or has set a level on the `httpx2` logger already.
-        httpx_logger = getLogger('httpx2')
-        if httpx_logger.level in (NOTSET, HttpxHttpClient._httpx2_log_level):
-            level = DEBUG if get_configured_log_level() <= DEBUG else WARNING
-            httpx_logger.setLevel(level)
-            HttpxHttpClient._httpx2_log_level = level
-
         self._http1 = http1
         self._http2 = http2
 
@@ -249,6 +241,19 @@ class HttpxHttpClient(BaseHttpClient):
 
         return _HttpxResponse(response, deadline=deadline, lease=lease)
 
+    @staticmethod
+    def _set_httpx2_log_level() -> None:
+        """Set the level of the `httpx2` logger from the configuration active where the client sends requests.
+
+        `httpx2` logs one INFO line per request, which is too noisy for the default log level. Silence it down to
+        WARNING unless the user has explicitly opted into DEBUG, or has set a level on the `httpx2` logger already.
+        """
+        httpx_logger = getLogger('httpx2')
+        if httpx_logger.level in (NOTSET, HttpxHttpClient._httpx2_log_level):
+            level = DEBUG if get_configured_log_level() <= DEBUG else WARNING
+            httpx_logger.setLevel(level)
+            HttpxHttpClient._httpx2_log_level = level
+
     def _get_client(self, proxy_url: str | None, *, ignore_tls_errors: bool) -> ClientLease[httpx2.AsyncClient]:
         """Retrieve or create an HTTP client for the given proxy URL and TLS setting, and return its lease.
 
@@ -257,6 +262,8 @@ class HttpxHttpClient(BaseHttpClient):
         key = (proxy_url, ignore_tls_errors)
         lease = self._clients.get(key)
         if lease is None:
+            self._set_httpx2_log_level()
+
             ssl_context = self._unverified_ssl_context if ignore_tls_errors else self._ssl_context
 
             # A client built with `proxy=` mounts its own transport and never calls the one given to `transport=`,

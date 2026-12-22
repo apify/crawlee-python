@@ -3335,7 +3335,7 @@ def test_configure_logging_preserves_host_app_root_handlers() -> None:
 
 
 def test_configure_logging_sets_up_unconfigured_root_logger() -> None:
-    """Constructing a crawler installs Crawlee's log handler when the root logger has no handlers yet."""
+    """A crawler sets up a root logger without handlers, at the log level of the crawler's configuration."""
     root_logger = logging.getLogger()
     saved_handlers = root_logger.handlers[:]
     saved_level = root_logger.level
@@ -3343,8 +3343,9 @@ def test_configure_logging_sets_up_unconfigured_root_logger() -> None:
         root_logger.removeHandler(handler)
 
     try:
-        BasicCrawler()
+        BasicCrawler(configuration=Configuration(log_level='ERROR'))
         assert any(isinstance(handler.formatter, CrawleeLogFormatter) for handler in root_logger.handlers)
+        assert root_logger.level == logging.ERROR
     finally:
         for handler in root_logger.handlers[:]:
             root_logger.removeHandler(handler)
@@ -4170,24 +4171,6 @@ async def test_crawler_uses_default_services() -> None:
     assert basic_crawler._service_locator.get_storage_backend() is custom_storage_backend
 
 
-async def test_services_crawlers_can_use_different_services() -> None:
-    custom_configuration_1 = Configuration()
-    custom_storage_backend_1 = MemoryStorageBackend()
-
-    custom_configuration_2 = Configuration()
-    custom_storage_backend_2 = MemoryStorageBackend()
-
-    _ = BasicCrawler(
-        configuration=custom_configuration_1,
-        storage_backend=custom_storage_backend_1,
-    )
-
-    _ = BasicCrawler(
-        configuration=custom_configuration_2,
-        storage_backend=custom_storage_backend_2,
-    )
-
-
 async def test_crawlers_share_event_manager() -> None:
     """Every crawler uses the event manager of the global service locator, whatever services it gets."""
     crawler = BasicCrawler(configuration=Configuration(), storage_backend=MemoryStorageBackend())
@@ -4282,29 +4265,18 @@ async def test_crawler_can_use_other_storages_of_same_type(tmp_path: Path) -> No
         assert path.is_dir()
 
 
-async def test_allows_storage_backend_overwrite_before_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    custom_storage_backend = MemoryStorageBackend()
-
-    crawler = BasicCrawler(
-        storage_backend=custom_storage_backend,
-    )
+async def test_run_leaves_global_services_unset() -> None:
+    """A run of a crawler with its own services leaves the global ones unset, so they can still be set."""
+    crawler = BasicCrawler(configuration=Configuration(), storage_backend=MemoryStorageBackend())
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
         await context.push_data({'foo': 'bar'})
 
-    other_storage_backend = MemoryStorageBackend()
-    service_locator.set_storage_backend(other_storage_backend)
+    await crawler.run(['https://does-not-matter.com'])
 
-    with monkeypatch.context() as monkey:
-        spy = Mock(wraps=service_locator.get_storage_backend)
-        monkey.setattr(service_locator, 'get_storage_backend', spy)
-        await crawler.run(['https://does-not-matter.com'])
-        assert spy.call_count >= 1
-
-    dataset = await crawler.get_dataset()
-    data = await dataset.get_data()
-    assert data.items == [{'foo': 'bar'}]
+    service_locator.set_configuration(Configuration())
+    service_locator.set_storage_backend(MemoryStorageBackend())
 
 
 async def test_context_use_state_race_condition_in_handlers(key_value_store: KeyValueStore) -> None:
