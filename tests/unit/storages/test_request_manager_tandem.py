@@ -330,18 +330,20 @@ async def test_transfer_keeps_loader_ready(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize(
-    ('held_source', 'held_method'),
+    ('held_source', 'held_method', 'new_tandem'),
     [
-        pytest.param('loader', 'fetch_next_request', id='leaving-loader'),
-        pytest.param('manager', 'add_request', id='adding-to-manager'),
-        pytest.param('loader', 'mark_request_as_handled', id='marking-in-loader'),
-        pytest.param('manager', 'fetch_next_request', id='moving-to-manager'),
+        pytest.param('loader', 'fetch_next_request', False, id='leaving-loader'),
+        pytest.param('manager', 'add_request', False, id='adding-to-manager'),
+        pytest.param('loader', 'mark_request_as_handled', False, id='marking-in-loader'),
+        pytest.param('manager', 'fetch_next_request', False, id='moving-to-manager'),
+        pytest.param('manager', 'add_request', True, id='adding-to-manager-new-tandem'),
+        pytest.param('loader', 'mark_request_as_handled', True, id='marking-in-loader-new-tandem'),
     ],
 )
 async def test_readiness_after_cancelled_fetch(
-    held_source: Literal['loader', 'manager'], held_method: str, monkeypatch: pytest.MonkeyPatch
+    held_source: Literal['loader', 'manager'], held_method: str, *, new_tandem: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cancelled fetch leaves its request ready at once, and the tandem finishes after the next fetch handles it."""
+    """A cancelled fetch leaves its request ready to this or a new tandem, which finishes once it handles it."""
     loader = RequestList(['https://a.placeholder.com'])
     manager = await RequestQueue.open()
     tandem = RequestManagerTandem(loader, manager)
@@ -351,6 +353,8 @@ async def test_readiness_after_cancelled_fetch(
     await held.wait()
     fetch.cancel()
     await asyncio.wait([fetch], timeout=5)
+    if new_tandem:
+        tandem = RequestManagerTandem(loader, manager)
 
     assert fetch.cancelled()
     assert (await asyncio.wait_for(tandem.check_readiness(), timeout=5)).status == 'ready'
@@ -391,25 +395,76 @@ async def test_cancelled_fetches_keep_requests(monkeypatch: pytest.MonkeyPatch) 
     assert (await tandem.check_readiness()).status == 'finished'
 
 
-async def test_failed_mark_keeps_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fetch whose mark in the loader fails raises the error, and the next fetch moves the request again."""
-    loader = RequestList(['https://a.placeholder.com'])
+async def test_failed_mark_doesnt_block_fetches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mark that always fails raises in one fetch, and the next fetches serve both requests."""
+    urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
+    loader = RequestList(urls)
     manager = await RequestQueue.open()
     tandem = RequestManagerTandem(loader, manager)
+
+    def fail_first_url(request: Request) -> Any:
+        if request.url == urls[0]:
+            raise RuntimeError('mark failed')
+        return DEFAULT
+
     monkeypatch.setattr(
         loader,
         'mark_request_as_handled',
-        AsyncMock(wraps=loader.mark_request_as_handled, side_effect=[RuntimeError('mark failed'), DEFAULT]),
+        AsyncMock(wraps=loader.mark_request_as_handled, side_effect=fail_first_url),
     )
 
     with pytest.raises(RuntimeError, match='mark failed'):
         await tandem.fetch_next_request()
-    request = await tandem.fetch_next_request()
+    served = set[str]()
+    for _ in urls:
+        request = await tandem.fetch_next_request()
+        assert request is not None
+        served.add(request.url)
 
+    assert served == set(urls)
+
+
+async def test_closed_fetch_keeps_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch closed while adding its request to the manager leaves the request to the next fetch."""
+    loader = create_autospec(RequestLoader, instance=True, spec_set=True)
+    loader.check_readiness.return_value = ReadyStatus()
+    loader.fetch_next_request.return_value = Request.from_url('https://a.placeholder.com')
+    manager = await RequestQueue.open()
+    held, released = _hold_calls(manager, 'add_request', monkeypatch)
+    tandem = RequestManagerTandem(loader, manager)
+
+    fetch = tandem.fetch_next_request()
+    fetch.send(None)
+    assert held.is_set()
+    fetch.close()
+    released.set()
+    loader.check_readiness.return_value = WaitingStatus()
+
+    request = await tandem.fetch_next_request()
     assert request is not None
     assert request.url == 'https://a.placeholder.com'
-    await tandem.mark_request_as_handled(request)
-    assert (await tandem.check_readiness()).status == 'finished'
+
+
+async def test_nested_tandem_keeps_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch cancelled during the inner move of a tandem over a tandem leaves the request to a new outer tandem."""
+    inner_manager = await RequestQueue.open()
+    outer_manager = await RequestQueue.open(alias='outer')
+    inner = RequestManagerTandem(RequestList(['https://a.placeholder.com']), inner_manager)
+    held, released = _hold_calls(inner_manager, 'add_request', monkeypatch)
+
+    fetch = asyncio.create_task(RequestManagerTandem(inner, outer_manager).fetch_next_request())
+    await held.wait()
+    fetch.cancel()
+    await asyncio.wait([fetch], timeout=5)
+    assert fetch.cancelled()
+    released.set()
+
+    outer = RequestManagerTandem(inner, outer_manager)
+    request = await outer.fetch_next_request()
+    assert request is not None
+    assert request.url == 'https://a.placeholder.com'
+    await outer.mark_request_as_handled(request)
+    assert (await outer.check_readiness()).status == 'finished'
 
 
 async def test_moved_request_stays_unhandled() -> None:

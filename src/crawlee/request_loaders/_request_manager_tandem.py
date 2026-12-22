@@ -71,12 +71,16 @@ class RequestManagerTandem(RequestManager):
 
         self._transfers = _InFlight()
         """Fetches moving requests to the manager. Each ends by taking a request, which the manager reports as ready
-        until then, or, when interrupted, by leaving it in the manager or in `_unmoved`.
+        until then, or, when it fails or is interrupted, by leaving the request in the manager, in `_unmoved` or in
+        progress in the loader.
         """
 
-        self._unmoved: deque[Request] = deque()
+        # Not `_unmoved`, since the loader can be another tandem, whose `_unmoved` holds its own loader's requests.
+        # `vars` works also for a loader that refuses new attributes.
+        self._unmoved: deque[Request] = vars(request_loader).setdefault('_tandem_unmoved_requests', deque())
         """Requests that interrupted fetches, such as cancelled ones, took from the loader without finishing their move.
-        The loader still holds them in progress, so the next fetches move them first.
+        The loader still holds them in progress, so the next fetches move them first. The queue is stored on the loader
+        object, so every tandem over that loader shares it.
         """
 
     @override
@@ -149,6 +153,9 @@ class RequestManagerTandem(RequestManager):
             while request:
                 try:
                     processed = await self._move_to_manager(request)
+                except Exception:
+                    # A failed mark isn't retried, since one that fails every time would fail every later fetch.
+                    raise
                 except BaseException:
                     # The loader can't take the request back, so the next fetch finishes the move.
                     self._unmoved.append(request)
@@ -184,7 +191,9 @@ class RequestManagerTandem(RequestManager):
         return processed
 
     async def _fetch_from_loader(self) -> Request | None:
-        # Taken without an await, so `check_readiness` sees the request either here or in a fetch it waits for.
+        # Taken without an await, so `check_readiness` sees the request either here or in a fetch it waits for. Another
+        # tandem over the same loader doesn't wait for this fetch, but the loader doesn't report finished before the
+        # mark.
         if self._unmoved:
             return self._unmoved.popleft()
 
