@@ -337,32 +337,37 @@ async def test_request_fails_without_retry(error: Exception, *, no_retry: bool) 
     failed_request_handler_mock.assert_awaited_once_with(ANY, error)
 
 
-async def test_missing_route_fails_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unmatched request fails at once, without the error handler or `mark_bad`, and the crawl goes on."""
-    # One request at a time, so the matching request is processed after the other one fails.
-    crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+async def test_missing_route_fails_without_retry() -> None:
+    """An unmatched request fails at once, counts as a good use of its session, and the crawl goes on."""
+    # One request at a time, so the matching request is processed after the other one fails. Both use the only session.
+    session_pool = SessionPool(max_pool_size=1)
+    crawler = BasicCrawler(
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        session_pool=session_pool,
+    )
     handler_mock = AsyncMock()
     error_handler_mock = AsyncMock()
     failed_request_handler_mock = AsyncMock()
     crawler.router.handler('A')(handler_mock)
     crawler.error_handler(error_handler_mock)
     crawler.failed_request_handler(failed_request_handler_mock)
-    mark_bad_mock = Mock()
-    monkeypatch.setattr(Session, 'mark_bad', mark_bad_mock)
 
-    await crawler.run(
-        [
-            Request.from_url('https://a.placeholder.com', label='B'),
-            Request.from_url('https://b.placeholder.com', label='A'),
-        ]
-    )
+    async with session_pool:
+        await crawler.run(
+            [
+                Request.from_url('https://a.placeholder.com', label='B'),
+                Request.from_url('https://b.placeholder.com', label='A'),
+            ]
+        )
 
     handler_mock.assert_awaited_once()
     error_handler_mock.assert_not_awaited()
     failed_request_handler_mock.assert_awaited_once()
     _, error = failed_request_handler_mock.await_args_list[0].args
     assert isinstance(error, MissingRouteError)
-    mark_bad_mock.assert_not_called()
+    session = cast('Session', handler_mock.await_args_list[0].args[0].session)
+    assert session.usage_count == 2
+    assert session.error_score == 0
 
 
 @pytest.mark.parametrize(

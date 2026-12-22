@@ -381,7 +381,7 @@ Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of
 
 ## A request with no matching handler fails without a retry
 
-When no handler matches the label of a request and the router has no default handler, the router raises the new `MissingRouteError` instead of a `RuntimeError`. It's a `NonRetryableError`, so the request fails right away without calling the `error_handler`, and the crawl goes on. It doesn't mark the session as bad, since the session didn't cause it. In v1, the crawler retried the request up to `max_request_retries` times and marked the session of every attempt as bad. Crawlee JS ends the crawl instead.
+When no handler matches the label of a request and the router has no default handler, the router raises the new `MissingRouteError` instead of a `RuntimeError`. It's a `NonRetryableError`, so the request fails right away without calling the `error_handler`, and the crawl goes on. It counts as a good use of the session, the same as a handled request, since the router looks up the route after the navigation. In `AdaptivePlaywrightCrawler`, a `MissingRouteError` from the static run fails the request without the browser run and without calling `should_propagate_error`. In v1, the crawler retried the request up to `max_request_retries` times and marked the session of every attempt as bad. Crawlee JS ends the crawl instead.
 
 ## `BasicCrawlingContext` requires `extend_timeout`
 
@@ -2053,7 +2053,7 @@ When a `CriticalError` from a request ends the crawl, the crawler logs the new E
 
 When a `CriticalError` from a middleware cleanup takes the place of an error of the request handler or a middleware, the crawler logs that error with the new WARNING `A critical error in a middleware cleanup replaces the error of the request <url>` and its traceback. For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 
-A request with no matching handler no longer logs the WARNING `Retrying request to <url> due to: No handler matches label ...`. It logs the ERROR `Request to <url> failed and reached maximum retries` after the first attempt, and its error message now also names `router.handler()` and `router.default_handler` as the fix. For details, see [A request with no matching handler fails without a retry](#a-request-with-no-matching-handler-fails-without-a-retry).
+A request with no matching handler no longer logs the WARNING `Retrying request to <url> due to: No handler matches label ...`. It logs the ERROR `Request to <url> failed and reached maximum retries` after the first attempt, and its error message now also names `router.handler()` and `router.default_handler` as the fix. In `AdaptivePlaywrightCrawler`, it no longer logs the ERROR `Static crawler: failed for <url>`. For details, see [A request with no matching handler fails without a retry](#a-request-with-no-matching-handler-fails-without-a-retry).
 
 When `FileSystemStorageBackend`, `SqlStorageBackend` or `RedisStorageBackend` skips the reclaim of a request that isn't in progress in its client, it logs the DEBUG message `Skipping the reclaim of a request that isn't in progress in this client`. In v1, the SQL backend logged the WARNING `Request ... not found in database.`, and the file-system and Redis backends logged the INFO message `Reclaiming request ... that is not in progress.` For details, see [SQL and Redis lock fetched requests for 3 minutes](#sql-and-redis-lock-fetched-requests-for-3-minutes).
 

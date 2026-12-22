@@ -1674,8 +1674,11 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             context.request.state = RequestState.ERROR
             raise
 
-        # A session error has already retired the session, and a missing route isn't the session's fault.
-        if mark_session_bad and not isinstance(error, (SessionError, MissingRouteError)):
+        # A session error has already retired the session. The router looks up the route after the navigation, so a
+        # missing route counts as a good use of the session, the same as a handled request.
+        if isinstance(error, MissingRouteError):
+            context.session.mark_good()
+        elif mark_session_bad and not isinstance(error, SessionError):
             context.session.mark_bad()
 
     async def _handle_failed_request(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:
