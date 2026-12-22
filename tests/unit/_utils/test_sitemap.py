@@ -2,7 +2,7 @@ import gzip
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from xml.sax.expatreader import ExpatParser
 
 import pytest
@@ -556,6 +556,45 @@ async def test_duplicate_nested_sitemap_emitted_once() -> None:
     items = [item async for item in parse_sitemap([{'type': 'url', 'url': index_url}], client, options=options)]
 
     assert [item.loc for item in items if isinstance(item, NestedSitemap)] == [child_url]
+
+
+@pytest.mark.parametrize(
+    'index_source',
+    [
+        pytest.param({'type': 'url', 'url': f'{DEFAULT_URL}sitemap-index.xml'}, id='url-source'),
+        pytest.param(
+            {
+                'type': 'raw',
+                'content': (
+                    f'<sitemapindex><sitemap><loc>{DEFAULT_URL}articles-2010.xml</loc></sitemap>'
+                    f'<sitemap><loc>{DEFAULT_URL}articles-2026.xml</loc></sitemap></sitemapindex>'
+                ),
+            },
+            id='raw-source',
+        ),
+    ],
+)
+async def test_nested_sitemap_filter_skips_sitemaps_before_fetch(index_source: SitemapSource) -> None:
+    """A nested sitemap rejected by `nested_sitemap_filter` is neither fetched nor emitted."""
+    index_url = f'{DEFAULT_URL}sitemap-index.xml'
+    old_url = f'{DEFAULT_URL}articles-2010.xml'
+    new_url = f'{DEFAULT_URL}articles-2026.xml'
+
+    def body_for_url(url: str) -> bytes:
+        if url == index_url:
+            entries = ''.join(f'<sitemap><loc>{loc}</loc></sitemap>' for loc in (old_url, new_url))
+            return f'<sitemapindex>{entries}</sitemapindex>'.encode()
+        return f'<urlset><url><loc>{url.removesuffix(".xml")}/page</loc></url></urlset>'.encode()
+
+    client, fetched = _make_stream_client(body_for_url)
+    nested_sitemap_filter = Mock(side_effect=lambda url: '2026' in url)
+    options = ParseSitemapOptions(emit_nested_sitemaps=True, nested_sitemap_filter=nested_sitemap_filter)
+    items = [item async for item in parse_sitemap([index_source], client, options=options)]
+
+    # The filter decides about nested sitemaps only, not about the initial source or page URLs.
+    assert [call.args for call in nested_sitemap_filter.call_args_list] == [(old_url,), (new_url,)]
+    assert [url for url in fetched if url != index_url] == [new_url]
+    assert [item.loc for item in items] == [new_url, f'{DEFAULT_URL}articles-2026/page']
 
 
 async def test_duplicate_initial_sources_fetched_once() -> None:

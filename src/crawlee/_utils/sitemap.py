@@ -24,7 +24,7 @@ from crawlee._utils.web import is_status_code_server_error, is_status_code_succe
 from crawlee.errors import ProxyError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
     from xml.sax.xmlreader import AttributesImpl
 
     from crawlee import EnqueueStrategy
@@ -94,6 +94,7 @@ class ParseSitemapOptions(TypedDict, total=False):
     sitemap_retries: int
     enqueue_strategy: EnqueueStrategy
     timeout: timedelta | None
+    nested_sitemap_filter: Callable[[str], bool] | None
 
 
 class SitemapSource(TypedDict):
@@ -293,6 +294,7 @@ async def _process_sitemap_item(
     *,
     emit_nested_sitemaps: bool,
     enqueue_strategy: EnqueueStrategy,
+    nested_sitemap_filter: Callable[[str], bool] | None,
 ) -> AsyncGenerator[SitemapUrl | NestedSitemap | None, None]:
     """Process a sitemap item and yield appropriate results."""
     item_copy = item.copy()  # Work with a copy to avoid modifying the original
@@ -306,6 +308,10 @@ async def _process_sitemap_item(
     if item_type == 'sitemap_url' and 'url' in item_copy:
         sitemap_url = item_copy['url']
         if sitemap_url and sitemap_url not in visited_sitemap_urls:
+            if nested_sitemap_filter is not None and not nested_sitemap_filter(sitemap_url):
+                logger.debug('Skipping nested sitemap %r due to `nested_sitemap_filter`.', sitemap_url)
+                return
+
             if parent_url := source.get('url'):
                 ok, reason = filter_url(target=sitemap_url, strategy=enqueue_strategy, origin=parent_url)
                 if not ok:
@@ -351,6 +357,7 @@ async def _process_raw_source(
     *,
     emit_nested_sitemaps: bool,
     enqueue_strategy: EnqueueStrategy,
+    nested_sitemap_filter: Callable[[str], bool] | None,
 ) -> AsyncGenerator[SitemapUrl | NestedSitemap, None]:
     """Process a raw content sitemap source."""
     if 'content' not in source:
@@ -371,6 +378,7 @@ async def _process_raw_source(
                 sources,
                 emit_nested_sitemaps=emit_nested_sitemaps,
                 enqueue_strategy=enqueue_strategy,
+                nested_sitemap_filter=nested_sitemap_filter,
             ):
                 if result:
                     yield result
@@ -385,6 +393,7 @@ async def _process_raw_source(
                 sources,
                 emit_nested_sitemaps=emit_nested_sitemaps,
                 enqueue_strategy=enqueue_strategy,
+                nested_sitemap_filter=nested_sitemap_filter,
             ):
                 if result:
                     yield result
@@ -406,6 +415,7 @@ async def _fetch_and_process_sitemap(
     timeout: timedelta | None = None,
     emit_nested_sitemaps: bool,
     enqueue_strategy: EnqueueStrategy,
+    nested_sitemap_filter: Callable[[str], bool] | None,
     parsed_ok: list[bool],
 ) -> AsyncGenerator[SitemapUrl | NestedSitemap, None]:
     """Fetch a sitemap from a URL and process its content."""
@@ -475,6 +485,7 @@ async def _fetch_and_process_sitemap(
                                     sources,
                                     emit_nested_sitemaps=emit_nested_sitemaps,
                                     enqueue_strategy=enqueue_strategy,
+                                    nested_sitemap_filter=nested_sitemap_filter,
                                 ):
                                     if result:
                                         yield result
@@ -509,6 +520,7 @@ async def _fetch_and_process_sitemap(
                             sources,
                             emit_nested_sitemaps=emit_nested_sitemaps,
                             enqueue_strategy=enqueue_strategy,
+                            nested_sitemap_filter=nested_sitemap_filter,
                         ):
                             if result:
                                 yield result
@@ -617,6 +629,9 @@ async def parse_sitemap(
     Default `ParseSitemapOptions.enqueue_strategy` is `same-hostname` which will skip cross-host URLs.
     Use strategy `all` to process all links.
 
+    `ParseSitemapOptions.nested_sitemap_filter` is called with the URL of each nested sitemap before it is fetched.
+    Return `True` to follow the sitemap, `False` to skip it. By default, all nested sitemaps are followed.
+
     URL sources answering with a non-2xx status are skipped: retryable statuses (408 and 5xx) are retried first,
     others are skipped immediately. If at least one source fails with a fetch error after all retries and no source
     succeeds, the first such error is raised once all sources have been processed.
@@ -628,6 +643,7 @@ async def parse_sitemap(
     sitemap_retries = options.get('sitemap_retries', 3)
     timeout = options.get('timeout', timedelta(seconds=30))
     enqueue_strategy = options.get('enqueue_strategy', 'same-hostname')
+    nested_sitemap_filter = options.get('nested_sitemap_filter')
 
     # Setup working state. Sitemap URLs are marked as visited when they are queued, so a sitemap listed several times
     # is queued and fetched once. The queue is breadth-first, so the queued copy is the shallowest one.
@@ -662,6 +678,7 @@ async def parse_sitemap(
                 sources,
                 emit_nested_sitemaps=emit_nested_sitemaps,
                 enqueue_strategy=enqueue_strategy,
+                nested_sitemap_filter=nested_sitemap_filter,
             ):
                 yield result
             # Raw sources cannot fetch-fail, so they always count as successful for the all-sources-failed check.
@@ -683,6 +700,7 @@ async def parse_sitemap(
                     attempts_left=sitemap_retries + 1,
                     emit_nested_sitemaps=emit_nested_sitemaps,
                     enqueue_strategy=enqueue_strategy,
+                    nested_sitemap_filter=nested_sitemap_filter,
                     proxy_info=proxy_info,
                     timeout=timeout,
                     parsed_ok=parsed_ok,
