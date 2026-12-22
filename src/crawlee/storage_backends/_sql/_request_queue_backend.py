@@ -20,6 +20,7 @@ from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import RequestQueueBackend
+from crawlee.storage_backends._utils import retry_unprocessed_requests
 from crawlee.storage_backends.models import (
     AddRequestsResponse,
     ProcessedRequest,
@@ -217,6 +218,7 @@ class SqlRequestQueueBackend(
         self._pending_fetch_cache.clear()
         self._block_request_time = self._DEFAULT_BLOCK_REQUEST_TIME
 
+    @retry_unprocessed_requests
     @override
     async def add_batch_of_requests(
         self,
@@ -262,8 +264,8 @@ class SqlRequestQueueBackend(
                 result = await session.execute(stmt)
             except TRANSIENT_ERRORS as e:
                 logger.debug('Failed to add requests to DB with error: %s', e)
-                # Nothing has been written yet, so the caller can retry the whole batch. The rollback is best effort, so
-                # the batch comes back unprocessed even when the database is unreachable.
+                # Nothing has been written yet, so `retry_unprocessed_requests` can try the whole batch again. The
+                # rollback is best effort, so the batch comes back unprocessed even when the database is unreachable.
                 with suppress(TimeoutError, SQLAlchemyError, OSError):
                     await session.rollback()
                 return AddRequestsResponse(

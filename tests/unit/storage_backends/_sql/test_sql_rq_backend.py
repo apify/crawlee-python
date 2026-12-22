@@ -4,8 +4,9 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from itertools import chain, repeat
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import DEFAULT, AsyncMock, Mock
 
 import pytest
 from sqlalchemy import inspect, select, update
@@ -286,6 +287,7 @@ async def test_access_after_failed_add_recorded(
     clock = Mock()
     monkeypatch.setattr(_backend_mixin, 'datetime', clock)
     clock.now.return_value = metadata.accessed_at + timedelta(seconds=1)
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
 
     with monkeypatch.context() as mp:
         error = OperationalError('COMMIT', {}, Exception('database is locked'))
@@ -377,6 +379,7 @@ async def test_add_read_failure_unprocessed(
     """Test that a failed read of existing requests returns the whole batch as unprocessed, also when rollbacks fail."""
     requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
     dialect = rq_backend._storage_backend.engine.dialect
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
 
     with monkeypatch.context() as mp:
         # The read fails in the database, so the session has a transaction to roll back.
@@ -406,6 +409,7 @@ async def test_add_write_failure_unprocessed(
     existing = Request.from_url('https://example.com/existing')
     new = Request.from_url('https://example.com/new')
     await rq_backend.add_batch_of_requests([existing])
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
 
     with monkeypatch.context() as mp:
         mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=error))
@@ -415,6 +419,30 @@ async def test_add_write_failure_unprocessed(
 
     assert [request.unique_key for request in response.processed_requests] == [existing.unique_key]
     assert [request.unique_key for request in response.unprocessed_requests] == [new.unique_key]
+
+
+async def test_add_retries_transient_error(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that an add tried again after a transient error adds every request."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    dialect = rq_backend._storage_backend.engine.dialect
+    error = OperationalError('SELECT', {}, Exception('database is locked'))
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
+
+    with monkeypatch.context() as mp:
+        mp.setattr(dialect, 'do_execute', Mock(side_effect=chain([error], repeat(DEFAULT)), wraps=dialect.do_execute))
+        response = await rq_backend.add_batch_of_requests(requests)
+
+    assert [request.unique_key for request in response.processed_requests] == [
+        request.unique_key for request in requests
+    ]
+    assert response.unprocessed_requests == []
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.pending_request_count == 2
+    assert metadata.total_request_count == 2
 
 
 async def test_failed_add_resets_timestamp_throttle(
@@ -428,9 +456,11 @@ async def test_failed_add_resets_timestamp_throttle(
     monkeypatch.setattr(_backend_mixin, 'datetime', clock)
 
     error = OperationalError('COMMIT', {}, Exception('database is locked'))
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
     with monkeypatch.context() as mp:
-        # The commit after the reservation of sequence numbers passes, the one after the insert fails.
-        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=[None, error]))
+        # The commit after the reservation of sequence numbers passes, the one after the insert and every later one
+        # fail.
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=chain([None], repeat(error))))
         response = await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
     assert response.unprocessed_requests
 

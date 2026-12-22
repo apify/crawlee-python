@@ -26,7 +26,6 @@ from crawlee.storage_backends.models import (
     AddRequestsResponse,
     ProcessedRequest,
     RequestQueueMetadata,
-    UnprocessedRequest,
 )
 
 if TYPE_CHECKING:
@@ -335,7 +334,6 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             new_total_request_count = self._metadata.total_request_count
             new_pending_request_count = self._metadata.pending_request_count
             processed_requests = list[ProcessedRequest]()
-            unprocessed_requests = list[UnprocessedRequest]()
             state = self._state.current_value
 
             def is_in_queue(unique_key: str) -> bool:
@@ -414,7 +412,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                     )
 
                 # If the request already exists in the RQ and use the forefront flag to update its position
-                elif forefront:
+                else:
                     # If the request is among `regular`, remove it from its current position.
                     if request.unique_key in state.regular_requests:
                         state.regular_requests.pop(request.unique_key)
@@ -434,16 +432,6 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                         )
                     )
 
-                else:
-                    logger.warning('Request with unique key "%s" could not be processed.', request.unique_key)
-                    unprocessed_requests.append(
-                        UnprocessedRequest(
-                            unique_key=request.unique_key,
-                            url=request.url,
-                            method=request.method,
-                        )
-                    )
-
             await self._update_metadata(
                 update_modified_at=True,
                 update_accessed_at=True,
@@ -456,7 +444,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
 
             return AddRequestsResponse(
                 processed_requests=processed_requests,
-                unprocessed_requests=unprocessed_requests,
+                unprocessed_requests=[],
             )
 
     @override

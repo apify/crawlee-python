@@ -7,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NotRequired
 
-from redis.exceptions import RedisError, ResponseError
 from typing_extensions import override
 
 from crawlee import Request
@@ -15,6 +14,7 @@ from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import RequestQueueBackend
+from crawlee.storage_backends._utils import retry_unprocessed_requests
 from crawlee.storage_backends.models import (
     AddRequestsResponse,
     ProcessedRequest,
@@ -22,7 +22,7 @@ from crawlee.storage_backends.models import (
     UnprocessedRequest,
 )
 
-from ._backend_mixin import MetadataUpdateParams, RedisBackendMixin
+from ._backend_mixin import TRANSIENT_ERRORS, MetadataUpdateParams, RedisBackendMixin
 from ._utils import await_redis_response
 
 if TYPE_CHECKING:
@@ -255,12 +255,12 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         await backend._convert_list_queue()  # noqa: SLF001
         return backend
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_metadata(self) -> RequestQueueMetadata:
         return await self._get_metadata(RequestQueueMetadata)
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def drop(self) -> None:
         if self._dedup_strategy == 'bloom':
@@ -273,7 +273,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         await self._drop(extra_keys=extra_keys)
         self._pending_fetch_cache.clear()
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def purge(self) -> None:
         if self._dedup_strategy == 'bloom':
@@ -296,6 +296,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self._pending_fetch_cache.clear()
         self._block_request_time = self._DEFAULT_BLOCK_REQUEST_TIME
 
+    @retry_unprocessed_requests
     @override
     async def add_batch_of_requests(
         self,
@@ -313,14 +314,10 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
             try:
                 statuses = await self._add_chunk(chunk, forefront=forefront)
-            except ResponseError:
-                # Error replies are raised once the retries of `_add_chunk` run out. Most of them, such as one for a key
-                # of the wrong type, come back on every attempt.
-                raise
-            except RedisError as e:
+            except TRANSIENT_ERRORS as e:
                 logger.debug('Failed to add requests to Redis with error: %s', e)
-                # The caller retries this chunk and the later ones. Requests added by a call whose reply was lost come
-                # back from the retry as already present.
+                # `retry_unprocessed_requests` tries this chunk and the later ones again. Requests added by a call whose
+                # reply was lost come back from the retry as already present.
                 unprocessed_requests.extend(
                     UnprocessedRequest(unique_key=request.unique_key, url=request.url, method=request.method)
                     for request in unique_requests[chunk_start:]
@@ -341,7 +338,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             unprocessed_requests=unprocessed_requests,
         )
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def fetch_next_request(self) -> Request | None:
         # Cached requests are served only while the storage backend is open.
@@ -434,7 +431,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
         return requests[0]
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def get_request(self, unique_key: str) -> Request | None:
         request_data = await await_redis_response(self.redis.hget(self._data_key, unique_key))
@@ -444,7 +441,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
         return None
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def mark_request_as_handled(self, request: Request) -> ProcessedRequest | None:
         if self._mark_request_as_handled_script is None:
@@ -477,7 +474,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             was_already_handled=True,
         )
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def reclaim_request(
         self,
@@ -521,7 +518,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             was_already_handled=False,
         )
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def is_empty(self) -> bool:
         # Cached requests are reported only while the storage backend is open.
@@ -545,7 +542,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             requests_in_queue = await await_redis_response(redis.zcard(self._queue_key))
             return requests_in_queue == 0
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def is_finished(self) -> bool:
         if not await self.is_empty():
@@ -564,7 +561,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         # Only raised, so a short expected processing time never cuts the default block.
         self._block_request_time = max(self._block_request_time, processing_time + self._BATCH_LOCK_SLACK)
 
-    @retry_on_error(RedisError)
+    @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def extend_request_processing_time(self, request: Request, delta: timedelta) -> bool:
         if delta <= timedelta(0):
@@ -619,7 +616,6 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             keys=[self._in_progress_key, self._queue_key, self._data_key], args=[current_time], client=self.redis
         )
 
-    @retry_on_error(RedisError)
     async def _add_chunk(self, requests: Sequence[Request], *, forefront: bool) -> list[int]:
         """Add requests in one call of the add script and return the status of each."""
         if self._add_requests_script is None:
