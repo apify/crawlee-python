@@ -1035,7 +1035,7 @@ crawler = ParselCrawler(blocked_status_codes=[403])
 
 In v1, `Session.retire()` only added `max_error_score` to the error score, so a later `mark_good()` could lower it again and make the retired session usable. In v2, a separate `retired` flag tracks retirement, exposed as the `Session.retired` property, and a retired session is never usable again. Create a new session to replace it.
 
-On a retired session, `mark_good()` does nothing, so its error score and usage count stay as they are. Calling `retire()` on a session that's already retired also leaves the error score unchanged.
+On a retired session, `mark_good()` does nothing, so its error score and usage count stay as they are. `retire()` now also increments the usage count, which it didn't do in v1. Calling `retire()` on a session that's already retired and blocked leaves it unchanged, but on a session that was retired by its usage or age limit (and so isn't blocked), it adds `max_error_score` and increments the usage count, which blocks the session.
 
 When `mark_good()` or `mark_bad()` retires a session because it expired, reached its usage limit, or reached its error score limit, it only sets the flag. In v1, it also added `max_error_score`. As a result, such sessions have a lower error score in v2, and `is_blocked` is `True` only when the error score itself reached `max_error_score`.
 

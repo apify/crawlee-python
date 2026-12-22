@@ -208,9 +208,26 @@ def test_automatic_retirement_preserves_error_score(mark_method: str, *, expired
     session.mark_good()
     assert session.get_state(as_dict=True) == state
 
+
+@pytest.mark.parametrize(
+    'expired',
+    [pytest.param(False, id='usage-limit'), pytest.param(True, id='expired')],
+)
+def test_retire_after_automatic_retirement_adds_penalty(*, expired: bool) -> None:
+    """Calling `retire()` on a session retired by its usage or age limit adds the blocking penalty once."""
+    session = Session(
+        error_score=0.5,
+        max_usage_count=10 if expired else 1,
+        created_at=datetime.now(UTC) - timedelta(hours=1) if expired else None,
+    )
+    session.mark_bad()
+    assert session.retired
+    assert not session.is_blocked
+
+    state = session.get_state(as_dict=True)
     session.retire()
     assert session.error_score == state['error_score'] + state['max_error_score']
-    assert session.usage_count == 2
+    assert session.usage_count == state['usage_count'] + 1
     assert session.retired
     assert session.is_blocked
 
