@@ -64,6 +64,8 @@ When a request handler raises an exception, the crawler retries the request. It 
 
 The request handler can also decide whether to retry. Raising a <ApiLink to="class/NonRetryableError">`NonRetryableError`</ApiLink> fails the request without a retry and passes it to the failed request handler right away, without calling the error handler. A <ApiLink to="class/RetryRequestError">`RetryRequestError`</ApiLink> does the opposite and retries the request even when it has no retries left, so a handler that raises it on every attempt retries the request forever. Only `no_retry` stops such a retry. These retries still increment `retry_count`, so an error of another type on a later attempt has fewer retries left. A <ApiLink to="class/CriticalError">`CriticalError`</ApiLink>, a subclass of `NonRetryableError`, ends the whole crawl instead. For details, see [Ending the crawl on a critical error](./error-handling#ending-the-crawl-on-a-critical-error).
 
+Each failed attempt also adds its error, including the traceback, to the request's `error_messages`. The error handlers can read the list, and it's stored with the request in the queue, so you can find out later why a request failed or had to be retried. An attempt that a [throttled domain](./request-throttling) defers isn't a failure and adds no error.
+
 When the retries run out, the crawler calls the failed request handler and marks the request as handled. For error handlers, failed request handlers, and the related options, see [Error handling](./error-handling).
 
 ## Crawler properties

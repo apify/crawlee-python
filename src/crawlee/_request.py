@@ -250,6 +250,10 @@ class Request(BaseModel):
     retry_count: int = 0
     """Number of times the request has been retried."""
 
+    # Storages can return `null` for a field that another client left unset.
+    error_messages: Annotated[list[str], BeforeValidator(lambda v: [] if v is None else v)] = []
+    """Errors of the failed attempts to process the request, oldest first, each with its traceback."""
+
     no_retry: bool = False
     """If set to `True`, the request will not be retried in case of failure."""
 
