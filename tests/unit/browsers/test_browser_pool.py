@@ -114,6 +114,7 @@ async def test_keeps_browser_active_when_new_page_fails_at_capacity() -> None:
         page = Mock(spec=Page)
         page.close = AsyncMock()
         page.on = Mock()
+        page.is_closed.return_value = False
         return page
 
     context.new_page = AsyncMock(side_effect=make_page)

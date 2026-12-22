@@ -41,6 +41,7 @@ from crawlee.errors import (
     ProxyError,
     RequestHandlerError,
     RequestThrottledError,
+    SessionError,
     UserDefinedErrorHandlerError,
 )
 from crawlee.statistics import Statistics, StatisticsState
@@ -763,9 +764,16 @@ def _is_inconclusive_static_failure(exception: Exception) -> bool:
     browser, or an exception raised by the request handler is evidence that the page needs a browser.
     """
     if isinstance(exception, ContextPipelineInitializationError):
-        return not isinstance(exception.wrapped_exception, (HttpStatusCodeError, AdaptiveContextError))
+        error = exception.wrapped_exception
+        # `ProxyError` is a `SessionError` too, but it doesn't mean that the session is blocked.
+        return isinstance(error, ProxyError) or not isinstance(
+            error, (SessionError, HttpStatusCodeError, AdaptiveContextError)
+        )
 
-    return isinstance(exception, (ProxyError, TimeoutError))
+    if isinstance(exception, RequestHandlerError):
+        return isinstance(exception.wrapped_exception, ProxyError)
+
+    return isinstance(exception, TimeoutError)
 
 
 @dataclass(frozen=True)

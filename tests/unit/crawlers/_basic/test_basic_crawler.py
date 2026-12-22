@@ -6733,14 +6733,11 @@ async def test_add_requests_skips_urls_disallowed_by_robots_txt(caplog: pytest.L
             ]
         )
 
-    assert on_skipped_request.await_count == 2
-    on_skipped_request.assert_has_awaits(
-        [
-            call('https://site.placeholder.com/private/a', 'robots_txt'),
-            call('https://site.placeholder.com/private/b', 'robots_txt'),
-        ],
-        any_order=True,
-    )
+    skipped = [(request.url, reason) for request, reason in (args.args for args in on_skipped_request.await_args_list)]
+    assert sorted(skipped) == [
+        ('https://site.placeholder.com/private/a', 'robots_txt'),
+        ('https://site.placeholder.com/private/b', 'robots_txt'),
+    ]
     warnings = [record for record in caplog.records if 'disallowed based on the robots.txt file' in record.getMessage()]
     assert len(warnings) == 1
     request_manager = await crawler.get_request_manager()

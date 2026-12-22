@@ -620,7 +620,7 @@ async def test_fixed_profile_relaunch_waits_for_open_page(tmp_path: Path) -> Non
         old = await pool.new_page()
         old_owner = pool.inactive_browsers[0]
         try:
-            with pytest.raises(asyncio.TimeoutError):
+            with pytest.raises(TimeoutError):
                 await asyncio.wait_for(pool.new_page(), 0.15)
             assert before_launch.await_count == 1
             assert not old.page.is_closed()
@@ -755,12 +755,12 @@ async def test_fixed_profile_waits_for_the_controller_capacity(tmp_path: Path) -
             await asyncio.wait_for(first_reserved.wait(), timeout=10)
             owner = pool.active_browsers[0]
             second_task = asyncio.create_task(pool.new_page(page_id='second'))
-            with pytest.raises(asyncio.TimeoutError):
+            with pytest.raises(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(second_task), timeout=0.15)
 
             release_hook.set()
             first = await asyncio.wait_for(first_task, timeout=10)
-            with pytest.raises(asyncio.TimeoutError):
+            with pytest.raises(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(second_task), timeout=0.15)
             await first.page.close()
 
@@ -802,7 +802,7 @@ async def test_fixed_profile_shared_by_two_plugins_is_handed_over(tmp_path: Path
         first = await pool.new_page(browser_plugin=first_plugin)
         first_owner = pool.active_browsers[0]
         try:
-            with pytest.raises(asyncio.TimeoutError):
+            with pytest.raises(TimeoutError):
                 await asyncio.wait_for(pool.new_page(browser_plugin=second_plugin), 0.15)
         finally:
             await first.page.close()

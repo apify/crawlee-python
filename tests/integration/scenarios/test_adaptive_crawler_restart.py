@@ -14,8 +14,8 @@ if TYPE_CHECKING:
     from yarl import URL
 
 
-def create_adaptive_crawler(browser_navigation_hook: AsyncMock) -> AdaptivePlaywrightCrawler:
-    """Create an adaptive crawler with a persistent predictor that stores the URL and title of each page.
+async def run_adaptive_crawler(browser_navigation_hook: AsyncMock, urls: list[str]) -> AdaptivePlaywrightCrawler:
+    """Run an adaptive crawler with a persistent predictor that stores the URL and title of each page.
 
     The crawler processes one page at a time and awaits `browser_navigation_hook` before each browser navigation.
     """
@@ -33,6 +33,9 @@ def create_adaptive_crawler(browser_navigation_hook: AsyncMock) -> AdaptivePlayw
         title = context.parsed_content.css('title::text').get()
         await context.push_data({'url': context.request.url, 'title': title})
 
+    async with predictor:
+        await crawler.run(urls)
+
     return crawler
 
 
@@ -47,14 +50,12 @@ async def test_rendering_type_predictor_survives_restart(
     first_browser_navigations = AsyncMock()
     second_browser_navigations = AsyncMock()
 
-    first_crawler = create_adaptive_crawler(first_browser_navigations)
-    await first_crawler.run(product_urls[:4])
+    await run_adaptive_crawler(first_browser_navigations, product_urls[:4])
 
     # Reset the global state as a new process would, keeping the storage in the same directory.
     prepare_test_env()
 
-    second_crawler = create_adaptive_crawler(second_browser_navigations)
-    await second_crawler.run(product_urls[4:])
+    second_crawler = await run_adaptive_crawler(second_browser_navigations, product_urls[4:])
 
     data = await second_crawler.get_data()
     assert sorted(str(item['url']) for item in data.items) == product_urls

@@ -16,6 +16,7 @@ from typing_extensions import override
 
 from crawlee import ConcurrencySettings, Request
 from crawlee._utils.robots import RobotsTxtFile
+from crawlee._utils.time import SharedTimeout
 from crawlee.crawlers import (
     AdaptivePlaywrightCrawler,
     AdaptivePlaywrightCrawlingContext,
@@ -1550,18 +1551,20 @@ async def test_static_crawler_specific_kwargs_applied(
     pw_crawler_cls.assert_called_once()
     pw_kwargs = pw_crawler_cls.call_args.kwargs
     assert pw_kwargs['http_client'] is shared_http_client
-    assert pw_kwargs['ignore_http_error_status_codes'] == [500]
+    assert pw_kwargs['ignore_http_error_status_codes'] == (500,)
     assert 'navigation_timeout' not in pw_kwargs
 
     @crawler.router.default_handler
     async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
         await context.push_data({'url': context.request.url})
 
-    await crawler.run(['https://example.com'])
+    with patch(
+        'crawlee.crawlers._abstract_http._abstract_http_crawler.SharedTimeout', wraps=SharedTimeout
+    ) as shared_timeout_cls:
+        await crawler.run(['https://example.com'])
 
     static_http_client.send_request.assert_awaited_once()
-    call_timeout = static_http_client.send_request.call_args.kwargs['timeout']
-    assert timedelta(0) < call_timeout <= static_navigation_timeout
+    shared_timeout_cls.assert_called_once_with(static_navigation_timeout)
     shared_http_client.send_request.assert_not_awaited()
     # The caller enters and exits a passed client.
     static_http_client.__aenter__.assert_not_awaited()

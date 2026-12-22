@@ -775,7 +775,9 @@ class SqlRequestQueueBackend(
         if not self._pending_fetch_cache:
             return
 
-        request_ids = {self._get_int_id_from_unique_key(request.unique_key) for request in self._pending_fetch_cache}
+        request_ids = {
+            self._get_int_id_from_unique_key(cached.request.unique_key) for cached in self._pending_fetch_cache
+        }
         self._pending_fetch_cache.clear()
 
         # The `client_key` condition skips requests whose lock expired and was taken by another client.
