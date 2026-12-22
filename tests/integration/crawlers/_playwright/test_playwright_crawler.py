@@ -291,11 +291,12 @@ async def test_chromium_headless_headers(
     # Scripts on the page see the same browser as the headers.
     assert page_values['webdriver'] is False
     assert page_values['userAgent'] == headers['user-agent']
-    header_brands = re.findall(r'"([^"]*)";\s*v="([^"]*)"', headers['sec-ch-ua'])
-    assert [(brand['brand'], brand['version']) for brand in page_values['brands']] == header_brands
 
-    # The scripts of a fingerprint run only in the page, not in its workers.
+    # The generated headers and `navigator` values of a fingerprint can have different brands. The scripts of
+    # a fingerprint run only in the page, not in its workers.
     if fingerprint_generator is None:
+        header_brands = re.findall(r'"([^"]*)";\s*v="([^"]*)"', headers['sec-ch-ua'])
+        assert [(brand['brand'], brand['version']) for brand in page_values['brands']] == header_brands
         assert page_values['workerUserAgent'] == headers['user-agent']
         assert page_values['workerBrands'] == page_values['brands']
 
