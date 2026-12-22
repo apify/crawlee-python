@@ -1307,6 +1307,12 @@ When a navigation fails with a proxy error code of Chromium or Firefox, such as 
 
 The proxy of the new session applies to the retry only with `use_incognito_pages=True`. For details, see [Sessions carry their proxy](#sessions-carry-their-proxy).
 
+### `PlaywrightCrawler` raises `DownloadStartedError` on downloads in navigation
+
+When a navigation turns into a file download, `PlaywrightCrawler` raises a `DownloadStartedError`, with Playwright's `Error` as its cause. The `error_handler` and the `failed_request_handler` get the `DownloadStartedError`, which has the file in its `download` attribute. The request is retried like after any other error, but the session isn't marked bad. In v1, the request failed with Playwright's `Error`, and the session was marked bad.
+
+If your error handlers check for Playwright's `Error` on such requests, check for `DownloadStartedError` instead. For an example, see [Downloading files](../concepts/playwright-crawler#downloading-files).
+
 ## Browser pages hide signs of automation
 
 `PlaywrightCrawler` and `PlaywrightBrowserPlugin` launch Chromium with the `AutomationControlled` feature disabled, so `navigator.webdriver` is `false`. Without a fingerprint generator, the browser identity also changes:
