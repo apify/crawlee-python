@@ -1089,23 +1089,24 @@ def test_loop_end_wait_uses_close_timeout(monkeypatch: pytest.MonkeyPatch) -> No
         pytest.param(True, id='entered'),
     ],
 )
-async def test_periodic_events_skip_service_scope(*, entered: bool) -> None:
+async def test_periodic_events_skip_service_scope(monkeypatch: pytest.MonkeyPatch, *, entered: bool) -> None:
     """A manager started from a crawler's method emits its periodic events without that crawler's services."""
-    event_manager = EventManager(persist_state_interval=timedelta(milliseconds=10))
-    context = copy_context()
-    context.run(active_service_locator.set, ServiceLocator())
     record_locator = MagicMock()
     emitted = asyncio.Event()
 
-    async def listener() -> None:
+    def emit_persist_state_event(_: EventManager) -> None:
         record_locator(active_service_locator.get())
         emitted.set()
 
+    monkeypatch.setattr(EventManager, '_emit_persist_state_event', emit_persist_state_event)
+    event_manager = EventManager(persist_state_interval=timedelta(milliseconds=10))
+    context = copy_context()
+    context.run(active_service_locator.set, ServiceLocator())
+
     if entered:
         await asyncio.create_task(event_manager.__aenter__(), context=context)
-        event_manager.on(event=Event.PERSIST_STATE, listener=listener)
     else:
-        context.run(event_manager.on, event=Event.PERSIST_STATE, listener=listener)
+        context.run(event_manager.on, event=Event.PERSIST_STATE, listener=AsyncMock())
 
     try:
         await asyncio.wait_for(emitted.wait(), timeout=5)
@@ -1114,6 +1115,50 @@ async def test_periodic_events_skip_service_scope(*, entered: bool) -> None:
             await event_manager.__aexit__(None, None, None)
 
     assert record_locator.call_args_list[0].args[0] is global_service_locator
+
+
+@pytest.mark.parametrize(
+    'registered_in_scope',
+    [
+        pytest.param(False, id='registered-outside-emitted-in-scope'),
+        pytest.param(True, id='registered-in-scope-emitted-outside'),
+    ],
+)
+@pytest.mark.parametrize(
+    'sync_listener',
+    [
+        pytest.param(False, id='async-listener'),
+        pytest.param(True, id='sync-listener'),
+    ],
+)
+async def test_listener_uses_registration_scope(*, registered_in_scope: bool, sync_listener: bool) -> None:
+    """A listener runs with the service locator active where it's registered, not where the event is emitted."""
+    event_manager = EventManager(persist_state_interval=timedelta(hours=1))
+    crawler_locator = ServiceLocator()
+    context = copy_context()
+    context.run(active_service_locator.set, crawler_locator)
+    record_locator = MagicMock()
+    event_data = EventPersistStateData(is_migrating=False)
+
+    async def async_record() -> None:
+        record_locator(active_service_locator.get())
+
+    def sync_record() -> None:
+        record_locator(active_service_locator.get())
+
+    listener = sync_record if sync_listener else async_record
+
+    if registered_in_scope:
+        context.run(event_manager.on, event=Event.PERSIST_STATE, listener=listener)
+        listener_tasks = event_manager.emit(event=Event.PERSIST_STATE, event_data=event_data)
+    else:
+        event_manager.on(event=Event.PERSIST_STATE, listener=listener)
+        listener_tasks = context.run(event_manager.emit, event=Event.PERSIST_STATE, event_data=event_data)
+
+    await asyncio.gather(*listener_tasks)
+
+    expected_locator = crawler_locator if registered_in_scope else global_service_locator
+    record_locator.assert_called_once_with(expected_locator)
 
 
 async def test_first_persist_state_delayed(async_listener: AsyncMock) -> None:

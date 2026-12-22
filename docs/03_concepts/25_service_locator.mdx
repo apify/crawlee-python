@@ -123,7 +123,7 @@ While a public method of a crawler runs, the `service_locator` singleton returns
     {ServiceCrawlerMethods}
 </RunnableCodeBlock>
 
-The crawler's `__init__` runs with its services too, including the code of a subclass before its `super().__init__()` call. A crawler created there, or in any other method of a crawler, takes that crawler's services for the ones you don't pass. The event manager and the cache of opened storages stay shared by the whole process.
+The crawler's `__init__` runs with its services too, including the code of a subclass before its `super().__init__()` call. A service that the subclass passes to `super().__init__()` replaces the crawler's, also after its code read that one, so the subclass can derive its configuration from `service_locator.get_configuration()`. What the subclass creates from a service before that call, such as another crawler, keeps the service it read. A crawler created in `__init__`, or in any other method of a crawler, takes that crawler's services for the ones you don't pass. The event manager and the cache of opened storages stay shared by the whole process. An event listener runs with the services active where you register it, whoever emits the event.
 
 The crawler's services aren't active in:
 
@@ -131,15 +131,13 @@ The crawler's services aren't active in:
 - Methods whose name starts with an underscore, when called from outside the crawler's methods.
 - Methods assigned to a crawler class after the class is created.
 - Threads, except those started with `asyncio.to_thread()`, which takes the services of its caller.
-- Event listeners, which run with the services active where the event is emitted.
-- The periodic events of the event manager, which the whole process shares.
 - The background work of a `ConcurrencySystem` or `BrowserPool` that you create and enter outside the crawler's methods. To give a `ConcurrencySystem` the crawler's services, pass them as its `configuration` and `storage_backend`.
 
 Components you create yourself store their data with the services that were active when you created them. A `ThrottlingRequestManager`, `RequestList`, `SitemapRequestLoader`, `Statistics` or `SessionPool` created at the top level of your script stores its data with the global services, even when you pass it to a crawler with services of its own.
 
 ## Conflict prevention
 
-Once a service has been retrieved from the service locator, attempting to set a different instance will raise a <ApiLink to="class/ServiceConflictError">`ServiceConflictError`</ApiLink> to prevent accidental configuration conflicts. Within a crawler method, `set_configuration()` and `set_storage_backend()` act on the crawler's services. Once the crawler has used a service, as in a request handler, setting another instance raises the error too. To drop the services, for example between tests, call <ApiLink to="class/ServiceLocator#reset">`service_locator.reset()`</ApiLink> outside the crawler's methods. Within them, it raises a `RuntimeError`.
+Once a service has been retrieved from the service locator, attempting to set a different instance will raise a <ApiLink to="class/ServiceConflictError">`ServiceConflictError`</ApiLink> to prevent accidental configuration conflicts. Within a crawler method, `set_configuration()` and `set_storage_backend()` act on the crawler's services. Once the crawler has a service, because you passed it or the crawler used it, as in a request handler, setting another instance raises the error too. To drop the services, for example between tests, call <ApiLink to="class/ServiceLocator#reset">`service_locator.reset()`</ApiLink> outside the crawler's methods. Within them, it raises a `RuntimeError`.
 
 <RunnableCodeBlock className="language-python" language="python">
     {ServiceConflicts}

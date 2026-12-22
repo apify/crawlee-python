@@ -80,7 +80,7 @@ While the crawler's methods run, request handlers included, its configuration is
 
 For the services you don't pass, the crawler uses the ones active where you create it, which are the global ones outside the methods of another crawler. If no global configuration is registered yet, creating a crawler without a `configuration` registers a default one, so a later `service_locator.set_configuration()` call raises a `ServiceConflictError`. Register any global configuration before you create the crawler.
 
-A few settings apply to the whole process, so the first configuration to apply them wins:
+A few settings apply to the whole process, so one configuration sets them for every crawler:
 
 - The log level. A crawler applies it only when it configures logging, which it does while the root logger has no handlers.
 - The level of the `httpx2` logger. An `HttpxHttpClient` sets it whenever it opens a connection pool, so the pool opened last wins.

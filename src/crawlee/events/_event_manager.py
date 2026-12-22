@@ -239,7 +239,8 @@ class EventManager:
         """Register an event listener for a specific event.
 
         Within a running event loop, it also starts the manager if it starts by itself. The listener stays registered
-        until `off` removes it, or until the event loop the manager runs in shuts down.
+        until `off` removes it, or until the event loop the manager runs in shuts down. It runs with the services active
+        where it's registered: the crawler's within the methods of a crawler, the global ones elsewhere.
 
         Args:
             event: The event to listen to.
@@ -512,13 +513,21 @@ class EventManager:
         Whatever depends only on the listener itself is resolved here, once per registration, instead of on every
         invocation. A sync listener is invoked in a separate thread so that it cannot block the event loop, and every
         exception the invocation raises is logged and swallowed - one failing listener must not affect the others.
+
+        The listener runs with the service locator active at its registration, whoever emits the event, so that all
+        its invocations use the same services.
         """
+        # Import here to avoid circular imports.
+        from crawlee._service_locator import active_service_locator  # noqa: PLC0415
+
         is_async = EventManager._is_async_listener(listener)
         takes_event_data = EventManager._takes_event_data(listener)
         listener_name = EventManager._get_listener_name(listener)
+        service_locator = active_service_locator.get()
 
         async def listener_wrapper(event_data: EventData) -> None:
             args = (event_data,) if takes_event_data else ()
+            token = active_service_locator.set(service_locator)
 
             try:
                 if is_async:
@@ -530,6 +539,8 @@ class EventManager:
                     'Exception in the event listener',
                     extra={'event_name': event.value, 'listener_name': listener_name},
                 )
+            finally:
+                active_service_locator.reset(token)
 
         return listener_wrapper
 

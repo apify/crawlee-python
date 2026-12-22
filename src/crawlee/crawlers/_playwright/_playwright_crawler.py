@@ -242,9 +242,10 @@ class PlaywrightCrawler(
         self._navigation_timeout = navigation_timeout or timedelta(minutes=1)
         self._goto_options = goto_options or GotoOptions()
 
-        # The default browser pool reads the crawler's configuration, which `super().__init__()` would set too late.
+        # A subclass can pass `super().__init__()` another configuration than the one the crawler has, and the default
+        # browser pool must read that one.
         if (configuration := kwargs.get('configuration')) is not None:
-            self._service_locator.set_configuration(configuration)
+            self._service_locator.set_init_configuration(configuration)
 
         self._browser_pool = self._own_or_borrow(browser_pool, build_browser_pool)
 

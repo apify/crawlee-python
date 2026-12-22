@@ -15,6 +15,7 @@ import pytest
 
 from crawlee._request import Request
 from crawlee._service_locator import ServiceLocator, active_service_locator
+from crawlee._service_locator import service_locator as public_service_locator
 from crawlee._utils.http import parse_retry_after_header
 from crawlee.configuration import Configuration
 from crawlee.request_loaders import MinIntervalSignal, PacingSignal, RateLimitedSignal, WaitingStatus
@@ -2044,15 +2045,28 @@ async def test_default_inner_opened_on_first_use(
     assert (await manager.inner.check_readiness()).status == 'ready'
 
 
-async def test_default_locator_taken_at_creation(
+@pytest.mark.parametrize(
+    'passed_locator',
+    [
+        pytest.param(None, id='not-passed'),
+        pytest.param(public_service_locator, id='public-service-locator'),
+    ],
+)
+async def test_active_locator_taken_at_creation(
     service_locator: ServiceLocator,
     memory_storage_backend: MemoryStorageBackend,
+    passed_locator: ServiceLocator | None,
 ) -> None:
-    """Without `service_locator`, the manager opens its stores with the service locator active when it's created."""
+    """Without `service_locator` or with the public one, the manager uses the service locator active at creation."""
     opener = AsyncMock(side_effect=RequestQueue.open)
     context = copy_context()
     context.run(active_service_locator.set, service_locator)
-    manager = context.run(ThrottlingRequestManager, domains=TEST_DOMAINS, request_manager_opener=opener)
+    manager = context.run(
+        ThrottlingRequestManager,
+        domains=TEST_DOMAINS,
+        request_manager_opener=opener,
+        service_locator=passed_locator,
+    )
 
     await manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page1')
 

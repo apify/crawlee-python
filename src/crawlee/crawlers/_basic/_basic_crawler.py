@@ -462,12 +462,13 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         self._default_rq_alias = None if self.__identity.instance_index == 0 else f'__default_{self._id}__'
         self._consumer = ConcurrencyConsumer(id=self._id)
 
-        # A subclass can pass other services here than those passed to the class, as long as nothing has used them.
+        # A subclass can pass other services here than those passed to the class or taken from the active ones, also
+        # after its code read them.
         if configuration is not None:
-            self._service_locator.set_configuration(configuration)
+            self._service_locator.set_init_configuration(configuration)
 
         if storage_backend is not None:
-            self._service_locator.set_storage_backend(storage_backend)
+            self._service_locator.set_init_storage_backend(storage_backend)
 
         config = self._service_locator.get_configuration()
 

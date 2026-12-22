@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 class _ConfigToSuperCrawler(StagehandCrawler):
     def __init__(self, **kwargs: Any) -> None:
-        super().__init__(configuration=Configuration(headless=False), **kwargs)
+        configuration = service_locator.get_configuration().model_copy(update={'headless': False})
+        super().__init__(configuration=configuration, **kwargs)
 
 
 def test_init_raises_with_browser_pool_and_params() -> None:

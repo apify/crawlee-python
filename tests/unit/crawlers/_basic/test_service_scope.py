@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+from abc import ABC, abstractmethod
+from operator import methodcaller
 from typing import TYPE_CHECKING, Any, Protocol
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from crawlee import service_locator
-from crawlee._service_locator import active_service_locator, global_service_locator
+from crawlee._service_locator import ServiceLocator, active_service_locator, global_service_locator
 from crawlee.configuration import Configuration
 from crawlee.crawlers import BasicCrawler, BasicCrawlingContext
 from crawlee.errors import ServiceConflictError
@@ -43,6 +46,10 @@ class _ScopedCrawler(_BackendMixin, BasicCrawler):
     async def decorated_backend(self) -> StorageBackend:
         return service_locator.get_storage_backend()
 
+    @functools.wraps(BasicCrawler.add_requests)
+    async def wrapping_backend(self) -> StorageBackend:
+        return service_locator.get_storage_backend()
+
     def set_storage_backend(self, storage_backend: StorageBackend) -> None:
         service_locator.set_storage_backend(storage_backend)
 
@@ -56,14 +63,17 @@ class _ScopedCrawler(_BackendMixin, BasicCrawler):
 class _PreSuperCrawler(BasicCrawler):
     def __init__(self, **kwargs: Any) -> None:
         self.configuration_before_super = service_locator.get_configuration()
+        self.storage_backend_before_super = service_locator.get_storage_backend()
         super().__init__(**kwargs)
 
 
 class _PreSuperProtocol(Protocol):
     configuration_before_super: Configuration
+    storage_backend_before_super: StorageBackend
 
     def __init__(self, **kwargs: Any) -> None:
         self.configuration_before_super = service_locator.get_configuration()
+        self.storage_backend_before_super = service_locator.get_storage_backend()
         super().__init__(**kwargs)
 
 
@@ -87,12 +97,16 @@ class _OwnBackendCrawler(BasicCrawler):
 class _ReadBeforeSuperCrawler(BasicCrawler):
     def __init__(self, **kwargs: Any) -> None:
         service_locator.get_storage_backend()
-        super().__init__(storage_backend=MemoryStorageBackend(), **kwargs)
+        self.passed_service = MemoryStorageBackend()
+        kwargs['storage_backend'] = self.passed_service
+        super().__init__(**kwargs)
 
 
-class _CopiedConfigCrawler(BasicCrawler):
-    def __init__(self, *, configuration: Configuration, **kwargs: Any) -> None:
-        super().__init__(configuration=configuration.model_copy(update={'headless': False}), **kwargs)
+class _DerivedConfigCrawler(BasicCrawler):
+    def __init__(self, **kwargs: Any) -> None:
+        self.passed_service = service_locator.get_configuration().model_copy(update={'headless': False})
+        kwargs['configuration'] = self.passed_service
+        super().__init__(**kwargs)
 
 
 class _Greeter(Protocol):
@@ -102,6 +116,60 @@ class _Greeter(Protocol):
 class _ProtocolBaseCrawler(_Greeter, BasicCrawler):
     def greet(self) -> str:
         return 'hello'
+
+
+class _GreetMixin:
+    def __init__(self, **kwargs: Any) -> None:
+        self.loud_init_ran = False
+        super().__init__(**kwargs)
+
+    def greet(self) -> str:
+        return 'mixin'
+
+
+class _GreetCrawler(_GreetMixin, BasicCrawler):
+    pass
+
+
+class _LoudGreetMixin(_GreetMixin):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.loud_init_ran = True
+
+    def greet(self) -> str:
+        return 'loud'
+
+
+class _DiamondCrawler(_GreetCrawler, _LoudGreetMixin):
+    pass
+
+
+class _AbstractGreeter(ABC):
+    @abstractmethod
+    def greet(self) -> str: ...
+
+
+class _AbstractGreetCrawler(_AbstractGreeter, BasicCrawler):
+    pass
+
+
+class _ImplementedGreeter(_AbstractGreeter):
+    def greet(self) -> str:
+        return 'implemented'
+
+
+class _ImplementedGreetCrawler(_AbstractGreetCrawler, _ImplementedGreeter):
+    pass
+
+
+class _UnenforcedAbstractMixin:
+    @abstractmethod
+    def abstract_backend(self) -> StorageBackend:
+        return service_locator.get_storage_backend()
+
+
+class _UnenforcedAbstractCrawler(_UnenforcedAbstractMixin, BasicCrawler):
+    pass
 
 
 async def test_concurrent_crawlers_own_services() -> None:
@@ -136,6 +204,7 @@ async def test_concurrent_crawlers_own_services() -> None:
         pytest.param('async_backend', id='async-method'),
         pytest.param('sync_backend', id='sync-method'),
         pytest.param('decorated_backend', id='sync-decorated-async-method'),
+        pytest.param('wrapping_backend', id='method-wrapping-crawler-method'),
         pytest.param('mixin_backend', id='mixin-method'),
     ],
 )
@@ -174,9 +243,11 @@ def test_signature_shows_init_options(crawler_class: type[BasicCrawler]) -> None
 def test_init_before_super_sees_services(crawler_class: type[_PreSuperCrawler | _PreSuperProtocolCrawler]) -> None:
     """A subclass `__init__` gets the crawler's services already before it calls `super().__init__()`."""
     configuration = Configuration()
-    crawler = crawler_class(configuration=configuration)
+    storage_backend = MemoryStorageBackend()
+    crawler = crawler_class(configuration=configuration, storage_backend=storage_backend)
 
     assert crawler.configuration_before_super is configuration
+    assert crawler.storage_backend_before_super is storage_backend
 
 
 def test_super_init_services_leave_global() -> None:
@@ -188,17 +259,31 @@ def test_super_init_services_leave_global() -> None:
     service_locator.set_storage_backend(MemoryStorageBackend())
 
 
-def test_super_init_replaces_passed_service() -> None:
-    """A subclass can pass `super().__init__()` another service than the one passed to the class."""
-    crawler = _CopiedConfigCrawler(configuration=Configuration(headless=True))
+@pytest.mark.parametrize(
+    ('create_crawler', 'get_service'),
+    [
+        pytest.param(_DerivedConfigCrawler, methodcaller('get_configuration'), id='configuration-from-active'),
+        pytest.param(
+            lambda: _DerivedConfigCrawler(configuration=Configuration()),
+            methodcaller('get_configuration'),
+            id='configuration-passed-to-class',
+        ),
+        pytest.param(_ReadBeforeSuperCrawler, methodcaller('get_storage_backend'), id='storage-backend-from-active'),
+        pytest.param(
+            lambda: _ReadBeforeSuperCrawler(storage_backend=MemoryStorageBackend()),
+            methodcaller('get_storage_backend'),
+            id='storage-backend-passed-to-class',
+        ),
+    ],
+)
+def test_super_init_replaces_service(
+    create_crawler: Callable[[], _DerivedConfigCrawler | _ReadBeforeSuperCrawler],
+    get_service: Callable[[ServiceLocator], object],
+) -> None:
+    """A service a subclass passes to `super().__init__()` replaces the crawler's, also after its code read it."""
+    crawler = create_crawler()
 
-    assert crawler._service_locator.get_configuration().headless is False
-
-
-def test_super_init_service_after_read_raises() -> None:
-    """A service a subclass passes to `super().__init__()` conflicts with the one its code read before."""
-    with pytest.raises(ServiceConflictError):
-        _ReadBeforeSuperCrawler()
+    assert get_service(crawler._service_locator) is crawler.passed_service
 
 
 def test_subclass_own_kwargs_not_services() -> None:
@@ -218,6 +303,32 @@ def test_unpassed_service_taken_on_first_use() -> None:
     assert crawler._service_locator.get_storage_backend() is storage_backend
 
 
+def test_inherited_method_lookup_order() -> None:
+    """A subclass whose other base overrides a method a crawler class inherits calls the override, `__init__` too."""
+    crawler = _DiamondCrawler()
+
+    assert crawler.greet() == 'loud'
+    assert crawler.loud_init_ran
+
+
+def test_other_base_implements_abstract() -> None:
+    """An abstract mixin method keeps a crawler class abstract until another base of a subclass implements it."""
+    with pytest.raises(TypeError, match='abstract'):
+        _AbstractGreetCrawler()  # ty: ignore[abstract-class-instantiation]
+
+    crawler = _ImplementedGreetCrawler()
+
+    assert crawler.greet() == 'implemented'
+
+
+def test_unenforced_abstract_method_scoped() -> None:
+    """An abstract method of a mixin that isn't an abstract base class runs with the crawler's services."""
+    storage_backend = MemoryStorageBackend()
+    crawler = _UnenforcedAbstractCrawler(storage_backend=storage_backend)  # ty: ignore[abstract-class-instantiation]
+
+    assert crawler.abstract_backend() is storage_backend
+
+
 def test_protocol_base_runs_crawler_init() -> None:
     """A crawler subclass that lists a `Protocol` before the crawler class still runs the crawler's `__init__`."""
     crawler = _ProtocolBaseCrawler()
@@ -225,9 +336,17 @@ def test_protocol_base_runs_crawler_init() -> None:
     assert crawler.log.name == 'crawlee.crawlers._ProtocolBaseCrawler'
 
 
-def test_set_service_in_crawler_method_raises() -> None:
-    """Setting a service from a crawler's method conflicts with the crawler's service, and the error ends the scope."""
-    crawler = _ScopedCrawler(storage_backend=MemoryStorageBackend())
+@pytest.mark.parametrize(
+    'create_crawler',
+    [
+        pytest.param(lambda: _ScopedCrawler(storage_backend=MemoryStorageBackend()), id='passed-backend'),
+        pytest.param(_ScopedCrawler, id='backend-from-active'),
+    ],
+)
+def test_set_service_in_crawler_method_raises(create_crawler: Callable[[], _ScopedCrawler]) -> None:
+    """Setting a service from a crawler's method conflicts with the one it uses, and the error ends the scope."""
+    crawler = create_crawler()
+    crawler.sync_backend()
 
     with pytest.raises(ServiceConflictError):
         crawler.set_storage_backend(MemoryStorageBackend())
@@ -254,3 +373,16 @@ def test_nested_crawler_inherits_services() -> None:
 
     assert inner._service_locator.get_configuration() is outer._service_locator.get_configuration()
     assert inner._service_locator.get_storage_backend() is outer._service_locator.get_storage_backend()
+
+
+async def test_load_signal_uses_crawler_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The storage backend load signal of the concurrency system a crawler builds watches the crawler's backend."""
+    storage_backend = MemoryStorageBackend()
+    get_rate_limit_errors = Mock(wraps=storage_backend.get_rate_limit_errors)
+    monkeypatch.setattr(storage_backend, 'get_rate_limit_errors', get_rate_limit_errors)
+    crawler = BasicCrawler(storage_backend=storage_backend)
+    crawler.router.default_handler(AsyncMock())
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    get_rate_limit_errors.assert_called()

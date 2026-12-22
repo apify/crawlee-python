@@ -29,7 +29,8 @@ if TYPE_CHECKING:
 
 class _ConfigToSuperCrawler(PlaywrightCrawler):
     def __init__(self, **kwargs: Any) -> None:
-        super().__init__(configuration=Configuration(headless=False), **kwargs)
+        configuration = service_locator.get_configuration().model_copy(update={'headless': False})
+        super().__init__(configuration=configuration, **kwargs)
 
 
 async def test_passing_configuration() -> None:
