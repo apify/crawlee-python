@@ -516,7 +516,7 @@ async def test_forefront_readd_moves_to_front(rq_backend: SqlRequestQueueBackend
 async def test_forefront_moves_concurrent_add(
     rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A forefront add moves a request that another client adds at the end at the same time."""
+    """A forefront add moves a request that another client adds at the end at the same time, counting it once."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/old')])
     request = Request.from_url('https://example.com/new')
     commit = AsyncSession.commit
@@ -530,6 +530,10 @@ async def test_forefront_moves_concurrent_add(
     with monkeypatch.context() as mp:
         mp.setattr(AsyncSession, 'commit', commit_and_add_at_end)
         await rq_backend.add_batch_of_requests([request], forefront=True)
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.total_request_count == 2
+    assert metadata.pending_request_count == 2
 
     fetched_urls = []
     while (fetched := await rq_backend.fetch_next_request()) is not None:
