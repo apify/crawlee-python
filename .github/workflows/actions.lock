@@ -54,7 +54,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
         - 'actions/setup-python@v7.1.0'
-        - 'apify/setup-apify-cli-action@v1.1.0'
+        - 'apify/setup-apify-cli-action@v1.1.1'
         - 'astral-sh/setup-uv@v10.4.2'
         - 'slackapi/slack-github-action@v4.0.0'
     '.github/workflows/publish_to_pypi.yaml':
@@ -238,13 +238,13 @@ dependencies:
             - 'damianreeves/write-file-action@6929a9a6d1807689191dcc8bbe62b54d70a32b42'
             - 'pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c'
             - 'pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413'
-    'apify/setup-apify-cli-action@v1.1.0':
-        ref: 'v1.1.0'
-        commit: 'sha1-8c169d8455f83deb8b3c948b9184cf9ff8f86b76'
+    'apify/setup-apify-cli-action@v1.1.1':
+        ref: 'v1.1.1'
+        commit: 'sha1-7cdf5e6fca4f3e7225b5b17f93fc9462623fa044'
         owner_id: 24586296
         repo_id: 1040685080
         uses:
-            - 'jdx/mise-action@v4'
+            - 'jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c'
     'astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b':
         ref: 'v8.1.0'
         commit: 'sha1-08807647e7069bb48b6ef5acd8ec9567f424441b'
@@ -299,8 +299,8 @@ dependencies:
         commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
         owner_id: 9919
         repo_id: 1217640442
-    'jdx/mise-action@v4':
-        ref: 'v4'
+    'jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c':
+        ref: 'v4.3.0'
         commit: 'sha1-c2a87611a18de5b3828c5652fe268e992400cb5c'
         owner_id: 216188
         repo_id: 738284564
