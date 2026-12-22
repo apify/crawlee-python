@@ -39,10 +39,10 @@ async def use_state(
         default_value: Initial value used when the key-value store has no record under `key` yet.
         key_value_store_name: Name of the key-value store that holds the state. The default store is used if
             not provided.
-        configuration: Configuration used to open the key-value store. The global configuration is used if not
-            provided.
-        storage_backend: Storage backend used to open the key-value store. The global storage backend is used if not
-            provided.
+        configuration: Configuration used to open the key-value store. If not provided, the active one is used: the
+            crawler's within its methods, the global one elsewhere.
+        storage_backend: Storage backend used to open the key-value store. If not provided, the active one is used:
+            the crawler's within its methods, the global one elsewhere.
 
     Returns:
         The persisted state dictionary.

@@ -552,7 +552,8 @@ A custom storage backend whose storages stop working when it closes, such as one
 
 Storage backends can be registered in multiple ways:
 
-- **Globally** - Using the <ApiLink to="class/ServiceLocator">`ServiceLocator`</ApiLink> or passing directly to the crawler.
+- **Globally** - Using the <ApiLink to="class/ServiceLocator">`ServiceLocator`</ApiLink>.
+- **Per crawler** - Passing it directly to the crawler, which uses it in its methods and request handlers.
 - **Per storage** - When opening a specific storage instance like <ApiLink to="class/Dataset">`Dataset`</ApiLink>, <ApiLink to="class/KeyValueStore">`KeyValueStore`</ApiLink>, or <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink>.
 
 <RunnableCodeBlock className="language-python" language="python">

@@ -13,8 +13,8 @@ async def main() -> None:
     # Register it globally via the service locator.
     service_locator.set_storage_backend(storage_backend)
 
-    # Or pass it directly to the crawler, it will be registered globally
-    # to the service locator under the hood.
+    # Or pass it directly to the crawler, it will be used for this crawler only,
+    # not globally.
     crawler = ParselCrawler(storage_backend=storage_backend)
 
     # Or just provide it when opening a storage (e.g. dataset), it will be used

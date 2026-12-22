@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from typing import Self
 
     from crawlee.configuration import Configuration
+    from crawlee.storage_backends import StorageBackend
 
     from ._types import ConcurrencyConsumer, SystemInfo
 
@@ -112,6 +113,7 @@ class ConcurrencySystem:
         snapshot_history: timedelta = timedelta(seconds=30),
         current_history: timedelta = timedelta(seconds=5),
         configuration: Configuration | None = None,
+        storage_backend: StorageBackend | None = None,
     ) -> None:
         """Initialize a new instance.
 
@@ -128,8 +130,11 @@ class ConcurrencySystem:
             snapshot_history: How far back the autoscaling looks. The signals keep at least this much history.
             current_history: How far back the check before each new task looks. Keep it shorter than
                 `snapshot_history`, so that task starts react to load spikes quickly while scaling stays stable.
-            configuration: The `Configuration` the load signals read their limits from, custom ones included. Uses
-                the global one if not provided.
+            configuration: The `Configuration` the load signals read their limits from, custom ones included. If
+                not provided, the one active when the system is entered: the crawler's within its methods, the global
+                one elsewhere.
+            storage_backend: The storage backend the storage backend signal watches for rate limit errors. If not
+                provided, the one active when the system is entered.
 
         Raises:
             ValueError: If an option is out of its range, or if two load signals share a name.
@@ -173,6 +178,7 @@ class ConcurrencySystem:
             load_signals,
             max_sample_window=max(current_history, snapshot_history),
             configuration=configuration,
+            storage_backend=storage_backend,
         )
         self._system_status = SystemStatus(
             self._snapshotter,

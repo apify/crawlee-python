@@ -119,8 +119,8 @@ class StagehandCrawler(
                 open with `async with` until every crawler using it has finished.
             user_data_dir: Path to a user data directory, which stores browser session data like cookies and
                 local storage. Cannot be specified if `browser_pool` is provided.
-            headless: Whether to run the browser in headless mode. Defaults to the value from Crawlee's
-                global `Configuration`. Cannot be specified if `browser_pool` is provided.
+            headless: Whether to run the browser in headless mode. Defaults to the value from the crawler's
+                `Configuration`. Cannot be specified if `browser_pool` is provided.
             browser_launch_options: Keyword arguments for browser launch passed to Stagehand's `BrowserLaunchOptions`
                 (a subset of Playwright's launch options). Supported keys include `args`, `executable_path`, `proxy`,
                 `viewport`, `locale`, and others. Cannot be specified if `browser_pool` is provided.
@@ -166,6 +166,11 @@ class StagehandCrawler(
                     )
                 ]
             )
+
+        # A subclass can pass `super().__init__()` another configuration than the one the crawler has, and the default
+        # browser pool must read that one.
+        if (configuration := kwargs.get('configuration')) is not None:
+            self._service_locator.set_init_configuration(configuration)
 
         browser_pool = self._own_or_borrow(browser_pool, build_browser_pool)
 

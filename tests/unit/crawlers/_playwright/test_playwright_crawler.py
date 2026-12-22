@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
@@ -22,7 +22,15 @@ from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.sessions import SessionPool
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from crawlee.crawlers import PlaywrightCrawlingContext
+
+
+class _ConfigToSuperCrawler(PlaywrightCrawler):
+    def __init__(self, **kwargs: Any) -> None:
+        configuration = service_locator.get_configuration().model_copy(update={'headless': False})
+        super().__init__(configuration=configuration, **kwargs)
 
 
 async def test_passing_configuration() -> None:
@@ -34,6 +42,23 @@ async def test_passing_configuration() -> None:
 
     assert service_locator.get_configuration().log_level == 'INFO'
     assert crawler._service_locator.get_configuration().log_level == 'WARNING'
+
+
+@pytest.mark.parametrize(
+    'create_crawler',
+    [
+        pytest.param(lambda: PlaywrightCrawler(configuration=Configuration(headless=False)), id='passed-to-crawler'),
+        pytest.param(_ConfigToSuperCrawler, id='passed-to-super-init'),
+    ],
+)
+def test_default_pool_uses_crawler_config(create_crawler: Callable[[], PlaywrightCrawler]) -> None:
+    """The browser pool a crawler creates takes the browser options from the crawler's configuration."""
+    service_locator.set_configuration(Configuration(headless=True))
+
+    crawler = create_crawler()
+
+    [plugin] = crawler._browser_pool.plugins
+    assert plugin.browser_launch_options['headless'] is False
 
 
 async def test_accepts_concurrency_system() -> None:
