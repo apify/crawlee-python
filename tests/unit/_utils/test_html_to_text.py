@@ -238,9 +238,6 @@ But,
             '<div>Before</div><noframes>No frames</noframes><div>After</div>', 'Before\nAfter', id='skip-noframes'
         ),
         pytest.param('<html><body><p>a</p></body></html>\n<div>footer</div>', 'a', id='body-only'),
-        pytest.param(
-            '<html><body><p>a</p></body></html><html><body><p>b</p></body></html>', 'a\nb', id='multiple-bodies'
-        ),
         pytest.param('<body><p>a</p><body><p>b</p></body></body>', 'a\nb', id='nested-bodies'),
     ],
 )
@@ -335,6 +332,21 @@ def test_html_to_text_beautifulsoup_pre_newline(features: str) -> None:
     soup = BeautifulSoup('<p>x</p><pre>\n\nsecond</pre>', features=features)
 
     assert html_to_text_beautifulsoup(soup) == 'x\n\nsecond'
+
+
+def test_html_to_text_parsel_multiple_bodies() -> None:
+    """Every `<body>` of a document with more of them is converted."""
+    source = '<html><body><p>a</p></body></html><html><body><p>b</p></body></html>'
+
+    assert html_to_text_parsel(source) == 'a\nb'
+
+
+def test_html_to_text_beautifulsoup_multiple_bodies() -> None:
+    """Every `<body>` is converted. `html.parser` keeps all of them, lxml can drop the content after `</html>`."""
+    source = '<html><body><p>a</p></body></html><html><body><p>b</p></body></html>'
+    soup = BeautifulSoup(source, features='html.parser')
+
+    assert html_to_text_beautifulsoup(soup) == 'a\nb'
 
 
 def test_html_to_text_beautifulsoup_body_inside_head() -> None:
