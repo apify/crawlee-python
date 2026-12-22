@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 __all__ = ['Router']
 
-from crawlee.errors import UserHandlerTimeoutError
+from crawlee.errors import MissingRouteError, UserHandlerTimeoutError
 
 TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext)
 RequestHandler = Callable[[TCrawlingContext], Awaitable[None]]
@@ -169,15 +169,20 @@ class Router(Generic[TCrawlingContext]):
         return middleware
 
     async def __call__(self, context: TCrawlingContext) -> None:
-        """Invoke a request handler that matches the request label (or the default)."""
+        """Invoke a request handler that matches the request label (or the default).
+
+        Raises:
+            MissingRouteError: If no handler matches the request label and there's no default handler.
+        """
         for middleware in self._middlewares:
             await middleware(context)
 
         context.request.state = RequestState.REQUEST_HANDLER
         route = self._get_route(context.request.label)
         if route is None:
-            raise RuntimeError(
-                f'No handler matches label `{context.request.label}` and no default handler is configured'
+            raise MissingRouteError(
+                f'No handler matches label `{context.request.label}` and no default handler is configured. Register '
+                'one with `router.handler()` or `router.default_handler`.'
             )
 
         try:

@@ -35,7 +35,7 @@ class ISession(Protocol):
         """Whether the session can handle another request."""
 
     def mark_good(self) -> None:
-        """Record that a request handled with the session succeeded."""
+        """Record that a request handled with the session succeeded, or that no handler matched its label."""
 
     def mark_bad(self) -> None:
         """Record that a request handled with the session failed for a reason that doesn't prove a block."""
