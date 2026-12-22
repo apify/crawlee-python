@@ -49,8 +49,8 @@ class Storage(ABC):
                 (e.g. "my-value-1").
             alias: The storage alias (run scope, creates unnamed storage).
             configuration: Configuration object used during the storage creation or restoration process.
-            storage_backend: Underlying storage backend to use. If not provided, the default global storage backend
-                from the service locator will be used.
+            storage_backend: Underlying storage backend to use. If not provided, the one of the active service
+                locator is used: the crawler's within its methods, the global one elsewhere.
         """
 
     @abstractmethod

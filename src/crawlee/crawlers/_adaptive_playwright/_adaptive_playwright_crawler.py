@@ -36,6 +36,7 @@ from crawlee.crawlers._playwright._playwright_crawler import _PlaywrightCrawlerA
 from crawlee.errors import (
     ContextPipelineInitializationError,
     ContextPipelineInterruptedError,
+    MissingRouteError,
     RequestHandlerError,
     RequestThrottledError,
     UserDefinedErrorHandlerError,
@@ -179,9 +180,10 @@ class AdaptivePlaywrightCrawler(
                 receives the unwrapped exception (for example `HttpClientStatusCodeError` rather than
                 `ContextPipelineInitializationError`) and the crawling context, and may be synchronous or
                 asynchronous. If it returns `True`, the error is propagated into normal retry handling instead of
-                falling back to the browser sub-crawler. By default, errors fall back to the browser sub-crawler
-                (except pipeline interruptions such as redirects outside the enqueue strategy, which stop processing
-                the request without calling `should_propagate_error` or the browser sub-crawler).
+                falling back to the browser sub-crawler. By default, errors fall back to the browser sub-crawler,
+                except a pipeline interruption, such as a redirect outside the enqueue strategy, which stops processing
+                the request, and a `MissingRouteError`, which fails it. Neither calls `should_propagate_error` or the
+                browser sub-crawler.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
             static_crawler_specific_kwargs: `AbstractHttpCrawler` only kwargs that are passed to the sub crawler.
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
@@ -560,6 +562,9 @@ class AdaptivePlaywrightCrawler(
                     ):
                         raise static_run.exception
                     if isinstance(actual_error, ContextPipelineInterruptedError):
+                        raise static_run.exception
+                    # The browser run uses the same router and label, so it would find no route either.
+                    if isinstance(actual_error, MissingRouteError):
                         raise static_run.exception
                     try:
                         should_propagate = self.should_propagate_error(actual_error, context)

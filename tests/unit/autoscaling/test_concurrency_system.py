@@ -24,6 +24,7 @@ from crawlee.autoscaling import (
     SystemInfo,
 )
 from crawlee.configuration import Configuration
+from crawlee.storage_backends import MemoryStorageBackend
 from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
@@ -87,8 +88,9 @@ def test_rejects_invalid_options(kwargs: dict, error: str) -> None:
 
 
 def test_configures_load_measurement() -> None:
-    """The signal options, the windows and the configuration reach the components that measure the load."""
+    """The signal options, the windows and the services reach the components that measure the load."""
     configuration = Configuration()
+    storage_backend = MemoryStorageBackend()
     custom_signal = load_signal('proxy_health')
     load_signals = LoadSignalsOptions(cpu=False, custom=[custom_signal])
 
@@ -101,12 +103,14 @@ def test_configures_load_measurement() -> None:
             current_history=timedelta(seconds=2),
             snapshot_history=timedelta(seconds=20),
             configuration=configuration,
+            storage_backend=storage_backend,
         )
 
     assert snapshotter_class.call_args == call(
         load_signals,
         max_sample_window=timedelta(seconds=20),
         configuration=configuration,
+        storage_backend=storage_backend,
     )
     assert system_status_class.call_args.kwargs == {
         'current_history': timedelta(seconds=2),
@@ -136,17 +140,23 @@ def test_rejects_duplicate_signal_names(load_signals: LoadSignalsOptions, error:
 
 
 async def test_custom_signal_lifecycle() -> None:
-    """Custom signals start with the widest window and the system's configuration, and stop with the system."""
+    """Custom signals start with the widest window and the system's services, and stop with the system."""
     signal = load_signal('proxy_health')
     configuration = Configuration()
+    storage_backend = MemoryStorageBackend()
     concurrency_system = ConcurrencySystem(
         load_signals=only_custom_signals(signal),
         current_history=timedelta(seconds=40),
         configuration=configuration,
+        storage_backend=storage_backend,
     )
 
     async with concurrency_system:
-        context = LoadSignalStartContext(max_sample_window=timedelta(seconds=40), configuration=configuration)
+        context = LoadSignalStartContext(
+            max_sample_window=timedelta(seconds=40),
+            configuration=configuration,
+            storage_backend=storage_backend,
+        )
         signal.start.assert_awaited_once_with(context)
         signal.stop.assert_not_awaited()
 

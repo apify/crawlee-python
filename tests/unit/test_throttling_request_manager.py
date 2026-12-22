@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import contextmanager
+from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -13,7 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 import pytest
 
 from crawlee._request import Request
-from crawlee._service_locator import ServiceLocator
+from crawlee._service_locator import ServiceLocator, active_service_locator
+from crawlee._service_locator import service_locator as public_service_locator
 from crawlee._utils.http import parse_retry_after_header
 from crawlee.configuration import Configuration
 from crawlee.request_loaders import MinIntervalSignal, PacingSignal, RateLimitedSignal, WaitingStatus
@@ -1361,6 +1363,38 @@ async def test_migration_unmarks_exhausted_domain(
 
 
 @pytest.mark.parametrize(
+    'batch',
+    [
+        pytest.param(False, id='add-request'),
+        pytest.param(True, id='add-requests'),
+    ],
+)
+async def test_committed_add_unmarks_domain(
+    manager: ThrottlingRequestManager[RequestQueue],
+    *,
+    batch: bool,
+) -> None:
+    """A deferred add is fetched right after the commit, though a check before it marked the domain exhausted."""
+    url = f'https://{THROTTLED_DOMAIN}/page2'
+    await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        if batch:
+            await manager.add_requests([url])
+        else:
+            await manager.add_request(url)
+    await manager.check_readiness()
+    assert THROTTLED_DOMAIN in manager._exhausted_domains
+
+    await transaction.commit()
+    request = await manager.fetch_next_request()
+
+    assert request is not None
+    assert request.url == url
+
+
+@pytest.mark.parametrize(
     ('stall', 'final_status'),
     [
         pytest.param(False, 'finished', id='finished'),
@@ -1528,6 +1562,7 @@ async def test_probe_during_add_unmarks_domain(
         pytest.param('add-request', id='add-request'),
         pytest.param('add-requests', id='add-requests'),
         pytest.param('migration', id='migration'),
+        pytest.param('commit', id='commit'),
     ],
 )
 async def test_add_after_answer_unmarks_domain(
@@ -1545,6 +1580,11 @@ async def test_add_after_answer_unmarks_domain(
     clock = MagicMock(now=Mock(return_value=CLOCK_START))
     monkeypatch.setattr(f'{MANAGER_MODULE}.datetime', clock)
     await _add_and_handle(manager, f'https://{THROTTLED_DOMAIN}/page1')
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+    if via == 'commit':
+        # Recorded before the check, so only the commit below changes the RQ after its answer.
+        with transaction.activate():
+            await manager.add_request(url)
     sub_manager = manager._sub_managers[THROTTLED_DOMAIN]
     probe = sub_manager.check_readiness
     answered = asyncio.Event()
@@ -1563,6 +1603,8 @@ async def test_add_after_answer_unmarks_domain(
         await manager.add_request(url)
     elif via == 'add-requests':
         await manager.add_requests([url])
+    elif via == 'commit':
+        await transaction.commit()
     else:
         # Stored in inner directly, so a fetch during the cooldown moves it to the domain's RQ.
         await inner_queue.add_request(url)
@@ -2041,6 +2083,34 @@ async def test_default_inner_opened_on_first_use(
     opener.assert_any_await(storage_backend=memory_storage_backend, configuration=service_locator.get_configuration())
     assert manager.inner is not None
     assert (await manager.inner.check_readiness()).status == 'ready'
+
+
+@pytest.mark.parametrize(
+    'passed_locator',
+    [
+        pytest.param(None, id='not-passed'),
+        pytest.param(public_service_locator, id='public-service-locator'),
+    ],
+)
+async def test_active_locator_taken_at_creation(
+    service_locator: ServiceLocator,
+    memory_storage_backend: MemoryStorageBackend,
+    passed_locator: ServiceLocator | None,
+) -> None:
+    """Without `service_locator` or with the public one, the manager uses the service locator active at creation."""
+    opener = AsyncMock(side_effect=RequestQueue.open)
+    context = copy_context()
+    context.run(active_service_locator.set, service_locator)
+    manager = context.run(
+        ThrottlingRequestManager,
+        domains=TEST_DOMAINS,
+        request_manager_opener=opener,
+        service_locator=passed_locator,
+    )
+
+    await manager.add_request(f'https://{NON_THROTTLED_DOMAIN}/page1')
+
+    opener.assert_any_await(storage_backend=memory_storage_backend, configuration=service_locator.get_configuration())
 
 
 async def test_default_inner_opened_once(service_locator: ServiceLocator) -> None:

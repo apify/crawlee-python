@@ -24,10 +24,8 @@ from cachetools import LRUCache
 from typing_extensions import TypeVar
 from yarl import URL
 
-from crawlee import RequestTransformAction, service_locator
 from crawlee._log_config import configure_logger, string_to_log_level
 from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestState
-from crawlee._service_locator import ServiceLocator
 from crawlee._types import (
     BasicCrawlingContext,
     EnqueueLinksKwargs,
@@ -62,6 +60,7 @@ from crawlee.errors import (
     DownloadStartedError,
     HttpClientStatusCodeError,
     HttpStatusCodeError,
+    MissingRouteError,
     NonRetryableError,
     PersistentRateLimitError,
     RequestCollisionError,
@@ -87,11 +86,13 @@ from ._logging_utils import (
     get_one_line_error_summary_if_possible,
     reduce_asyncio_timeout_error_to_relevant_traceback_parts,
 )
+from ._service_scope import _ServiceScopedCrawler
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, MutableMapping
     from types import TracebackType
 
+    from crawlee import RequestTransformAction
     from crawlee._types import (
         ConcurrencySettings,
         DeferredCleanupCallback,
@@ -278,7 +279,7 @@ class _CrawlerIdentity:
 
 
 @docs_group('Crawlers')
-class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
+class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsState]):
     """A basic web crawler providing a framework for crawling websites.
 
     The `BasicCrawler` provides a low-level functionality for crawling websites, allowing users to define their
@@ -463,13 +464,13 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
         self._default_rq_alias = None if self.__identity.instance_index == 0 else f'__default_{self._id}__'
         self._consumer = ConcurrencyConsumer(id=self._id)
 
-        if not configuration:
-            configuration = service_locator.get_configuration()
+        # A subclass can pass other services here than those passed to the class or taken from the active ones, also
+        # after its code read them.
+        if configuration is not None:
+            self._service_locator.set_init_configuration(configuration)
 
-        if not storage_backend:
-            storage_backend = service_locator.get_storage_backend()
-
-        self._service_locator = ServiceLocator(configuration=configuration, storage_backend=storage_backend)
+        if storage_backend is not None:
+            self._service_locator.set_init_storage_backend(storage_backend)
 
         config = self._service_locator.get_configuration()
 
@@ -1674,8 +1675,12 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
             context.request.state = RequestState.ERROR
             raise
 
-        # A session error has already retired the session, and a download says nothing about the session.
-        if mark_session_bad and not isinstance(error, (SessionError, DownloadStartedError)):
+        # A session error has already retired the session, and a download says nothing about the session. The router
+        # looks up the route after the navigation, so a missing route counts as a good use of the session, the same as
+        # a handled request.
+        if isinstance(error, MissingRouteError):
+            context.session.mark_good()
+        elif mark_session_bad and not isinstance(error, (SessionError, DownloadStartedError)):
             context.session.mark_bad()
 
     async def _handle_failed_request(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:
@@ -2012,9 +2017,8 @@ class BasicCrawler(Generic[TCrawlingContext, TStatisticsState]):
 
         self._logger.debug('Processing request', extra=request_log_extra(request))
 
-        # TODO: Revisit the session binding with the error handling sync and the session reuse strategies.
+        # TODO: Revisit the session binding with the error handling sync.
         # https://github.com/apify/crawlee-python/issues/1739
-        # https://github.com/apify/crawlee-python/issues/2135
         bound_session_unusable = False
         session_error: Exception | None = None
         try:

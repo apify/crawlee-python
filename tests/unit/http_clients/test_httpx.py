@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import ssl
+from contextvars import copy_context
 from datetime import timedelta
 from typing import Any, Literal
 from unittest.mock import AsyncMock, Mock
@@ -9,7 +10,9 @@ from unittest.mock import AsyncMock, Mock
 import httpx2
 import pytest
 
-from crawlee import HttpHeaders
+from crawlee import HttpHeaders, service_locator
+from crawlee._service_locator import ServiceLocator, active_service_locator
+from crawlee.configuration import Configuration
 from crawlee.http_clients import HttpxHttpClient
 
 
@@ -80,35 +83,35 @@ def test_client_gets_transport_from_create_transport(monkeypatch: pytest.MonkeyP
 
 
 def test_silences_httpx_request_logging(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Instantiating the client lowers the noisy per-request `httpx2` INFO logs to WARNING by default."""
+    """The client's first request lowers the noisy per-request `httpx2` INFO logs to WARNING by default."""
     monkeypatch.setattr(HttpxHttpClient, '_httpx2_log_level', None)
     httpx_logger = logging.getLogger('httpx2')
     original_level = httpx_logger.level
     httpx_logger.setLevel(logging.NOTSET)
 
     try:
-        HttpxHttpClient()
+        HttpxHttpClient()._get_client(None, ignore_tls_errors=False)
         assert httpx_logger.level == logging.WARNING
     finally:
         httpx_logger.setLevel(original_level)
 
 
 def test_keeps_user_set_httpx_log_level(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Instantiating the client leaves the `httpx2` logger level alone when the application has set one."""
+    """The client's first request leaves the `httpx2` logger level alone when the application has set one."""
     monkeypatch.setattr(HttpxHttpClient, '_httpx2_log_level', None)
     httpx_logger = logging.getLogger('httpx2')
     original_level = httpx_logger.level
     httpx_logger.setLevel(logging.INFO)
 
     try:
-        HttpxHttpClient()
+        HttpxHttpClient()._get_client(None, ignore_tls_errors=False)
         assert httpx_logger.level == logging.INFO
     finally:
         httpx_logger.setLevel(original_level)
 
 
 def test_follows_configured_log_level_of_later_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A client created after the configured log level changes updates the `httpx2` level an earlier client set."""
+    """A client whose first request comes after the configured log level changes updates the `httpx2` level."""
     monkeypatch.setattr(HttpxHttpClient, '_httpx2_log_level', None)
     httpx_logger = logging.getLogger('httpx2')
     original_level = httpx_logger.level
@@ -116,11 +119,31 @@ def test_follows_configured_log_level_of_later_client(monkeypatch: pytest.Monkey
 
     try:
         monkeypatch.setattr('crawlee.http_clients._httpx.get_configured_log_level', lambda: logging.INFO)
-        HttpxHttpClient()
+        HttpxHttpClient()._get_client(None, ignore_tls_errors=False)
         assert httpx_logger.level == logging.WARNING
 
         monkeypatch.setattr('crawlee.http_clients._httpx.get_configured_log_level', lambda: logging.DEBUG)
-        HttpxHttpClient()
+        HttpxHttpClient()._get_client(None, ignore_tls_errors=False)
+        assert httpx_logger.level == logging.DEBUG
+    finally:
+        httpx_logger.setLevel(original_level)
+
+
+def test_log_level_from_config_at_first_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `httpx2` level comes from the configuration active at the first request, and creation leaves it unset."""
+    monkeypatch.setattr(HttpxHttpClient, '_httpx2_log_level', None)
+    httpx_logger = logging.getLogger('httpx2')
+    original_level = httpx_logger.level
+    httpx_logger.setLevel(logging.NOTSET)
+
+    try:
+        client = HttpxHttpClient()
+        assert httpx_logger.level == logging.NOTSET
+
+        service_locator.set_configuration(Configuration())
+        context = copy_context()
+        context.run(active_service_locator.set, ServiceLocator(configuration=Configuration(log_level='DEBUG')))
+        context.run(client._get_client, None, ignore_tls_errors=False)
         assert httpx_logger.level == logging.DEBUG
     finally:
         httpx_logger.setLevel(original_level)

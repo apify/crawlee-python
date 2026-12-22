@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest import mock
@@ -242,6 +243,7 @@ async def test_chromium_headless_headers(
     browser_type: BrowserType = 'chromium'
     crawler = PlaywrightCrawler(headless=True, browser_type=browser_type, fingerprint_generator=fingerprint_generator)
     headers = dict[str, str]()
+    page_values = dict[str, Any]()
 
     @crawler.router.default_handler
     async def request_handler(context: PlaywrightCrawlingContext) -> None:
@@ -250,6 +252,25 @@ async def test_chromium_headless_headers(
 
         for key, val in response_headers.items():
             headers[key] = val
+
+        page_values.update(
+            await context.page.evaluate(
+                """async () => {
+                    const code = 'postMessage([navigator.userAgent, navigator.userAgentData.brands])';
+                    const worker = new Worker(URL.createObjectURL(new Blob([code])));
+                    const [workerUserAgent, workerBrands] = await new Promise((resolve) => {
+                        worker.onmessage = (event) => resolve(event.data);
+                    });
+                    return {
+                        userAgent: navigator.userAgent,
+                        webdriver: navigator.webdriver,
+                        brands: navigator.userAgentData.brands,
+                        workerUserAgent,
+                        workerBrands,
+                    };
+                }"""
+            )
+        )
 
     await crawler.run([str(server_url / 'headers')])
 
@@ -266,6 +287,18 @@ async def test_chromium_headless_headers(
 
     assert 'headless' not in headers['sec-ch-ua'].lower()
     assert 'headless' not in headers['user-agent'].lower()
+
+    # Scripts on the page see the same browser as the headers.
+    assert page_values['webdriver'] is False
+    assert page_values['userAgent'] == headers['user-agent']
+
+    # The generated headers and `navigator` values of a fingerprint can have different brands. The scripts of
+    # a fingerprint run only in the page, not in its workers.
+    if fingerprint_generator is None:
+        header_brands = re.findall(r'"([^"]*)";\s*v="([^"]*)"', headers['sec-ch-ua'])
+        assert [(brand['brand'], brand['version']) for brand in page_values['brands']] == header_brands
+        assert page_values['workerUserAgent'] == headers['user-agent']
+        assert page_values['workerBrands'] == page_values['brands']
 
 
 @pytest.mark.run_alone

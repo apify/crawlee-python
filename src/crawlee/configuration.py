@@ -220,8 +220,8 @@ class Configuration(BaseSettings):
     def get_global_configuration(cls) -> Self:
         """Retrieve the global instance of the configuration.
 
-        Mostly for the backwards compatibility. It is recommended to use the `service_locator.get_configuration()`
-        instead.
+        Within the methods of a crawler, it's the crawler's configuration. Mostly for the backwards compatibility. It is
+        recommended to use the `service_locator.get_configuration()` instead.
         """
         # Import here to avoid circular imports.
         from crawlee import service_locator  # noqa: PLC0415

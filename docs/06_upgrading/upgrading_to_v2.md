@@ -151,6 +151,42 @@ service_locator.set_configuration(Configuration(purge_on_start=False))
 
 To get a modified copy of an existing instance, use `model_copy(update=...)`. It takes field names, not the `CRAWLEE_` aliases, and doesn't validate the values.
 
+## Crawler methods use the crawler's services
+
+While a public method of a crawler runs, such as `run()` or `add_requests()`, `service_locator` returns the crawler's configuration and storage backend, also in the request handlers. In v1, it always returned the global ones. A storage opened in a request handler without a `storage_backend` now uses the crawler's storage backend, and `service_locator.get_configuration()` and `Configuration.get_global_configuration()` return the crawler's configuration there. The components a crawler creates use its services too, such as the log level it applies when it configures logging, the browser launch defaults of its browser pool and the storage backend that its load signals watch. For details, see [Service locator](../concepts/service-locator#services-in-crawler-methods).
+
+Note that:
+
+- `service_locator.set_configuration()` and `service_locator.set_storage_backend()` called within a crawler method act on the crawler's services. Once the crawler has a service, because you passed it or the crawler used it, as in a request handler, setting another instance raises a `ServiceConflictError`. In v1, they acted on the global services.
+- A crawler created within a method of another crawler takes that crawler's services for the ones you don't pass. In v1, it took the global ones.
+- An event listener registered within a crawler method, such as in a request handler, runs with the crawler's services, whoever emits the event. A listener registered elsewhere runs with the global services, as in v1, also for the events that a crawler emits.
+- A crawler takes a storage backend you don't pass from the global services when it first uses one, so you can still register a global storage backend after you create the crawler. In v1, creating the crawler took the global storage backend, so registering one afterwards raised a `ServiceConflictError`.
+- `Configuration.get_global_configuration()` called on a subclass of `Configuration` within a crawler method checks the crawler's configuration. With a `MyConfiguration` registered globally and a plain `Configuration` passed to the crawler, it raises a `TypeError` in a request handler.
+- A `ThrottlingRequestManager` without a `service_locator`, or with the public `service_locator`, keeps the service locator active when you create it. A `RequestList`, `SitemapRequestLoader`, `Statistics` or `SessionPool` without its own key-value store keeps it for the store it persists to, and `Statistics` for its error snapshots. Created at the top level of a script, they use the global services, also when you pass them to a crawler with services of its own. In v1, they opened their stores through the global services when they first used them.
+- The default event manager takes its intervals from the configuration active where something first uses it, such as the configuration of the first crawler that runs. In v1, it took them from the global configuration.
+- `HttpxHttpClient` sets the level of the `httpx2` logger whenever it opens a connection pool, as for its first request, from the configuration active there. In v1, it set the level when it was created, from the global configuration.
+
+`service_locator` raises an `AttributeError` on attribute writes. To drop the services between tests, call `service_locator.reset()`, which also drops the event manager and the cached storages. To replace a service in a test, set it with `service_locator.set_*()` after the reset.
+
+**Before (v1):**
+
+```python
+from crawlee import service_locator
+
+service_locator._configuration = None
+service_locator._storage_client = None
+service_locator._event_manager = None
+service_locator.storage_instance_manager.clear_cache()
+```
+
+**Now (v2):**
+
+```python
+from crawlee import service_locator
+
+service_locator.reset()
+```
+
 ## `STATUS_MESSAGE` replaces `CRAWLER_STATUS`
 
 The `Event.CRAWLER_STATUS` event is replaced by `Event.STATUS_MESSAGE`, whose value is `'statusMessage'`, the same as in Crawlee JS. Its payload model `EventCrawlerStatusData` is replaced by `EventStatusMessageData`, which keeps `crawler_id` and `message` and adds two fields:
@@ -286,7 +322,7 @@ The crawler gives the handling of a failed request `internal_timeout` to finish,
 
 ## The crawler makes fewer attempts at request manager and session pool calls
 
-The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, giving it back, and taking a session. Marking a request as handled gets a second attempt, since a mark can take effect and still fail, such as a database call that commits and then times out. A mark of a failed request gets no second attempt when the time for handling that request runs out first. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `RedisStorageBackend` makes up to 3 attempts at a failed database call, and `SqlStorageBackend` at one that fails with a transient error, such as a lost connection. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, and so does a failure of both attempts at a mark. Only an error in taking a session or in adding the requests from the request handler fails just that request. A custom request manager or request queue backend should also accept marking a request that's already handled without raising, since the second attempt can repeat a mark that took effect.
+The crawler now makes one attempt at each call to its request manager and its session pool: fetching the next request, giving it back, and taking a session. Marking a request as handled gets a second attempt, since a mark can take effect and still fail, such as a database call that commits and then times out. A mark of a failed request gets no second attempt when the time for handling that request runs out first. Each call gets `internal_timeout` to finish, which now also covers giving back a request deferred by a `RequestThrottledError`. In v1, the crawler made up to 3 attempts at fetching a request, marking it as handled or taking a session when the call raised an error other than a timeout. The storage backends retry transient errors on their own, the same as in Crawlee JS. `SqlStorageBackend` and `RedisStorageBackend` make up to 3 attempts at a call that fails with a transient error, such as a lost connection, and up to 6 attempts at adding requests. A custom request manager, request queue backend or session pool that can fail for a moment, such as over the network, should retry such errors itself. Otherwise, a single error ends the crawl, and so does a failure of both attempts at a mark. Only an error in taking a session or in adding the requests from the request handler fails just that request. A custom request manager or request queue backend should also accept marking a request that's already handled without raising, since the second attempt can repeat a mark that took effect.
 
 ## Storage writes of a failed request are dropped
 
@@ -379,9 +415,23 @@ Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of
 
 `PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
 
+## A request with no matching handler fails without a retry
+
+When no handler matches the label of a request and the router has no default handler, the router raises the new `MissingRouteError` instead of a `RuntimeError`. It's a `NonRetryableError`, so the request fails right away without calling the `error_handler`, and the crawl goes on. It counts as a good use of the session, the same as a handled request, since the router looks up the route after the navigation. In `AdaptivePlaywrightCrawler`, a `MissingRouteError` from the static run fails the request without the browser run and without calling `should_propagate_error`. In v1, the crawler retried the request up to `max_request_retries` times and marked the session of every attempt as bad. Crawlee JS ends the crawl instead.
+
 ## `BasicCrawlingContext` requires `extend_timeout`
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
+
+## `context.html_to_text()` breaks lines at more elements and skips more content
+
+The `context.html_to_text()` helper of `BeautifulSoupCrawler` and `ParselCrawler` now follows the rules of `htmlToText` in Crawlee JS, so it can return different text for the same page:
+
+- When the document has a `<body>`, only the `<body>` is converted. Text after `</body>` is left out, except with `BeautifulSoupCrawler(parser='html5lib')`, because `html5lib` moves that text into the `<body>`.
+- `<th>` cells end with a tab, like `<td>` cells.
+- More block elements start a new line: `article`, `aside`, `caption`, `details`, `dialog`, `dd`, `dt`, `figcaption`, `figure`, `footer`, `header`, `hgroup`, `hr`, `legend`, `main`, `menu`, `nav`, `section` and `summary`.
+- Whitespace is kept in elements nested in `<pre>`, such as `<pre><code>`, and the newline right after `<pre>` is dropped.
+- The content of `template`, `iframe`, `noembed` and `noframes` is skipped.
 
 ## Storage backends
 
@@ -493,7 +543,7 @@ The storages stay in memory until you drop them or call the backend's `close()`.
 
 `SqlStorageBackend` and `RedisStorageBackend` now lock a fetched request for 3 minutes by default, the same as Crawlee JS. In v1, the lock lasted 5 minutes. When a lock expires before the request is handled or reclaimed, another client sharing the queue can fetch the request and process it again. A reclaim by the first client then returns `None` and leaves the request to the client that holds it. In v1, both backends reclaimed the request anyway, so two clients could end up processing it at the same time. The SQL backend also reclaimed a request that was already handled.
 
-A crawler keeps the lock at least as long as its longest request handler timeout, counting the timeouts of its router handlers, plus 1 minute for the error handling. HTTP and Playwright crawlers add their navigation timeout, and `AdaptivePlaywrightCrawler` counts the request handler timeout twice, since it can run both sub crawlers on one request. The crawler caps this lock time at a day and logs a warning when its timeouts add up to more. Both backends lock up to 10 requests at once when they fetch them from the database, so the lock of a request starts when its batch is fetched, not when the crawler starts processing it. If processing a request can take longer, call `RequestQueue.set_expected_request_processing_time()` with the longest time you expect. Every request locked after that call stays locked at least that long, until the queue is purged. To give a single request that's still being processed more time, await `context.extend_timeout()` from the request handler. Outside a crawler, call `RequestQueue.extend_request_processing_time()`. A custom request queue backend that locks fetched requests gets the crawler's lock time and these extensions through the new `set_expected_request_processing_time` and `extend_request_processing_time` methods, which do nothing by default.
+A crawler keeps the lock at least as long as its longest request handler timeout, counting the timeouts of its router handlers, plus 1 minute for the error handling. HTTP and Playwright crawlers add their navigation timeout, and `AdaptivePlaywrightCrawler` counts the request handler timeout twice, since it can run both sub crawlers on one request. The crawler caps this lock time at a day and logs a warning when its timeouts add up to more. Both backends lock up to 10 requests at once when they fetch them from the database, for at least 1 minute longer than this lock time. A request that the crawler gets more than 1 minute after the fetch is locked again, so it always has at least this lock time left when the crawler starts processing it. In v1, both backends handed out a request from the batch however little of its lock was left, so another client could fetch the request and process it at the same time. If processing a request can take longer, call `RequestQueue.set_expected_request_processing_time()` with the longest time you expect. Every request locked after that call stays locked at least that long, until the queue is purged. To give a single request that's still being processed more time, await `context.extend_timeout()` from the request handler. Outside a crawler, call `RequestQueue.extend_request_processing_time()`. A custom request queue backend that locks fetched requests gets the crawler's lock time and these extensions through the new `set_expected_request_processing_time` and `extend_request_processing_time` methods, which do nothing by default.
 
 ### `MemoryStorageBackend` stores copies of requests
 
@@ -527,11 +577,15 @@ A database created by v1 keeps its old columns, since `SqlStorageBackend` create
 
 `SqlStorageBackend` now makes up to 3 attempts at a database call only when it fails with a transient error, such as a lost or refused connection, a deadlock or a full connection pool. Transient errors are SQLAlchemy's `OperationalError`, `InterfaceError` and `TimeoutError`, and `OSError`, which asyncpg raises for a refused connection. Any other error, such as an `IntegrityError` or a `ProgrammingError`, is raised after the first attempt. In v1, the backend retried every `SQLAlchemyError` but not an `OSError`.
 
-When adding requests fails with a transient error, the backend still returns them as unprocessed, and `RequestQueue.add_requests` tries them again. Any other error is now raised. In v1, only a `ProgrammingError` was raised, and the other database errors returned the requests as unprocessed.
+When adding requests fails with a transient error, the backend tries them again up to 5 times and then returns them as unprocessed. For details, see [`RequestQueue.add_requests` no longer retries unprocessed requests](#requestqueueadd_requests-no-longer-retries-unprocessed-requests). Any other error is now raised. In v1, only a `ProgrammingError` was raised, and the other database errors returned the requests as unprocessed.
 
 ### The `sql_postgres` extra requires SQLAlchemy 2.1.10
 
 The `sql_postgres` extra requires SQLAlchemy 2.1.10 or newer. Older versions raise some transient PostgreSQL errors, such as too many connections, as a plain `DBAPIError` or an asyncpg exception, so `SqlStorageBackend` can't tell them from a permanent error. In v1, the extra accepted 2.0.0 and newer. If you pin SQLAlchemy to an older version, raise the pin.
+
+### `RedisStorageBackend` retries only transient errors
+
+`RedisStorageBackend` now makes up to 3 attempts at a Redis call only when it fails with a transient error, such as a lost or refused connection, a full connection pool, a server that's still loading its data or a write to a server that a failover turned into a replica. Transient errors are redis-py's `ConnectionError`, `TimeoutError` and `ReadOnlyError`. Any other error, such as an error reply for a key of the wrong type, is raised after the first attempt. In v1, the backend retried every `RedisError`.
 
 ### `RedisStorageBackend` keeps the request queue in a sorted set
 
@@ -539,7 +593,11 @@ The `sql_postgres` extra requires SQLAlchemy 2.1.10 or newer. Older versions rai
 
 Adding a request that's already queued with `forefront=True` now moves it to the front of the queue, the same as with the other built-in storage backends. In v1, the Redis backend left it in place.
 
-When the connection to Redis keeps failing while the backend adds requests, `RequestQueue.add_requests` tries the requests it didn't add again up to 5 times, and logs a warning if they're still not added. For a request handler, the requests it added are then dropped, and its request is still marked as handled. In v1, the error was raised, even when part of the batch was already added.
+When the connection to Redis keeps failing while the backend adds requests, the backend tries the requests it didn't add again up to 5 times. If they're still not added, `RequestQueue.add_requests` logs a warning. For a request handler, the requests it added are then dropped, and its request is still marked as handled. In v1, the error was raised, even when part of the batch was already added.
+
+### `FileSystemStorageBackend` retries only transient write errors
+
+`FileSystemStorageBackend` now makes up to 3 attempts at writing a file only when the write fails with a transient error: too many open files, a timeout, or, on Windows, a file that another process, such as a virus scanner, holds open. It waits half a second before the second attempt and a second before the third. Any other error, such as a full disk, a missing directory or a denied permission outside Windows, is raised after the first attempt. In v1, it tried a write that failed with a `FileNotFoundError` or a `PermissionError` 3 more times without a pause, and raised any other error at once.
 
 ### Metadata timestamps are approximate
 
@@ -1035,7 +1093,7 @@ crawler = ParselCrawler(blocked_status_codes=[403])
 
 In v1, `Session.retire()` only added `max_error_score` to the error score, so a later `mark_good()` could lower it again and make the retired session usable. In v2, a separate `retired` flag tracks retirement, exposed as the `Session.retired` property, and a retired session is never usable again. Create a new session to replace it.
 
-On a retired session, `mark_good()` does nothing, so its error score and usage count stay as they are. Calling `retire()` on a session that's already retired also leaves the error score unchanged.
+On a retired session, `mark_good()` does nothing, so its error score and usage count stay as they are. `retire()` now also increments the usage count, which it didn't do in v1. Calling `retire()` on a session that's already retired and blocked leaves it unchanged, but on a session that was retired by its usage or age limit (and so isn't blocked), it adds `max_error_score` and increments the usage count, which blocks the session.
 
 When `mark_good()` or `mark_bad()` retires a session because it expired, reached its usage limit, or reached its error score limit, it only sets the flag. In v1, it also added `max_error_score`. As a result, such sessions have a lower error score in v2, and `is_blocked` is `True` only when the error score itself reached `max_error_score`.
 
@@ -1248,6 +1306,17 @@ crawler = ParselCrawler(blocked_status_codes=[])
 When a navigation fails with a proxy error code of Chromium or Firefox, such as `net::ERR_PROXY_CONNECTION_FAILED` or `NS_ERROR_PROXY_CONNECTION_REFUSED`, `PlaywrightCrawler` raises a `ProxyError`, with Playwright's `Error` as its cause. Like other session errors, it retires the session and counts towards `max_request_retries`. The `error_handler` and the `failed_request_handler` get the `ProxyError`. In v1, the request failed with Playwright's `Error`, and the session was only marked bad.
 
 The proxy of the new session applies to the retry only with `use_incognito_pages=True`. For details, see [Sessions carry their proxy](#sessions-carry-their-proxy).
+
+## Browser pages hide signs of automation
+
+`PlaywrightCrawler` and `PlaywrightBrowserPlugin` launch Chromium with the `AutomationControlled` feature disabled, so `navigator.webdriver` is `false`. Without a fingerprint generator, the browser identity also changes:
+
+- `navigator.userAgent` matches the generated `User-Agent` header, and in Chromium, `navigator.userAgentData` matches the generated client hint headers. In v1, they described the launched browser, such as `HeadlessChrome`. To use your own user agent, pass `user_agent` in `browser_new_context_options`.
+- The generated headers describe desktop browsers only.
+
+`PlaywrightCrawler` uses a fingerprint generator by default, and the fingerprint already sets these values in the page.
+
+If you override `HeaderGenerator.get_specific_headers()`, accept the new `device` keyword argument.
 
 ## HTTP clients
 
@@ -1517,6 +1586,18 @@ If the first use of a `RequestList` fails or is cancelled while it reads the sou
 
 A position past the end of the list, such as a restored one after the source got shorter, raises `RuntimeError` too. In v1, a position saved at the end of the list restored without an error.
 
+### `RequestList` serves each unique key once
+
+A `RequestList` serves only the first request with a given unique key, and its counts include each unique key once. In v1, it served every duplicate. To serve a URL each time it appears in the list, pass `keep_duplicate_urls=True`, which prefixes the unique key of each URL given as a string with its position among the requests the list serves. A `Request` keeps its own unique key, so give such requests distinct unique keys yourself.
+
+A list without a `persist_requests_key`, which reads its source lazily, now keeps the unique keys it has read in memory. With `keep_duplicate_urls`, it keeps none for URL strings. An endless source that repeats URL strings needs the option. Without it, the list never serves the last new URL of such a source, since it reads one request ahead, and a fetch waits forever.
+
+A position that v1 persisted for a list with a duplicate at or before it no longer fits the list, so restoring it raises `RuntimeError`.
+
+Turning `keep_duplicate_urls` on or off changes the unique keys, so it needs a fresh persisted state and requests record. A requests record keeps the unique keys it was saved with. Without one, a saved position no longer fits the list, so restoring it raises `RuntimeError`, or drops the requests in progress if the position is at the end of the list.
+
+`mark_request_as_handled` raises `ValueError` for a request that isn't in progress. In v1, it raised `KeyError`, also for the second of two duplicates in progress at the same time.
+
 ### Request counts
 
 `RequestLoader` has a new `get_pending_count` method, which returns the number of requests that haven't been handled yet. `RequestList` without a `persist_requests_key` reads its source lazily, so like `get_total_count`, its `get_pending_count` leaves out the requests it hasn't fetched yet.
@@ -1545,9 +1626,9 @@ In v1, `RequestQueue.purge()` worked around a storage backend that didn't suppor
 
 `RequestQueue.add_requests()` raises a `ValueError` for a `batch_size` below 1 before it adds any request. In v1, a `batch_size` of 0 added no request, and a negative one left out the last requests. `crawler.add_requests()` passes `batch_size` to the queue, so it raises too.
 
-### `RequestQueue.add_requests` no longer waits `wait_time_between_batches` before a retry
+### `RequestQueue.add_requests` no longer retries unprocessed requests
 
-`RequestQueue.add_requests()` retries the requests that the storage backend didn't process up to 5 times. It now waits 1 second before the first retry, 2 seconds before the second, and so on, whatever `wait_time_between_batches` is. In v1, it waited `wait_time_between_batches` times the number of the attempt, so `crawler.add_requests()`, which passes no pause by default, retried at once.
+`RequestQueue.add_requests()` and `RequestQueue.add_request()` no longer try again the requests that the storage backend didn't process. They log a warning for them. `SqlStorageBackend` and `RedisStorageBackend` try the requests that failed with a transient error again up to 5 times, waiting 1 second before the first retry, 2 seconds before the second, and so on. In v1, `RequestQueue.add_requests()` retried them up to 5 times and waited `wait_time_between_batches` times the number of the attempt, so `crawler.add_requests()`, which passes no pause by default, retried at once. A custom request queue backend that can fail for a moment, such as over the network, should try the requests again itself.
 
 ### `SitemapRequestLoader` and requests in progress
 
@@ -1708,7 +1789,7 @@ A custom event manager that has to await something to start, such as a connectio
 
 `Statistics`, `SessionPool`, `DefaultRenderingTypePredictor` and `SitemapRequestLoader` now persist their state by default, the same as Crawlee JS. In v1, they persisted only with `persistence_enabled=True`, and `SitemapRequestLoader` only with a `persist_state_key`.
 
-The session pool and the predictor that a crawler creates persist to the crawler's key-value store, like its default statistics. The default statistics of `AdaptivePlaywrightCrawler` now persist there too. Instances you create yourself use the default key-value store of the global storage backend, even when the crawler has a storage backend of its own. When such an instance first loads its state, it retrieves the global storage backend, configuration and event manager from the `service_locator`, so setting any of them afterwards raises `ServiceConflictError`. A `Statistics`, `SessionPool` or `DefaultRenderingTypePredictor` loads its state when it's entered, and a `SitemapRequestLoader` right after it's created, so set these services before that. `SitemapRequestLoader` stores its state under `CRAWLEE_SITEMAP_REQUEST_LOADER_STATE` unless you pass a `persist_state_key`, which no longer accepts `None`. Loaders without their own key share it, so a loader created after another one in the same process has saved its state resumes that state instead of loading its own sitemaps. Give each loader its own `persist_state_key`.
+The session pool and the predictor that a crawler creates persist to the crawler's key-value store, like its default statistics. The default statistics of `AdaptivePlaywrightCrawler` now persist there too. Instances you create yourself use the default key-value store of the services active when you create them. Created at the top level of a script, that's the global storage backend, even when the crawler has a storage backend of its own. When such an instance first loads its state, it retrieves the storage backend, configuration and event manager of those services, so setting any of them afterwards raises `ServiceConflictError`. A `Statistics`, `SessionPool` or `DefaultRenderingTypePredictor` loads its state when it's entered, and a `SitemapRequestLoader` right after it's created, so set these services before that. `SitemapRequestLoader` stores its state under `CRAWLEE_SITEMAP_REQUEST_LOADER_STATE` unless you pass a `persist_state_key`, which no longer accepts `None`. Loaders without their own key share it, so a loader created after another one in the same process has saved its state resumes that state instead of loading its own sitemaps. Give each loader its own `persist_state_key`.
 
 To keep the v1 behavior, pass `persistence_enabled=False` to the instances you create. A crawler has no option to turn off persistence of the objects it creates, so pass your own instead. As described in [Crawlers manage only what they create](#crawlers-manage-only-what-they-create), enter a session pool or a predictor with `async with` before the run, but not the statistics, which the crawler enters itself.
 
@@ -2015,7 +2096,9 @@ The DEBUG messages that `AutoscaledPool` logged as it scheduled and finished tas
 
 The periodic and final statistics logs name the renamed fields, for example `requests_succeeded` in place of `requests_finished`. For the full list, see [`*finished*` request statistics are renamed to `*succeeded*`](#finished-request-statistics-are-renamed-to-succeeded).
 
-The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now starts with `Implicit creation of the event manager will implicitly set the global configuration as side effect.` It comes when something first uses the event manager, such as a crawler run, where v1 logged it when a crawler was created.
+The warning a crawler logged when it got a `configuration` but no `event_manager`, `No event manager set, implicitly using event manager from global service_locator.`, is removed together with the argument. The warning about the implicit creation of the event manager now reads `Implicit creation of the event manager will implicitly set the configuration as side effect. It is advised to explicitly first set the configuration or the event manager instead.` It comes when something outside the crawler's methods first uses the event manager while no global configuration is set, where v1 logged it when a crawler was created. Likewise, the warning about the implicit creation of the storage backend comes when a crawler that got a `configuration` but no `storage_backend` first uses a storage backend while no global configuration is set, where v1 logged it when such a crawler was created.
+
+The DEBUG message that a `RecoverableState` without a key-value store factory logs now reads `No explicit key_value_store set for recoverable state. Recovery will use a KeyValueStore opened with the active service locator, potentially retrieving its storage backend in the process. It is recommended to initialize RecoverableState with explicit key_value_store to avoid side effects.`
 
 When a run finishes, the crawler logs a new INFO message `Finished! Total <n> requests: <succeeded> succeeded, <failed> failed.` For details, see [`STATUS_MESSAGE` replaces `CRAWLER_STATUS`](#status_message-replaces-crawler_status).
 
@@ -2029,7 +2112,9 @@ Each dataset logs the warning about unsupported arguments once for each set of a
 
 `RequestQueue.purge()` no longer logs the `Storage client "..." does not support purging the request queue.` warnings. It raises `NotImplementedError` instead. For details, see [`RequestQueue.purge` raises when the storage backend can't purge](#requestqueuepurge-raises-when-the-storage-backend-cant-purge).
 
-When the connection to Redis keeps failing while `RedisStorageBackend` adds requests, `RequestQueue.add_requests` logs the WARNING `Following requests were not processed even after 5 attempts:`, followed by the requests on the next line. In v1, the error was raised instead. For details, see [`RedisStorageBackend` keeps the request queue in a sorted set](#redisstoragebackend-keeps-the-request-queue-in-a-sorted-set).
+When the storage backend returns requests that it didn't add, `RequestQueue.add_requests` logs the WARNING `Following requests were not added to the request queue:`, followed by the requests on the next line. In v1, it tried them again up to 5 times first and then logged the WARNING `Following requests were not processed even after 5 attempts:`, and `RedisStorageBackend` raised the error instead. The DEBUG messages `Following requests were not processed: ...` and `Retry to add requests.` are removed. `SqlStorageBackend` and `RedisStorageBackend` log the new DEBUG message `Adding <n> unprocessed requests again (retry <attempt> of 5)` before each retry. `RedisStorageBackend` logs no retry for an error reply, which it raises at once. For details, see [`RedisStorageBackend` retries only transient errors](#redisstoragebackend-retries-only-transient-errors) and [`RequestQueue.add_requests` no longer retries unprocessed requests](#requestqueueadd_requests-no-longer-retries-unprocessed-requests).
+
+`FileSystemStorageBackend` logs the new DEBUG message `Writing <path>: attempt <attempt>/3 failed. Retrying in <delay> seconds.` before each retry of a file write. For details, see [`FileSystemStorageBackend` retries only transient write errors](#filesystemstoragebackend-retries-only-transient-write-errors).
 
 `RequestQueue.add_requests()` with `wait_for_all_requests_to_be_added=True` no longer logs the WARNING `Task raised an exception: <error>` when a batch fails. It raises the error instead. Without the wait, or after the wait timed out or was cancelled, a batch that fails in the background logs the new ERROR `Failed to add a batch of requests to the request queue in the background` with the traceback. For details, see [`RequestQueue.add_requests` reports a failed batch](#requestqueueadd_requests-reports-a-failed-batch).
 
@@ -2049,7 +2134,11 @@ When a `CriticalError` from a request ends the crawl, the crawler logs the new E
 
 When a `CriticalError` from a middleware cleanup takes the place of an error of the request handler or a middleware, the crawler logs that error with the new WARNING `A critical error in a middleware cleanup replaces the error of the request <url>` and its traceback. For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 
+A request with no matching handler no longer logs the WARNING `Retrying request to <url> due to: No handler matches label ...`. It logs the ERROR `Request to <url> failed and reached maximum retries` after the first attempt, and its error message now also names `router.handler()` and `router.default_handler` as the fix. In `AdaptivePlaywrightCrawler`, it no longer logs the ERROR `Static crawler: failed for <url>`. For details, see [A request with no matching handler fails without a retry](#a-request-with-no-matching-handler-fails-without-a-retry).
+
 When `FileSystemStorageBackend`, `SqlStorageBackend` or `RedisStorageBackend` skips the reclaim of a request that isn't in progress in its client, it logs the DEBUG message `Skipping the reclaim of a request that isn't in progress in this client`. In v1, the SQL backend logged the WARNING `Request ... not found in database.`, and the file-system and Redis backends logged the INFO message `Reclaiming request ... that is not in progress.` For details, see [SQL and Redis lock fetched requests for 3 minutes](#sql-and-redis-lock-fetched-requests-for-3-minutes).
+
+When `SqlStorageBackend` or `RedisStorageBackend` skips a request of a fetched batch because it no longer holds the lock of the request, it logs the new DEBUG message `Skipping a fetched request whose lock this client lost`. For details, see [SQL and Redis lock fetched requests for 3 minutes](#sql-and-redis-lock-fetched-requests-for-3-minutes).
 
 A cancelled `run()` doesn't log `Final request statistics` or `Error analysis`. For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
 

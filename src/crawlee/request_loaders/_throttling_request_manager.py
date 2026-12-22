@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from logging import DEBUG, WARNING, getLogger
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeVar
 from urllib.parse import quote
@@ -14,8 +15,8 @@ from cachetools import TTLCache
 from typing_extensions import override
 from yarl import URL
 
-from crawlee._service_locator import ServiceLocator
-from crawlee._service_locator import service_locator as global_service_locator
+from crawlee._service_locator import ServiceLocator, active_service_locator
+from crawlee._service_locator import service_locator as public_service_locator
 from crawlee._utils.crypto import compute_short_hash
 from crawlee._utils.docs import docs_group
 from crawlee._utils.ids import validate_id
@@ -164,8 +165,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 `persist_state_key`. Defaults to a per-process counter of the `ThrottlingRequestManager` instances
                 created without an `id`. Pass the same `id` after a restart to resume the requests of the previous run.
                 Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
-            service_locator: Service locator for creating sub-managers and the default `inner`. If not provided,
-                defaults to the global service locator, ensuring consistency with the crawler's storage backend.
+            service_locator: Service locator for creating sub-managers and the default `inner`. Defaults to the one
+                active when the manager is created: the crawler's within its methods, the global one elsewhere. The
+                public `service_locator` stands for that one too.
             base_delay: Initial delay after the first 429 response from a domain. Must be positive.
             max_delay: Maximum delay between requests to a rate-limited domain. Must be positive.
             max_domain_stall: How long a domain may rate-limit every request before the crawler raises
@@ -222,7 +224,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._owns_inner = inner is None
         """Whether `inner` is the default store, which `drop()` forgets so the next use opens it again."""
         self._inner_lock = asyncio.Lock()
-        self._service_locator = service_locator if service_locator is not None else global_service_locator
+        # The public `service_locator` resolves to the active service locator on each use, so the manager keeps the one
+        # active now, the same as without the argument.
+        if service_locator is None or service_locator is public_service_locator:
+            service_locator = active_service_locator.get()
+        self._service_locator = service_locator
         self._base_delay = base_delay
         self._max_delay = max_delay
         self._max_domain_stall = max_domain_stall
@@ -270,12 +276,12 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._exhausted_domains = TTLCache[str, bool](
             maxsize=float('inf'), ttl=_EXHAUSTED_DOMAIN_TTL.total_seconds(), timer=time.monotonic
         )
-        """Domains whose sub-manager reported `finished`, skipped until a request is added to them through the manager,
-        a check finds work in their sub-manager, or the entry expires."""
+        """Domains whose sub-manager reported `finished`, skipped until a request is added to them through the manager
+        or such an add is committed, a check finds work in their sub-manager, or the entry expires."""
         self._domain_adds = Counter[str]()
         """How many adds through the manager each domain's sub-manager got, counting failed ones, which may have stored
-        requests too. A check of the sub-manager during which an add ended doesn't mark the domain, since its answer may
-        predate the add."""
+        requests too. An add that a storage transaction defers counts again when its requests are committed. A check of
+        the sub-manager during which an add ended doesn't mark the domain, since its answer may predate the add."""
         self._domain_limit_message: str | None = None
         """Message of the first refusal over `max_throttled_domains`. Fetching and readiness checks raise it from then
         on, so a crawl stops instead of failing every page that links to a new domain."""
@@ -372,8 +378,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             try:
                 return await sub_manager.add_request(request, forefront=forefront)
             finally:
-                self._domain_adds[domain] += 1
-                self._exhausted_domains.pop(domain, None)
+                self._count_domain_add(domain)
 
         inner = await self._get_inner()
         return await inner.add_request(request, forefront=forefront)
@@ -444,8 +449,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                     wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
                 )
             finally:
-                self._domain_adds[domain] += 1
-                self._exhausted_domains.pop(domain, None)
+                self._count_domain_add(domain)
 
         if over_limit:
             errors.append(self._refuse_domains(over_limit))
@@ -1048,8 +1052,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             await inner.reclaim_request(request, forefront=True)
             raise
         finally:
-            self._domain_adds[domain] += 1
-            self._exhausted_domains.pop(domain, None)
+            self._count_domain_add(domain)
 
         # A storage that refuses the request returns `None` instead of raising.
         if processed is None:
@@ -1058,6 +1061,21 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         await inner.mark_request_as_handled(request)
         self._migrated_from_inner += 1
+
+    def _count_domain_add(self, domain: str) -> None:
+        """Count an add to the domain's sub-manager and stop skipping the domain.
+
+        A storage transaction that defers RQ adds, such as that of an `AdaptivePlaywrightCrawler` run, only records the
+        requests. They reach the sub-manager when the transaction that holds them commits, which counts the add again.
+        """
+        from crawlee.storages._transaction import active_storage_transaction  # noqa: PLC0415 avoid circular import
+
+        self._domain_adds[domain] += 1
+        self._exhausted_domains.pop(domain, None)
+
+        transaction = active_storage_transaction()
+        if transaction is not None and transaction.defer_request_queue_adds:
+            transaction.after_commit(partial(self._count_domain_add, domain))
 
     def _fetchable_domains(self) -> list[str]:
         """Return the domains with a sub-manager that are neither exhausted nor in a cooldown, longest-overdue first."""

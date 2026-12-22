@@ -63,7 +63,8 @@ class LocalEventManager(EventManager):
         """Initialize a new instance based on the provided `Configuration`.
 
         Args:
-            config: The `Configuration` instance. Uses the global (default) one if not provided.
+            config: The `Configuration` instance. If not provided, the active one is used: the crawler's within its
+                methods, the global one elsewhere.
         """
         config = config or Configuration.get_global_configuration()
 

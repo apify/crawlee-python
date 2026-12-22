@@ -4,8 +4,9 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from itertools import chain, repeat
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import DEFAULT, AsyncMock, Mock
 
 import pytest
 from sqlalchemy import inspect, select, update
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from sqlalchemy import Connection
+    from sqlalchemy.ext.asyncio import AsyncConnection
 
     from crawlee.storage_backends._sql import SqlRequestQueueBackend
 
@@ -54,11 +56,13 @@ async def rq_backend(
         await backend.drop()
 
 
-async def get_blocked_until(rq_backend: SqlRequestQueueBackend) -> datetime | None:
-    """Read the lock expiry of the only request in the queue."""
+async def get_blocked_until(rq_backend: SqlRequestQueueBackend, request: Request | None = None) -> datetime | None:
+    """Read the lock expiry of the given request, or of the only request in the queue."""
     metadata = await rq_backend.get_metadata()
     async with rq_backend.get_session() as session:
         stmt = select(RequestDb.time_blocked_until).where(RequestDb.request_queue_id == metadata.id)
+        if request is not None:
+            stmt = stmt.where(RequestDb.request_id == rq_backend._get_int_id_from_unique_key(request.unique_key))
         result = await session.execute(stmt)
         return result.scalar_one()
 
@@ -283,6 +287,7 @@ async def test_access_after_failed_add_recorded(
     clock = Mock()
     monkeypatch.setattr(_backend_mixin, 'datetime', clock)
     clock.now.return_value = metadata.accessed_at + timedelta(seconds=1)
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
 
     with monkeypatch.context() as mp:
         error = OperationalError('COMMIT', {}, Exception('database is locked'))
@@ -374,6 +379,7 @@ async def test_add_read_failure_unprocessed(
     """Test that a failed read of existing requests returns the whole batch as unprocessed, also when rollbacks fail."""
     requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
     dialect = rq_backend._storage_backend.engine.dialect
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
 
     with monkeypatch.context() as mp:
         # The read fails in the database, so the session has a transaction to roll back.
@@ -403,6 +409,7 @@ async def test_add_write_failure_unprocessed(
     existing = Request.from_url('https://example.com/existing')
     new = Request.from_url('https://example.com/new')
     await rq_backend.add_batch_of_requests([existing])
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
 
     with monkeypatch.context() as mp:
         mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=error))
@@ -412,6 +419,30 @@ async def test_add_write_failure_unprocessed(
 
     assert [request.unique_key for request in response.processed_requests] == [existing.unique_key]
     assert [request.unique_key for request in response.unprocessed_requests] == [new.unique_key]
+
+
+async def test_add_retries_transient_error(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that an add tried again after a transient error adds every request."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    dialect = rq_backend._storage_backend.engine.dialect
+    error = OperationalError('SELECT', {}, Exception('database is locked'))
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
+
+    with monkeypatch.context() as mp:
+        mp.setattr(dialect, 'do_execute', Mock(side_effect=chain([error], repeat(DEFAULT)), wraps=dialect.do_execute))
+        response = await rq_backend.add_batch_of_requests(requests)
+
+    assert [request.unique_key for request in response.processed_requests] == [
+        request.unique_key for request in requests
+    ]
+    assert response.unprocessed_requests == []
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.pending_request_count == 2
+    assert metadata.total_request_count == 2
 
 
 async def test_failed_add_resets_timestamp_throttle(
@@ -425,9 +456,11 @@ async def test_failed_add_resets_timestamp_throttle(
     monkeypatch.setattr(_backend_mixin, 'datetime', clock)
 
     error = OperationalError('COMMIT', {}, Exception('database is locked'))
+    monkeypatch.setattr('crawlee.storage_backends._utils._retry_sleep', AsyncMock())
     with monkeypatch.context() as mp:
-        # The commit after the reservation of sequence numbers passes, the one after the insert fails.
-        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=[None, error]))
+        # The commit after the reservation of sequence numbers passes, the one after the insert and every later one
+        # fail.
+        mp.setattr(AsyncSession, 'commit', AsyncMock(side_effect=chain([None], repeat(error))))
         response = await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
     assert response.unprocessed_requests
 
@@ -516,7 +549,7 @@ async def test_forefront_readd_moves_to_front(rq_backend: SqlRequestQueueBackend
 async def test_forefront_moves_concurrent_add(
     rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A forefront add moves a request that another client adds at the end at the same time."""
+    """A forefront add moves a request that another client adds at the end at the same time, counting it once."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/old')])
     request = Request.from_url('https://example.com/new')
     commit = AsyncSession.commit
@@ -530,6 +563,10 @@ async def test_forefront_moves_concurrent_add(
     with monkeypatch.context() as mp:
         mp.setattr(AsyncSession, 'commit', commit_and_add_at_end)
         await rq_backend.add_batch_of_requests([request], forefront=True)
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.total_request_count == 2
+    assert metadata.pending_request_count == 2
 
     fetched_urls = []
     while (fetched := await rq_backend.fetch_next_request()) is not None:
@@ -737,8 +774,8 @@ async def test_add_batch_duplicates_keep_first(rq_backend: SqlRequestQueueBacken
     [
         pytest.param([], timedelta(minutes=3), id='default'),
         pytest.param([timedelta(minutes=1)], timedelta(minutes=3), id='shorter-keeps-default'),
-        pytest.param([timedelta(minutes=10)], timedelta(minutes=10), id='longer-raises'),
-        pytest.param([timedelta(minutes=10), timedelta(minutes=5)], timedelta(minutes=10), id='never-lowered'),
+        pytest.param([timedelta(minutes=10)], timedelta(minutes=11), id='longer-raises'),
+        pytest.param([timedelta(minutes=10), timedelta(minutes=5)], timedelta(minutes=11), id='never-lowered'),
     ],
 )
 async def test_block_follows_processing_time(
@@ -746,7 +783,7 @@ async def test_block_follows_processing_time(
     processing_times: list[timedelta],
     expected_block_time: timedelta,
 ) -> None:
-    """Test that a fetched request is blocked for the longest of the default and the expected processing times."""
+    """Test that a fetched request is blocked for the longer of the default time and a minute over the expected time."""
     await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
     for processing_time in processing_times:
         await rq_backend.set_expected_request_processing_time(processing_time)
@@ -765,7 +802,7 @@ async def test_block_follows_processing_time(
     ('processing_times_after_purge', 'expected_block_time'),
     [
         pytest.param([], timedelta(minutes=3), id='restores-default'),
-        pytest.param([timedelta(minutes=5)], timedelta(minutes=5), id='accepts-shorter-after'),
+        pytest.param([timedelta(minutes=5)], timedelta(minutes=6), id='accepts-shorter-after'),
         pytest.param([timedelta(minutes=1)], timedelta(minutes=3), id='shorter-than-default-keeps-default'),
     ],
 )
@@ -876,6 +913,211 @@ async def test_extend_expired_lock(rq_backend: SqlRequestQueueBackend, monkeypat
     monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=after_expiry)))
 
     assert await rq_backend.extend_request_processing_time(request, timedelta(minutes=10)) is False
+
+
+@pytest.mark.parametrize(
+    ('processing_time', 'handed_out_after', 'relocked_for'),
+    [
+        pytest.param(None, timedelta(seconds=30), None, id='within-slack'),
+        pytest.param(timedelta(minutes=5), timedelta(seconds=90), timedelta(minutes=6), id='after-slack'),
+        pytest.param(None, timedelta(minutes=4), timedelta(minutes=3), id='expired-lock'),
+    ],
+)
+async def test_cached_request_relocked_after_slack(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    processing_time: timedelta | None,
+    handed_out_after: timedelta,
+    relocked_for: timedelta | None,
+) -> None:
+    """Test that a cached request is locked again only when it's handed out over a minute after the fetch."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    if processing_time is not None:
+        await rq_backend.set_expected_request_processing_time(processing_time)
+    assert await rq_backend.fetch_next_request() is not None
+    blocked_until = await get_blocked_until(rq_backend, requests[1])
+
+    handed_out_at = datetime.now(UTC) + handed_out_after
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == requests[1].unique_key
+    expected_blocked_until = blocked_until if relocked_for is None else handed_out_at + relocked_for
+    assert await get_blocked_until(rq_backend, requests[1]) == expected_blocked_until
+
+
+async def test_forefront_reclaim_relocked(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a request reclaimed to the front is locked again when it's handed out over a minute later."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com/1')])
+    request = await rq_backend.fetch_next_request()
+    assert request is not None
+    assert await rq_backend.reclaim_request(request, forefront=True) is not None
+
+    handed_out_at = datetime.now(UTC) + timedelta(seconds=90)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+
+    assert await rq_backend.fetch_next_request() is not None
+    assert await get_blocked_until(rq_backend, request) == handed_out_at + timedelta(minutes=3)
+
+
+@pytest.mark.parametrize(
+    'taken_by_this_client',
+    [
+        pytest.param(False, id='another-client-same-expiry'),
+        pytest.param(True, id='later-batch-of-this-client'),
+    ],
+)
+async def test_cached_request_lost_lock_skipped(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch, *, taken_by_this_client: bool
+) -> None:
+    """Test that a cached request whose lock was taken again isn't handed out."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    first = await rq_backend.fetch_next_request()
+    assert first is not None
+    await rq_backend.mark_request_as_handled(first)
+
+    # The cached request was taken again: by a later batch of this client, with a new expiry, or by another client that
+    # happens to set the same one.
+    blocked_until = await get_blocked_until(rq_backend, requests[1])
+    assert blocked_until is not None
+    if taken_by_this_client:
+        client_key = rq_backend.client_key
+        taken_until = blocked_until + timedelta(minutes=3)
+    else:
+        client_key = 'another-client'
+        taken_until = blocked_until
+    request_id = rq_backend._get_int_id_from_unique_key(requests[1].unique_key)
+    async with rq_backend.get_session(with_simple_commit=True) as session:
+        await session.execute(
+            update(RequestDb)
+            .where(RequestDb.request_queue_id == rq_backend._id, RequestDb.request_id == request_id)
+            .values(client_key=client_key, time_blocked_until=taken_until)
+        )
+
+    # The cached request is handed out over a minute after the fetch, so the fetch tries to lock it again.
+    handed_out_at = blocked_until - timedelta(seconds=30)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+    assert await rq_backend.fetch_next_request() is None
+    assert await get_blocked_until(rq_backend, requests[1]) == taken_until
+
+
+@pytest.mark.parametrize(
+    ('failing_call', 'error'),
+    [
+        pytest.param('do_execute', ConnectionResetError, id='not-run'),
+        pytest.param('do_execute', asyncio.CancelledError, id='cancelled'),
+        pytest.param('do_commit', ConnectionResetError, id='reply-lost'),
+    ],
+)
+async def test_failed_relock_keeps_request(
+    rq_backend: SqlRequestQueueBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    failing_call: str,
+    error: type[BaseException],
+) -> None:
+    """Test that a cached request whose re-lock fails or is cancelled is handed out by the next attempt."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    assert await rq_backend.fetch_next_request() is not None
+
+    # The cached request is handed out over a minute after the fetch, so the fetch locks it again.
+    handed_out_at = datetime.now(UTC) + timedelta(seconds=90)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=Mock(return_value=handed_out_at)))
+    dialect = rq_backend._storage_backend.engine.dialect
+    real_call = getattr(dialect, failing_call)
+
+    def fail_first_call(*args: Any, **kwargs: Any) -> None:
+        # A failed execute writes nothing, while a commit whose reply is lost has committed.
+        if flaky_call.call_count == 1 and failing_call == 'do_execute':
+            raise error
+        real_call(*args, **kwargs)
+        if flaky_call.call_count == 1:
+            raise error
+
+    flaky_call = Mock(side_effect=fail_first_call)
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
+
+    with monkeypatch.context() as mp:
+        mp.setattr(dialect, failing_call, flaky_call)
+        if error is asyncio.CancelledError:
+            # A cancelled fetch isn't retried, so the next fetch hands the request out.
+            with pytest.raises(asyncio.CancelledError):
+                await rq_backend.fetch_next_request()
+        fetched = await rq_backend.fetch_next_request()
+
+    assert fetched is not None
+    assert fetched.unique_key == requests[1].unique_key
+    assert flaky_call.call_count == 2
+
+
+@pytest.mark.parametrize('relock', [pytest.param(False, id='batch-fetch'), pytest.param(True, id='relock')])
+async def test_lock_starts_after_connection(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch, *, relock: bool
+) -> None:
+    """Test that a fetch counts the lock from when it gets a database connection."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    if relock:
+        # The cached request is handed out over a minute after this fetch, so the next fetch locks it again.
+        assert await rq_backend.fetch_next_request() is not None
+
+    fetched_at = datetime.now(UTC) + timedelta(seconds=90)
+    connected_at = fetched_at + timedelta(seconds=10)
+    now = Mock(return_value=fetched_at)
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=now))
+    connection = AsyncSession.connection
+
+    async def connect_later(session: AsyncSession, *args: Any, **kwargs: Any) -> AsyncConnection:
+        now.return_value = connected_at
+        return await connection(session, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, 'connection', connect_later)
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert await get_blocked_until(rq_backend, fetched) == connected_at + timedelta(minutes=3)
+
+
+async def test_fetch_after_batch_wait_relocks(
+    rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a fetch that waited for a batch locks the cached request again over a minute after the fetch."""
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    await rq_backend.add_batch_of_requests(requests)
+    handed_out_at = datetime.now(UTC) + timedelta(seconds=90)
+    now = Mock(return_value=datetime.now(UTC))
+    monkeypatch.setattr(f'{MODULE}.datetime', Mock(now=now))
+
+    get_session = rq_backend.get_session
+    released = asyncio.Event()
+
+    @asynccontextmanager
+    async def held_session(**kwargs: Any) -> AsyncGenerator[AsyncSession]:
+        await released.wait()
+        async with get_session(**kwargs) as session:
+            yield session
+        # The cached request is handed out over a minute after the batch fetch.
+        now.return_value = handed_out_at
+
+    # Only the first session, the one of the batch fetch, is held.
+    sessions = iter([held_session])
+
+    def open_session(**kwargs: Any) -> AbstractAsyncContextManager[AsyncSession]:
+        session_factory = next(sessions, get_session)
+        return session_factory(**kwargs)
+
+    monkeypatch.setattr(rq_backend, 'get_session', open_session)
+
+    fetches = asyncio.gather(rq_backend.fetch_next_request(), rq_backend.fetch_next_request())
+    # Lets the second fetch start waiting for the batch of the first one.
+    await asyncio.sleep(0)
+    released.set()
+
+    await fetches
+    assert await get_blocked_until(rq_backend, requests[1]) == handed_out_at + timedelta(minutes=3)
 
 
 @pytest.mark.parametrize(

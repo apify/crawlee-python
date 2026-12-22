@@ -9,15 +9,15 @@ import pytest
 from crawlee import service_locator
 from crawlee.autoscaling import LoadSignalStartContext, StorageBackendLoadSignal, StorageBackendLoadSignalOptions
 from crawlee.configuration import Configuration
-from crawlee.storage_backends import StorageBackend
+from crawlee.storage_backends import MemoryStorageBackend, StorageBackend
 
 
-async def test_overloaded_when_errors_grow(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_overloaded_when_errors_grow() -> None:
     """The storage backend counts as overloaded once its errors grow by more than `Configuration.max_client_errors`."""
     storage_backend = Mock(spec=StorageBackend)
     # The errors seen on the second retry are the ones that count.
     storage_backend.get_rate_limit_errors.side_effect = [{2: 10}, {1: 50, 2: 16}, {1: 100, 2: 21}]
-    monkeypatch.setattr(service_locator, 'get_storage_backend', Mock(return_value=storage_backend))
+    service_locator.set_storage_backend(storage_backend)
 
     signal = StorageBackendLoadSignal(StorageBackendLoadSignalOptions(snapshot_interval=timedelta(hours=1)))
     # Not the default, so the signal must read it from the configuration.
@@ -35,11 +35,31 @@ async def test_overloaded_when_errors_grow(monkeypatch: pytest.MonkeyPatch) -> N
     assert [snapshot.is_overloaded for snapshot in signal.get_sample()] == [False, True, False]
 
 
-async def test_restart_ignores_errors_of_previous_session(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_watches_context_storage_backend() -> None:
+    """A storage backend in the start context is watched in place of the active one, which stays unset."""
+    storage_backend = Mock(spec=StorageBackend)
+    storage_backend.get_rate_limit_errors.return_value = {2: 0}
+    signal = StorageBackendLoadSignal(StorageBackendLoadSignalOptions(snapshot_interval=timedelta(hours=1)))
+    context = LoadSignalStartContext(
+        max_sample_window=timedelta(seconds=30),
+        configuration=Configuration(),
+        storage_backend=storage_backend,
+    )
+
+    await signal.start(context)
+    await asyncio.sleep(0)
+    await signal.stop()
+
+    storage_backend.get_rate_limit_errors.assert_called()
+    # Raises a `ServiceConflictError` if the signal took the global storage backend.
+    service_locator.set_storage_backend(MemoryStorageBackend())
+
+
+async def test_restart_ignores_errors_of_previous_session() -> None:
     """A restarted signal does not count the errors seen before the restart as new ones."""
     storage_backend = Mock(spec=StorageBackend)
     storage_backend.get_rate_limit_errors.side_effect = [{2: 0}, {2: 10}]
-    monkeypatch.setattr(service_locator, 'get_storage_backend', Mock(return_value=storage_backend))
+    service_locator.set_storage_backend(storage_backend)
 
     signal = StorageBackendLoadSignal()
     context = LoadSignalStartContext(

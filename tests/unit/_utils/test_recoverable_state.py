@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextvars import copy_context
 from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -11,9 +12,11 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from crawlee import service_locator
+from crawlee._service_locator import ServiceLocator, active_service_locator
 from crawlee._utils.recoverable_state import RecoverableState
 from crawlee.events import EventManager
 from crawlee.events._types import Event, EventPersistStateData
+from crawlee.storage_backends import MemoryStorageBackend
 from crawlee.storages import KeyValueStore
 
 if TYPE_CHECKING:
@@ -884,3 +887,19 @@ async def test_infinite_float_is_restored() -> None:
 
     assert (await restored_state.initialize()).value == float('inf')
     await restored_state.teardown()
+
+
+async def test_default_store_taken_at_creation() -> None:
+    """Without a store factory, the state persists to the storage backend of the service locator active at creation."""
+    storage_backend = MemoryStorageBackend()
+    context = copy_context()
+    context.run(active_service_locator.set, ServiceLocator(storage_backend=storage_backend))
+    recoverable_state = context.run(_build_state)
+
+    await recoverable_state.initialize()
+    recoverable_state.current_value.counter = 42
+    await recoverable_state.persist_state()
+
+    kvs = await KeyValueStore.open(storage_backend=storage_backend)
+    assert await kvs.get_value(KEY) == {'counter': 42, 'message': 'hello'}
+    await recoverable_state.teardown()

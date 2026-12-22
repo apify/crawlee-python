@@ -75,14 +75,20 @@ class StorageBackendLoadSignal:
         return self._options.overloaded_ratio
 
     async def start(self, context: LoadSignalStartContext) -> None:
-        """Start recording snapshots, with the limits from `context.configuration`."""
+        """Start recording snapshots, with the limits from `context.configuration`.
+
+        The signal watches `context.storage_backend`, or the storage backend active when it starts.
+        """
         self._store.use_sample_window(context.max_sample_window)
         # Otherwise the first measurement counts the errors of the previous session as new ones.
         self._store.clear()
 
         self._max_errors = context.configuration.max_client_errors
 
-        self._storage_backend = service_locator.get_storage_backend()
+        if context.storage_backend is not None:
+            self._storage_backend = context.storage_backend
+        else:
+            self._storage_backend = service_locator.get_storage_backend()
         self._snapshot_task.start()
 
     async def stop(self) -> None:
