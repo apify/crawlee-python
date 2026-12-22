@@ -7,6 +7,7 @@ from logging import getLogger
 from typing import TYPE_CHECKING, Any, ClassVar, TypedDict, overload
 
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ReadOnlyError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from crawlee._utils.crypto import crypto_random_object_id
@@ -29,9 +30,10 @@ if TYPE_CHECKING:
 
 logger = getLogger(__name__)
 
-# Errors that another attempt at the same Redis call can get past, such as a lost connection, a full connection pool or
-# a server that is still loading its data. An error reply, such as one for a key of the wrong type, is raised at once.
-TRANSIENT_ERRORS: tuple[type[Exception], ...] = (RedisConnectionError, RedisTimeoutError)
+# Errors that another attempt at the same Redis call can get past, such as a lost connection, a full connection pool, a
+# server that is still loading its data or a write to a server that a failover turned into a replica. Any other error
+# reply, such as one for a key of the wrong type, is raised at once.
+TRANSIENT_ERRORS: tuple[type[Exception], ...] = (RedisConnectionError, RedisTimeoutError, ReadOnlyError)
 
 
 class MetadataUpdateParams(TypedDict, total=False):

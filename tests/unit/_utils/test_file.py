@@ -310,19 +310,23 @@ def test_parse_content_type_charset(content_type: str | None, expected: str | No
     ],
 )
 async def test_atomic_write_retries_transient(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError, platform: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: OSError, platform: str
 ) -> None:
-    """Test that a write that fails with a transient error is tried again after a pause."""
+    """Test that a write that fails with a transient error is logged and tried again after a pause."""
     write_file = Mock(side_effect=[error, None])
     sleep = AsyncMock()
     monkeypatch.setattr(file_module, '_write_file', write_file)
     monkeypatch.setattr(file_module, '_retry_sleep', sleep)
     monkeypatch.setattr(file_module, 'sys', Mock(platform=platform))
+    path = tmp_path / 'file.json'
 
-    await atomic_write(tmp_path / 'file.json', 'data')
+    with caplog.at_level('DEBUG', logger=file_module.logger.name):
+        await atomic_write(path, 'data')
 
     assert write_file.call_count == 2
     sleep.assert_awaited_once_with(0.5)
+    messages = [record.getMessage() for record in caplog.records if record.name == file_module.logger.name]
+    assert messages == [f'Writing {path}: attempt 1/3 failed. Retrying in 0.50 seconds.']
 
 
 async def test_atomic_write_stops_retrying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

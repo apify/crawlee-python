@@ -535,7 +535,7 @@ The `sql_postgres` extra requires SQLAlchemy 2.1.10 or newer. Older versions rai
 
 ### `RedisStorageBackend` retries only transient errors
 
-`RedisStorageBackend` now makes up to 3 attempts at a Redis call only when it fails with a transient error, such as a lost or refused connection, a full connection pool or a server that's still loading its data. Transient errors are redis-py's `ConnectionError` and `TimeoutError`. Any other error, such as an error reply for a key of the wrong type, is raised after the first attempt. In v1, the backend retried every `RedisError`.
+`RedisStorageBackend` now makes up to 3 attempts at a Redis call only when it fails with a transient error, such as a lost or refused connection, a full connection pool, a server that's still loading its data or a write to a server that a failover turned into a replica. Transient errors are redis-py's `ConnectionError`, `TimeoutError` and `ReadOnlyError`. Any other error, such as an error reply for a key of the wrong type, is raised after the first attempt. In v1, the backend retried every `RedisError`.
 
 ### `RedisStorageBackend` keeps the request queue in a sorted set
 
@@ -2038,6 +2038,8 @@ Each dataset logs the warning about unsupported arguments once for each set of a
 `RequestQueue.purge()` no longer logs the `Storage client "..." does not support purging the request queue.` warnings. It raises `NotImplementedError` instead. For details, see [`RequestQueue.purge` raises when the storage backend can't purge](#requestqueuepurge-raises-when-the-storage-backend-cant-purge).
 
 When the storage backend returns requests that it didn't add, `RequestQueue.add_requests` logs the WARNING `Following requests were not added to the request queue:`, followed by the requests on the next line. In v1, it tried them again up to 5 times first and then logged the WARNING `Following requests were not processed even after 5 attempts:`, and `RedisStorageBackend` raised the error instead. The DEBUG messages `Following requests were not processed: ...` and `Retry to add requests.` are removed. `SqlStorageBackend` and `RedisStorageBackend` log the new DEBUG message `Adding <n> unprocessed requests again (retry <attempt> of 5)` before each retry. `RedisStorageBackend` logs no retry for an error reply, which it raises at once. For details, see [`RedisStorageBackend` retries only transient errors](#redisstoragebackend-retries-only-transient-errors) and [`RequestQueue.add_requests` no longer retries unprocessed requests](#requestqueueadd_requests-no-longer-retries-unprocessed-requests).
+
+`FileSystemStorageBackend` logs the new DEBUG message `Writing <path>: attempt <attempt>/3 failed. Retrying in <delay> seconds.` before each retry of a file write. For details, see [`FileSystemStorageBackend` retries only transient write errors](#filesystemstoragebackend-retries-only-transient-write-errors).
 
 `RequestQueue.add_requests()` with `wait_for_all_requests_to_be_added=True` no longer logs the WARNING `Task raised an exception: <error>` when a batch fails. It raises the error instead. Without the wait, or after the wait timed out or was cancelled, a batch that fails in the background logs the new ERROR `Failed to add a batch of requests to the request queue in the background` with the traceback. For details, see [`RequestQueue.add_requests` reports a failed batch](#requestqueueadd_requests-reports-a-failed-batch).
 

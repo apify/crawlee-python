@@ -10,7 +10,7 @@ import pytest
 from fakeredis import FakeAsyncRedis
 from redis.asyncio.client import Pipeline
 from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import ResponseError
+from redis.exceptions import ReadOnlyError, ResponseError
 
 from crawlee.configuration import Configuration
 from crawlee.storage_backends import RedisStorageBackend
@@ -233,6 +233,7 @@ async def test_retried_write_records_timestamps(
     ('error', 'attempts'),
     [
         pytest.param(RedisConnectionError('connection lost'), 3, id='connection-error'),
+        pytest.param(ReadOnlyError("You can't write against a read only replica."), 3, id='read-only-replica'),
         pytest.param(ResponseError('WRONGTYPE Operation against a key holding the wrong kind'), 1, id='error-reply'),
         pytest.param(ValueError('unexpected error'), 1, id='unexpected-error'),
     ],

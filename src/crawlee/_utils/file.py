@@ -180,7 +180,16 @@ async def atomic_write(
         except OSError as error:
             if attempt == _WRITE_ATTEMPTS - 1 or not _is_transient_write_error(error):
                 raise
-            await _retry_sleep((_WRITE_RETRY_DELAY * 2**attempt).total_seconds())
+            delay = (_WRITE_RETRY_DELAY * 2**attempt).total_seconds()
+            logger.debug(
+                'Writing %s: attempt %s/%s failed. Retrying in %.2f seconds.',
+                path,
+                attempt + 1,
+                _WRITE_ATTEMPTS,
+                delay,
+                exc_info=error,
+            )
+            await _retry_sleep(delay)
         else:
             return
 
