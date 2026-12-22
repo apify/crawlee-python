@@ -11,7 +11,7 @@ from crawlee._utils.docs import docs_group
 from ._utils import DatasetItemSnapshots
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping
+    from collections.abc import Callable, Generator, Mapping
 
     from crawlee import Request
     from crawlee._types import JsonSerializable
@@ -60,6 +60,7 @@ class StorageTransaction:
         self._key_value_store_changes: dict[KeyValueStore, dict[str, KeyValueStoreRecord | None]] = {}
         self._request_queue_adds: dict[RequestQueue, dict[str, tuple[Request, bool]]] = {}
         """The deferred requests of each queue by unique key, each with its `forefront` flag."""
+        self._after_commit_callbacks: list[Callable[[], None]] = []
 
     @property
     def is_active(self) -> bool:
@@ -119,8 +120,16 @@ class StorageTransaction:
         recorded = self._request_queue_adds.get(request_queue, {}).get(unique_key)
         return None if recorded is None else recorded[0]
 
+    def after_commit(self, callback: Callable[[], None]) -> None:
+        """Register a callback that `commit` calls after applying the recorded writes.
+
+        The callback is also called when applying the writes fails partway, and it must not raise. A transaction that
+        takes over the writes with `absorb` takes over the callback too. A rollback drops it.
+        """
+        self._after_commit_callbacks.append(callback)
+
     def absorb(self, other: StorageTransaction) -> None:
-        """Take over the writes that `other` recorded, as if they were made in this transaction.
+        """Take over the writes that `other` recorded and its `after_commit` callbacks, as if they were made here.
 
         The writes are applied when this transaction commits. `other` stops recording, as if it had committed.
         """
@@ -136,6 +145,7 @@ class StorageTransaction:
             for unique_key, request_add in requests.items():
                 recorded.setdefault(unique_key, request_add)
 
+        self._after_commit_callbacks.extend(other._after_commit_callbacks)
         other._drop_records()
 
     def view(self) -> StorageTransactionView:
@@ -189,6 +199,8 @@ class StorageTransaction:
             self._state = 'failed'
             raise
         finally:
+            for callback in self._after_commit_callbacks:
+                callback()
             self._drop_records()
 
         self._state = 'committed'
@@ -200,10 +212,11 @@ class StorageTransaction:
             self._drop_records()
 
     def _drop_records(self) -> None:
-        """Drop the recorded writes once the transaction is closed, since a task started in it keeps it alive."""
+        """Drop the writes and callbacks once the transaction is closed, since a task started in it keeps it alive."""
         self._dataset_items.clear()
         self._key_value_store_changes.clear()
         self._request_queue_adds.clear()
+        self._after_commit_callbacks.clear()
 
 
 def active_storage_transaction() -> StorageTransaction | None:
