@@ -30,7 +30,9 @@ A `robots.txt` file can have separate rules for individual bots. By default, the
 crawler = BeautifulSoupCrawler(respect_robots_txt_file={'user_agent': 'MyBot'})
 ```
 
-The user agent selects both the allow rules and the crawl delay. If the file has no rules for it, the rules for any bot apply. The option doesn't change the `User-Agent` header the crawler sends.
+If the file has no rules for your bot, the rules for any bot apply. The option doesn't change the `User-Agent` header the crawler sends.
+
+The user agent also selects which `Crawl-delay` the crawler reads. The delay takes effect only with a <ApiLink to="class/ThrottlingRequestManager">`ThrottlingRequestManager`</ApiLink> that covers the domain. Without one, the crawler logs a warning and sends the requests without a delay. For details, see [Request throttling](../concepts/request-throttling).
 
 ## Handle with `on_skipped_request`
 

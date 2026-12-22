@@ -10,5 +10,5 @@ class RobotsTxtFileOptions(TypedDict):
     """Options for respecting the robots.txt files of the crawled websites."""
 
     user_agent: NotRequired[str]
-    """The user agent whose allow rules and crawl delay apply. A robots.txt file without rules for it applies those for
-    `*`, which are also the default. The option doesn't change the `User-Agent` header the crawler sends."""
+    """The user agent whose rules the crawler follows. A robots.txt file without rules for it applies those for `*`,
+    which are also the default. The option doesn't change the `User-Agent` header the crawler sends."""
