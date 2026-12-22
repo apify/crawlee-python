@@ -220,12 +220,13 @@ But,
             id='html5-block-elements',
         ),
         pytest.param('<dl><dt>Term</dt><dd>Definition</dd></dl>', 'Term\nDefinition', id='definition-list'),
-        pytest.param('<p>Above</p><hr><p>Below</p>', 'Above\nBelow', id='horizontal-rule'),
+        pytest.param('Above<hr>Below', 'Above\nBelow', id='horizontal-rule'),
         pytest.param(
             '<pre><code>def f():\n    return  1</code></pre>', 'def f():\n    return  1', id='keep-pre-code-whitespace'
         ),
         pytest.param('<p>Above</p><pre>\n\nfirst</pre>', 'Above\n\nfirst', id='pre-leading-newline'),
         pytest.param('a<pre> x</pre>', 'a\n x', id='pre-leading-space'),
+        pytest.param('<p>x</p><pre><b>a</b>\nb</pre>', 'x\na\nb', id='pre-newline-after-element'),
         pytest.param(
             '<div>Before</div><template>Template</template><div>After</div>', 'Before\nAfter', id='skip-template'
         ),
@@ -245,6 +246,38 @@ But,
 )
 def test_html_to_text(source: str, expected_text: str, html_to_text: Callable[[str], str]) -> None:
     assert html_to_text(source) == expected_text
+
+
+@pytest.mark.parametrize(
+    'html_to_text',
+    [pytest.param(html_to_text_parsel, id='parsel'), pytest.param(html_to_text_beautifulsoup, id='beautifulsoup')],
+)
+@pytest.mark.parametrize(
+    'tag',
+    [
+        pytest.param('article', id='article'),
+        pytest.param('aside', id='aside'),
+        pytest.param('caption', id='caption'),
+        pytest.param('dd', id='dd'),
+        pytest.param('details', id='details'),
+        pytest.param('dialog', id='dialog'),
+        pytest.param('dt', id='dt'),
+        pytest.param('figcaption', id='figcaption'),
+        pytest.param('figure', id='figure'),
+        pytest.param('footer', id='footer'),
+        pytest.param('header', id='header'),
+        pytest.param('hgroup', id='hgroup'),
+        pytest.param('legend', id='legend'),
+        pytest.param('main', id='main'),
+        pytest.param('menu', id='menu'),
+        pytest.param('nav', id='nav'),
+        pytest.param('section', id='section'),
+        pytest.param('summary', id='summary'),
+    ],
+)
+def test_html_to_text_block_tag(tag: str, html_to_text: Callable[[str], str]) -> None:
+    """A block element between inline texts starts and ends with a new line."""
+    assert html_to_text(f'a<{tag}>b</{tag}>c') == 'a\nb\nc'
 
 
 @pytest.mark.parametrize(
