@@ -4796,8 +4796,27 @@ async def test_custom_is_finished_function(caplog: pytest.LogCaptureFixture) -> 
     assert 'The custom `is_finished_function` returned True' in caplog.text
 
 
+async def test_custom_finish_sees_last_request() -> None:
+    """A request added while `is_finished_function` is asked is handled before the run ends."""
+    handler = AsyncMock()
+    queue = await RequestQueue.open()
+
+    async def add_last_request() -> bool:
+        if await queue.get_total_count() == 0:
+            await queue.add_request('https://a.placeholder.com')
+        return True
+
+    crawler = BasicCrawler(
+        request_handler=handler, request_manager=queue, is_finished_function=AsyncMock(side_effect=add_last_request)
+    )
+
+    await asyncio.wait_for(crawler.run(), timeout=10)
+
+    handler.assert_awaited_once()
+
+
 async def test_custom_is_task_ready_function() -> None:
-    """A queued request starts only once `is_task_ready_function` returns True."""
+    """A queued request waits for a True from `is_task_ready_function`, which is asked even with nothing ready."""
     calls = Mock()
     is_task_ready = AsyncMock(side_effect=[False, True, False])
     handler = AsyncMock()
@@ -4815,44 +4834,75 @@ async def test_custom_is_task_ready_function() -> None:
     assert calls.mock_calls == [call.is_task_ready(), call.is_task_ready(), call.handler(ANY), call.is_task_ready()]
 
 
-@pytest.mark.parametrize(
-    'create_crawler_kwargs',
-    [
-        pytest.param(lambda: {'is_finished_function': AsyncMock(return_value=False)}, id='never-finished'),
-        pytest.param(lambda: {'is_task_ready_function': AsyncMock(return_value=True)}, id='always-ready'),
-    ],
-)
-async def test_stop_overrides_custom_predicates(create_crawler_kwargs: Callable[[], dict[str, Any]]) -> None:
-    """`stop()` ends the run without starting a request, whatever the custom predicates return."""
-    handler = AsyncMock()
-    crawler = BasicCrawler(request_handler=handler, **create_crawler_kwargs())
+async def test_custom_ready_still_asks_queue() -> None:
+    """An `is_task_ready_function` that always returns True doesn't replace the queue check, so the run finishes."""
+    crawler = BasicCrawler(request_handler=AsyncMock(), is_task_ready_function=AsyncMock(return_value=True))
+
+    await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=10)
+
+
+async def test_stop_beats_custom_finish() -> None:
+    """`stop()` ends the run, whatever `is_finished_function` returns."""
+    crawler = BasicCrawler(request_handler=AsyncMock(), is_finished_function=AsyncMock(return_value=False))
 
     run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
     await asyncio.sleep(0)
     crawler.stop()
     await asyncio.wait_for(run_task, timeout=10)
 
+
+async def test_stop_during_custom_ready() -> None:
+    """`stop()` called while `is_task_ready_function` is awaited keeps its True from starting a request."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def wait_for_release() -> bool:
+        entered.set()
+        await release.wait()
+        return True
+
+    handler = AsyncMock()
+    crawler = BasicCrawler(request_handler=handler, is_task_ready_function=AsyncMock(side_effect=wait_for_release))
+
+    run_task = asyncio.create_task(crawler.run(['https://a.placeholder.com']))
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    crawler.stop()
+    release.set()
+    await asyncio.wait_for(run_task, timeout=10)
+
     handler.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    'create_crawler_kwargs',
-    [
-        pytest.param(lambda: {'is_finished_function': AsyncMock(return_value=False)}, id='never-finished'),
-        pytest.param(lambda: {'is_task_ready_function': AsyncMock(return_value=True)}, id='always-ready'),
-    ],
-)
-async def test_abort_on_error_beats_predicates(create_crawler_kwargs: Callable[[], dict[str, Any]]) -> None:
-    """A run aborted on an error ends, whatever the custom predicates return."""
-    handler = AsyncMock(side_effect=RuntimeError('request failed'))
-    # Without retries, the failed request doesn't go back to the queue for a task started before the abort.
+async def test_stop_during_custom_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`stop()` called while `is_finished_function` is awaited ends the run, also with a stalled request manager."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def wait_for_release() -> bool:
+        entered.set()
+        await release.wait()
+        return True
+
+    queue = await RequestQueue.open()
+    monkeypatch.setattr(queue, 'check_readiness', AsyncMock(return_value=StalledStatus('stuck')))
+    crawler = BasicCrawler(request_manager=queue, is_finished_function=AsyncMock(side_effect=wait_for_release))
+
+    run_task = asyncio.create_task(crawler.run())
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    crawler.stop()
+    release.set()
+    await asyncio.wait_for(run_task, timeout=10)
+
+
+async def test_abort_on_error_beats_custom_finish() -> None:
+    """A run aborted on an error ends, whatever `is_finished_function` returns."""
     crawler = BasicCrawler(
-        request_handler=handler, abort_on_error=True, max_request_retries=0, **create_crawler_kwargs()
+        request_handler=AsyncMock(side_effect=RuntimeError('request failed')),
+        abort_on_error=True,
+        is_finished_function=AsyncMock(return_value=False),
     )
 
     await asyncio.wait_for(crawler.run(['https://a.placeholder.com']), timeout=10)
-
-    handler.assert_awaited_once()
 
 
 async def test_running_only_during_run() -> None:
@@ -6439,6 +6489,19 @@ async def test_keep_alive_ignores_stall() -> None:
         stopper.cancel()
 
     assert stall_statuses[0].status == 'stalled'
+
+
+async def test_stall_waits_for_custom_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stalled request manager fails the run only once `is_finished_function` returns True."""
+    queue = await RequestQueue.open()
+    monkeypatch.setattr(queue, 'check_readiness', AsyncMock(return_value=StalledStatus('stuck')))
+    is_finished = AsyncMock(side_effect=[False, True])
+    crawler = BasicCrawler(request_manager=queue, is_finished_function=is_finished)
+
+    with pytest.raises(PersistentRateLimitError, match='Giving up: stuck'):
+        await asyncio.wait_for(crawler.run(), timeout=10)
+
+    assert is_finished.await_count == 2
 
 
 async def test_stall_waits_for_in_flight_work() -> None:

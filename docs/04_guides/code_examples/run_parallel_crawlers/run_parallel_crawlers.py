@@ -18,26 +18,6 @@ async def main() -> None:
 
     # Use a shared session pool between both crawlers
     async with SessionPool() as session_pool:
-
-        async def is_playwright_finished() -> bool:
-            # An empty queue only means the Playwright crawler has caught up. The Parsel
-            # crawler may still add more links until its run is over, so check it first.
-            parsel_finished = not parsel_crawler.running
-            readiness = await playwright_rq.check_readiness()
-            return parsel_finished and readiness.status == 'finished'
-
-        playwright_crawler = PlaywrightCrawler(
-            # Set the request queue for Playwright crawler
-            request_manager=playwright_rq,
-            session_pool=session_pool,
-            # Configure concurrency settings for Playwright crawler
-            concurrency_settings=ConcurrencySettings(
-                max_concurrency=5, desired_concurrency=5
-            ),
-            # Finish only once the Parsel crawler can't add any more links
-            is_finished_function=is_playwright_finished,
-        )
-
         parsel_crawler = ParselCrawler(
             # Set the request queue for Parsel crawler
             request_manager=parsel_rq,
@@ -48,6 +28,22 @@ async def main() -> None:
             ),
             # Set maximum requests per crawl for Parsel crawler
             max_requests_per_crawl=50,
+        )
+
+        async def is_parsel_finished() -> bool:
+            # The Parsel crawler may add more links until its run is over
+            return not parsel_crawler.running
+
+        playwright_crawler = PlaywrightCrawler(
+            # Set the request queue for Playwright crawler
+            request_manager=playwright_rq,
+            session_pool=session_pool,
+            # Configure concurrency settings for Playwright crawler
+            concurrency_settings=ConcurrencySettings(
+                max_concurrency=5, desired_concurrency=5
+            ),
+            # Finish only once the Parsel crawler can't add any more links
+            is_finished_function=is_parsel_finished,
         )
 
         @playwright_crawler.router.default_handler

@@ -70,6 +70,7 @@ The requests of a stalled domain stay queued. To resume them, call `crawler.run(
 Note that:
 
 - A crawler running with `keep_alive=True` never raises the error. Instead, a stalled domain's requests don't make the crawler start new tasks until `max_domain_stall` has passed since the domain's last 429. A task started for other requests can still pick them up.
+- A crawler with an `is_finished_function` raises the error only once that function returns True. Until then, it waits on a stalled domain as a crawler with `keep_alive=True` does.
 - The stall clock survives a failed run. Rerunning in the same process within `max_domain_stall` of the last 429 raises the error again, before any request is sent if nothing else is queued. To reset the clock at once, create a new crawler with a new `ThrottlingRequestManager`.
 - A backoff or `Retry-After` delay longer than `max_domain_stall` delays detection until the domain's next 429.
 
