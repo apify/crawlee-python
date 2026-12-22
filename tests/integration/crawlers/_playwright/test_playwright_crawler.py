@@ -1212,6 +1212,24 @@ async def test_respect_robots_txt(server_url: URL) -> None:
     visit.assert_has_calls(expected_visit_calls, any_order=True)
 
 
+async def test_enqueue_links_respects_robots_txt_for_user_agent(server_url: URL) -> None:
+    """Links disallowed for any bot are enqueued when the rules for the user agent of the crawler allow them."""
+    crawler = PlaywrightCrawler(respect_robots_txt_file={'user_agent': 'Googlebot'})
+    visited = set[str]()
+    skipped = mock.AsyncMock()
+    crawler.on_skipped_request(skipped)
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        visited.add(context.request.url)
+        await context.enqueue_links()
+
+    await crawler.run([str(server_url / 'start_enqueue')])
+
+    assert str(server_url / 'page_1') in visited
+    skipped.assert_not_awaited()
+
+
 async def test_respect_robots_txt_with_problematic_links(
     server_url: URL,
     no_robots_server_url: URL,

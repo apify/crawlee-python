@@ -13,6 +13,7 @@ from ._basic import (
     ExtractLinksFunction,
     GetKeyValueStoreFunction,
     PushDataFunction,
+    RobotsTxtFileOptions,
     SendRequestFunction,
     UseStateFunction,
 )
@@ -176,6 +177,7 @@ __all__ = [
     'RenderingType',
     'RenderingTypePrediction',
     'RenderingTypePredictor',
+    'RobotsTxtFileOptions',
     'SendRequestFunction',
     'StagehandCrawler',
     'StagehandCrawlingContext',

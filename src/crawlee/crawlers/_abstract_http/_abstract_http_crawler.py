@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from abc import ABC
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Generic, NotRequired
 
 from more_itertools import partition
@@ -247,7 +248,8 @@ class AbstractHttpCrawler(
             links_iterator = to_absolute_url_iterator(base_url, links_iterator, logger=context.log)
 
             if robots_txt_file:
-                skipped, links_iterator = partition(robots_txt_file.is_allowed, links_iterator)
+                is_allowed = partial(robots_txt_file.is_allowed, user_agent=self._robots_txt_user_agent)
+                skipped, links_iterator = partition(is_allowed, links_iterator)
             else:
                 skipped = iter([])
 

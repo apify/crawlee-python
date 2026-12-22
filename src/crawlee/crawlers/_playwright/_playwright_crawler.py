@@ -524,7 +524,8 @@ class PlaywrightCrawler(
             links_iterator = to_absolute_url_iterator(base_url, links_iterator, logger=context.log)
 
             if robots_txt_file:
-                skipped, links_iterator = partition(robots_txt_file.is_allowed, links_iterator)
+                is_allowed = partial(robots_txt_file.is_allowed, user_agent=self._robots_txt_user_agent)
+                skipped, links_iterator = partition(is_allowed, links_iterator)
             else:
                 skipped = iter([])
 
@@ -607,7 +608,7 @@ class PlaywrightCrawler(
                 # Without a host it is not a web page, such as `about:blank` or `blob:`.
                 if not is_url_absolute(url):
                     continue
-                if robots_txt_file and not robots_txt_file.is_allowed(url):
+                if robots_txt_file and not robots_txt_file.is_allowed(url, self._robots_txt_user_agent):
                     skipped.append(options)
                 else:
                     options_by_url[url].append(options)

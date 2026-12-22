@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from crawlee._types import JsonSerializable
+    from crawlee.crawlers import RobotsTxtFileOptions
     from crawlee.storage_backends.models import ProcessedRequest
 
 
@@ -6585,6 +6586,44 @@ async def test_robots_txt_fetched_through_proxy(create_proxy_kwargs: Callable[[]
     http_client.send_request.assert_awaited_once()
     assert http_client.send_request.call_args.args == ('https://site.placeholder.com/robots.txt',)
     assert http_client.send_request.call_args.kwargs['proxy_info'].url == 'http://proxy.placeholder.com:8000'
+
+
+@pytest.mark.parametrize(
+    ('respect_robots_txt_file', 'allowed_paths', 'crawl_delay'),
+    [
+        pytest.param(False, {'/all', '/bot'}, None, id='disabled'),
+        pytest.param(True, {'/bot'}, 1, id='enabled'),
+        pytest.param({}, {'/bot'}, 1, id='no-user-agent'),
+        pytest.param({'user_agent': 'MyBot'}, {'/all'}, 7, id='own-rules'),
+        pytest.param({'user_agent': 'MyBot/1.0 (+https://placeholder.com)'}, {'/all'}, 7, id='full-user-agent'),
+        pytest.param({'user_agent': 'OtherBot'}, {'/bot'}, 1, id='no-own-rules'),
+    ],
+)
+async def test_robots_txt_user_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    respect_robots_txt_file: bool | RobotsTxtFileOptions,  # noqa: FBT001
+    allowed_paths: set[str],
+    crawl_delay: int | None,
+) -> None:
+    """The allow rules and the crawl delay are those for the user agent, or for any one when it isn't set."""
+    request_manager = create_autospec(RequestManager, instance=True, spec_set=True)
+    request_manager.record_pacing_signal.return_value = True
+    crawler = BasicCrawler(request_manager=request_manager, respect_robots_txt_file=respect_robots_txt_file)
+    robots_txt_file = await RobotsTxtFile.from_content(
+        'https://placeholder.com/robots.txt',
+        'User-agent: *\nDisallow: /all\nCrawl-delay: 1\n\nUser-agent: MyBot\nDisallow: /bot\nCrawl-delay: 7',
+    )
+    monkeypatch.setattr(crawler, '_get_robots_txt_file_for_url', AsyncMock(return_value=robots_txt_file))
+
+    allowed = {
+        path
+        for path in ('/all', '/bot')
+        if await crawler._is_allowed_based_on_robots_txt_file(f'https://placeholder.com{path}')
+    }
+
+    assert allowed == allowed_paths
+    intervals = {pacing_call.args[0].interval for pacing_call in request_manager.record_pacing_signal.call_args_list}
+    assert intervals == (set() if crawl_delay is None else {timedelta(seconds=crawl_delay)})
 
 
 async def test_robots_txt_fetched_without_proxy_when_not_configured() -> None:

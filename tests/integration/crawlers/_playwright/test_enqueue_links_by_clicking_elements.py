@@ -12,6 +12,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
 from crawlee import ConcurrencySettings, Glob, Request
+from crawlee._utils.robots import RobotsTxtFile
 from crawlee.crawlers import PlaywrightCrawler
 from crawlee.storages import RequestQueue
 from tests.integration import server
@@ -260,6 +261,20 @@ async def test_respects_robots_txt(server_url: URL) -> None:
 
     assert set(results) == {'/allowed'}
     skipped.assert_called_once_with(str(server_url / 'page_1'), 'robots_txt')
+
+
+async def test_respects_robots_txt_for_user_agent(server_url: URL, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that the robots.txt rules for the user agent of the crawler apply to the clicked links."""
+    crawler = PlaywrightCrawler(respect_robots_txt_file={'user_agent': 'MyBot'})
+    robots_txt_file = await RobotsTxtFile.from_content(
+        str(server_url / 'robots.txt'), 'User-agent: *\nDisallow: /all\n\nUser-agent: MyBot\nDisallow: /bot'
+    )
+    monkeypatch.setattr(crawler, '_get_robots_txt_file_for_url', AsyncMock(return_value=robots_txt_file))
+
+    links = [f'<div class="link" onclick="location.href = `{url}`"></div>' for url in ('/all', '/bot')]
+    results = await _crawl_clicked(server_url, ''.join(links), crawler=crawler)
+
+    assert set(results) == {'/all'}
 
 
 async def test_enqueues_to_other_queue(server_url: URL) -> None:
