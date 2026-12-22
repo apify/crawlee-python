@@ -4,6 +4,8 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
+from yarl import URL
+
 from crawlee.crawlers import PlaywrightCrawler
 from crawlee.crawlers._playwright import _playwright_crawler
 from crawlee.crawlers._playwright._utils import DownloadCollector
@@ -13,7 +15,6 @@ from tests.integration.server import generate_file_content
 
 if TYPE_CHECKING:
     import pytest
-    from yarl import URL
 
     from crawlee.crawlers import (
         BasicCrawlingContext,
@@ -133,6 +134,55 @@ async def test_navigation_that_starts_download_does_not_penalize_session(server_
 
         assert len(sessions) == 2
         assert all(session.is_usable for session in sessions)
+
+
+async def test_navigation_that_starts_download_counts_session_use(server_url: URL) -> None:
+    """Test that a session that only downloads files is replaced once it reaches its usage limit."""
+    session_ids = list[str]()
+
+    async with SessionPool(max_pool_size=1, create_session_settings={'max_usage_count': 1}) as session_pool:
+        crawler = PlaywrightCrawler(session_pool=session_pool, max_request_retries=1)
+
+        @crawler.router.default_handler
+        async def request_handler(_context: PlaywrightCrawlingContext) -> None:
+            pass
+
+        async def record_session(context: BasicCrawlingContext, _error: Exception) -> None:
+            session_ids.append(context.session.id)
+
+        crawler.error_handler(record_session)
+        crawler.failed_request_handler(record_session)
+
+        await crawler.run([_file_url(server_url)])
+
+    assert len(session_ids) == 2
+    assert session_ids[0] != session_ids[1]
+
+
+async def test_error_response_with_attachment_marks_session_bad(
+    server_url: URL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that an error response with an attachment header, which downloads no file, marks the session as bad."""
+    monkeypatch.setattr(_playwright_crawler, '_DOWNLOAD_EVENT_TIMEOUT', timedelta(milliseconds=500))
+    sessions = list[ISession]()
+
+    async with SessionPool(create_session_settings={'max_error_score': 1}) as session_pool:
+        crawler = PlaywrightCrawler(session_pool=session_pool, max_request_retries=0)
+
+        @crawler.router.default_handler
+        async def request_handler(_context: PlaywrightCrawlingContext) -> None:
+            pass
+
+        @crawler.failed_request_handler
+        async def failed_request_handler(context: BasicCrawlingContext, error: Exception) -> None:
+            assert isinstance(error, DownloadStartedError)
+            assert error.download is None
+            sessions.append(context.session)
+
+        await crawler.run([str(URL(_file_url(server_url)).update_query(status=403))])
+
+        [session] = sessions
+        assert not session.is_usable
 
 
 async def test_navigation_that_starts_download_without_event(server_url: URL, monkeypatch: pytest.MonkeyPatch) -> None:

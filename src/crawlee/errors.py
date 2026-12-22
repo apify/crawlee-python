@@ -118,13 +118,15 @@ class ProxyError(SessionError):
 class DownloadStartedError(Exception):
     """Raised when a browser navigation starts a file download, so there is no page to pass to the request handler.
 
-    The request is retried like after any other error, but the session isn't marked as bad.
+    The request is retried like after any other error. The session is marked as good if the browser reported the
+    download, and as bad otherwise.
     """
 
     def __init__(self, message: str, *, download: Download | None = None) -> None:
         super().__init__(message)
         self.download = download
-        """The Playwright `Download` object of the file, or `None` if the browser didn't report it in time.
+        """The Playwright `Download` object of the file, or `None` if the browser didn't report it. This happens in
+        Chromium when an error response, such as 403, has a `Content-Disposition: attachment` header.
 
         Save the file in the error handler or in the failed request handler. It may be deleted after they finish.
         """

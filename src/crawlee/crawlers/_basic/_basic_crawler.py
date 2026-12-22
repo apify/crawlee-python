@@ -1675,12 +1675,15 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             context.request.state = RequestState.ERROR
             raise
 
-        # A session error has already retired the session, and a download says nothing about the session. The router
-        # looks up the route after the navigation, so a missing route counts as a good use of the session, the same as
-        # a handled request.
-        if isinstance(error, MissingRouteError):
+        # The router looks up the route after the navigation, so a missing route counts as a good use of the session,
+        # the same as a handled request. So does a navigation that downloads a file. Without the file, the response may
+        # be an error with an attachment header, which Chromium also reports as a download.
+        file_downloaded = isinstance(error, DownloadStartedError) and error.download is not None
+
+        # A session error has already retired the session.
+        if isinstance(error, MissingRouteError) or file_downloaded:
             context.session.mark_good()
-        elif mark_session_bad and not isinstance(error, (SessionError, DownloadStartedError)):
+        elif mark_session_bad and not isinstance(error, SessionError):
             context.session.mark_bad()
 
     async def _handle_failed_request(self, context: TCrawlingContext | BasicCrawlingContext, error: Exception) -> None:

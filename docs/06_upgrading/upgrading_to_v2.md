@@ -1309,7 +1309,7 @@ The proxy of the new session applies to the retry only with `use_incognito_pages
 
 ### `PlaywrightCrawler` raises `DownloadStartedError` on downloads in navigation
 
-When a navigation turns into a file download, `PlaywrightCrawler` raises a `DownloadStartedError`, with Playwright's `Error` as its cause. The `error_handler` and the `failed_request_handler` get the `DownloadStartedError`, which has the file in its `download` attribute. The request is retried like after any other error, but the session isn't marked bad. In v1, the request failed with Playwright's `Error`, and the session was marked bad.
+When a navigation turns into a file download, `PlaywrightCrawler` raises a `DownloadStartedError`, with Playwright's `Error` as its cause. The `error_handler` and the `failed_request_handler` get the `DownloadStartedError`, which has the file in its `download` attribute. The request is retried like after any other error, but the session isn't marked bad. If the browser reports no file, `download` is `None` and the session is marked bad. In v1, the request failed with Playwright's `Error`, and the session was marked bad.
 
 If your error handlers check for Playwright's `Error` on such requests, check for `DownloadStartedError` instead. For an example, see [Downloading files](../concepts/playwright-crawler#downloading-files).
 
