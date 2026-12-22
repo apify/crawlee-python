@@ -7,7 +7,7 @@ import inspect
 import random
 from collections.abc import Awaitable, Callable
 from logging import getLogger
-from typing import TYPE_CHECKING, Literal, cast, overload
+from typing import TYPE_CHECKING, Literal, cast, get_args, overload
 
 from crawlee._utils.context import ensure_context
 from crawlee._utils.docs import docs_group
@@ -94,9 +94,16 @@ class SessionPool:
                 combined with `persist_state_kvs_name`.
 
         Raises:
-            ValueError: If both `proxy_configuration` and a `proxy_info` in `create_session_settings` are passed, or if
-                `create_session_settings` has an `id` and `max_pool_size` is over 1.
+            ValueError: If both `proxy_configuration` and a `proxy_info` in `create_session_settings` are passed, if
+                `create_session_settings` has an `id` and `max_pool_size` is over 1, or if `session_reuse_strategy` is
+                unknown.
         """
+        reuse_strategies = get_args(SessionReuseStrategy)
+        if session_reuse_strategy not in reuse_strategies:
+            raise ValueError(
+                f'session_reuse_strategy must be one of {reuse_strategies}, got {session_reuse_strategy!r}.'
+            )
+
         if proxy_configuration is not None and create_session_settings and 'proxy_info' in create_session_settings:
             raise ValueError(
                 'Both `proxy_configuration` and a `proxy_info` in `create_session_settings` were passed to the session '

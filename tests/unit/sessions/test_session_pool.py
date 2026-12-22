@@ -294,6 +294,12 @@ async def test_get_session_reuses_after_sweep(monkeypatch: pytest.MonkeyPatch) -
         assert session_pool.session_count == 1
 
 
+def test_unknown_reuse_strategy_raises() -> None:
+    """Test that the pool rejects an unknown `session_reuse_strategy`."""
+    with pytest.raises(ValueError, match='session_reuse_strategy'):
+        SessionPool(session_reuse_strategy='round_robin')  # ty: ignore[invalid-argument-type]
+
+
 async def test_round_robin_cycles_in_order() -> None:
     """Test that a round-robin pool fills up, then cycles through its sessions in order, from the first after reset."""
     async with SessionPool(

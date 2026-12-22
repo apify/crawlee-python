@@ -81,6 +81,8 @@ The <ApiLink to="class/SessionPool#__init__">`session_reuse_strategy`</ApiLink> 
 - `'round-robin'` fills the pool the same way, and then cycles through its sessions in order. Every session gets an even share of the requests, so the sessions reach their `max_usage_count` at about the same time.
 - `'use-until-failure'` returns the same session until it's no longer usable, for example because a block retired it or it reached its `max_usage_count`, and only then moves on to another one. It keeps one IP address and its cookies for as long as possible.
 
+With `'use-until-failure'`, all concurrent requests share one session. A use counts only when its request finishes, so the session can handle more requests than its `max_usage_count`. A retry also gets the same session as long as it's usable, so an error other than <ApiLink to="class/SessionError">`SessionError`</ApiLink> usually doesn't switch it. To move on to another session, raise `SessionError` in the request handler, or call `context.session.retire()` in the <ApiLink to="class/BasicCrawler#error_handler">`error_handler`</ApiLink>.
+
 <RunnableCodeBlock className="language-python" language="python">
     {ReuseStrategySource}
 </RunnableCodeBlock>
