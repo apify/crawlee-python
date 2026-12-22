@@ -1,5 +1,7 @@
 import asyncio
 
+from playwright.async_api import Error as PlaywrightError
+
 from crawlee.crawlers import (
     BasicCrawlingContext,
     PlaywrightCrawler,
@@ -32,9 +34,15 @@ async def main() -> None:
         if not isinstance(error, DownloadStartedError) or error.download is None:
             return
 
-        # Wait for the download to finish and save the file to the default
-        # key-value store.
-        path = await error.download.path()
+        # Wait for the download to finish. If it fails, return, so that the request
+        # is retried.
+        try:
+            path = await error.download.path()
+        except PlaywrightError as exc:
+            context.log.warning('Download of %s failed: %s', context.request.url, exc)
+            return
+
+        # Save the file to the default key-value store.
         kvs = await context.get_key_value_store()
         await kvs.set_value(
             key=sanitize_key(error.download.suggested_filename),
