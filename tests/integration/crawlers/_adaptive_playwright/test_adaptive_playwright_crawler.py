@@ -1171,6 +1171,37 @@ async def test_adaptive_context_parse_with_static_parser_parsel(test_urls: list[
     )
 
 
+async def test_adaptive_context_parse_with_static_parser_shadow_roots_and_iframes(server_url: URL) -> None:
+    """Test `context.parse_with_static_parser` sees the content of shadow roots and iframes in the browser."""
+    content = """
+<div id="host"></div>
+<iframe srcdoc="<p id='in-frame'>Inside iframe</p>"></iframe>
+<script>
+    document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<p id="in-shadow">Inside shadow</p>';
+</script>
+"""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        max_request_retries=1,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['client only']), detection_probability_recommendation=cycle([0])
+        ),
+    )
+    results: dict[str, list[str]] = {}
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        await context.page.frames[-1].wait_for_selector('#in-frame')
+        parsed = await context.parse_with_static_parser()
+        results['shadow'] = parsed.css('#host > #in-shadow::text').getall()
+        results['iframe'] = parsed.css('.crawlee-iframe-replacement > #in-frame::text').getall()
+        ignored = await context.parse_with_static_parser(ignore_shadow_roots=True, ignore_iframes=True)
+        results['ignored'] = ignored.css('#in-shadow, #in-frame').getall()
+
+    await crawler.run([str(server_url.with_path('echo_content').with_query(content=content))])
+
+    assert results == {'shadow': ['Inside shadow'], 'iframe': ['Inside iframe'], 'ignored': []}
+
+
 async def test_adaptive_context_helpers_on_changed_selector(test_urls: list[str]) -> None:
     """Test that context helpers work on latest version of the page.
 

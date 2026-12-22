@@ -11,6 +11,7 @@ from crawlee._utils.docs import docs_group
 from crawlee.crawlers import AbstractHttpParser, ParsedHttpCrawlingContext, PlaywrightCrawlingContext
 from crawlee.crawlers._abstract_http._http_crawling_context import HttpCrawlingContext
 from crawlee.crawlers._playwright._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
+from crawlee.crawlers._playwright._snapshot import get_page_html
 from crawlee.crawlers._playwright._types import PlaywrightHttpResponse
 
 if TYPE_CHECKING:
@@ -173,15 +174,26 @@ class AdaptivePlaywrightCrawlingContext(
         )
 
     async def parse_with_static_parser(
-        self, selector: str | None = None, *, timeout: timedelta = timedelta(seconds=5)
+        self,
+        selector: str | None = None,
+        *,
+        timeout: timedelta = timedelta(seconds=5),
+        ignore_shadow_roots: bool = False,
+        ignore_iframes: bool = False,
     ) -> TStaticParseResult:
         """Parse whole page with static parser. If `selector` argument is used, wait for selector first.
 
         If element is not found within timeout, TimeoutError is raised.
 
+        When the page was crawled with `PlaywrightCrawler`, the content of open shadow roots is appended to its host
+        element and every iframe is replaced by a `<div class="crawlee-iframe-replacement">` element holding the body
+        of the iframe's document, so the static parser can select it.
+
         Args:
             selector: css selector to be used to locate specific element on page.
             timeout: timeout that defines how long the function wait for the selector to appear.
+            ignore_shadow_roots: Leave out the content of shadow roots.
+            ignore_iframes: Leave iframes as they are, without their content.
 
         Returns:
             Result of used static parser `parse_text` method.
@@ -189,7 +201,10 @@ class AdaptivePlaywrightCrawlingContext(
         if selector:
             await self.wait_for_selector(selector, timeout=timeout)
         if self._page:
-            return await self._static_parser.parse_text(await self.page.content())
+            html = await get_page_html(
+                self.page, ignore_shadow_roots=ignore_shadow_roots, ignore_iframes=ignore_iframes
+            )
+            return await self._static_parser.parse_text(html)
         return self.parsed_content
 
     @classmethod
