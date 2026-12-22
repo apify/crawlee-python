@@ -18,6 +18,10 @@ async def main() -> None:
     async def request_handler(context: PlaywrightCrawlingContext) -> None:
         context.log.info('Processing %s ...', context.request.url)
 
+        # Click the link of the first source archive, which starts a download.
+        async with context.page.expect_download():
+            await context.page.locator('a[href$=".tgz"]').first.click()
+
         # List the files that the page started to download.
         for download in context.list_downloads():
             context.log.info('The page downloads %s', download.suggested_filename)
@@ -42,7 +46,7 @@ async def main() -> None:
 
     await crawler.run(
         [
-            'https://github.com/apify/crawlee-python',
+            'https://www.python.org/downloads/source/',
             'https://github.com/apify/crawlee-python/archive/refs/tags/v1.0.0.zip',
         ]
     )

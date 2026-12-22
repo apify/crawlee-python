@@ -112,7 +112,7 @@ class DownloadStartedError(Exception):
     The request is retried like after any other error, but the session isn't marked as bad.
     """
 
-    def __init__(self, message: str, download: Download | None = None) -> None:
+    def __init__(self, message: str, *, download: Download | None = None) -> None:
         super().__init__(message)
         self.download = download
         """The Playwright `Download` object of the file, or `None` if the browser didn't report it in time.

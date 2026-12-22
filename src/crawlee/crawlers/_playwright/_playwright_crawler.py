@@ -454,7 +454,7 @@ class PlaywrightCrawler(
                 raise ProxyError(exc.message) from exc
             if 'Download is starting' in exc.message:
                 download = await download_collector.wait_for_download(_DOWNLOAD_EVENT_TIMEOUT)
-                raise DownloadStartedError(exc.message, download) from exc
+                raise DownloadStartedError(exc.message, download=download) from exc
             raise
 
         if response is None:

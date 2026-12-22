@@ -40,7 +40,7 @@ class DownloadCollector:
 
     async def wait_for_download(self, timeout: timedelta) -> Download | None:
         """Wait until the page starts a download and return the latest one, or `None` if the timeout expires first."""
-        with suppress(asyncio.TimeoutError):
+        with suppress(TimeoutError):
             await asyncio.wait_for(self._download_started.wait(), timeout.total_seconds())
         return self._downloads[-1] if self._downloads else None
 

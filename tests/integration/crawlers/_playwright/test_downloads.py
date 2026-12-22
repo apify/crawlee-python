@@ -4,10 +4,9 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
-from playwright.async_api import Page
-
 from crawlee.crawlers import PlaywrightCrawler
 from crawlee.crawlers._playwright import _playwright_crawler
+from crawlee.crawlers._playwright._utils import DownloadCollector
 from crawlee.errors import DownloadStartedError
 from crawlee.sessions import ISession, SessionPool
 from tests.integration.server import generate_file_content
@@ -139,7 +138,8 @@ async def test_navigation_that_starts_download_does_not_penalize_session(server_
 async def test_navigation_that_starts_download_without_event(server_url: URL, monkeypatch: pytest.MonkeyPatch) -> None:
     """Test that the error has no download when the browser does not report it in time."""
     monkeypatch.setattr(_playwright_crawler, '_DOWNLOAD_EVENT_TIMEOUT', timedelta(milliseconds=50))
-    monkeypatch.setattr(Page, 'on', Mock())
+    # Ignore the download event, but keep the page's other listeners.
+    monkeypatch.setattr(DownloadCollector, '_handle_download', Mock())
     crawler = PlaywrightCrawler(max_request_retries=0)
     errors = list[Exception]()
 
