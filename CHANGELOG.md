@@ -4,7 +4,9 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
-## 1.11.9 - **not yet released**
+<!-- git-cliff-unreleased-end -->
+
+## [1.11.9](https://github.com/apify/crawlee-python/releases/tag/v1.11.9) (2026-12-22)
 
 ### 🐛 Bug Fixes
 
@@ -14,8 +16,6 @@ All notable changes to this project will be documented in this file.
 - **sitemap:** Skip unparsable URLs in `SitemapRequestLoader` ([#2787](https://github.com/apify/crawlee-python/pull/2787)) ([add73e3](https://github.com/apify/crawlee-python/commit/add73e39486b7d7b8d35a58d66c62838914c1df9)) by [@vdusek](https://github.com/vdusek)
 - **file-system:** Skip non-UTF-8 files and directories in storage clients ([#2786](https://github.com/apify/crawlee-python/pull/2786)) ([ea29a1a](https://github.com/apify/crawlee-python/commit/ea29a1ad3be209eb780de86e6e6137be199849c6)) by [@vdusek](https://github.com/vdusek)
 - Skip URLs that make `yarl` raise `IndexError` ([#2784](https://github.com/apify/crawlee-python/pull/2784)) ([a8e8f72](https://github.com/apify/crawlee-python/commit/a8e8f727720398dd14ec4b2fd4bda70b146e4c4e)) by [@vdusek](https://github.com/vdusek)
-
-<!-- git-cliff-unreleased-end -->
 
 ## [1.11.8](https://github.com/apify/crawlee-python/releases/tag/v1.11.8) (2026-12-18)
 
