@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from crawlee.browsers import PlaywrightBrowserPlugin
+from crawlee.fingerprint_suite import DefaultFingerprintGenerator
 
 
 async def test_initial_state() -> None:
@@ -146,3 +147,68 @@ async def test_enter_during_exit_raises(monkeypatch: pytest.MonkeyPatch) -> None
 
     release_stop.set()
     await exit_task
+
+
+@pytest.mark.parametrize(
+    ('args', 'expected_args'),
+    [
+        pytest.param(None, ['--disable-blink-features=AutomationControlled'], id='no-args'),
+        pytest.param(
+            ['--mute-audio'], ['--mute-audio', '--disable-blink-features=AutomationControlled'], id='other-args'
+        ),
+        pytest.param(
+            ['--disable-blink-features=IdleDetection'],
+            ['--disable-blink-features=IdleDetection,AutomationControlled'],
+            id='other-disabled-blink-feature',
+        ),
+        pytest.param(
+            ['--disable-blink-features=AutomationControlled'],
+            ['--disable-blink-features=AutomationControlled'],
+            id='already-disabled',
+        ),
+    ],
+)
+async def test_chromium_disables_automation_controlled(args: list[str] | None, expected_args: list[str]) -> None:
+    """Chromium launches with the `AutomationControlled` blink feature disabled, keeping the args passed in."""
+    launch_options = {'args': args} if args is not None else {}
+    plugin = PlaywrightBrowserPlugin(browser_type='chromium', browser_launch_options=launch_options)
+
+    assert plugin.browser_launch_options['args'] == expected_args
+
+
+async def test_firefox_launch_args_unchanged() -> None:
+    """Non-Chromium browsers launch with the args passed in, without Chromium-only flags."""
+    plugin = PlaywrightBrowserPlugin(browser_type='firefox', browser_launch_options={'args': ['--kiosk']})
+
+    assert plugin.browser_launch_options['args'] == ['--kiosk']
+
+
+@pytest.mark.parametrize(
+    ('context_options', 'expected_user_agent'),
+    [
+        pytest.param(None, 'MyBot/1.0', id='launch-arg'),
+        pytest.param({'user_agent': 'Mine/1.0'}, 'Mine/1.0', id='explicit-context-option'),
+    ],
+)
+async def test_chromium_user_agent_arg_kept_in_contexts(
+    context_options: dict[str, str] | None, expected_user_agent: str
+) -> None:
+    """The user agent of a `--user-agent` launch argument is used for the browser contexts."""
+    plugin = PlaywrightBrowserPlugin(
+        browser_type='chromium',
+        browser_launch_options={'args': ['--user-agent=MyBot/1.0']},
+        browser_new_context_options=context_options,
+    )
+
+    assert plugin.browser_new_context_options['user_agent'] == expected_user_agent
+
+
+async def test_chromium_user_agent_arg_not_used_with_fingerprint_generator() -> None:
+    """With a fingerprint generator, a `--user-agent` launch argument doesn't replace the fingerprint's user agent."""
+    plugin = PlaywrightBrowserPlugin(
+        browser_type='chromium',
+        browser_launch_options={'args': ['--user-agent=MyBot/1.0']},
+        fingerprint_generator=DefaultFingerprintGenerator(),
+    )
+
+    assert 'user_agent' not in plugin.browser_new_context_options
