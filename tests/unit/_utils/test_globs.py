@@ -14,8 +14,6 @@ from crawlee._utils.globs import Glob, _translate, matches_url_pattern
 # `fnmatch` must agree on them.
 CANDIDATES = ['a', 'b', 'c', 'd', 'e', 'z', '-', ']', '[', '!', '^', '&', '_', '\\', 'ab', 'a[b', '[!]', '[]']
 
-NOT_ON_WINDOWS = pytest.mark.skipif(sys.platform == 'win32', reason='The backslash is a path separator on Windows.')
-
 
 def test_asterisk() -> None:
     glob = Glob('foo/*')
@@ -61,8 +59,8 @@ def test_double_asteritsk() -> None:
             # An unescaped `&&` matches the same names, but `re` warns that it may become a set operation.
             marks=pytest.mark.filterwarnings('error::FutureWarning'),
         ),
-        pytest.param('[\\]', {'\\'}, id='backslash-is-literal', marks=NOT_ON_WINDOWS),
-        pytest.param('[\\-a]', {'\\', ']', '^', '_', 'a'}, id='range-from-backslash', marks=NOT_ON_WINDOWS),
+        pytest.param('[\\]', {'\\'}, id='backslash-is-literal'),
+        pytest.param('[\\-a]', {'\\', ']', '^', '_', 'a'}, id='range-from-backslash'),
     ],
 )
 def test_character_class_matches_like_fnmatch(pattern: str, expected: set[str]) -> None:
@@ -170,6 +168,39 @@ def test_translate_matches_stdlib(pattern: str, kwargs: dict[str, Any]) -> None:
 def test_glob_matches_urls(pattern: str, url: str, *, matches: bool) -> None:
     """A `Glob` built from a URL pattern matches whole URLs segment by segment."""
     assert (Glob(pattern).regexp.match(url) is not None) is matches
+
+
+@pytest.mark.parametrize(
+    ('glob', 'url'),
+    [
+        pytest.param('**', 'https://example.com/a/b', id='only-globstar'),
+        pytest.param('**/*.pdf', 'https://example.com/docs/report.pdf', id='leading-globstar-file-extension'),
+        pytest.param('**/login', 'http://example.com/login', id='leading-globstar-last-segment'),
+        pytest.param('**/docs/**', 'https://example.com/docs/a/intro', id='leading-and-trailing-globstar'),
+        pytest.param('https://example.com/**', 'https://example.com/a//b', id='trailing-globstar-empty-segment'),
+    ],
+)
+def test_globstar_matches_across_the_scheme_separator(glob: str, url: str) -> None:
+    """A `**` matches any segments of a URL, including the empty one between the slashes of `https://`."""
+    assert matches_url_pattern(Glob(glob), url)
+
+
+@pytest.mark.parametrize(
+    ('glob', 'url'),
+    [
+        pytest.param('**/*.pdf', 'https://example.com/docs/report.html', id='other-file-extension'),
+        pytest.param('**/docs/**', 'https://example.com/blog/a', id='other-segment'),
+        pytest.param('**/*', 'https://example.com/.well-known/x', id='dot-segment'),
+    ],
+)
+def test_globstar_does_not_match_other_urls(glob: str, url: str) -> None:
+    """A `**` still requires the rest of the glob to match and skips segments starting with a dot."""
+    assert not matches_url_pattern(Glob(glob), url)
+
+
+def test_backslash_is_not_a_separator() -> None:
+    """Only `/` separates URL segments, so a backslash in a glob does not match `/` on any platform."""
+    assert not matches_url_pattern(Glob('https://example.com/a\\b'), 'https://example.com/a/b')
 
 
 @pytest.mark.parametrize(
