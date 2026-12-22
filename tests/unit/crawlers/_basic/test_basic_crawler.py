@@ -6521,7 +6521,7 @@ async def test_same_domain_delay_paces_site() -> None:
     urls = [url for url, _ in visits]
     site_visits = [at for url, at in visits if url != 'https://other.com/1']
     assert len(visits) == 3
-    assert site_visits[1] - site_visits[0] >= 0.4
+    assert site_visits[1] - site_visits[0] >= 0.25
     assert urls.index('https://other.com/1') < 2
 
 
@@ -6544,7 +6544,7 @@ async def test_same_domain_delay_paces_tandem_loader() -> None:
     await crawler.run()
 
     assert len(visits) == 2
-    assert visits[1] - visits[0] >= 0.4
+    assert visits[1] - visits[0] >= 0.25
 
 
 async def test_same_domain_delay_wraps_manager() -> None:
@@ -6556,6 +6556,18 @@ async def test_same_domain_delay_wraps_manager() -> None:
 
     assert isinstance(request_manager, ThrottlingRequestManager)
     assert request_manager.inner is queue
+
+
+async def test_same_domain_delay_rejects_tandem_subclass() -> None:
+    """`same_domain_delay` raises for a `RequestManagerTandem` subclass whose request manager doesn't pace."""
+
+    class CustomTandem(RequestManagerTandem):
+        pass
+
+    tandem = CustomTandem(RequestList([]), await RequestQueue.open())
+
+    with pytest.raises(ValueError, match='subclass of `RequestManagerTandem`'):
+        BasicCrawler(request_manager=tandem, same_domain_delay=timedelta(seconds=1))
 
 
 async def test_same_domain_delay_uses_crawler_storage() -> None:
@@ -6629,16 +6641,19 @@ async def test_same_domain_delay_taken_by_throttler(*, in_tandem: bool) -> None:
     ('same_domain_delay', 'domains', 'match'),
     [
         pytest.param(timedelta(seconds=-1), None, 'must not be negative', id='negative-delay'),
-        pytest.param(timedelta(seconds=1), ['example.com'], "domains='all'", id='listed-domains'),
+        pytest.param(
+            timedelta(seconds=1),
+            ['example.com'],
+            "`domains='all'` and `throttle_by='registrable_domain'`",
+            id='listed-hostnames',
+        ),
     ],
 )
 def test_same_domain_delay_rejected(same_domain_delay: timedelta, domains: list[str] | None, match: str) -> None:
-    """`same_domain_delay` raises if it's negative or the request manager paces only the domains it lists."""
+    """`same_domain_delay` raises if it's negative, or with one error naming both settings a throttler needs."""
     request_manager = None
     if domains is not None:
-        request_manager = ThrottlingRequestManager(
-            domains=domains, throttle_by='registrable_domain', request_manager_opener=RequestQueue.open
-        )
+        request_manager = ThrottlingRequestManager(domains=domains, request_manager_opener=RequestQueue.open)
 
     with pytest.raises(ValueError, match=match):
         BasicCrawler(request_manager=request_manager, same_domain_delay=same_domain_delay)

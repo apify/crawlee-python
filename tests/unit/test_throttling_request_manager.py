@@ -918,6 +918,29 @@ async def test_everywhere_interval_raises_floor(
     assert await manager.check_readiness() == WaitingStatus(ready_at=CLOCK_START + expected)
 
 
+async def test_everywhere_interval_runs_from_dispatch(
+    inner_queue: RequestQueue, service_locator: ServiceLocator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A minimum interval for every domain raised after a dispatch holds the domain from that dispatch."""
+    clock = MagicMock(now=Mock(return_value=CLOCK_START))
+    monkeypatch.setattr(f'{MANAGER_MODULE}.datetime', clock)
+    manager = ThrottlingRequestManager(
+        inner_queue,
+        domains='all',
+        throttle_by='registrable_domain',
+        request_manager_opener=RequestQueue.open,
+        service_locator=service_locator,
+    )
+    await manager.add_requests(['https://example.com/1', 'https://example.com/2'])
+
+    assert await manager.fetch_next_request() is not None
+    clock.now.return_value += timedelta(seconds=1)
+    manager.record_pacing_signal(MinIntervalEverywhereSignal(interval=timedelta(seconds=9), scope='registrable_domain'))
+
+    assert await manager.fetch_next_request() is None
+    assert await manager.check_readiness() == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=9))
+
+
 async def test_everywhere_interval_refused_without_domains(
     inner_queue: RequestQueue, service_locator: ServiceLocator
 ) -> None:
@@ -3342,6 +3365,21 @@ async def test_all_domains_inner_request_migrates(
     assert await all_domains_manager._sub_managers[THROTTLED_DOMAIN].get_total_count() == 1
 
 
+async def test_all_domains_floor_paces_inner(
+    all_sites_manager: ThrottlingRequestManager[RequestQueue],
+    inner_queue: RequestQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under `domains='all'`, `min_crawl_delay` paces the requests in `inner` and honors 429s for their site."""
+    monkeypatch.setattr(f'{MANAGER_MODULE}.datetime', MagicMock(now=Mock(return_value=CLOCK_START)))
+    await inner_queue.add_requests(['https://example.com/1', 'https://example.com/2'])
+
+    assert await all_sites_manager.fetch_next_request() is not None
+    assert all_sites_manager.record_pacing_signal(RateLimitedSignal('https://example.com/1')) is True
+    assert await all_sites_manager.fetch_next_request() is None
+    assert await all_sites_manager.check_readiness() == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=60))
+
+
 async def test_all_domains_over_limit_inner_raises(
     all_domains_manager: ThrottlingRequestManager[RequestQueue],
     inner_queue: RequestQueue,
@@ -3367,27 +3405,31 @@ async def test_all_domains_over_limit_inner_raises(
 
 
 @pytest.mark.parametrize(
-    ('domains', 'warnings'),
+    ('domains', 'min_crawl_delay', 'warnings'),
     [
-        pytest.param('all', 1, id='all-domains'),
-        pytest.param([SECOND_THROTTLED_DOMAIN], 0, id='listed-domains'),
+        pytest.param('all', timedelta(0), 1, id='all-domains'),
+        pytest.param('all', timedelta(seconds=1), 0, id='all-domains-with-floor'),
+        pytest.param([SECOND_THROTTLED_DOMAIN], timedelta(0), 0, id='listed-domains'),
     ],
 )
 async def test_inner_requests_warn_once_under_all(
     inner_queue: RequestQueue,
     service_locator: ServiceLocator,
     caplog: pytest.LogCaptureFixture,
+    *,
     domains: list[str] | Literal['all'],
+    min_crawl_delay: timedelta,
     warnings: int,
 ) -> None:
-    """Requests fetched from `inner` log a single warning that they aren't paced, only under `domains='all'`."""
+    """Requests fetched from `inner` warn once that they aren't paced, only under `domains='all'` without a floor."""
     manager: ThrottlingRequestManager[RequestQueue] = ThrottlingRequestManager(
         inner_queue,
         domains=domains,
+        min_crawl_delay=min_crawl_delay,
         request_manager_opener=RequestQueue.open,
         service_locator=service_locator,
     )
-    await inner_queue.add_requests([f'https://{THROTTLED_DOMAIN}/page1', f'https://{THROTTLED_DOMAIN}/page2'])
+    await inner_queue.add_requests([f'https://{THROTTLED_DOMAIN}/page1', f'https://{NON_THROTTLED_DOMAIN}/page1'])
 
     with caplog.at_level(logging.WARNING, logger=MANAGER_MODULE):
         assert await manager.fetch_next_request() is not None

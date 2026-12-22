@@ -468,7 +468,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         Raises:
             ValueError: If both `session_pool` and `proxy_configuration` are passed, if `id` is already in use by
                 another live crawler, if `same_domain_delay` is negative, or if `request_manager` can't apply
-                `same_domain_delay` to every site.
+                `same_domain_delay` to every site, such as a subclass of `RequestManagerTandem` whose request manager
+                doesn't pace every site.
         """
         if same_domain_delay < timedelta(0):
             raise ValueError(f'same_domain_delay must not be negative, got {same_domain_delay}.')
@@ -882,8 +883,26 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     ) -> RequestManager:
         """Hand `same_domain_delay` to the request manager, or wrap the manager in a `ThrottlingRequestManager`."""
         signal = MinIntervalEverywhereSignal(interval=same_domain_delay, scope='registrable_domain')
-        if request_manager is not None and request_manager.record_pacing_signal(signal):
-            return request_manager
+        if request_manager is not None:
+            try:
+                taken = request_manager.record_pacing_signal(signal)
+            except ValueError as e:
+                raise ValueError(
+                    "`same_domain_delay` can't pace every site through the passed request manager. Pass a "
+                    "`ThrottlingRequestManager` with `domains='all'` and `throttle_by='registrable_domain'`, or a "
+                    "request manager that doesn't pace, for the crawler to wrap."
+                ) from e
+            if taken:
+                return request_manager
+
+        # A rebuilt tandem would lose the overrides, and a wrapped one wouldn't deduplicate its loader's requests
+        # against the ones added through the throttler.
+        if isinstance(request_manager, RequestManagerTandem) and type(request_manager) is not RequestManagerTandem:
+            raise ValueError(
+                "`same_domain_delay` can't rebuild a subclass of `RequestManagerTandem` around a throttler. Give the "
+                "tandem a `ThrottlingRequestManager` with `domains='all'` and `throttle_by='registrable_domain'` as "
+                'its request manager instead.'
+            )
 
         # A tandem moves the requests of its loader into its manager, so the throttler goes in between to pace them.
         inner = request_manager
@@ -1197,7 +1216,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                     self._logger_once.log(
                         'This crawl processed no requests - the request manager holds %s %s, all of them already '
                         'handled, and a failed request counts as handled too. Nothing empties a queue between runs, '
-                        'so to crawl them again, purge it (`await queue.purge()`) or use a fresh one '
+                        "so to crawl them again, purge the crawler's request manager "
+                        '(`await (await crawler.get_request_manager()).purge()`) or use a fresh queue '
                         "(e.g. `RequestQueue.open(alias='second-run')`) with a freshly created crawler instance.",
                         handled_count,
                         noun,
