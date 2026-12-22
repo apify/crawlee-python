@@ -9,7 +9,8 @@ from hashlib import sha256
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, NotRequired, Self, cast
 
-from sqlalchemy import CursorResult, case, delete, exists, func, or_, select, update
+from sqlalchemy import Boolean, CursorResult, case, delete, exists, func, literal_column, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 from typing_extensions import override
@@ -342,31 +343,46 @@ class SqlRequestQueueBackend(
                     # Insert in `request_id` order, so concurrent batches lock the rows they insert in the same order.
                     insert_values.sort(key=lambda value: value['request_id'])
 
-                    if forefront:
-                        # Requests already in the queue only move to the front, also ones that another client added
-                        # after the read above. They're updated before the insert to avoid a deadlock of two concurrent
-                        # adds on MySQL and MariaDB.
-                        sequence_number_by_id = {
-                            value['request_id']: value['sequence_number'] for value in insert_values
-                        }
-                        move_stmt = (
-                            update(self._ITEM_TABLE)
-                            .where(
-                                self._ITEM_TABLE.request_queue_id == self._id,
-                                self._ITEM_TABLE.request_id.in_(list(sequence_number_by_id)),
-                                self._ITEM_TABLE.is_handled == False,  # noqa: E712
+                    if forefront and self._storage_backend.get_dialect_name() == 'postgresql':
+                        # One upsert inserts the new requests and moves the queued ones to the front, also ones that
+                        # another client added after the read above. It locks every row in `request_id` order, so
+                        # concurrent forefront adds of the same requests don't deadlock. Only an inserted row has
+                        # `xmax = 0`, so the returned flags count the new requests.
+                        insert_stmt = pg_insert(self._ITEM_TABLE).values(insert_values)
+                        upsert_stmt = insert_stmt.on_conflict_do_update(
+                            index_elements=[self._ITEM_TABLE.request_id, self._ITEM_TABLE.request_queue_id],
+                            set_={'sequence_number': insert_stmt.excluded.sequence_number},
+                            where=self._ITEM_TABLE.is_handled == False,  # noqa: E712
+                        ).returning(literal_column('xmax = 0', Boolean))
+                        result = await session.execute(upsert_stmt)
+                        inserted_flags = result.scalars().all()
+                        new_request_count += inserted_flags.count(True)
+                    else:
+                        if forefront:
+                            # Requests already in the queue only move to the front, also ones that another client added
+                            # after the read above. They're updated before the insert to avoid a deadlock of two
+                            # concurrent adds on MySQL and MariaDB.
+                            sequence_number_by_id = {
+                                value['request_id']: value['sequence_number'] for value in insert_values
+                            }
+                            move_stmt = (
+                                update(self._ITEM_TABLE)
+                                .where(
+                                    self._ITEM_TABLE.request_queue_id == self._id,
+                                    self._ITEM_TABLE.request_id.in_(list(sequence_number_by_id)),
+                                    self._ITEM_TABLE.is_handled == False,  # noqa: E712
+                                )
+                                .values(sequence_number=case(sequence_number_by_id, value=self._ITEM_TABLE.request_id))
+                                .execution_options(synchronize_session=False)
                             )
-                            .values(sequence_number=case(sequence_number_by_id, value=self._ITEM_TABLE.request_id))
-                            .execution_options(synchronize_session=False)
-                        )
-                        await session.execute(move_stmt)
+                            await session.execute(move_stmt)
 
-                    # A request already in the queue isn't inserted again, so the row count is the number of new
-                    # requests, also when another client adds the same request at the same time.
-                    insert_stmt_with_ignore = self._build_insert_stmt_with_ignore(self._ITEM_TABLE, insert_values)
-                    result = await session.execute(insert_stmt_with_ignore)
-                    result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
-                    new_request_count += result.rowcount
+                        # A request already in the queue isn't inserted again, so the row count is the number of new
+                        # requests, also when another client adds the same request at the same time.
+                        insert_stmt_with_ignore = self._build_insert_stmt_with_ignore(self._ITEM_TABLE, insert_values)
+                        result = await session.execute(insert_stmt_with_ignore)
+                        result = cast('CursorResult', result) if not isinstance(result, CursorResult) else result
+                        new_request_count += result.rowcount
 
                 await self._add_buffer_record(
                     session,
