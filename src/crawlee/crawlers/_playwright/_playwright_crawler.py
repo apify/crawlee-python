@@ -22,7 +22,7 @@ from crawlee._utils.time import SharedTimeout
 from crawlee._utils.urls import is_url_absolute, to_absolute_url_iterator
 from crawlee.browsers import BrowserPool
 from crawlee.crawlers._basic import BasicCrawler, BasicCrawlerOptions, ContextPipeline
-from crawlee.errors import ProxyError, RequestThrottledError, SessionError
+from crawlee.errors import DownloadStartedError, ProxyError, RequestThrottledError, SessionError
 from crawlee.fingerprint_suite import DefaultFingerprintGenerator, FingerprintGenerator, HeaderGeneratorOptions
 from crawlee.fingerprint_suite._header_generator import fingerprint_browser_type_from_playwright_browser_type
 from crawlee.http_clients import ImpitHttpClient
@@ -35,14 +35,14 @@ from ._playwright_http_client import PlaywrightHttpClient, browser_page_context
 from ._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
 from ._playwright_pre_nav_crawling_context import PlaywrightPreNavCrawlingContext
 from ._types import BlockRequestsFunction, ClickOptions, EnqueueLinksByClickingElementsFunction, GotoOptions
-from ._utils import NavigationRequestInterceptor, block_requests, infinite_scroll
+from ._utils import DownloadCollector, NavigationRequestInterceptor, block_requests, infinite_scroll
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
     from pathlib import Path
     from typing import Unpack
 
-    from playwright.async_api import Page, Response
+    from playwright.async_api import Download, Page, Response
 
     from crawlee import RequestTransformAction
     from crawlee._types import (
@@ -67,6 +67,9 @@ _FIREFOX_PROXY_ERRORS = [
     'NS_ERROR_PROXY_',
     'NS_ERROR_UNKNOWN_PROXY_HOST',
 ]
+
+_DOWNLOAD_EVENT_TIMEOUT = timedelta(seconds=5)
+"""How long to wait for the `download` event, which can come after the error of the navigation that started it."""
 
 
 @docs_group('Crawlers')
@@ -304,8 +307,9 @@ class PlaywrightCrawler(
         self,
         context: TPreNavContext,
         response: Response,
+        list_downloads: Callable[[], list[Download]],
     ) -> TPostNavContext:
-        """Build the post-navigation context by adding Playwright response."""
+        """Build the post-navigation context by adding Playwright response and the downloads of the page."""
         return cast(
             'TPostNavContext',
             self._POST_NAV_CONTEXT_CLASS(
@@ -324,6 +328,7 @@ class PlaywrightCrawler(
                 block_requests=context.block_requests,
                 goto_options=context.goto_options,
                 response=response,
+                list_downloads=list_downloads,
             ),
         )
 
@@ -351,6 +356,7 @@ class PlaywrightCrawler(
                 page=context.page,
                 goto_options=context.goto_options,
                 response=context.response,
+                list_downloads=context.list_downloads,
                 infinite_scroll=lambda: infinite_scroll(context.page),
                 extract_links=extract_links,
                 enqueue_links=self._create_enqueue_links_function(context, extract_links),
@@ -396,6 +402,7 @@ class PlaywrightCrawler(
             ValueError: If the browser pool is not initialized.
             SessionError: If the URL cannot be loaded by the browser.
             ProxyError: If the navigation fails because of the proxy.
+            DownloadStartedError: If the navigation starts a file download.
             TimeoutError: If navigation does not succeed within the navigation timeout.
 
         Yields:
@@ -437,6 +444,8 @@ class PlaywrightCrawler(
             )
             await interceptor.register()
 
+        download_collector = DownloadCollector(context.page)
+
         try:
             async with self._shared_navigation_timeouts[id(context.request)] as remaining_timeout:
                 response = await context.page.goto(
@@ -448,6 +457,9 @@ class PlaywrightCrawler(
         except playwright.async_api.Error as exc:
             if any(needle in exc.message for needle in (*ROTATE_PROXY_ERRORS, *_FIREFOX_PROXY_ERRORS)):
                 raise ProxyError(exc.message) from exc
+            if 'Download is starting' in exc.message:
+                download = await download_collector.wait_for_download(_DOWNLOAD_EVENT_TIMEOUT)
+                raise DownloadStartedError(exc.message, download=download) from exc
             raise
 
         if response is None:
@@ -456,7 +468,7 @@ class PlaywrightCrawler(
         # Set the loaded URL to the actual URL after redirection.
         context.request.loaded_url = context.page.url
 
-        yield self._build_post_nav_context(context, response=response)
+        yield self._build_post_nav_context(context, response=response, list_downloads=download_collector.list_downloads)
 
     def _create_extract_links_function(self, context: TPostNavContext) -> ExtractLinksFunction:
         """Create a callback function for extracting links from context.

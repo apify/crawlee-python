@@ -5,7 +5,9 @@ from contextlib import suppress
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from playwright.async_api import Page, Route
+    from datetime import timedelta
+
+    from playwright.async_api import Download, Page, Route
     from playwright.async_api import Request as PlaywrightRequest
 
     from crawlee._types import HttpHeaders, HttpMethod, HttpPayload
@@ -22,6 +24,29 @@ _DEFAULT_BLOCK_REQUEST_URL_PATTERNS = [
     '.pdf',
     '.zip',
 ]
+
+
+class DownloadCollector:
+    """Collects the downloads that a page starts."""
+
+    def __init__(self, page: Page) -> None:
+        self._downloads: list[Download] = []
+        self._download_started = asyncio.Event()
+        page.on('download', self._handle_download)
+
+    def list_downloads(self) -> list[Download]:
+        """Get the downloads started so far, in the order they started."""
+        return list(self._downloads)
+
+    async def wait_for_download(self, timeout: timedelta) -> Download | None:
+        """Wait until the page starts a download and return the latest one, or `None` if the timeout expires first."""
+        with suppress(TimeoutError):
+            await asyncio.wait_for(self._download_started.wait(), timeout.total_seconds())
+        return self._downloads[-1] if self._downloads else None
+
+    def _handle_download(self, download: Download) -> None:
+        self._downloads.append(download)
+        self._download_started.set()
 
 
 class NavigationRequestInterceptor:

@@ -16,6 +16,7 @@ import BrowserPoolLaunchHooksExample from '!!raw-loader!roa-loader!./code_exampl
 import BrowserPoolPageHooksExample from '!!raw-loader!roa-loader!./code_examples/playwright_crawler/browser_pool_page_hooks_example.py';
 import PluginBrowserConfigExample from '!!raw-loader!./code_examples/playwright_crawler/plugin_browser_configuration_example.py';
 import BlockRequestsExample from '!!raw-loader!roa-loader!./code_examples/playwright_crawler/playwright_block_requests.py';
+import DownloadFilesExample from '!!raw-loader!roa-loader!./code_examples/playwright_crawler/download_files_example.py';
 import CaptureScreenshotExample from '!!raw-loader!roa-loader!./code_examples/playwright_crawler/capture_screenshot_using_playwright.py';
 
 A <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> is a browser-based crawler. In contrast to HTTP-based crawlers like <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> or <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink>, it uses a real browser to render pages and extract data. It is built on top of the [Playwright](https://playwright.dev/python/) browser automation library. While browser-based crawlers are typically slower and less efficient than HTTP-based crawlers, they can handle dynamic, client-side rendered sites that standard HTTP-based crawlers cannot manage.
@@ -117,6 +118,20 @@ You can replace the default patterns with your own by providing `url_patterns`, 
 
 <RunnableCodeBlock className="language-python" language="python">
     {BlockRequestsExample}
+</RunnableCodeBlock>
+
+## Downloading files
+
+The <ApiLink to="class/PlaywrightCrawlingContext#list_downloads">`list_downloads`</ApiLink> helper returns the [downloads](https://playwright.dev/python/docs/api/class-download) that the page has started, during the navigation or later in the request handler.
+
+When the URL of a request is itself a file that the browser downloads, there is no page to process, so the request handler doesn't run. The navigation fails with a <ApiLink to="class/DownloadStartedError">`DownloadStartedError`</ApiLink>, which has the file in its `download` attribute. Set `no_retry` in the error handler to skip another attempt, and save the file in the failed request handler. The error handler doesn't run on the last attempt, but the failed request handler always runs for such a request. Unlike other errors, this one doesn't mark the session as bad, unless the browser reports no file and `download` is `None`.
+
+A download can fail before it finishes, and then its `path` and `save_as` methods raise Playwright's `Error`. Check its `failure` method first, since an exception raised in these handlers stops the crawler.
+
+The browser may delete the files once the request is processed, so save them in the handlers. If you know in advance that the URLs are files and don't need a browser, use <ApiLink to="class/FileDownloadCrawler">`FileDownloadCrawler`</ApiLink>, which is much faster.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {DownloadFilesExample}
 </RunnableCodeBlock>
 
 ## Capturing screenshots
