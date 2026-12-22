@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from crawlee.browsers import PlaywrightBrowserPlugin
+from crawlee.fingerprint_suite import DefaultFingerprintGenerator
 
 
 async def test_initial_state() -> None:
@@ -200,3 +201,14 @@ async def test_chromium_user_agent_arg_kept_in_contexts(
     )
 
     assert plugin.browser_new_context_options['user_agent'] == expected_user_agent
+
+
+async def test_chromium_user_agent_arg_not_used_with_fingerprint_generator() -> None:
+    """With a fingerprint generator, a `--user-agent` launch argument doesn't replace the fingerprint's user agent."""
+    plugin = PlaywrightBrowserPlugin(
+        browser_type='chromium',
+        browser_launch_options={'args': ['--user-agent=MyBot/1.0']},
+        fingerprint_generator=DefaultFingerprintGenerator(),
+    )
+
+    assert 'user_agent' not in plugin.browser_new_context_options

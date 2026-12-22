@@ -122,7 +122,8 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
                 self._browser_launch_options.get('args')
             )
         self._browser_new_context_options = dict(browser_new_context_options or {})
-        if browser_type == 'chromium':
+        # A fingerprint sets its own user agent in the page scripts, so the contexts have to use that one.
+        if browser_type == 'chromium' and fingerprint_generator is None:
             launch_user_agent = next(
                 (
                     arg.split('=', 1)[1]
