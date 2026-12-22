@@ -2015,9 +2015,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         self._logger.debug('Processing request', extra=request_log_extra(request))
 
-        # TODO: Revisit the session binding with the error handling sync and the session reuse strategies.
+        # TODO: Revisit the session binding with the error handling sync.
         # https://github.com/apify/crawlee-python/issues/1739
-        # https://github.com/apify/crawlee-python/issues/2135
         bound_session_unusable = False
         session_error: Exception | None = None
         try:

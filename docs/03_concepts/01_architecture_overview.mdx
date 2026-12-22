@@ -420,12 +420,12 @@ A session is represented as a <ApiLink to="class/Session">`Session`</ApiLink> ob
 
 The session pool provides automated session lifecycle management:
 
-- Automatic rotation - Retrieves random sessions from the pool and creates new ones as needed.
-- Pool maintenance - Removes retired sessions and maintains the pool at maximum capacity.
+- Automatic rotation - Picks sessions from the pool, randomly by default, and creates new ones as needed.
+- Pool maintenance - Removes retired sessions once the pool is full, to make room for new ones.
 - State persistence - Persists session state to enable recovery across restarts.
 - Configurable limits - Supports custom pool sizes, session settings, and creation functions.
 
-The pool operates as an async context manager, automatically initializing with sessions and cleaning up on exit. It ensures proper session management by rotating sessions based on usage count, expiration time, and custom rules while maintaining optimal pool size.
+The pool operates as an async context manager. On entry it restores the persisted sessions, and on exit it persists its state. It ensures proper session management by rotating sessions based on usage count, expiration time, and custom rules.
 
 See the [Session management](./session-management) page for more information.
 
