@@ -5,7 +5,7 @@ import json
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, Literal, NotRequired
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NotRequired
 
 from redis.exceptions import RedisError, ResponseError
 from typing_extensions import override
@@ -54,6 +54,16 @@ class _QueueMetadataUpdateParams(MetadataUpdateParams):
     recalculate: NotRequired[bool]
 
 
+class _CachedRequest(NamedTuple):
+    """A request that this client has locked in Redis and keeps for a later fetch."""
+
+    request: Request
+
+    blocked_until: tuple[int, ...]
+    """The lock expiries this client may have written for the request last, in milliseconds: the one of the fetch or
+    forefront reclaim, and those of the re-locks whose outcome isn't known."""
+
+
 class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     """Redis implementation of the request queue backend.
 
@@ -98,7 +108,12 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     Lua in Redis fails to unpack about 8000 values."""
 
     _DEFAULT_BLOCK_REQUEST_TIME = timedelta(minutes=3)
-    """How long a fetched request stays blocked unless a longer expected processing time is set."""
+    """How long a fetched request stays blocked unless the expected processing time plus `_BATCH_LOCK_SLACK` is
+    longer."""
+
+    _BATCH_LOCK_SLACK = timedelta(minutes=1)
+    """How much longer than the expected processing time a fetched batch stays blocked. A cached request handed out
+    within this time of the fetch keeps its lock, others are locked again."""
 
     _RECLAIM_INTERVAL = timedelta(seconds=30)
     """Interval to check for stale requests to reclaim."""
@@ -123,8 +138,8 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self._bloom_error_rate = bloom_error_rate
         """Desired false positive rate for Bloom filters."""
 
-        self._pending_fetch_cache: deque[Request] = deque()
-        """Cache for requests: ordered by sequence number."""
+        self._pending_fetch_cache: deque[_CachedRequest] = deque()
+        """Requests locked by this client for later fetches, in queue order."""
 
         self._fetch_lock = asyncio.Lock()
         """Lets one batch fetch of this client run at a time, so that a concurrent fetch takes from the batch instead of
@@ -144,6 +159,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self._mark_request_as_handled_script: AsyncScript | None = None
         self._reclaim_request_script: AsyncScript | None = None
         self._extend_lock_script: AsyncScript | None = None
+        self._relock_script: AsyncScript | None = None
         self._convert_list_queue_script: AsyncScript | None = None
 
         self._next_reclaim_stale: datetime | None = None
@@ -331,20 +347,69 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         # Cached requests are served only while the storage backend is open.
         redis = self.redis
 
-        if self._pending_fetch_cache:
-            return self._pending_fetch_cache.popleft()
+        if self._relock_script is None:
+            raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
 
-        async with self._fetch_lock:
-            # The batch fetched while this call waited for the lock may have filled the cache.
-            if self._pending_fetch_cache:
-                return self._pending_fetch_cache.popleft()
+        while True:
+            while self._pending_fetch_cache:
+                cached_request = self._pending_fetch_cache.popleft()
+                now_timestamp = int(datetime.now(tz=UTC).timestamp() * 1000)
+                lock_left = timedelta(milliseconds=min(cached_request.blocked_until) - now_timestamp)
+                if lock_left >= self._block_request_time - self._BATCH_LOCK_SLACK:
+                    return cached_request.request
+                if await self._relock_cached_request(redis, self._relock_script, cached_request):
+                    return cached_request.request
 
-            return await self._fetch_batch(redis)
+            async with self._fetch_lock:
+                # The batch fetched while this call waited for the lock may have filled the cache. Its requests are
+                # handed out outside the lock, so that concurrent calls don't wait for each other's re-locks.
+                if not self._pending_fetch_cache:
+                    return await self._fetch_batch(redis)
+
+    async def _relock_cached_request(
+        self, redis: Redis, relock_script: AsyncScript, cached_request: _CachedRequest
+    ) -> bool:
+        """Lock a cached request for the whole block time from now, unless this client no longer holds the lock.
+
+        The lock expiry must still be the one this client wrote, so a request that went back to the queue after the lock
+        expired and was fetched again isn't handed out twice.
+        """
+        blocked_until_timestamp = int((datetime.now(tz=UTC) + self._block_request_time).timestamp() * 1000)
+
+        try:
+            relocked = await relock_script(
+                keys=[self._in_progress_key],
+                args=[
+                    cached_request.request.unique_key,
+                    self.client_key,
+                    blocked_until_timestamp,
+                    *cached_request.blocked_until,
+                ],
+                client=redis,
+            )
+        except BaseException:
+            # A re-lock that failed may still have run, so its expiry is accepted when the retry re-locks.
+            blocked_until = (*cached_request.blocked_until, blocked_until_timestamp)
+            self._pending_fetch_cache.appendleft(_CachedRequest(cached_request.request, blocked_until))
+            raise
+
+        if relocked:
+            return True
+
+        logger.debug(
+            'Skipping a fetched request whose lock this client lost',
+            extra=request_log_extra(cached_request.request),
+        )
+        return False
 
     async def _fetch_batch(self, redis: Redis) -> Request | None:
         """Block the next batch of requests for this client, cache all but the first one and return the first one."""
         if self._fetch_script is None:
             raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
+
+        # Stamped before the fetch, so that a failed stamp doesn't leave fetched requests in progress unserved.
+        async with self._get_pipeline() as pipe:
+            await self._update_metadata(pipe, **_QueueMetadataUpdateParams(update_accessed_at=True))
 
         blocked_until_timestamp = int((datetime.now(tz=UTC) + self._block_request_time).timestamp() * 1000)
 
@@ -355,9 +420,6 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             client=redis,
         )
 
-        async with self._get_pipeline() as pipe:
-            await self._update_metadata(pipe, **_QueueMetadataUpdateParams(update_accessed_at=True))
-
         if not requests_json:
             # Yield to the event loop like the other clients do, so a caller polling an empty queue can't starve the
             # tasks that would fill it. A Redis client doesn't always yield on its own.
@@ -366,7 +428,9 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
         requests = [Request.model_validate_json(req_json) for req_json in requests_json]
 
-        self._pending_fetch_cache.extend(requests[1:])
+        self._pending_fetch_cache.extend(
+            _CachedRequest(request, (blocked_until_timestamp,)) for request in requests[1:]
+        )
 
         return requests[0]
 
@@ -449,7 +513,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
         # Cache the request only after the script has run, so a retried call doesn't cache it twice.
         if forefront:
-            self._pending_fetch_cache.appendleft(request)
+            self._pending_fetch_cache.appendleft(_CachedRequest(request, (blocked_until_timestamp,)))
 
         return ProcessedRequest(
             unique_key=request.unique_key,
@@ -498,7 +562,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     @override
     async def set_expected_request_processing_time(self, processing_time: timedelta) -> None:
         # Only raised, so a short expected processing time never cuts the default block.
-        self._block_request_time = max(self._block_request_time, processing_time)
+        self._block_request_time = max(self._block_request_time, processing_time + self._BATCH_LOCK_SLACK)
 
     @retry_on_error(RedisError)
     @override
@@ -525,6 +589,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self._mark_request_as_handled_script = await self._create_script('atomic_mark_request_as_handled.lua')
         self._reclaim_request_script = await self._create_script('atomic_reclaim_request.lua')
         self._extend_lock_script = await self._create_script('extend_request_lock.lua')
+        self._relock_script = await self._create_script('relock_request.lua')
         self._add_requests_script = await self._create_script('atomic_add_requests.lua')
         self._convert_list_queue_script = await self._create_script('convert_list_queue.lua')
 
