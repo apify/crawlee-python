@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from contextlib import aclosing, suppress
 from datetime import timedelta
+from itertools import chain
 from logging import getLogger
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -21,7 +22,6 @@ from crawlee._utils.sitemap import (
     NestedSitemap,
     ParseSitemapOptions,
     SitemapSource,
-    SitemapUrl,
     parse_sitemap,
 )
 from crawlee._utils.urls import filter_url
@@ -49,18 +49,9 @@ logger = getLogger(__name__)
 class SitemapRequestLoaderState(BaseModel):
     """State model for persisting sitemap request loader data.
 
-    The crawler processes one sitemap at a time. The current sitemap is stored in `in_progress_sitemap_url`.
-    The `parse_sitemap` function parses the sitemap and returns elements as an async iterator. Each element retrieved
-    from the iterator is processed based on its type. If the element is a `NestedSitemap`, its URL is added to
-    `pending_sitemap_urls` if it hasn't been processed yet (not in `processed_sitemap_urls`). If the element is a
-    `SitemapUrl`, the system checks whether it already exists in `current_sitemap_processed_urls`. If it exists,
-    the loader was restarted from a saved state and the URL is skipped.
-
-    If the URL is new, it is first added to `url_queue`, then to `current_sitemap_processed_urls`, and `total_count` is
-    incremented by 1. When all elements from the current sitemap iterator have been processed, `in_progress_sitemap_url`
-    is set to `None`, the sitemap URL is added to `processed_sitemap_urls`, and `current_sitemap_processed_urls` is
-    cleared. The next sitemap is retrieved from `pending_sitemap_urls`, skipping any URLs that already exist in
-    `processed_sitemap_urls`. If `pending_sitemap_urls` is empty, `completed` is set to `True`.
+    Each active sitemap has its own set of emitted URLs in `sitemap_progress`. On restart the loader processes
+    those sources before `pending_sitemap_urls`, skipping the URLs each has already queued. Finishing a sitemap
+    releases its set and moves the source to `processed_sitemap_urls`.
 
     When `fetch_next_request` is called, a URL is extracted from `url_queue`, and the request built from it is added
     to `request_data` and its URL to `in_progress`. A URL that another sitemap lists too is skipped while it's still
@@ -68,12 +59,8 @@ class SitemapRequestLoaderState(BaseModel):
     it is removed from both and `handled_count` is incremented by 1. A URL that another sitemap lists after its
     request is handled is served again.
 
-    During initial startup or restart after persistence, state validation occurs in `_get_state`. If both
-    `pending_sitemap_urls` and `in_progress_sitemap_url` are empty and `completed` is False, this indicates a
-    fresh start. In this case, `self._sitemap_urls` are moved to `pending_sitemap_urls`. Otherwise, the system is
-    restarting from a persisted state. If `in_progress` contains any URLs, they are moved back to `url_queue` and
-    `in_progress` is cleared. Their requests stay in `request_data`, so `fetch_next_request` serves them again as
-    they were, without `transform_request_function`.
+    On restart, requests in `in_progress` move back to `url_queue`. They stay in `request_data`, so
+    `fetch_next_request` serves them again as they were, without `transform_request_function`.
     """
 
     model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, validate_by_alias=True)
@@ -90,11 +77,12 @@ class SitemapRequestLoaderState(BaseModel):
     pending_sitemap_urls: deque[str]
     """Queue of sitemap URLs that need to be fetched and processed."""
 
-    in_progress_sitemap_url: str | None = None
-    """The sitemap URL currently being processed."""
+    sitemap_progress: dict[str, set[str]] = {}
+    """URLs already queued per unfinished sitemap."""
 
-    current_sitemap_processed_urls: set[str] = set()
-    """URLs from the current sitemap that have been added to the queue."""
+    # Read progress saved by the single-source loader.
+    in_progress_sitemap_url: str | None = Field(default=None, exclude=True)
+    current_sitemap_processed_urls: set[str] = Field(default_factory=set, exclude=True)
 
     processed_sitemap_urls: set[str] = set()
     """Set of processed sitemap URLs."""
@@ -138,6 +126,7 @@ class SitemapRequestLoader(RequestLoader):
         enqueue_strategy: EnqueueStrategy = 'same-hostname',
         sitemap_retries: int = 3,
         sitemap_timeout: timedelta | None = timedelta(seconds=30),
+        concurrency: int = 1,
         max_buffer_size: int = 200,
         persistence_enabled: bool = True,
         persist_state_key: str = 'CRAWLEE_SITEMAP_REQUEST_LOADER_STATE',
@@ -160,7 +149,9 @@ class SitemapRequestLoader(RequestLoader):
             sitemap_timeout: Timeout for each attempt to fetch a sitemap, including reading its body, or `None` for no
                 timeout. Reading pauses while the buffer is full, so a slow crawl of a large sitemap needs a higher
                 one, or the rest of the sitemap is skipped.
-            max_buffer_size: Maximum number of URLs to buffer in memory.
+            concurrency: Maximum number of sitemaps to load at once, including nested sitemaps. Defaults to
+                sequential loading. Within a nesting level, concurrent sources can yield pages in any order.
+            max_buffer_size: Maximum number of URLs to buffer in memory across all sources.
             http_client: the HTTP client to use for fetching sitemaps.
             persistence_enabled: Whether to persist the loader's state in the default `KeyValueStore`, allowing it to
                 resume from where it left off after interruption.
@@ -171,11 +162,15 @@ class SitemapRequestLoader(RequestLoader):
                 modified `RequestOptions` or a `RequestTransformAction`.
 
         Raises:
-            ValueError: If `sitemap_retries` is negative.
+            ValueError: If `sitemap_retries` is negative or `concurrency` is less than 1.
         """
         if sitemap_retries < 0:
             raise ValueError(f'sitemap_retries must not be negative, got {sitemap_retries}.')
 
+        if concurrency < 1:
+            raise ValueError(f'concurrency must be at least 1, got {concurrency}.')
+
+        self._concurrency = concurrency
         self._http_client = http_client
         self._sitemap_urls = sitemap_urls
         self._include = include
@@ -184,13 +179,10 @@ class SitemapRequestLoader(RequestLoader):
         self._sitemap_retries = sitemap_retries
         self._sitemap_timeout = sitemap_timeout
         self._proxy_info = proxy_info
-        self._max_buffer_size = max_buffer_size
+        self._max_buffer_size = max(1, max_buffer_size)
         self._transform_request_function = transform_request_function
 
-        # Synchronization for queue operations
-        self._queue_has_capacity = asyncio.Event()
-        self._queue_has_capacity.set()
-        self._queue_lock = asyncio.Lock()
+        self._queue_condition = asyncio.Condition()
 
         # Initialize recoverable state
         self._state = RecoverableState(
@@ -207,6 +199,7 @@ class SitemapRequestLoader(RequestLoader):
         # set the state up again.
         self._initialized = False
         self._closed = False
+        self._aborting = False
 
         # Start background loading
         self._loading_task = asyncio.create_task(self._load_sitemaps())
@@ -267,7 +260,7 @@ class SitemapRequestLoader(RequestLoader):
                 await asyncio.sleep(0.1)
                 continue
 
-            async with self._queue_lock:
+            async with self._queue_condition:
                 # Double-check if the queue is still not empty after acquiring the lock
                 if not state.url_queue:
                     continue
@@ -275,8 +268,7 @@ class SitemapRequestLoader(RequestLoader):
                 url = state.url_queue.popleft()
                 request_option = RequestOptions(url=url, enqueue_strategy=self._enqueue_strategy)
 
-                if len(state.url_queue) < self._max_buffer_size:
-                    self._queue_has_capacity.set()
+                self._queue_condition.notify()
 
                 # The URL was listed again while its request is still being processed.
                 if url in state.in_progress:
@@ -322,15 +314,24 @@ class SitemapRequestLoader(RequestLoader):
         state.handled_count += 1
         return None
 
+    async def is_sitemap_fully_loaded(self) -> bool:
+        """Return whether loading has finished, even if requests are still waiting to be handled.
+
+        Returns `False` while loading or after an interrupted load.
+        """
+        return (await self._get_state()).completed
+
     async def start(self) -> None:
         """Start the sitemap loading process."""
         if self._loading_task and not self._loading_task.done():
             return
+        self._aborting = False
         self._loading_task = asyncio.create_task(self._load_sitemaps())
 
     async def abort_loading(self) -> None:
         """Abort the sitemap loading process."""
         if self._loading_task and not self._loading_task.done():
+            self._aborting = True
             self._loading_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._loading_task
@@ -355,32 +356,25 @@ class SitemapRequestLoader(RequestLoader):
         if self._initialized:
             return self._state.current_value
 
-        async with self._queue_lock:
+        async with self._queue_condition:
             # Re-check if state got initialized while waiting for the lock
             if self._initialized:
                 return self._state.current_value
 
-            await self._state.initialize()
+            state = await self._state.initialize()
+            if state.in_progress_sitemap_url:
+                state.sitemap_progress[state.in_progress_sitemap_url] = state.current_sitemap_processed_urls
+                state.in_progress_sitemap_url = None
+                state.current_sitemap_processed_urls = set()
 
-            # Initialize pending sitemaps on first run
-            has_sitemap_for_processing = (
-                self._state.current_value.pending_sitemap_urls or self._state.current_value.in_progress_sitemap_url
-            )
-            if not has_sitemap_for_processing and not self._state.current_value.completed:
-                self._state.current_value.pending_sitemap_urls.extend(self._sitemap_urls)
-                for sitemap_url in self._sitemap_urls:
-                    self._state.current_value.sitemap_depths.setdefault(sitemap_url, 0)
+            if not state.pending_sitemap_urls and not state.sitemap_progress and not state.completed:
+                state.pending_sitemap_urls.extend(self._sitemap_urls)
+            for url in chain(state.sitemap_progress, state.pending_sitemap_urls):
+                state.sitemap_depths.setdefault(url, 0)
 
-            if self._state.current_value.in_progress:
-                self._state.current_value.url_queue.extendleft(self._state.current_value.in_progress)
-                self._state.current_value.in_progress.clear()
-
-            if (
-                self._state.current_value.url_queue
-                and len(self._state.current_value.url_queue) >= self._max_buffer_size
-            ):
-                # Notify that the queue is full
-                self._queue_has_capacity.clear()
+            if state.in_progress:
+                state.url_queue.extendleft(state.in_progress)
+                state.in_progress.clear()
 
             self._initialized = True
 
@@ -401,103 +395,86 @@ class SitemapRequestLoader(RequestLoader):
     async def _load_sitemaps(self) -> None:
         """Load URLs from sitemaps in the background."""
         try:
-            # Get actual state
-            while (state := await self._get_state()) and (state.pending_sitemap_urls or state.in_progress_sitemap_url):
-                # Get sitemap URL for parsing
-                sitemap_url = state.in_progress_sitemap_url
-                if not sitemap_url:
-                    sitemap_url = state.pending_sitemap_urls.popleft()
-                    # Skip processed urls
-                    if sitemap_url in state.processed_sitemap_urls:
-                        continue
-                    state.in_progress_sitemap_url = sitemap_url
+            state = await self._get_state()
+            # Resume interrupted sources first, even when restarting with fewer workers.
+            state.pending_sitemap_urls = deque(dict.fromkeys(chain(state.sitemap_progress, state.pending_sitemap_urls)))
+            while state.pending_sitemap_urls:
+                # Finish each depth before descending so the first visit to a shared child always takes
+                # the shortest path, regardless of which parent responds first.
+                depth = state.sitemap_depths.get(state.pending_sitemap_urls[0], 0)
+                async with asyncio.TaskGroup() as group:
+                    for _ in range(min(self._concurrency, len(state.pending_sitemap_urls))):
+                        group.create_task(self._load_at_depth(state, depth))
 
-                # Depth of the sitemap currently being processed; nested sitemaps found in it are one level deeper.
-                # This bounds a malicious chain of unique nested sitemap URLs, which exact-URL dedup alone cannot.
-                current_depth = state.sitemap_depths.get(sitemap_url, 0)
-
-                parse_options = ParseSitemapOptions(
-                    max_depth=0,
-                    emit_nested_sitemaps=True,
-                    sitemap_retries=self._sitemap_retries,
-                    enqueue_strategy=self._enqueue_strategy,
-                    timeout=self._sitemap_timeout,
-                )
-                parsed_sitemap_url = URL(sitemap_url)
-
-                try:
-                    async with aclosing(
-                        parse_sitemap(
-                            [SitemapSource(type='url', url=sitemap_url)],
-                            self._http_client,
-                            proxy_info=self._proxy_info,
-                            options=parse_options,
-                        )
-                    ) as sitemap_items:
-                        async for item in sitemap_items:
-                            if isinstance(item, NestedSitemap):
-                                # Add nested sitemap to queue
-                                if (
-                                    item.loc not in state.pending_sitemap_urls
-                                    and item.loc not in state.processed_sitemap_urls
-                                ):
-                                    if current_depth >= DEFAULT_MAX_DEPTH:
-                                        logger.warning(
-                                            'Skipping nested sitemap %r: max depth %s reached.',
-                                            item.loc,
-                                            DEFAULT_MAX_DEPTH,
-                                        )
-                                        continue
-                                    if not self._passes_filters(item.loc, parsed_sitemap_url, 'nested sitemap'):
-                                        continue
-                                    state.pending_sitemap_urls.append(item.loc)
-                                    state.sitemap_depths[item.loc] = current_depth + 1
-                                continue
-
-                            if isinstance(item, SitemapUrl):
-                                url = item.loc
-
-                                state = await self._get_state()
-
-                                # Skip if already processed
-                                if url in state.current_sitemap_processed_urls:
-                                    continue
-
-                                # Check if URL should be included
-                                if not check_url_patterns(url, self._include, self._exclude):
-                                    continue
-
-                                if not self._passes_filters(url, parsed_sitemap_url, 'sitemap URL'):
-                                    continue
-
-                                # Check if we have capacity in the queue
-                                await self._queue_has_capacity.wait()
-
-                                async with self._queue_lock:
-                                    state.url_queue.append(url)
-                                    state.current_sitemap_processed_urls.add(url)
-                                    state.total_count += 1
-                                    if len(state.url_queue) >= self._max_buffer_size:
-                                        # Notify that the queue is full
-                                        self._queue_has_capacity.clear()
-                except Exception:
-                    # A sitemap that fails to load is marked processed and skipped, so one dead sitemap
-                    # does not abandon the remaining pending sitemaps.
-                    logger.warning('Failed to load sitemap %s, skipping it.', sitemap_url)
-
-                # Clear current sitemap after processing
-                state = await self._get_state()
-                current_sitemap_url = state.in_progress_sitemap_url
-                state.in_progress_sitemap_url = None
-                if current_sitemap_url:
-                    state.processed_sitemap_urls.add(current_sitemap_url)
-                    state.sitemap_depths.pop(current_sitemap_url, None)
-                state.current_sitemap_processed_urls.clear()
-
-            # Mark as completed after processing all sitemap urls
-            state.completed = True
-
+            state.completed = not state.sitemap_progress
         except Exception:
             # Not re-raised: nothing retrieves the task's exception (`check_readiness` only checks doneness), so it
             # would only resurface as an "exception was never retrieved" asyncio error when the task is collected.
             logger.exception('Error loading sitemaps')
+
+    async def _load_at_depth(self, state: SitemapRequestLoaderState, depth: int) -> None:
+        """Take one sitemap at a time from the current level until only deeper sitemaps remain."""
+        pending = state.pending_sitemap_urls
+        while pending and state.sitemap_depths.get(pending[0], 0) == depth:
+            sitemap_url = pending.popleft()
+            if sitemap_url in state.processed_sitemap_urls:
+                continue
+
+            seen = state.sitemap_progress.setdefault(sitemap_url, set())
+            try:
+                await self._load_sitemap(state, sitemap_url, depth, seen)
+            except Exception:
+                # One dead sitemap must not abandon the remaining pending sitemaps.
+                logger.warning('Failed to load sitemap %s, skipping it.', sitemap_url)
+
+            # Cancellation leaves this sitemap and its emitted URLs available for the next start.
+            state.processed_sitemap_urls.add(sitemap_url)
+            state.sitemap_depths.pop(sitemap_url, None)
+            del state.sitemap_progress[sitemap_url]
+
+    async def _load_sitemap(
+        self, state: SitemapRequestLoaderState, sitemap_url: str, depth: int, seen: set[str]
+    ) -> None:
+        """Queue the pages and child sitemaps from one source."""
+        parent = URL(sitemap_url)
+        options = ParseSitemapOptions(
+            max_depth=0,
+            emit_nested_sitemaps=True,
+            sitemap_retries=self._sitemap_retries,
+            enqueue_strategy=self._enqueue_strategy,
+            timeout=self._sitemap_timeout,
+        )
+        async with aclosing(
+            parse_sitemap(
+                [SitemapSource(type='url', url=sitemap_url)],
+                self._http_client,
+                proxy_info=self._proxy_info,
+                options=options,
+            )
+        ) as items:
+            async for item in items:
+                url = item.loc
+                if isinstance(item, NestedSitemap):
+                    if url in state.sitemap_depths or url in state.processed_sitemap_urls:
+                        continue
+                    if depth >= DEFAULT_MAX_DEPTH:
+                        logger.warning('Skipping nested sitemap %r: max depth %s reached.', url, DEFAULT_MAX_DEPTH)
+                        continue
+                    if self._passes_filters(url, parent, 'nested sitemap'):
+                        state.pending_sitemap_urls.append(url)
+                        state.sitemap_depths[url] = depth + 1
+                    continue
+
+                if url in seen or not check_url_patterns(url, self._include, self._exclude):
+                    continue
+                if not self._passes_filters(url, parent, 'sitemap URL'):
+                    continue
+
+                async with self._queue_condition:
+                    await self._queue_condition.wait_for(lambda: len(state.url_queue) < self._max_buffer_size)
+                    # A producer woken by the last fetch can run before TaskGroup propagates cancellation.
+                    if self._aborting:
+                        raise asyncio.CancelledError
+                    state.url_queue.append(url)
+                    seen.add(url)
+                    state.total_count += 1

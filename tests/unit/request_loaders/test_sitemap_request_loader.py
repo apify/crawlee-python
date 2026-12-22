@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
@@ -37,6 +38,94 @@ def finished(readiness: RequestSourceStatus) -> bool:
 def compress_gzip(data: str) -> bytes:
     """Compress a string using gzip."""
     return gzip.compress(data.encode())
+
+
+async def test_nested_sitemaps_load_concurrently() -> None:
+    """Two children can load together, with the third waiting for a slot and repeated children fetched once."""
+    root = f'{DEFAULT_URL}index.xml'
+    children = [f'{DEFAULT_URL}{i}.xml' for i in range(3)]
+    entries = ''.join(f'<sitemap><loc>{url}</loc></sitemap>' for url in [*children, children[0]])
+    index = f'<sitemapindex>{entries}</sitemapindex>'.encode()
+    responses, _ = make_status_stream_client(
+        {
+            root: [(200, index)],
+            **{url: [(200, b'<urlset/>')] for url in children},
+        }
+    )
+    release = asyncio.Event()
+
+    async def send_request(url: str, **kwargs: Any) -> HttpResponse:
+        if url != root:
+            await release.wait()
+        return await responses.send_request(url, **kwargs)
+
+    client = AsyncMock(spec=IHttpClient)
+    client.send_request.side_effect = send_request
+    async with SitemapRequestLoader([root], http_client=client, concurrency=2) as loader:
+        assert await poll_until_condition(lambda: client.send_request.await_count, lambda n: n >= 3) == 3
+        assert not await loader.is_sitemap_fully_loaded()
+        release.set()
+        assert await loader.fetch_next_request() is None
+        assert await loader.is_sitemap_fully_loaded()
+
+    assert [call.args[0] for call in client.send_request.await_args_list] == [root, *children]
+
+
+async def test_concurrent_sitemaps_resume_with_a_shared_buffer() -> None:
+    """A single free slot admits one URL, and a restart resumes every interrupted sitemap."""
+    sitemaps = [f'{DEFAULT_URL}{i}.xml' for i in range(3)]
+    client, attempts = make_status_stream_client(
+        {url: [(200, get_basic_sitemap(url=f'{DEFAULT_URL}{i}/').encode())] for i, url in enumerate(sitemaps)}
+    )
+    async with SitemapRequestLoader(sitemaps, http_client=client, concurrency=3, max_buffer_size=1) as loader:
+        assert await poll_until_condition(lambda: len(attempts), lambda n: n == 3) == 3
+        first = await loader.fetch_next_request()
+        assert first is not None
+        await loader.mark_request_as_handled(first)
+        assert await poll_until_condition(loader.get_pending_count) == 1
+        second = await loader.fetch_next_request()
+        assert second is not None
+        await loader.mark_request_as_handled(second)
+        await loader.abort_loading()
+        assert await loader.get_pending_count() == 0
+        assert not await loader.is_sitemap_fully_loaded()
+
+    seen = [first.url, second.url]
+    async with SitemapRequestLoader(sitemaps, http_client=client, concurrency=2) as restored:
+        while request := await restored.fetch_next_request():
+            seen.append(request.url)
+            await restored.mark_request_as_handled(request)
+
+        assert await restored.get_handled_count() == await restored.get_total_count() == 15
+        assert len(set(seen)) == 15
+        assert await restored.is_sitemap_fully_loaded()
+
+
+async def test_invalid_sitemap_concurrency() -> None:
+    """A non-positive concurrency would leave the loader waiting forever."""
+    with pytest.raises(ValueError, match='concurrency'):
+        SitemapRequestLoader([], http_client=AsyncMock(spec=IHttpClient), concurrency=0)
+
+
+async def test_resume_single_sitemap_record(key_value_store: KeyValueStore) -> None:
+    """A saved single-source progress record skips pages that the previous loader already emitted."""
+    source = f'{DEFAULT_URL}sitemap.xml'
+    await key_value_store.set_value(
+        'sitemap-state',
+        {
+            'urlQueue': [],
+            'pendingSitemapUrls': [],
+            'inProgressSitemapUrl': source,
+            'currentSitemapProcessedUrls': [DEFAULT_URL],
+            'totalCount': 1,
+            'handledCount': 1,
+        },
+    )
+    client, _ = make_status_stream_client({source: [(200, get_basic_sitemap().encode())]})
+    async with SitemapRequestLoader([source], http_client=client, persist_state_key='sitemap-state') as loader:
+        assert await poll_until_condition(loader.is_sitemap_fully_loaded)
+        assert await loader.get_pending_count() == 4
+        assert await loader.get_total_count() == 5
 
 
 async def test_nested_sitemap_chain_bounded_by_max_depth() -> None:
