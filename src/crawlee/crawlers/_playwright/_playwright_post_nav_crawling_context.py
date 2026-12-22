@@ -8,7 +8,9 @@ from crawlee._utils.docs import docs_group
 from ._playwright_pre_nav_crawling_context import PlaywrightPreNavCrawlingContext
 
 if TYPE_CHECKING:
-    from playwright.async_api import Response
+    from collections.abc import Callable
+
+    from playwright.async_api import Download, Response
 
 
 @dataclass(frozen=True)
@@ -21,3 +23,7 @@ class PlaywrightPostNavCrawlingContext(PlaywrightPreNavCrawlingContext):
 
     response: Response
     """The Playwright `Response` object containing the response details for the current URL."""
+
+    list_downloads: Callable[[], list[Download]]
+    """A function to get the Playwright `Download` objects of the files that the page started to download, during the
+    navigation or later. Save them before the request handler finishes, since they may be deleted after that."""
