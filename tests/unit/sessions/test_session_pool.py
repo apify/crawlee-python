@@ -23,6 +23,8 @@ from crawlee.storages import KeyValueStore
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
 
+    from crawlee.sessions import SessionReuseStrategy
+
 MAX_POOL_SIZE = 3
 KVS_NAME = 'test-session-pool'
 PERSIST_STATE_KEY = 'crawlee_session_pool_state'
@@ -290,6 +292,93 @@ async def test_get_session_reuses_after_sweep(monkeypatch: pytest.MonkeyPatch) -
 
         assert await session_pool.get_session() is login_session
         assert session_pool.session_count == 1
+
+
+def test_unknown_reuse_strategy_raises() -> None:
+    """Test that the pool rejects an unknown `session_reuse_strategy`."""
+    with pytest.raises(ValueError, match='session_reuse_strategy'):
+        SessionPool(session_reuse_strategy='round_robin')  # ty: ignore[invalid-argument-type]
+
+
+async def test_round_robin_cycles_in_order() -> None:
+    """Test that a round-robin pool fills up, then cycles through its sessions in order, from the first after reset."""
+    async with SessionPool(
+        max_pool_size=MAX_POOL_SIZE, session_reuse_strategy='round-robin', persistence_enabled=False
+    ) as session_pool:
+        session_ids = [(await session_pool.get_session()).id for _ in range(MAX_POOL_SIZE)]
+        # The extra pick leaves the index off the first session, which the check after `reset` relies on.
+        picked_ids = [(await session_pool.get_session()).id for _ in range(2 * MAX_POOL_SIZE + 1)]
+
+        assert len(set(session_ids)) == MAX_POOL_SIZE
+        assert picked_ids == [*session_ids, *session_ids, session_ids[0]]
+
+        session_pool.reset()
+        new_session_ids = [(await session_pool.get_session()).id for _ in range(MAX_POOL_SIZE)]
+
+        assert (await session_pool.get_session()).id == new_session_ids[0]
+
+
+async def test_round_robin_replaces_retired_session() -> None:
+    """Test that a full round-robin pool replaces a retired session with a new one and stays at `max_pool_size`."""
+    async with SessionPool(
+        max_pool_size=MAX_POOL_SIZE, session_reuse_strategy='round-robin', persistence_enabled=False
+    ) as session_pool:
+        retired_session = await session_pool.get_session()
+        for _ in range(MAX_POOL_SIZE - 1):
+            await session_pool.get_session()
+        retired_session.retire()
+
+        await session_pool.get_session()
+
+        assert retired_session.id not in session_pool.get_state(as_dict=False).sessions
+        assert session_pool.session_count == MAX_POOL_SIZE
+
+
+async def test_use_until_failure_keeps_session() -> None:
+    """Test that a use-until-failure pool returns its first usable session and creates one only when none is usable."""
+    async with SessionPool(
+        max_pool_size=2, session_reuse_strategy='use-until-failure', persistence_enabled=False
+    ) as session_pool:
+        first_session = await session_pool.get_session()
+        assert await session_pool.get_session() is first_session
+
+        second_session = await session_pool.add_session()
+        assert await session_pool.get_session() is first_session
+
+        first_session.retire()
+        assert await session_pool.get_session() is second_session
+
+        second_session.retire()
+        new_session = await session_pool.get_session()
+
+        assert new_session.id not in {first_session.id, second_session.id}
+        assert session_pool.session_count == 1
+
+
+async def test_get_session_keeps_retired_until_full(session_pool: SessionPool) -> None:
+    """Test that `get_session` creates a new session without removing the retired ones while the pool has room."""
+    retired_session = await session_pool.get_session()
+    retired_session.retire()
+
+    await session_pool.get_session()
+
+    assert session_pool.retired_session_count == 1
+    assert session_pool.session_count == 2
+
+
+@pytest.mark.parametrize(
+    'strategy',
+    [
+        pytest.param('random', id='random'),
+        pytest.param('round-robin', id='round-robin'),
+        pytest.param('use-until-failure', id='use-until-failure'),
+    ],
+)
+async def test_get_session_zero_size_pool_raises(strategy: SessionReuseStrategy) -> None:
+    """Test that `get_session` raises `ValueError` on an empty pool with `max_pool_size=0` under every strategy."""
+    async with SessionPool(max_pool_size=0, session_reuse_strategy=strategy, persistence_enabled=False) as sp:
+        with pytest.raises(ValueError, match='No sessions available in the pool'):
+            await sp.get_session()
 
 
 @pytest.mark.parametrize(

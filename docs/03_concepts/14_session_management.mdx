@@ -17,12 +17,13 @@ import PlaywrightSource from '!!raw-loader!roa-loader!./code_examples/session_ma
 import StandaloneSource from '!!raw-loader!roa-loader!./code_examples/session_management/sm_standalone.py';
 import OneSession from '!!raw-loader!roa-loader!./code_examples/session_management/one_session_http.py';
 import MultiSessions from '!!raw-loader!roa-loader!./code_examples/session_management/multi_sessions_http.py';
+import ReuseStrategySource from '!!raw-loader!roa-loader!./code_examples/session_management/sm_reuse_strategy.py';
 
 The <ApiLink to="class/SessionPool">`SessionPool`</ApiLink> class provides a robust way to manage the rotation of proxy IP addresses, cookies, and other custom settings in Crawlee. Its primary advantage is the ability to filter out blocked or non-functional proxies, ensuring that your scraper avoids retrying requests through known problematic proxies.
 
 Additionally, it enables storing information tied to specific IP addresses, such as cookies, authentication tokens, and custom headers. This association reduces the probability of detection and blocking by ensuring cookies and other identifiers are used consistently with the same IP address.
 
-Finally, it ensures even IP address rotation by randomly selecting sessions. This helps prevent overuse of a limited pool of available IPs, reducing the risk of IP bans and enhancing the efficiency of your scraper.
+Finally, by default it rotates IP addresses by randomly selecting sessions. Random selection helps prevent overuse of a limited pool of available IPs, reducing the risk of IP bans and enhancing the efficiency of your scraper. To pick sessions another way, see [Session reuse strategy](#session-reuse-strategy).
 
 For more details on configuring proxies, refer to the [Proxy management](./proxy-management) guide. To read, set, and persist cookies, see [Cookie management](./cookie-management).
 
@@ -71,6 +72,20 @@ Now, let's explore examples of how to use the <ApiLink to="class/SessionPool">`S
 These examples demonstrate the basics of configuring and using the <ApiLink to="class/SessionPool">`SessionPool`</ApiLink>. A crawler doesn't enter a pool you pass to it, so enter the pool with `async with` yourself and keep it open until the crawler finishes.
 
 Please, bear in mind that <ApiLink to="class/SessionPool">`SessionPool`</ApiLink> requires some time to establish a stable pool of working IPs. During the initial setup, you may encounter errors as the pool identifies and filters out blocked or non-functional IPs. This stabilization period is expected and will improve over time.
+
+## Session reuse strategy
+
+The <ApiLink to="class/SessionPool#__init__">`session_reuse_strategy`</ApiLink> option sets how the pool picks a session for a request that isn't bound to one:
+
+- `'random'` (default) creates a new session for every request until the pool holds `max_pool_size` sessions, and then picks a random one. It spreads the requests over as many sessions, and so IP addresses, as possible.
+- `'round-robin'` fills the pool the same way, and then cycles through its sessions in order. Every session gets an even share of the requests, so the sessions reach their `max_usage_count` at about the same time.
+- `'use-until-failure'` returns the same session until it's no longer usable, for example because a block retired it or it reached its `max_usage_count`, and only then moves on to another one. It keeps one IP address and its cookies for as long as possible.
+
+With `'use-until-failure'`, all concurrent requests share one session. A use counts only when its request finishes, so the session can handle more requests than its `max_usage_count`. A retry also gets the same session as long as it's usable, so an error other than <ApiLink to="class/SessionError">`SessionError`</ApiLink> usually doesn't switch it. To move on to another session, raise `SessionError` in the request handler, or call `context.session.retire()` in the <ApiLink to="class/BasicCrawler#error_handler">`error_handler`</ApiLink>.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {ReuseStrategySource}
+</RunnableCodeBlock>
 
 ## Configuring a single session
 
