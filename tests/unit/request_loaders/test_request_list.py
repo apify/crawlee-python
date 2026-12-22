@@ -680,7 +680,7 @@ async def test_persisted_requests_deduplicated() -> None:
 async def test_keep_duplicate_urls_serves_strings(
     caplog: pytest.LogCaptureFixture, persist_requests_key: str | None
 ) -> None:
-    """Each URL string gets its position as a unique key suffix, and a duplicate `Request` is skipped with a warning."""
+    """Each URL string gets its position as a unique key prefix, and a duplicate `Request` is skipped with a warning."""
     request = Request.from_url(URLS[1])
     request_list = RequestList(
         [URLS[0], request, request, URLS[0]], persist_requests_key=persist_requests_key, keep_duplicate_urls=True
@@ -692,7 +692,7 @@ async def test_keep_duplicate_urls_serves_strings(
             served.append(fetched.unique_key)
             await request_list.mark_request_as_handled(fetched)
 
-    assert served == [f'{URLS[0]}-0', URLS[1], f'{URLS[0]}-2']
+    assert served == [f'0|{URLS[0]}', URLS[1], f'2|{URLS[0]}']
 
     messages = [record.getMessage() for record in caplog.records]
     assert len(messages) == 1

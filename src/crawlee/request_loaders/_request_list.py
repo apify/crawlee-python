@@ -83,9 +83,10 @@ class RequestList(RequestLoader):
                 persisting the requests.
             state: The crawling position to start from when there is no persisted state to restore, such as one
                 returned by `get_state`.
-            keep_duplicate_urls: Append to the unique key of each URL given as a string its position among the
+            keep_duplicate_urls: Prefix the unique key of each URL given as a string with its position among the
                 requests the list serves, so that a URL listed more than once is served each time. A `Request` keeps
-                its unique key. An endless source that repeats URL strings needs this option.
+                its unique key. An endless source that repeats URL strings needs this option. Turning it on or off
+                changes the unique keys, so it needs a fresh persisted state and requests record.
 
         Raises:
             ValueError: If a persistence key, including one built from `name`, isn't a valid key-value store key.
@@ -405,11 +406,12 @@ class RequestList(RequestLoader):
     def _to_unique_request(self, item: str | Request, unique_keys: set[str], position: int) -> Request | None:
         """Transform a source item into a request and add its key to `unique_keys`, or return `None` if it's there.
 
-        A URL string under `keep_duplicate_urls` gets `position` as a key suffix instead, which makes the key unique.
+        A URL string under `keep_duplicate_urls` gets `position` as a key prefix instead, which makes the key unique and
+        different from the key of any URL.
         """
         request = self._transform_request(item)
         if self._keep_duplicate_urls and isinstance(item, str):
-            return request.model_copy(update={'unique_key': f'{request.unique_key}-{position}'})
+            return request.model_copy(update={'unique_key': f'{position}|{request.unique_key}'})
 
         if request.unique_key in unique_keys:
             if self._keep_duplicate_urls:
