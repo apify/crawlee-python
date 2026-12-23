@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from protego import Protego
 from yarl import URL
 
+from crawlee._utils.docs import docs_group
 from crawlee._utils.sitemap import Sitemap
 from crawlee._utils.urls import filter_url
 from crawlee._utils.web import is_status_code_client_error, is_status_code_server_error
@@ -23,7 +24,14 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 
+@docs_group('Other')
 class RobotsTxtFile:
+    """A parsed robots.txt file.
+
+    Create an instance with `find`, `load`, or `from_content`. It checks whether a URL may be crawled, returns the crawl
+    delay, and lists the sitemaps declared in the file.
+    """
+
     def __init__(
         self,
         url: str,
@@ -31,6 +39,16 @@ class RobotsTxtFile:
         http_client: IHttpClient | None = None,
         proxy_info: ProxyInfo | None = None,
     ) -> None:
+        """Initialize a new instance.
+
+        In most cases, use `find`, `load`, or `from_content` to create an instance.
+
+        Args:
+            url: The URL of the robots.txt file. The rules apply to URLs of the same origin.
+            robots: The parsed content of the robots.txt file.
+            http_client: The `IHttpClient` instance used to fetch the sitemaps listed in the file.
+            proxy_info: Optional `ProxyInfo` to be used when fetching the sitemaps.
+        """
         self._robots = robots
         self._original_url = URL(url).origin()
         self._http_client = http_client
@@ -178,7 +196,7 @@ class RobotsTxtFile:
         )
 
     async def parse_urls_from_sitemaps(self, *, enqueue_strategy: EnqueueStrategy) -> list[str]:
-        """Parse the sitemaps in the robots.txt file and return a list URLs.
+        """Parse the sitemaps in the robots.txt file and return a list of URLs.
 
         Args:
             enqueue_strategy: Forwarded to `get_sitemaps`; see that method for details.

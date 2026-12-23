@@ -19,6 +19,7 @@ from xml.sax.handler import ContentHandler
 from typing_extensions import override
 from yarl import URL
 
+from crawlee._utils.docs import docs_group
 from crawlee._utils.urls import filter_url
 from crawlee._utils.web import is_status_code_server_error, is_status_code_successful
 from crawlee.errors import ProxyError
@@ -83,34 +84,74 @@ def _raise_for_retryable_sitemap_status(status_code: int) -> None:
         raise _RetryableSitemapStatusError(status_code)
 
 
+@docs_group('Other')
 @dataclass()
 class SitemapUrl:
+    """A page URL found in a sitemap, with the metadata the sitemap gives for it."""
+
     loc: str
+    """URL of the page."""
+
     lastmod: datetime | None = None
+    """Date and time of the last modification of the page."""
+
     changefreq: str | None = None
+    """How often the page is likely to change, for example `daily`."""
+
     priority: float | None = None
+    """Priority of the page relative to other pages of the site."""
+
     origin_sitemap_url: str | None = None
+    """URL of the sitemap that lists the page, or a `raw://` identifier when the sitemap has no known URL."""
 
 
+@docs_group('Other')
 @dataclass()
 class NestedSitemap:
+    """A reference to another sitemap found in a sitemap index."""
+
     loc: str
+    """URL of the nested sitemap."""
+
     origin_sitemap_url: str | None = None
+    """URL of the sitemap index that lists the nested sitemap."""
 
 
+@docs_group('Other')
 class ParseSitemapOptions(TypedDict, total=False):
+    """Options for `parse_sitemap` and the `Sitemap` constructors."""
+
     emit_nested_sitemaps: bool
+    """Whether to also yield a `NestedSitemap` for each nested sitemap. Defaults to `False`."""
+
     max_depth: int
+    """Maximum depth of nested sitemaps to follow. Defaults to 10."""
+
     sitemap_retries: int
+    """Number of retries of a failed fetch after the first attempt. Defaults to 3."""
+
     enqueue_strategy: EnqueueStrategy
+    """Strategy used to filter URLs relative to the URL of the sitemap that lists them. Defaults to `same-hostname`."""
+
     timeout: timedelta | None
+    """Timeout of each attempt to fetch a sitemap, including its body. Defaults to 30 seconds, `None` disables it."""
 
 
+@docs_group('Other')
 class SitemapSource(TypedDict):
+    """A sitemap to parse, given either by its URL or by its raw content."""
+
     type: Literal['url', 'raw']
+    """Use `url` to fetch the sitemap from `url`, or `raw` to parse `content`."""
+
     url: NotRequired[str]
+    """URL of the sitemap. For a `raw` source it is optional, and it turns on the filtering by `enqueue_strategy`."""
+
     content: NotRequired[str]
+    """XML content of the sitemap, used by a `raw` source."""
+
     depth: NotRequired[int]
+    """Depth of the sitemap among nested sitemaps. Defaults to 0."""
 
 
 class _SitemapItem(TypedDict, total=False):
@@ -566,16 +607,37 @@ async def _fetch_and_process_sitemap(
             return
 
 
+@docs_group('Other')
 class Sitemap:
+    """Page URLs collected from one or more sitemaps, including nested ones.
+
+    To get the metadata of each URL, or to process the URLs one by one, use `parse_sitemap`.
+    """
+
     def __init__(self, urls: list[str]) -> None:
+        """Initialize a new instance.
+
+        In most cases, use `load`, `try_common_names`, or `from_xml_string` to create an instance.
+
+        Args:
+            urls: The page URLs.
+        """
         self._urls = urls
 
     @property
     def urls(self) -> list[str]:
+        """The page URLs found in the sitemaps."""
         return self._urls
 
     @classmethod
     async def try_common_names(cls, url: str, http_client: IHttpClient, proxy_info: ProxyInfo | None = None) -> Sitemap:
+        """Load the sitemaps found at the common sitemap paths of a website, such as `/sitemap.xml`.
+
+        Args:
+            url: Any URL of the website.
+            http_client: The `IHttpClient` instance used to fetch the sitemaps.
+            proxy_info: Optional `ProxyInfo` to be used when fetching the sitemaps. If None, no proxy is used.
+        """
         base_url = URL(url)
         sitemap_urls = [str(base_url.with_path(path)) for path in COMMON_SITEMAP_PATHS]
         return await cls.load(sitemap_urls, http_client, proxy_info)
@@ -588,6 +650,14 @@ class Sitemap:
         proxy_info: ProxyInfo | None = None,
         parse_sitemap_options: ParseSitemapOptions | None = None,
     ) -> Sitemap:
+        """Load and parse the sitemaps at the given URLs.
+
+        Args:
+            urls: The URL of a sitemap, or a list of sitemap URLs.
+            http_client: The `IHttpClient` instance used to fetch the sitemaps.
+            proxy_info: Optional `ProxyInfo` to be used when fetching the sitemaps. If None, no proxy is used.
+            parse_sitemap_options: Options for parsing, see `ParseSitemapOptions`.
+        """
         if isinstance(urls, str):
             urls = [urls]
         return await cls.parse(
@@ -624,10 +694,19 @@ class Sitemap:
         proxy_info: ProxyInfo | None = None,
         parse_sitemap_options: ParseSitemapOptions | None = None,
     ) -> Sitemap:
+        """Parse the given sitemap sources.
+
+        Args:
+            sources: The sitemaps to parse.
+            http_client: The `IHttpClient` instance used to fetch sitemaps. Required for `url` sources.
+            proxy_info: Optional `ProxyInfo` to be used when fetching the sitemaps. If None, no proxy is used.
+            parse_sitemap_options: Options for parsing, see `ParseSitemapOptions`.
+        """
         urls = [item.loc async for item in parse_sitemap(sources, http_client, proxy_info, parse_sitemap_options)]
         return cls(urls)
 
 
+@docs_group('Functions')
 async def parse_sitemap(
     initial_sources: list[SitemapSource],
     http_client: IHttpClient | None = None,
@@ -646,6 +725,12 @@ async def parse_sitemap(
     URL sources answering with a non-2xx status are skipped: retryable statuses (408 and 5xx) are retried first,
     others are skipped immediately. If at least one source fails with a fetch error after all retries and no source
     succeeds, the first such error is raised once all sources have been processed.
+
+    Args:
+        initial_sources: The sitemaps to parse.
+        http_client: The `IHttpClient` instance used to fetch sitemaps. Required for `url` sources.
+        proxy_info: Optional `ProxyInfo` to be used when fetching sitemaps. If None, no proxy is used.
+        options: Options for parsing, see `ParseSitemapOptions`.
     """
     # Set default options
     options = options or {}
@@ -820,6 +905,7 @@ async def _discover_for_hostname(
                 )
 
 
+@docs_group('Functions')
 async def discover_valid_sitemaps(
     urls: list[str],
     *,
