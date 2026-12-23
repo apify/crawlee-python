@@ -11,7 +11,7 @@ from crawlee._utils.docs import docs_group
 from crawlee.crawlers import AbstractHttpParser, ParsedHttpCrawlingContext, PlaywrightCrawlingContext
 from crawlee.crawlers._abstract_http._http_crawling_context import HttpCrawlingContext
 from crawlee.crawlers._playwright._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
-from crawlee.crawlers._playwright._snapshot import get_page_html
+from crawlee.crawlers._playwright._snapshot import take_page_snapshot
 from crawlee.crawlers._playwright._types import PlaywrightHttpResponse
 
 if TYPE_CHECKING:
@@ -52,6 +52,8 @@ class AdaptivePlaywrightCrawlingContext(
     _list_downloads: Callable[[], list[Download]] | None = None
     _enqueue_links_by_clicking_elements: EnqueueLinksByClickingElementsFunction | None = None
     _page: Page | None = None
+    _ignore_shadow_roots: bool = False
+    _ignore_iframes: bool = False
 
     @property
     def page(self) -> Page:
@@ -113,7 +115,7 @@ class AdaptivePlaywrightCrawlingContext(
             selector: Css selector to be used to locate specific element on page.
             timeout: Timeout that defines how long the function wait for the selector to appear.
         """
-        if await self._static_parser.select(await self.parse_with_static_parser(), selector):
+        if await self._static_parser.select(await self._parse_main_document(timeout), selector):
             return
         await self.page.locator(selector).wait_for(timeout=timeout.total_seconds() * 1000)
 
@@ -149,7 +151,7 @@ class AdaptivePlaywrightCrawlingContext(
         Returns:
             List of results of used static parser `select` method.
         """
-        if static_content := await self._static_parser.select(await self.parse_with_static_parser(), selector):
+        if static_content := await self._static_parser.select(await self._parse_main_document(timeout), selector):
             # Selector found in static content.
             return static_content
 
@@ -174,26 +176,23 @@ class AdaptivePlaywrightCrawlingContext(
         )
 
     async def parse_with_static_parser(
-        self,
-        selector: str | None = None,
-        *,
-        timeout: timedelta = timedelta(seconds=5),
-        ignore_shadow_roots: bool = False,
-        ignore_iframes: bool = False,
+        self, selector: str | None = None, *, timeout: timedelta = timedelta(seconds=5)
     ) -> TStaticParseResult:
         """Parse whole page with static parser. If `selector` argument is used, wait for selector first.
 
         If element is not found within timeout, TimeoutError is raised.
 
         When the page was crawled with `PlaywrightCrawler`, the content of open shadow roots is appended to its host
-        element and every iframe is replaced by a `<div class="crawlee-iframe-replacement">` element holding the body
-        of the iframe's document, so the static parser can select it.
+        element, and each iframe in the page or in its open shadow roots is replaced by a
+        `<div class="crawlee-iframe-replacement">` element holding the body of the iframe's document, so the static
+        parser can select it. Iframes inside an iframe and the shadow roots of an iframe's document stay as they are,
+        and so does an iframe whose content can't be read within `timeout`. The `ignore_shadow_roots` and
+        `ignore_iframes` options of `AdaptivePlaywrightCrawler` turn this off.
 
         Args:
             selector: css selector to be used to locate specific element on page.
-            timeout: timeout that defines how long the function wait for the selector to appear.
-            ignore_shadow_roots: Leave out the content of shadow roots.
-            ignore_iframes: Leave iframes as they are, without their content.
+            timeout: timeout that defines how long the function wait for the selector to appear, and for the content
+                of each iframe.
 
         Returns:
             Result of used static parser `parse_text` method.
@@ -201,10 +200,27 @@ class AdaptivePlaywrightCrawlingContext(
         if selector:
             await self.wait_for_selector(selector, timeout=timeout)
         if self._page:
-            html = await get_page_html(
-                self.page, ignore_shadow_roots=ignore_shadow_roots, ignore_iframes=ignore_iframes
+            snapshot = await take_page_snapshot(
+                self._page,
+                logger=self.log,
+                timeout=timeout,
+                ignore_shadow_roots=self._ignore_shadow_roots,
+                ignore_iframes=self._ignore_iframes,
             )
-            return await self._static_parser.parse_text(html)
+            return await snapshot.parse(self._static_parser.parse_text)
+        return self.parsed_content
+
+    async def _parse_main_document(self, timeout: timedelta) -> TStaticParseResult:
+        """Parse the page without the content of iframes, like the Playwright locators see it."""
+        if self._page:
+            snapshot = await take_page_snapshot(
+                self._page,
+                logger=self.log,
+                timeout=timeout,
+                ignore_shadow_roots=self._ignore_shadow_roots,
+                ignore_iframes=True,
+            )
+            return await snapshot.parse(self._static_parser.parse_text)
         return self.parsed_content
 
     @classmethod
@@ -221,8 +237,18 @@ class AdaptivePlaywrightCrawlingContext(
         cls,
         context: PlaywrightCrawlingContext,
         parser: AbstractHttpParser[TStaticParseResult, TStaticSelectResult],
+        *,
+        ignore_shadow_roots: bool = False,
+        ignore_iframes: bool = False,
     ) -> AdaptivePlaywrightCrawlingContext[TStaticParseResult, TStaticSelectResult]:
-        """Initialize a new instance from an existing `PlaywrightCrawlingContext`."""
+        """Initialize a new instance from an existing `PlaywrightCrawlingContext`.
+
+        Args:
+            context: The context of the browser sub crawler.
+            parser: The static parser of the adaptive crawler.
+            ignore_shadow_roots: Leave out the content of shadow roots when the page is parsed with the static parser.
+            ignore_iframes: Leave iframes as they are when the page is parsed with the static parser.
+        """
         context_kwargs = {field.name: getattr(context, field.name) for field in fields(context)}
         # Remove playwright specific attributes and pass them as private instead to be available as property.
         context_kwargs['_response'] = context_kwargs.pop('response')
@@ -242,6 +268,8 @@ class AdaptivePlaywrightCrawlingContext(
             parsed_content=await parser.parse(http_response),
             http_response=http_response,
             _static_parser=parser,
+            _ignore_shadow_roots=ignore_shadow_roots,
+            _ignore_iframes=ignore_iframes,
             **context_kwargs,
         )
 

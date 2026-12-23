@@ -1,17 +1,24 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
+import logging
+import time
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from bs4 import BeautifulSoup
 from parsel import Selector
-from playwright.async_api import async_playwright
+from playwright.async_api import Frame, async_playwright
 
-from crawlee.crawlers._playwright._snapshot import get_page_html
+from crawlee.crawlers._playwright._snapshot import take_page_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from playwright.async_api import Page
+
+    from crawlee.crawlers._playwright._snapshot import PageSnapshot
 
 PAGE = """
 <html>
@@ -33,21 +40,58 @@ PAGE = """
 </html>
 """
 
+PARAGRAPH_PAGE = """
+<html>
+<body>
+  <p id="paragraph">before <iframe srcdoc="<div id='in-frame'>Inside iframe</div>"></iframe> after</p>
+</body>
+</html>
+"""
+
+LOGGER = logging.getLogger('test_snapshot')
+
+TIMEOUT = timedelta(seconds=5)
+
+
+async def _parse_with_parsel(text: str) -> Selector:
+    return Selector(text)
+
+
+async def _parse_with_lxml_soup(text: str) -> BeautifulSoup:
+    return BeautifulSoup(text, 'lxml')
+
+
+async def _parse_with_html_parser_soup(text: str) -> BeautifulSoup:
+    return BeautifulSoup(text, 'html.parser')
+
+
+async def _parse_as_text(text: str) -> str:
+    return text
+
+
+async def _snapshot(page: Page, **kwargs: Any) -> PageSnapshot:
+    return await take_page_snapshot(page, logger=LOGGER, timeout=TIMEOUT, **kwargs)
+
+
+async def _load(page: Page, content: str) -> None:
+    await page.set_content(content)
+    for frame in page.frames[1:]:
+        await frame.wait_for_load_state()
+
 
 @pytest.fixture
 async def page() -> AsyncIterator[Page]:
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         page = await browser.new_page()
-        await page.set_content(PAGE)
-        for frame in page.frames[1:]:
-            await frame.wait_for_load_state()
+        await _load(page, PAGE)
         yield page
         await browser.close()
 
 
 async def test_includes_shadow_roots_and_iframes(page: Page) -> None:
-    selector = Selector(await get_page_html(page))
+    """Test that the snapshot holds the content of open shadow roots and iframes."""
+    selector = await (await _snapshot(page)).parse(_parse_with_parsel)
 
     assert selector.css('#light::text').get() == 'Light DOM'
     assert selector.css('#host > #in-shadow::text').get() == 'Inside shadow root'
@@ -58,11 +102,21 @@ async def test_includes_shadow_roots_and_iframes(page: Page) -> None:
         'Inside iframe in shadow root'
     )
     assert selector.css('iframe').get() is None
-    assert selector.css('[data-crawlee-iframe-id]').get() is None
+    assert 'data-crawlee-iframe' not in selector.get()
+
+
+async def test_includes_iframes_with_beautifulsoup(page: Page) -> None:
+    """Test that the iframes are replaced in a `BeautifulSoup` parse result too."""
+    soup = await (await _snapshot(page)).parse(_parse_with_lxml_soup)
+
+    assert soup.select_one('.crawlee-iframe-replacement > #in-frame').get_text() == 'Inside iframe'
+    assert soup.select_one('#host > #in-shadow').get_text() == 'Inside shadow root'
+    assert soup.select('iframe') == []
 
 
 async def test_ignore_shadow_roots(page: Page) -> None:
-    selector = Selector(await get_page_html(page, ignore_shadow_roots=True))
+    """Test that `ignore_shadow_roots` leaves out shadow roots and the iframes in them."""
+    selector = await (await _snapshot(page, ignore_shadow_roots=True)).parse(_parse_with_parsel)
 
     assert selector.css('#in-shadow').get() is None
     assert selector.css('#in-shadow-frame').get() is None
@@ -70,7 +124,8 @@ async def test_ignore_shadow_roots(page: Page) -> None:
 
 
 async def test_ignore_iframes(page: Page) -> None:
-    selector = Selector(await get_page_html(page, ignore_iframes=True))
+    """Test that `ignore_iframes` leaves the iframes as they are."""
+    selector = await (await _snapshot(page, ignore_iframes=True)).parse(_parse_with_parsel)
 
     assert selector.css('#host > #in-shadow::text').get() == 'Inside shadow root'
     assert selector.css('.crawlee-iframe-replacement').get() is None
@@ -79,13 +134,102 @@ async def test_ignore_iframes(page: Page) -> None:
 
 
 async def test_ignore_both_matches_page_content(page: Page) -> None:
-    assert await get_page_html(page, ignore_shadow_roots=True, ignore_iframes=True) == await page.content()
+    """Test that the snapshot equals `page.content()` when both options are on."""
+    snapshot = await _snapshot(page, ignore_shadow_roots=True, ignore_iframes=True)
+
+    assert snapshot.html == await page.content()
+    assert snapshot.iframe_contents == {}
 
 
 async def test_page_is_left_unchanged(page: Page) -> None:
+    """Test that taking the snapshot doesn't change the page."""
     before = await page.content()
-    await get_page_html(page)
+    await _snapshot(page)
 
     assert await page.content() == before
-    assert await page.evaluate("document.querySelectorAll('[data-crawlee-iframe-id]').length") == 0
+    assert 'data-crawlee-iframe' not in await page.content()
     assert await page.evaluate("document.getElementById('host').children.length") == 0
+
+
+@pytest.mark.parametrize(
+    'parse_text',
+    [
+        pytest.param(_parse_with_parsel, id='parsel'),
+        pytest.param(_parse_with_lxml_soup, id='beautifulsoup-lxml'),
+        pytest.param(_parse_with_html_parser_soup, id='beautifulsoup-html.parser'),
+    ],
+)
+async def test_iframe_in_paragraph_keeps_paragraph(page: Page, parse_text: Any) -> None:
+    """Test that the text after an iframe in a paragraph stays in the paragraph."""
+    await _load(page, PARAGRAPH_PAGE)
+    parsed = await (await _snapshot(page)).parse(parse_text)
+
+    if isinstance(parsed, Selector):
+        assert parsed.css('#paragraph > .crawlee-iframe-replacement > #in-frame::text').get() == 'Inside iframe'
+        assert parsed.css('#paragraph::text').getall()[-1].strip() == 'after'
+    else:
+        assert parsed.select_one('#paragraph > .crawlee-iframe-replacement > #in-frame').get_text() == 'Inside iframe'
+        assert list(parsed.select_one('#paragraph').strings)[-1].strip() == 'after'
+
+
+async def test_other_parse_results_get_the_replaced_html(page: Page) -> None:
+    """Test that a parser with a result that can't be changed gets the HTML with the iframes replaced."""
+    text = await (await _snapshot(page)).parse(_parse_as_text)
+
+    assert '<div class="crawlee-iframe-replacement"><p id="in-frame">Inside iframe</p></div>' in text
+    assert text.count('<div class="crawlee-iframe-replacement">') == 3
+    assert 'data-crawlee-iframe' not in text
+
+
+async def test_iframe_without_body(page: Page) -> None:
+    """Test that an iframe with an SVG document gives its root element, without waiting for a `body`."""
+    svg = "<svg xmlns='http://www.w3.org/2000/svg'><circle id='circle' r='1'/></svg>"
+    await _load(page, f'<html><body><iframe src="data:image/svg+xml,{svg}"></iframe></body></html>')
+    started = time.monotonic()
+    selector = await (await _snapshot(page)).parse(_parse_with_parsel)
+
+    assert time.monotonic() - started < 2
+    assert selector.css('.crawlee-iframe-replacement circle').get() is not None
+
+
+async def test_unresponsive_iframe_is_left_as_it_is(
+    page: Page, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that an iframe that doesn't respond within the timeout stays as a tag, and the others are still read."""
+    original_evaluate = Frame.evaluate
+
+    async def evaluate(frame: Frame, expression: str, arg: Any = None) -> Any:
+        if 'in-frame-gt' in await frame.content():
+            await asyncio.sleep(60)
+        return await original_evaluate(frame, expression, arg)
+
+    monkeypatch.setattr(Frame, 'evaluate', evaluate)
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger=LOGGER.name):
+        snapshot = await take_page_snapshot(page, logger=LOGGER, timeout=timedelta(seconds=1))
+    selector = await snapshot.parse(_parse_with_parsel)
+
+    assert time.monotonic() - started < 5
+    assert selector.css('.crawlee-iframe-replacement > #in-frame::text').get() == 'Inside iframe'
+    assert selector.css('iframe#frame-gt').get() is not None
+    assert 'data-crawlee-iframe' not in selector.get()
+    assert [record.message for record in caplog.records] == ['Failed to extract iframe content: TimeoutError()']
+
+
+async def test_failing_iframe_is_left_as_it_is(
+    page: Page, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that an iframe whose content can't be read stays as a tag, and a warning goes to the given logger."""
+
+    async def evaluate(_frame: Frame, _expression: str, _arg: Any = None) -> Any:
+        raise RuntimeError('Frame was detached')
+
+    monkeypatch.setattr(Frame, 'evaluate', evaluate)
+    with caplog.at_level(logging.WARNING, logger=LOGGER.name):
+        selector = await (await _snapshot(page)).parse(_parse_with_parsel)
+
+    assert selector.css('#host > #in-shadow::text').get() == 'Inside shadow root'
+    assert selector.css('.crawlee-iframe-replacement').get() is None
+    assert len(selector.css('iframe')) == 3
+    assert {record.name for record in caplog.records} == {LOGGER.name}
+    assert len(caplog.records) == 3

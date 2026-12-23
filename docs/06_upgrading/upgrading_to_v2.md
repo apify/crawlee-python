@@ -423,6 +423,20 @@ When no handler matches the label of a request and the router has no default han
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
 
+## `parse_with_static_parser` includes shadow roots and iframes
+
+When `AdaptivePlaywrightCrawler` crawls a page in the browser, `context.parse_with_static_parser()` now parses a snapshot of the rendered page, like `parseWithCheerio()` in Crawlee JS. The content of open shadow roots is appended to its host element, and each iframe in the page or in its open shadow roots is replaced by a `<div class="crawlee-iframe-replacement">` element holding the body of the iframe's document. So the `<iframe>` tags are no longer in the result, and a selector such as `iframe::attr(src)` finds nothing. An iframe whose content can't be read within the `timeout` of the call stays as it is. `wait_for_selector()` and the `query_selector_*()` helpers see the shadow roots, but never look into iframes, like the Playwright locators they fall back to.
+
+To get the previous result, pass `ignore_shadow_roots=True` and `ignore_iframes=True` to the crawler. A static run can't read the content of iframes, so when the data your handler stores comes from an iframe, the two runs of a request differ, and the page is detected as one that needs the browser. Pass `ignore_iframes=True` if your handler doesn't need the content of iframes.
+
+```python
+from crawlee.crawlers import AdaptivePlaywrightCrawler
+
+crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+    ignore_shadow_roots=True, ignore_iframes=True
+)
+```
+
 ## `context.html_to_text()` breaks lines at more elements and skips more content
 
 The `context.html_to_text()` helper of `BeautifulSoupCrawler` and `ParselCrawler` now follows the rules of `htmlToText` in Crawlee JS, so it can return different text for the same page:

@@ -49,6 +49,8 @@ Request handler for <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlayw
 
 <ApiLink to="class/AdaptivePlaywrightCrawlingContext#parse_with_static_parser">`parse_with_static_parser`</ApiLink> will re-parse the whole page. Return value type is determined by used HTTP-based sub crawler. It has optional arguments: `selector` and `timeout`. If those optional arguments are used then the function first calls <ApiLink to="class/AdaptivePlaywrightCrawlingContext#wait_for_selector">`wait_for_selector`</ApiLink> and then do the parsing. This can be used in scenario where some specific element can signal, that page is already complete.
 
+When the page was crawled in the browser, `parse_with_static_parser` parses a snapshot of the rendered page. The content of open shadow roots is appended to its host element, and each iframe is replaced by a `<div class="crawlee-iframe-replacement">` element holding the body of the iframe's document. To leave either out, pass `ignore_shadow_roots=True` or `ignore_iframes=True` to the <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>. `wait_for_selector`, `query_selector_one` and `query_selector_all` never look into iframes.
+
 See the following example about how to create request handler and use context helpers:
 
 <RunnableCodeBlock className="language-python" language="python">

@@ -192,6 +192,8 @@ class AdaptivePlaywrightCrawler(
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
         statistics: Statistics[TStatisticsState] | None = None,
+        ignore_shadow_roots: bool = False,
+        ignore_iframes: bool = False,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> None:
         """Initialize a new instance. Recommended way to create instance is to call factory methods.
@@ -223,6 +225,15 @@ class AdaptivePlaywrightCrawler(
             statistics: A custom `Statistics` instance, allowing the use of non-default configuration. Its state model
                 is `AdaptivePlaywrightCrawlerStatisticState` or a subclass of it. The crawler enters it on every run, so
                 don't enter it yourself.
+            ignore_shadow_roots: Leave out the content of open shadow roots when a page crawled in the browser is
+                parsed with the static parser, in `parse_with_static_parser`, `wait_for_selector` and the
+                `query_selector_*` helpers of the context.
+            ignore_iframes: Leave iframes as they are when a page crawled in the browser is parsed with
+                `parse_with_static_parser`. Otherwise, each iframe is replaced by a
+                `<div class="crawlee-iframe-replacement">` element holding the body of its document. A static run
+                can't read the content of iframes, so when the results depend on it, the two runs of a request
+                differ, and the page is detected as one that needs the browser. `wait_for_selector` and the
+                `query_selector_*` helpers never look into iframes, like the Playwright locators.
             kwargs: Additional keyword arguments to pass to the underlying `BasicCrawler`.
 
         Raises:
@@ -233,6 +244,10 @@ class AdaptivePlaywrightCrawler(
         self.result_checker = result_checker or (lambda _result, _context: True)
         self.result_comparator = result_comparator or create_default_comparator(result_checker)
         self.should_propagate_error = should_propagate_error or (lambda _error, _context: False)
+
+        # How the pages crawled in the browser are parsed with the static parser.
+        self._ignore_shadow_roots = ignore_shadow_roots
+        self._ignore_iframes = ignore_iframes
 
         # For the robots.txt files this crawler fetches itself. The sub crawlers get the option below.
         self._save_response_cookies = save_response_cookies
@@ -420,6 +435,8 @@ class AdaptivePlaywrightCrawler(
         save_response_cookies: bool = True,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
         static_crawler_specific_kwargs: _StaticCrawlerAdditionalOptions | None = None,
+        ignore_shadow_roots: bool = False,
+        ignore_iframes: bool = False,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[
         ParsedHttpCrawlingContext[BeautifulSoup], BeautifulSoup, Tag, TFactoryStatisticsState
@@ -437,6 +454,8 @@ class AdaptivePlaywrightCrawler(
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             save_response_cookies=save_response_cookies,
             statistics=statistics,
+            ignore_shadow_roots=ignore_shadow_roots,
+            ignore_iframes=ignore_iframes,
             **kwargs,
         )
 
@@ -453,6 +472,8 @@ class AdaptivePlaywrightCrawler(
         save_response_cookies: bool = True,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
         static_crawler_specific_kwargs: _StaticCrawlerAdditionalOptions | None = None,
+        ignore_shadow_roots: bool = False,
+        ignore_iframes: bool = False,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> AdaptivePlaywrightCrawler[ParsedHttpCrawlingContext[Selector], Selector, Selector, TFactoryStatisticsState]:
         """Create `AdaptivePlaywrightCrawler` that uses `Parsel` for parsing static content."""
@@ -468,6 +489,8 @@ class AdaptivePlaywrightCrawler(
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             save_response_cookies=save_response_cookies,
             statistics=statistics,
+            ignore_shadow_roots=ignore_shadow_roots,
+            ignore_iframes=ignore_iframes,
             **kwargs,
         )
 
@@ -545,7 +568,10 @@ class AdaptivePlaywrightCrawler(
 
             async def from_pw_pipeline_to_top_router(context: PlaywrightCrawlingContext) -> None:
                 adaptive_crawling_context = await AdaptivePlaywrightCrawlingContext.from_playwright_crawling_context(
-                    context=context, parser=self._static_parser
+                    context=context,
+                    parser=self._static_parser,
+                    ignore_shadow_roots=self._ignore_shadow_roots,
+                    ignore_iframes=self._ignore_iframes,
                 )
                 await self.router(adaptive_crawling_context)
 
