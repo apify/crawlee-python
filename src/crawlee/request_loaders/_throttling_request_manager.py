@@ -24,7 +24,7 @@ from crawlee._utils.log import LoggerOnce
 from crawlee._utils.public_suffix import public_suffix_list
 from crawlee.request_loaders._request_manager import RequestManager
 
-from ._types import FinishedStatus, StalledStatus, WaitingStatus
+from ._types import AddRequestsResult, FinishedStatus, StalledStatus, WaitingStatus
 from ._utils import join_request_source_statuses
 
 if TYPE_CHECKING:
@@ -393,14 +393,79 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         wait_time_between_batches: timedelta = timedelta(seconds=1),
         wait_for_all_requests_to_be_added: bool = False,
         wait_for_all_requests_to_be_added_timeout: timedelta | None = None,
-    ) -> None:
+        max_new_requests: int | None = None,
+    ) -> AddRequestsResult:
         """Add multiple requests, routing each to the appropriate manager.
 
+        With `max_new_requests`, the requests go in chunks of at most the number of new requests still allowed, and the
+        call waits for every chunk, so the limit holds across the managers. `wait_for_all_requests_to_be_added_timeout`
+        doesn't limit that wait, since a chunk is at most one batch and a request queue always waits for the first one.
+
         Raises:
+            ValueError: If `batch_size` is less than 1 or `max_new_requests` is negative. No request is added then.
             RuntimeError: If some requests' domains are new to `domains='all'` and `max_throttled_domains` domains are
                 already throttled. The other requests are added first, as they are when the sub-manager of a domain
-                fails to open.
+                fails to open. With `max_new_requests`, this holds only for the requests of the same chunk.
         """
+        if batch_size < 1:
+            raise ValueError(f'`batch_size` must be at least 1, got {batch_size}.')
+
+        if max_new_requests is None:
+            return await self._add_routed_requests(
+                requests,
+                forefront=forefront,
+                batch_size=batch_size,
+                wait_time_between_batches=wait_time_between_batches,
+                wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
+                wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
+                max_new_requests=None,
+            )
+
+        if max_new_requests < 0:
+            raise ValueError(f'`max_new_requests` must not be negative, got {max_new_requests}.')
+
+        # Deduplicated up front, so that a later copy of a request added in an earlier chunk isn't over the limit.
+        transformed_requests = self._transform_requests(requests)
+        result = AddRequestsResult()
+        remaining = max_new_requests
+        next_index = 0
+
+        while next_index < len(transformed_requests) and remaining > 0:
+            if next_index > 0:
+                await asyncio.sleep(wait_time_between_batches.total_seconds())
+
+            chunk = transformed_requests[next_index : next_index + min(batch_size, remaining)]
+            next_index += len(chunk)
+            # The chunk fits the limit, so passing it on only makes a queue in a storage transaction that defers adds
+            # look up whether a request is new.
+            chunk_result = await self._add_routed_requests(
+                chunk,
+                forefront=forefront,
+                batch_size=batch_size,
+                wait_time_between_batches=wait_time_between_batches,
+                wait_for_all_requests_to_be_added=True,
+                wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
+                max_new_requests=remaining,
+            )
+            result.processed_requests.extend(chunk_result.processed_requests)
+            new_count = sum(not request.was_already_present for request in chunk_result.processed_requests)
+            remaining = max(0, remaining - new_count)
+
+        result.requests_over_limit.extend(transformed_requests[next_index:])
+        return result
+
+    async def _add_routed_requests(
+        self,
+        requests: Sequence[str | Request],
+        *,
+        forefront: bool,
+        batch_size: int,
+        wait_time_between_batches: timedelta,
+        wait_for_all_requests_to_be_added: bool,
+        wait_for_all_requests_to_be_added_timeout: timedelta | None,
+        max_new_requests: int | None,
+    ) -> AddRequestsResult:
+        """Add the requests to the managers they belong to, passing `max_new_requests` to each of them."""
         await self._ensure_sub_managers()
 
         inner_requests: list[str | Request] = []
@@ -427,27 +492,33 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             except Exception as error:
                 errors.append(error)
 
+        result = AddRequestsResult()
+
         if inner_requests:
             inner = await self._get_inner()
-            await inner.add_requests(
+            inner_result = await inner.add_requests(
                 inner_requests,
                 forefront=forefront,
                 batch_size=batch_size,
                 wait_time_between_batches=wait_time_between_batches,
                 wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
                 wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
+                max_new_requests=max_new_requests,
             )
+            result.processed_requests.extend(inner_result.processed_requests)
 
         for domain in claimed:
             try:
-                await self._sub_managers[domain].add_requests(
+                domain_result = await self._sub_managers[domain].add_requests(
                     domain_requests[domain],
                     forefront=forefront,
                     batch_size=batch_size,
                     wait_time_between_batches=wait_time_between_batches,
                     wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
                     wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
+                    max_new_requests=max_new_requests,
                 )
+                result.processed_requests.extend(domain_result.processed_requests)
             finally:
                 self._count_domain_add(domain)
 
@@ -455,6 +526,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             errors.append(self._refuse_domains(over_limit))
         if errors:
             raise errors[0]
+
+        return result
 
     @override
     async def fetch_next_request(self) -> Request | None:

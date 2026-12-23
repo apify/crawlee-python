@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import chain, product, repeat
 from multiprocessing import get_context
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -35,6 +36,7 @@ from crawlee.configuration import Configuration
 from crawlee.crawlers import BasicCrawler, ContextPipeline, HttpCrawlingContext
 from crawlee.crawlers._basic._crawler_run import CrawlerRun
 from crawlee.errors import (
+    AfterCommitError,
     ContextPipelineInterruptedError,
     CriticalError,
     MissingRouteError,
@@ -56,6 +58,7 @@ from crawlee.events import (
 from crawlee.http_clients import HttpResponse, IHttpClient, ImpitHttpClient
 from crawlee.proxy_configuration import IProxyConfiguration, ProxyConfiguration, ProxyInfo
 from crawlee.request_loaders import (
+    AddRequestsResult,
     FinishedStatus,
     MinIntervalSignal,
     RateLimitedSignal,
@@ -71,16 +74,17 @@ from crawlee.router import Router
 from crawlee.sessions import ISession, ISessionPool, Session, SessionCookies, SessionPool
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
-from crawlee.storages import Dataset, KeyValueStore, RequestQueue, use_state
+from crawlee.storages import Dataset, KeyValueStore, RequestQueue, StorageWritePolicy, direct_storage_access, use_state
 from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from crawlee._types import JsonSerializable
-    from crawlee.storage_backends.models import ProcessedRequest
+    from crawlee.storage_backends.models import ProcessedRequest, RequestQueueMetadata
 
 
 async def test_processes_requests_from_explicit_queue() -> None:
@@ -1173,17 +1177,22 @@ async def test_commit_timeout_retries_request(
         configuration=Configuration(internal_timeout=timedelta(seconds=1)),
         configure_logging=False,
         concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
-        request_handler=AsyncMock(),
     )
-    commit_request_handler_result = crawler._commit_request_handler_result
 
-    async def stall_first_commit(*args: Any, **kwargs: Any) -> None:
-        if commit_mock.await_count == 1:
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.push_data({'n': 1}, dataset_name='results')
+
+    dataset = await Dataset.open(name='results')
+    push_data = dataset._backend.push_data
+
+    async def stall_first_push(*args: Any, **kwargs: Any) -> None:
+        if push_data_mock.await_count == 1:
             await asyncio.sleep(5)
-        await commit_request_handler_result(*args, **kwargs)
+        await push_data(*args, **kwargs)
 
-    commit_mock = AsyncMock(side_effect=stall_first_commit)
-    monkeypatch.setattr(crawler, '_commit_request_handler_result', commit_mock)
+    push_data_mock = AsyncMock(side_effect=stall_first_push)
+    monkeypatch.setattr(dataset._backend, 'push_data', push_data_mock)
 
     with caplog.at_level(logging.WARNING, logger='crawlee'):
         stats = await crawler.run(['https://a.placeholder.com'])
@@ -1197,9 +1206,16 @@ async def test_commit_timeout_retries_request(
     assert stats.requests_succeeded == 1
 
 
-async def test_failed_request_drops_writes() -> None:
-    """The storage writes of a failed handler run are dropped, also in storages that the handler opens itself."""
-    crawler = BasicCrawler(configure_logging=False, max_request_retries=1)
+@pytest.mark.parametrize(
+    ('transactional_storage', 'stored_attempts'),
+    [
+        pytest.param(True, [1], id='transactional'),
+        pytest.param(False, [0, 1], id='transactional-storage-off'),
+    ],
+)
+async def test_failed_request_writes_by_mode(*, transactional_storage: bool, stored_attempts: list[int]) -> None:
+    """A failed handler run's storage writes are dropped, also in storages it opens, unless transactions are off."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=1, transactional_storage=transactional_storage)
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
@@ -1211,13 +1227,213 @@ async def test_failed_request_drops_writes() -> None:
         if attempt == 0:
             raise RuntimeError('Handler failed')
 
+    stats = await crawler.run(['https://a.placeholder.com'])
+
+    assert stats.requests_succeeded == 1
+    dataset = await Dataset.open(name='opened-in-handler')
+    data = await dataset.get_data()
+    assert data.items == [{'attempt': attempt} for attempt in stored_attempts]
+    kvs = await KeyValueStore.open(name='results')
+    for attempt in (0, 1):
+        expected_value = attempt if attempt in stored_attempts else None
+        assert await kvs.get_value(f'attempt-{attempt}') == expected_value
+
+
+@pytest.mark.parametrize(
+    ('policy', 'expected_urls'),
+    [
+        pytest.param(
+            StorageWritePolicy(),
+            [
+                'https://a.placeholder.com',
+                'https://b.placeholder.com',
+                'https://c.placeholder.com',
+                'https://d.placeholder.com',
+            ],
+            id='default',
+        ),
+        pytest.param(
+            StorageWritePolicy(request_queue='write_through'),
+            [
+                'https://a.placeholder.com',
+                'https://b.placeholder.com',
+                'https://c.placeholder.com',
+                'https://d.placeholder.com',
+            ],
+            id='write-through',
+        ),
+        pytest.param(
+            StorageWritePolicy(request_queue='deferred'),
+            ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'],
+            id='deferred',
+        ),
+    ],
+)
+async def test_failed_request_adds_by_rq_policy(policy: StorageWritePolicy, expected_urls: list[str]) -> None:
+    """A failed handler run's requests stay in the RQ when written through, and aren't added when deferred."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=0, transactional_storage=policy)
+    added_urls = {
+        'https://a.placeholder.com': 'https://c.placeholder.com',
+        'https://b.placeholder.com': 'https://d.placeholder.com',
+    }
+    handle = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        handle(context.request.url)
+        added_url = added_urls.get(context.request.url)
+        if added_url is not None:
+            await context.add_requests([added_url])
+        if context.request.url == 'https://b.placeholder.com':
+            raise RuntimeError('Handler failed')
+
+    await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com'])
+
+    handled_urls = sorted(handle_call.args[0] for handle_call in handle.call_args_list)
+    assert handled_urls == expected_urls
+
+
+def test_rejects_invalid_transactional_storage() -> None:
+    """A `transactional_storage` that's neither a bool nor a `StorageWritePolicy` is rejected."""
+    with pytest.raises(TypeError, match=re.escape('must be a bool or a `StorageWritePolicy`, got dict')):
+        BasicCrawler(transactional_storage={'request_queue': 'deferred'})  # ty: ignore[invalid-argument-type]
+
+
+async def test_after_storage_commit_sees_writes() -> None:
+    """A callback runs after the writes are stored and before mark-as-handled, and its own writes are stored at once."""
+    crawler = BasicCrawler(configure_logging=False)
+    observe = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        dataset = await Dataset.open(name='results')
+        await dataset.push_data({'n': 1})
+
+        async def callback(error: Exception | None) -> None:
+            await dataset.push_data({'n': 2})
+            stored = await dataset.get_data()
+            request_manager = await crawler.get_request_manager()
+            handled_count = await request_manager.get_handled_count()
+            observe(error, stored.items, handled_count)
+
+        context.after_storage_commit(callback)
+
     await crawler.run(['https://a.placeholder.com'])
 
-    dataset = await Dataset.open(name='opened-in-handler')
-    assert (await dataset.get_data()).items == [{'attempt': 1}]
-    kvs = await KeyValueStore.open(name='results')
-    assert await kvs.get_value('attempt-0') is None
-    assert await kvs.get_value('attempt-1') == 1
+    observe.assert_called_once_with(None, [{'n': 1}, {'n': 2}], 0)
+
+
+async def test_after_storage_commit_error_no_retry() -> None:
+    """A callback that raises after the writes are stored fails the request without a retry, and the writes stay."""
+    failed_request_handler = AsyncMock()
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=2)
+    crawler.failed_request_handler(failed_request_handler)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.push_data({'n': 1})
+        context.after_storage_commit(Mock(side_effect=RuntimeError('Callback failed')))
+
+    stats = await crawler.run(['https://a.placeholder.com'])
+
+    assert stats.retry_histogram == [1]
+    assert (await crawler.get_data()).items == [{'n': 1}]
+    assert isinstance(failed_request_handler.call_args.args[1], AfterCommitError)
+
+
+@pytest.mark.parametrize(
+    ('fail_first_push', 'expected_callback_calls', 'expected_state', 'expected_failed'),
+    [
+        pytest.param(False, 1, RequestState.ERROR, 1, id='writes-stored'),
+        pytest.param(True, 2, RequestState.DONE, 0, id='writes-failed'),
+    ],
+)
+async def test_after_storage_commit_critical_error_rerun(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_first_push: bool,
+    expected_callback_calls: int,
+    expected_state: RequestState,
+    expected_failed: int,
+) -> None:
+    """A callback's `CriticalError` fails a request with stored writes and reruns one whose writes failed."""
+    queue = await RequestQueue.open()
+    crawler = BasicCrawler(configure_logging=False, request_manager=queue)
+    request = Request.from_url('https://a.placeholder.com')
+    dataset = await Dataset.open(name='results')
+    push_data = dataset._backend.push_data
+
+    async def fail_first(*args: Any, **kwargs: Any) -> None:
+        if fail_first_push and push_data_mock.await_count == 1:
+            raise RuntimeError('Storage unavailable')
+        await push_data(*args, **kwargs)
+
+    push_data_mock = AsyncMock(side_effect=fail_first)
+    monkeypatch.setattr(dataset._backend, 'push_data', push_data_mock)
+    callback = Mock(side_effect=[CriticalError('Quota exceeded'), None])
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.push_data({'n': 1}, dataset_name='results')
+        context.after_storage_commit(callback)
+
+    with pytest.raises(CriticalError, match=r'Quota exceeded'):
+        await crawler.run([request])
+    await crawler.run()
+
+    assert callback.call_count == expected_callback_calls
+    assert (await dataset.get_data()).items == [{'n': 1}]
+    assert crawler.statistics.state.requests_failed == expected_failed
+    stored_request = await queue.get_request(request.unique_key)
+    assert stored_request is not None
+    assert CrawlingRequest.from_request(stored_request).state == expected_state
+
+
+async def test_after_storage_commit_skipped_on_error() -> None:
+    """A callback registered by a handler run that fails isn't called, also not after a successful retry."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=1)
+    callback = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        context.after_storage_commit(partial(callback, context.request.retry_count))
+        if context.request.retry_count == 0:
+            raise RuntimeError('Handler failed')
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    callback.assert_called_once_with(1, None)
+
+
+@pytest.mark.parametrize(
+    ('transactional_storage', 'storage_access'),
+    [
+        pytest.param(True, direct_storage_access, id='direct-storage-access'),
+        pytest.param(False, nullcontext, id='transactional-storage-off'),
+    ],
+)
+async def test_after_storage_commit_needs_transaction(
+    *, transactional_storage: bool, storage_access: Callable[[], AbstractContextManager[None]]
+) -> None:
+    """`after_storage_commit` raises outside of a storage transaction."""
+    failed_request_handler = AsyncMock()
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=0, transactional_storage=transactional_storage)
+    crawler.failed_request_handler(failed_request_handler)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        with storage_access():
+            context.after_storage_commit(Mock())
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    error = failed_request_handler.call_args.args[1]
+    assert isinstance(error, RuntimeError)
+    assert str(error) == (
+        '`after_storage_commit()` needs an active storage transaction, such as in a request handler. With '
+        '`transactional_storage=False`, the crawler writes to the storages right away, so a write that fails raises '
+        'where it is made.'
+    )
 
 
 async def test_context_add_requests_without_pause(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2619,9 +2835,10 @@ async def test_destroy_before_dispatching_ends_run(monkeypatch: pytest.MonkeyPat
     adding_started = asyncio.Event()
     adding_released = asyncio.Event()
 
-    async def add_requests(*_: object, **__: object) -> None:
+    async def add_requests(*_: object, **__: object) -> AddRequestsResult:
         adding_started.set()
         await adding_released.wait()
+        return AddRequestsResult()
 
     monkeypatch.setattr(crawler, 'add_requests', add_requests)
     run_task = asyncio.create_task(crawler.run(['https://b.placeholder.com']))
@@ -2986,13 +3203,279 @@ async def test_max_requests_per_crawl(*, use_failed_requests: bool) -> None:
             raise RuntimeError('Arbitrary crash for testing purposes')
         processed_urls.append(context.request.url)
 
-    stats = await crawler.run(start_urls)
+    # Added past the crawler, which would leave out the requests over `max_requests_per_crawl`.
+    request_manager = await crawler.get_request_manager()
+    await request_manager.add_requests(start_urls)
+    stats = await crawler.run()
 
     # Verify that only 3 out of the 5 provided URLs were made
     if not use_failed_requests:
         assert len(processed_urls) == 3
         assert stats.requests_succeeded == 3
     assert stats.requests_total == 3
+
+
+@pytest.mark.parametrize(
+    'kwargs',
+    [
+        pytest.param(EnqueueLinksKwargs(), id='no-call-limit'),
+        pytest.param(EnqueueLinksKwargs(limit=2), id='call-limit-above-the-rest'),
+    ],
+)
+async def test_handler_adds_stop_at_crawl_limit(kwargs: EnqueueLinksKwargs) -> None:
+    """Handled and pending requests use up `max_requests_per_crawl` for handler adds, and the rest is skipped."""
+    # One request at a time, so the first request is handled before the second one adds the links.
+    crawler = BasicCrawler(
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        max_requests_per_crawl=3,
+    )
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+    results = list[AddRequestsResult]()
+    start_url = 'https://someplace.com/start'
+    links = [start_url, 'https://someplace.com/1', 'https://someplace.com/2', 'https://someplace.com/3']
+
+    @crawler.router.handler('start')
+    async def start_handler(context: BasicCrawlingContext) -> None:
+        results.append(await context.add_requests(links, **kwargs))
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        pass
+
+    await crawler.run(['https://someplace.com/first', Request.from_url(start_url, label='start')])
+
+    # One request is handled and the adding one is pending, so the limit leaves room for one new request.
+    [result] = results
+    assert {request.unique_key: request.was_already_present for request in result.processed_requests} == {
+        links[0]: True,
+        links[1]: False,
+    }
+    assert [request.url for request in result.requests_over_limit] == links[2:]
+    assert [(call.args[0].url, call.args[1]) for call in on_skipped.await_args_list] == [
+        (url, 'limit') for url in links[2:]
+    ]
+
+
+async def test_crawl_limit_skips_other_queue() -> None:
+    """Handler adds to another queue don't count towards `max_requests_per_crawl`."""
+    crawler = BasicCrawler(max_requests_per_crawl=1)
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+    links = ['https://someplace.com/1', 'https://someplace.com/2']
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(links, rq_name='other-queue')
+
+    await crawler.run(['https://someplace.com/start'])
+
+    other_queue = await RequestQueue.open(name='other-queue')
+    assert await other_queue.get_total_count() == 2
+    on_skipped.assert_not_awaited()
+
+
+async def test_add_requests_stops_at_crawl_limit() -> None:
+    """`crawler.add_requests()` waits for every batch and adds only the new requests `max_requests_per_crawl` leaves."""
+    crawler = BasicCrawler(max_requests_per_crawl=2)
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+    urls = [f'https://someplace.com/{index}' for index in range(4)]
+
+    result = await crawler.add_requests(urls, batch_size=1)
+
+    assert [request.unique_key for request in result.processed_requests] == urls[:2]
+    assert [request.url for request in result.requests_over_limit] == urls[2:]
+    assert [(call.args[0].url, call.args[1]) for call in on_skipped.await_args_list] == [
+        (url, 'limit') for url in urls[2:]
+    ]
+
+
+async def test_add_requests_timeout_needs_wait() -> None:
+    """Under `max_requests_per_crawl`, a timeout without `wait_for_all_requests_to_be_added` cancels no batch."""
+    crawler = BasicCrawler(max_requests_per_crawl=10)
+    urls = [f'https://someplace.com/{index}' for index in range(4)]
+
+    result = await crawler.add_requests(urls, batch_size=1, wait_for_all_requests_to_be_added_timeout=timedelta(0))
+
+    assert [request.unique_key for request in result.processed_requests] == urls
+
+
+@pytest.mark.parametrize(
+    ('limit', 'expected_over_limit'),
+    [
+        pytest.param(1, ['https://someplace.com/2'], id='stored-request-not-counted'),
+        pytest.param(-1, ['https://someplace.com/1', 'https://someplace.com/2'], id='negative-adds-nothing'),
+    ],
+)
+async def test_add_requests_limit_counts_new(
+    caplog: pytest.LogCaptureFixture, limit: int, expected_over_limit: list[str]
+) -> None:
+    """`limit` counts only new requests and a negative one adds nothing, without the crawl limit log."""
+    crawler = BasicCrawler(max_requests_per_crawl=100)
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+    links = ['https://someplace.com/start', 'https://someplace.com/1', 'https://someplace.com/2']
+
+    @crawler.router.handler('start')
+    async def start_handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests(links, limit=limit)
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        pass
+
+    with caplog.at_level(logging.INFO):
+        await crawler.run([Request.from_url(links[0], label='start')])
+
+    assert [(call.args[0].url, call.args[1]) for call in on_skipped.await_args_list] == [
+        (url, 'limit') for url in expected_over_limit
+    ]
+    assert not [record for record in caplog.records if 'requests per crawl' in record.getMessage()]
+
+
+async def test_adds_past_exceeded_crawl_limit() -> None:
+    """With more pending requests than `max_requests_per_crawl`, an add leaves out all its requests."""
+    rq = await RequestQueue.open()
+    await rq.add_requests(['https://someplace.com/1', 'https://someplace.com/2'])
+    crawler = BasicCrawler(request_manager=rq, max_requests_per_crawl=1)
+
+    result = await crawler.add_requests(['https://someplace.com/3'])
+
+    assert [request.url for request in result.requests_over_limit] == ['https://someplace.com/3']
+    assert await rq.get_total_count() == 2
+
+
+async def test_crawl_limit_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    """Adding requests over `max_requests_per_crawl` logs once that the crawler reached the limit."""
+    crawler = BasicCrawler(max_requests_per_crawl=1)
+
+    with caplog.at_level(logging.INFO):
+        await crawler.add_requests(['https://someplace.com/1', 'https://someplace.com/2'])
+        await crawler.add_requests(['https://someplace.com/3'])
+
+    assert [record.getMessage() for record in caplog.records if 'requests per crawl' in record.getMessage()] == [
+        'The crawler reached its limit of 1 requests per crawl, so it adds no more requests.'
+    ]
+
+
+def _yield_after_metadata_read(rq: RequestQueue, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the backend of `rq` yield after reading its metadata, as a backend that awaits I/O does."""
+    get_metadata = rq._backend.get_metadata
+
+    async def read_then_yield() -> RequestQueueMetadata:
+        metadata = await get_metadata()
+        await asyncio.sleep(0)
+        return metadata
+
+    monkeypatch.setattr(rq._backend, 'get_metadata', AsyncMock(side_effect=read_then_yield))
+
+
+async def test_concurrent_adds_share_crawl_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent `crawler.add_requests()` calls together add only the new requests `max_requests_per_crawl` leaves."""
+    rq = await RequestQueue.open()
+    _yield_after_metadata_read(rq, monkeypatch)
+    crawler = BasicCrawler(request_manager=rq, max_requests_per_crawl=2)
+    urls = [f'https://someplace.com/{index}' for index in range(4)]
+
+    _, second_result = await asyncio.gather(crawler.add_requests(urls[:2]), crawler.add_requests(urls[2:]))
+
+    assert await rq.get_total_count() == 2
+    assert [request.url for request in second_result.requests_over_limit] == urls[2:]
+
+
+async def test_handler_adds_share_crawl_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Request handlers that add at the same time together add only the new requests `max_requests_per_crawl` leaves."""
+    rq = await RequestQueue.open()
+    _yield_after_metadata_read(rq, monkeypatch)
+    crawler = BasicCrawler(
+        request_manager=rq,
+        concurrency_settings=ConcurrencySettings(min_concurrency=2, desired_concurrency=2, max_concurrency=2),
+        max_requests_per_crawl=4,
+    )
+    both_started = asyncio.Barrier(2)
+
+    @crawler.router.handler('start')
+    async def start_handler(context: BasicCrawlingContext) -> None:
+        await both_started.wait()
+        await context.add_requests([f'{context.request.url}/1', f'{context.request.url}/2'])
+
+    @crawler.router.default_handler
+    async def handler(_context: BasicCrawlingContext) -> None:
+        pass
+
+    await crawler.run([Request.from_url(f'https://someplace.com/{index}', label='start') for index in range(2)])
+
+    # The two requests are pending while their handlers add, so the limit leaves room for two new requests.
+    assert await rq.get_total_count() == 4
+
+
+async def test_add_limit_spans_runs() -> None:
+    """Adds count the earlier runs towards `max_requests_per_crawl`, so a repeated `run()` skips its requests."""
+    crawler = BasicCrawler(request_handler=AsyncMock(), max_requests_per_crawl=1)
+    on_skipped = AsyncMock()
+    crawler.on_skipped_request(on_skipped)
+
+    await crawler.run(['https://someplace.com/1'])
+    await crawler.run(['https://someplace.com/2'])
+
+    assert [(call.args[0].url, call.args[1]) for call in on_skipped.await_args_list] == [
+        ('https://someplace.com/2', 'limit')
+    ]
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.get_total_count() == 1
+
+
+async def test_over_limit_kept_for_next_run() -> None:
+    """Requests over the crawl limit that a handler adds to the queue itself are left for the crawler of a later run."""
+    request_queue = await RequestQueue.open(name='crawled-in-parts')
+    handled_urls = list[str]()
+    over_limit_urls = list[str]()
+
+    async def handler(context: BasicCrawlingContext) -> None:
+        handled_urls.append(context.request.url)
+        if context.request.label == 'start':
+            result = await context.add_requests([f'https://someplace.com/{i}' for i in range(3)])
+            over_limit_urls.extend(request.url for request in result.requests_over_limit)
+            await request_queue.add_requests(result.requests_over_limit)
+
+    for _ in range(2):
+        crawler = BasicCrawler(
+            request_manager=request_queue,
+            request_handler=handler,
+            max_requests_per_crawl=2,
+            concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        )
+        await crawler.run([Request.from_url('https://someplace.com/start', label='start')])
+
+    assert over_limit_urls == ['https://someplace.com/1', 'https://someplace.com/2']
+    assert handled_urls == ['https://someplace.com/start', *(f'https://someplace.com/{i}' for i in range(3))]
+
+
+async def test_add_requests_while_run_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`crawler.add_requests()` adds requests under `max_requests_per_crawl` while a starting run loads statistics."""
+    crawler = BasicCrawler(max_requests_per_crawl=1, keep_alive=True)
+    crawler.router.default_handler(AsyncMock())
+    state = crawler.statistics._state
+    load_state = state._load_saved_state
+    release_load = asyncio.Event()
+
+    async def load_on_release() -> None:
+        await release_load.wait()
+        await load_state()
+
+    monkeypatch.setattr(state, '_load_saved_state', AsyncMock(side_effect=load_on_release))
+    run_task = asyncio.create_task(crawler.run())
+
+    try:
+        await poll_until_condition(lambda: crawler.statistics.active)
+        result = await crawler.add_requests(['https://someplace.com/1'])
+    finally:
+        release_load.set()
+        crawler.stop()
+        await run_task
+
+    assert [request.unique_key for request in result.processed_requests] == ['https://someplace.com/1']
 
 
 async def test_max_crawl_depth() -> None:
@@ -3081,7 +3564,10 @@ async def test_request_limit_spans_runs() -> None:
     crawler = BasicCrawler(request_handler=handler, max_requests_per_crawl=1)
 
     await crawler.run(['https://a.placeholder.com'])
-    await crawler.run(['https://b.placeholder.com'])
+    # Added past the crawler, which would leave out the request over `max_requests_per_crawl`.
+    request_manager = await crawler.get_request_manager()
+    await request_manager.add_request('https://b.placeholder.com')
+    await crawler.run()
 
     handler.assert_awaited_once()
 
@@ -3471,6 +3957,17 @@ async def test_crawler_over_exhausted_queue_warns(caplog: pytest.LogCaptureFixtu
     assert 'holds 2 requests,' in warnings[0]
 
 
+async def test_run_past_crawl_limit_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
+    """A repeated run that starts with `max_requests_per_crawl` reached doesn't suggest purging the queue."""
+    crawler = BasicCrawler(request_handler=AsyncMock(), max_requests_per_crawl=1)
+    await crawler.run(['https://a.placeholder.com'])
+
+    with caplog.at_level(logging.WARNING):
+        await crawler.run(['https://b.placeholder.com'])
+
+    assert processed_no_requests_warnings(caplog) == []
+
+
 async def test_run_with_nothing_to_crawl_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
     """A run over an empty queue processes nothing without warning."""
     crawler = BasicCrawler()
@@ -3734,8 +4231,11 @@ async def test_stop_logged_once(caplog: pytest.LogCaptureFixture) -> None:
         # Finish one by one, so that the crawler is asked for new requests several times after the limit is reached.
         await asyncio.sleep(0.05 * start_urls.index(context.request.url))
 
+    # Added past the crawler, which would leave out the requests over `max_requests_per_crawl`.
+    request_manager = await crawler.get_request_manager()
+    await request_manager.add_requests(start_urls)
     with caplog.at_level(logging.INFO, logger='crawlee'):
-        await crawler.run(start_urls)
+        await crawler.run()
 
     assert caplog.text.count('Crawler.stop() was called') == 1
     assert caplog.text.count('No new requests are allowed') == 1
@@ -6406,7 +6906,9 @@ async def test_max_requests_per_crawl_precedes_stall() -> None:
             )
         )
 
-    stats = await crawler.run([THROTTLED_URL, 'https://free.placeholder.com/slow'])
+    # Added past the crawler, which would leave out the request over `max_requests_per_crawl`.
+    await throttler.add_requests([THROTTLED_URL, 'https://free.placeholder.com/slow'])
+    stats = await crawler.run()
 
     assert stall_live == [True]
     assert stats.requests_succeeded == 1

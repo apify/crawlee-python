@@ -109,12 +109,16 @@ TFactoryStatisticsState = TypeVar(
     default=AdaptivePlaywrightCrawlerStatisticState,
 )
 
-_run_skipped_requests: ContextVar[list[tuple[Request, SkippedReason]]] = ContextVar('_run_skipped_requests')
-"""Requests skipped in the current sub crawler run. They are reported only if the result of the run is committed."""
+_run_skipped_requests: ContextVar[tuple[object, list[tuple[Request, SkippedReason]]]] = ContextVar(
+    '_run_skipped_requests'
+)
+"""The crawler of the current sub crawler run and the requests skipped in the run. They are reported only if the result
+of the run is committed."""
 
 
 async def _collect_skipped_request(request: Request, reason: SkippedReason) -> None:
-    _run_skipped_requests.get().append((request, reason))
+    _, skipped_requests = _run_skipped_requests.get()
+    skipped_requests.append((request, reason))
 
 
 class _NonPersistentStatistics(Statistics):
@@ -227,7 +231,7 @@ class AdaptivePlaywrightCrawler(
 
         Raises:
             ValueError: If the state model of `statistics` isn't `AdaptivePlaywrightCrawlerStatisticState` or a subclass
-                of it.
+                of it, or if `transactional_storage` is `False`.
         """
         # Adaptive crawling related.
         self.result_checker = result_checker or (lambda _result, _context: True)
@@ -247,6 +251,13 @@ class AdaptivePlaywrightCrawler(
                 'The `statistics` of `AdaptivePlaywrightCrawler` must use `AdaptivePlaywrightCrawlerStatisticState` or '
                 'a subclass of it as their state model, e.g. '
                 '`Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState)`.'
+            )
+
+        if kwargs.get('transactional_storage') is False:
+            raise ValueError(
+                '`AdaptivePlaywrightCrawler` needs storage transactions to drop the storage writes of the sub crawler '
+                "runs it doesn't keep, so it doesn't accept `transactional_storage=False`. A `StorageWritePolicy` is "
+                'accepted.'
             )
 
         # Check the `id` before the statistics below do, so the error names the crawler. `BasicCrawler` checks it later.
@@ -471,6 +482,19 @@ class AdaptivePlaywrightCrawler(
             **kwargs,
         )
 
+    @override
+    async def _handle_skipped_request(self, request: Request, reason: SkippedReason) -> None:
+        # The requests that `add_requests` of a sub crawler run leaves out are reported with the result of the run. Only
+        # the runs of this crawler collect them, since a request handler can add requests to another crawler too.
+        current_run = _run_skipped_requests.get(None)
+        if current_run is not None:
+            run_crawler, skipped_requests = current_run
+            if run_crawler is self:
+                skipped_requests.append((request, reason))
+                return
+
+        await super()._handle_skipped_request(request, reason)
+
     async def _report_skipped_requests(
         self, context: BasicCrawlingContext, skipped_requests: list[tuple[Request, SkippedReason]]
     ) -> None:
@@ -502,12 +526,17 @@ class AdaptivePlaywrightCrawler(
         original `request` is shared, so its mutations persist. Only the storage writes and the skipped requests are
         isolated per sub crawler.
         """
-        # Each sub crawler run records its storage writes, the added requests included, in a transaction of its own. The
-        # caller hands the writes of the run it picks over to the transaction of the request.
-        transaction = StorageTransaction(defer_request_queue_adds=True)
+        # Each sub crawler run records its storage writes in a transaction of its own, the added requests too unless the
+        # write policy says otherwise. The transaction keeps the requests added right away for the view that
+        # `result_checker` and `result_comparator` get. The caller hands the writes of the run it picks over to the
+        # transaction of the request.
+        transaction = StorageTransaction(
+            defer_request_queue_adds=self._storage_write_policy.request_queue != 'write_through',
+            keep_written_request_queue_adds=True,
+        )
         run_context = dataclasses.replace(context, use_state=use_state or context.use_state)
         skipped_requests: list[tuple[Request, SkippedReason]] = []
-        token = _run_skipped_requests.set(skipped_requests)
+        token = _run_skipped_requests.set((self, skipped_requests))
 
         request_handler_timeout = self._resolve_request_handler_timeout(context.request.label)
         try:

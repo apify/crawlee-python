@@ -17,7 +17,7 @@ T = TypeVar('T')
 async def wait_for(
     operation: Callable[[], Awaitable[T]],
     *,
-    timeout: timedelta,
+    timeout: timedelta | None,
     timeout_message: str | None = None,
 ) -> T:
     """Wait for an async operation to complete, and cancel it once the timeout expires.
@@ -26,10 +26,11 @@ async def wait_for(
 
     Args:
         operation: A function that returns the awaitable to wait for.
-        timeout: How long to wait before cancelling the operation.
+        timeout: How long to wait before cancelling the operation, or `None` to wait without a limit.
         timeout_message: The message of the `TimeoutError` raised when the timeout expires.
     """
-    deadline = asyncio.timeout(timeout.total_seconds())
+    timeout_secs = timeout.total_seconds() if timeout is not None else None
+    deadline = asyncio.timeout(timeout_secs)
     try:
         async with deadline:
             return await operation()

@@ -454,7 +454,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             request = await self._parse_request_file(request_path)
 
             if request is None:
-                logger.warning('Request with unique key "%s" not found in the queue.', unique_key)
+                logger.debug('Request with unique key "%s" not found in the queue.', unique_key)
                 return None
 
             await self._update_metadata(update_accessed_at=True)
@@ -800,7 +800,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             file_content = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
             parsed = json.loads(file_content)
         except FileNotFoundError:
-            logger.warning('Request file "%s" not found.', file_path)
+            logger.debug('Request file "%s" not found.', file_path)
             return None
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             logger.warning('Failed to parse request file %s: %s', file_path, exc)

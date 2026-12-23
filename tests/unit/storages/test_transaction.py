@@ -1,25 +1,33 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import suppress
-from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, Mock
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from crawlee import Request
+from crawlee._utils.time import extend_active_timeouts
+from crawlee.errors import AfterCommitError, NonRetryableError
 from crawlee.storages import (
     Dataset,
     KeyValueStore,
     RequestQueue,
     StorageTransactionView,
+    StorageWritePolicy,
     direct_storage_access,
     reject_in_storage_transaction,
 )
 from crawlee.storages._transaction import StorageTransaction
+from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from crawlee.storage_backends.models import AddRequestsResponse
 
 
 async def test_push_data_applied_once_on_commit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,19 +129,29 @@ async def test_invalid_key_records_nothing(key: str, value: str | None) -> None:
     assert transaction.view().key_value_store_changes == {}
 
 
-async def test_view_holds_recorded_writes() -> None:
-    """The view holds the pushed items, the last record of each key or `None` for a deletion, and the deferred adds."""
+@pytest.mark.parametrize(
+    'defer_request_queue_adds',
+    [
+        pytest.param(True, id='deferred-adds'),
+        pytest.param(False, id='adds-right-away'),
+    ],
+)
+async def test_view_holds_recorded_writes(*, defer_request_queue_adds: bool) -> None:
+    """The view holds the pushed items, the last record of each key or `None` for a deletion, and the added requests."""
     dataset = await Dataset.open()
     kvs = await KeyValueStore.open()
     rq = await RequestQueue.open()
-    transaction = StorageTransaction(defer_request_queue_adds=True)
+    transaction = StorageTransaction(
+        defer_request_queue_adds=defer_request_queue_adds, keep_written_request_queue_adds=True
+    )
 
     with transaction.activate():
         await dataset.push_data({'n': 1})
         await kvs.set_value('key', 'first')
         await kvs.set_value('key', 'last')
         await kvs.set_value('deleted', None)
-        await rq.add_request('https://example.com')
+        await rq.add_request('https://example.com/1')
+        await rq.add_requests(['https://example.com/2'])
 
     view = transaction.view()
     assert view.dataset_items == {dataset.id: [{'n': 1}]}
@@ -141,7 +159,63 @@ async def test_view_holds_recorded_writes() -> None:
     assert record is not None
     assert record.value == b'last'
     assert view.key_value_store_changes[kvs.id]['deleted'] is None
-    assert [request.url for request in view.enqueued_requests[rq.id]] == ['https://example.com']
+    enqueued_urls = [request.url for request in view.enqueued_requests[rq.id]]
+    assert enqueued_urls == ['https://example.com/1', 'https://example.com/2']
+
+
+async def test_view_holds_known_requests() -> None:
+    """The view holds the requests added right away also when the queue already knows them."""
+    rq = await RequestQueue.open()
+    await rq.add_requests(['https://example.com/1', 'https://example.com/2'])
+    transaction = StorageTransaction(keep_written_request_queue_adds=True)
+
+    with transaction.activate():
+        await rq.add_request('https://example.com/1')
+        await rq.add_requests(['https://example.com/2'])
+
+    enqueued_urls = [request.url for request in transaction.view().enqueued_requests[rq.id]]
+    assert enqueued_urls == ['https://example.com/1', 'https://example.com/2']
+
+
+async def test_view_skips_unkept_written_adds() -> None:
+    """The view leaves out the requests added right away unless the transaction keeps them."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await rq.add_request('https://example.com/1')
+        await rq.add_requests(['https://example.com/2'])
+
+    assert transaction.view().enqueued_requests == {}
+
+
+@pytest.mark.parametrize(
+    ('wait_for_all_requests_to_be_added', 'expected_urls'),
+    [
+        pytest.param(False, ['https://example.com/1'], id='background'),
+        pytest.param(True, ['https://example.com/1', 'https://example.com/2', 'https://example.com/3'], id='awaited'),
+    ],
+)
+async def test_view_holds_batches_if_awaited(
+    *, wait_for_all_requests_to_be_added: bool, expected_urls: list[str]
+) -> None:
+    """The view holds the later batches of `add_requests` added right away only when the call waits for them."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(keep_written_request_queue_adds=True)
+    urls = ['https://example.com/1', 'https://example.com/2', 'https://example.com/3']
+
+    with transaction.activate():
+        await rq.add_requests(
+            urls,
+            batch_size=1,
+            wait_time_between_batches=timedelta(0),
+            wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
+        )
+        total_count = await poll_until_condition(rq.get_total_count, lambda count: count == len(urls))
+        assert total_count == len(urls)
+
+    enqueued_urls = [request.url for request in transaction.view().enqueued_requests[rq.id]]
+    assert enqueued_urls == expected_urls
 
 
 @pytest.mark.parametrize(
@@ -152,12 +226,23 @@ async def test_view_holds_recorded_writes() -> None:
         pytest.param(lambda transaction: StorageTransaction().absorb(transaction), id='taken-over'),
     ],
 )
-async def test_closed_transaction_drops_writes(close: Callable[[StorageTransaction], None]) -> None:
+@pytest.mark.parametrize(
+    'defer_request_queue_adds',
+    [
+        pytest.param(True, id='deferred-adds'),
+        pytest.param(False, id='adds-right-away'),
+    ],
+)
+async def test_closed_transaction_drops_writes(
+    close: Callable[[StorageTransaction], None], *, defer_request_queue_adds: bool
+) -> None:
     """A committed, rolled back or taken over transaction no longer holds the writes it recorded."""
     dataset = await Dataset.open()
     kvs = await KeyValueStore.open()
     rq = await RequestQueue.open()
-    transaction = StorageTransaction(defer_request_queue_adds=True)
+    transaction = StorageTransaction(
+        defer_request_queue_adds=defer_request_queue_adds, keep_written_request_queue_adds=True
+    )
 
     with transaction.activate():
         await dataset.push_data({'n': 1})
@@ -172,18 +257,69 @@ async def test_closed_transaction_drops_writes(close: Callable[[StorageTransacti
     )
 
 
+async def test_closed_transaction_skips_late_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later batch of an awaited `add_requests` call isn't recorded once its transaction is committed."""
+    rq = await RequestQueue.open()
+    committed = asyncio.Event()
+    add_batch_of_requests = rq._backend.add_batch_of_requests
+
+    async def add_first_batch_after_commit(requests: Sequence[Request], *, forefront: bool) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/1':
+            await committed.wait()
+        return await add_batch_of_requests(requests, forefront=forefront)
+
+    add_mock = AsyncMock(side_effect=add_first_batch_after_commit)
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_mock)
+    transaction = StorageTransaction(keep_written_request_queue_adds=True)
+
+    with transaction.activate():
+        add_task = asyncio.create_task(
+            rq.add_requests(
+                ['https://example.com/1', 'https://example.com/2'],
+                batch_size=1,
+                wait_time_between_batches=timedelta(0),
+                wait_for_all_requests_to_be_added=True,
+            )
+        )
+        # The call has to find the transaction open, which it does only if it starts before the commit.
+        assert await poll_until_condition(lambda: add_mock.called)
+    await transaction.commit()
+    committed.set()
+    await add_task
+
+    assert await rq.get_total_count() == 2
+    assert transaction.view().enqueued_requests == {}
+
+
+@pytest.mark.parametrize(
+    'request_queue',
+    [
+        pytest.param('Deferred', id='unknown-mode'),
+        pytest.param(['deferred'], id='unhashable'),
+    ],
+)
+def test_write_policy_rejects_unknown_mode(request_queue: object) -> None:
+    """`StorageWritePolicy` rejects a `request_queue` that isn't a known mode."""
+    with pytest.raises(ValueError, match=re.escape(f'got {request_queue!r}')):
+        StorageWritePolicy(request_queue=request_queue)  # ty: ignore[invalid-argument-type]
+
+
 async def test_absorb_takes_over_after_commit() -> None:
-    """A transaction that takes over another calls its `after_commit` callbacks on its commit."""
+    """A transaction that takes over another calls both kinds of its callbacks on its commit."""
     transaction = StorageTransaction()
     callback = Mock()
+    storage_callback = Mock()
     transaction.after_commit(callback)
+    transaction.after_storage_commit(storage_callback)
     request_transaction = StorageTransaction()
 
     request_transaction.absorb(transaction)
     callback.assert_not_called()
+    storage_callback.assert_not_called()
     await request_transaction.commit()
 
     callback.assert_called_once()
+    storage_callback.assert_called_once_with(None)
 
 
 async def test_after_commit_runs_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,6 +337,166 @@ async def test_after_commit_runs_on_failure(monkeypatch: pytest.MonkeyPatch) -> 
             await transaction.commit()
 
     callback.assert_called_once()
+
+
+async def test_after_storage_commit_runs_in_order() -> None:
+    """The `after_storage_commit` callbacks, sync and async, are called in the order they were registered."""
+    transaction = StorageTransaction()
+    calls = Mock()
+    calls.first = Mock()
+    calls.second = AsyncMock()
+    transaction.after_storage_commit(calls.first)
+    transaction.after_storage_commit(calls.second)
+
+    await transaction.commit()
+
+    assert calls.mock_calls == [call.first(None), call.second(None)]
+    calls.second.assert_awaited_once()
+
+
+async def _stall(*_args: Any, **_kwargs: Any) -> None:
+    await asyncio.sleep(10)
+
+
+@pytest.mark.parametrize(
+    ('set_value_effect', 'timeout', 'expected_type', 'expected_message'),
+    [
+        pytest.param(
+            RuntimeError('storage unavailable'), None, RuntimeError, r'^storage unavailable$', id='write-error'
+        ),
+        pytest.param(
+            _stall,
+            timedelta(seconds=0.1),
+            TimeoutError,
+            r'^Committing the request handler result timed out after 0.1 seconds$',
+            id='write-timeout',
+        ),
+    ],
+)
+async def test_after_storage_commit_gets_error(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    set_value_effect: Exception | Callable[..., Awaitable[None]],
+    timeout: timedelta | None,
+    expected_type: type[Exception],
+    expected_message: str,
+) -> None:
+    """An `after_storage_commit` callback gets the error of applying the writes, and the commit raises it."""
+    kvs = await KeyValueStore.open()
+    monkeypatch.setattr(kvs._backend, 'set_value', AsyncMock(side_effect=set_value_effect))
+    transaction = StorageTransaction()
+    callback = AsyncMock()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        transaction.after_storage_commit(callback)
+
+    with pytest.raises(expected_type, match=expected_message) as exc_info:
+        await transaction.commit(timeout=timeout)
+
+    callback.assert_awaited_once_with(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ('fail_writes', 'callback_error_type', 'expected_type'),
+    [
+        pytest.param(False, RuntimeError, AfterCommitError, id='applied-wrapped'),
+        pytest.param(False, NonRetryableError, NonRetryableError, id='applied-non-retryable'),
+        pytest.param(True, RuntimeError, RuntimeError, id='failed-replaced'),
+    ],
+)
+async def test_after_storage_commit_callback_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_writes: bool,
+    callback_error_type: type[Exception],
+    expected_type: type[Exception],
+) -> None:
+    """The first callback that raises stops the rest and sets the commit error, wrapped only after applied writes."""
+    kvs = await KeyValueStore.open()
+    if fail_writes:
+        monkeypatch.setattr(kvs._backend, 'set_value', AsyncMock(side_effect=RuntimeError('storage unavailable')))
+    callback_error = callback_error_type('callback failed')
+    next_callback = Mock()
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        transaction.after_storage_commit(Mock(side_effect=callback_error))
+        transaction.after_storage_commit(next_callback)
+
+    with pytest.raises(expected_type, match=r'^callback failed$') as exc_info:
+        await transaction.commit()
+
+    assert type(exc_info.value) is expected_type
+    raised = exc_info.value.__cause__ if expected_type is AfterCommitError else exc_info.value
+    assert raised is callback_error
+    next_callback.assert_not_called()
+
+
+async def test_after_storage_commit_stray_cancel() -> None:
+    """A `CancelledError` that no cancellation explains is raised from a callback as an `AfterCommitError`."""
+    transaction = StorageTransaction()
+    transaction.after_storage_commit(Mock(side_effect=asyncio.CancelledError()))
+
+    with pytest.raises(AfterCommitError) as exc_info:
+        await transaction.commit()
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert isinstance(exc_info.value.__cause__.__cause__, asyncio.CancelledError)
+
+
+async def test_after_storage_commit_timeout_wrapped() -> None:
+    """`after_storage_commit` callbacks that run out of the commit timeout raise an `AfterCommitError`."""
+    transaction = StorageTransaction()
+    transaction.after_storage_commit(AsyncMock(side_effect=_stall))
+
+    message = r'^Calling the `after_storage_commit` callbacks timed out after 0.1 seconds$'
+    with pytest.raises(AfterCommitError, match=message) as exc_info:
+        await transaction.commit(timeout=timedelta(seconds=0.1))
+
+    assert isinstance(exc_info.value.__cause__, TimeoutError)
+
+
+async def test_after_storage_commit_own_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `after_storage_commit` callbacks get a time limit of their own, apart from the one of the writes."""
+    kvs = await KeyValueStore.open()
+    set_value = kvs._backend.set_value
+
+    async def slow_set_value(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(0.6)
+        await set_value(*args, **kwargs)
+
+    async def slow_callback(_error: Exception | None) -> None:
+        await asyncio.sleep(0.6)
+
+    monkeypatch.setattr(kvs._backend, 'set_value', AsyncMock(side_effect=slow_set_value))
+    callback = AsyncMock(side_effect=slow_callback)
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await kvs.set_value('key', 'value')
+        transaction.after_storage_commit(callback)
+
+    await transaction.commit(timeout=timedelta(seconds=1))
+
+    callback.assert_awaited_once_with(None)
+
+
+async def test_after_storage_commit_timeout_extended() -> None:
+    """A callback that extends the active timeouts gets more time than the commit timeout."""
+
+    async def extend_and_sleep(_error: Exception | None) -> None:
+        extend_active_timeouts(timedelta(seconds=1))
+        await asyncio.sleep(0.6)
+
+    callback = AsyncMock(side_effect=extend_and_sleep)
+    transaction = StorageTransaction()
+    transaction.after_storage_commit(callback)
+
+    await transaction.commit(timeout=timedelta(seconds=0.3))
+
+    callback.assert_awaited_once_with(None)
 
 
 async def test_reopened_store_shares_writes() -> None:
@@ -239,10 +535,17 @@ async def test_commit_writes_kvs_first(monkeypatch: pytest.MonkeyPatch) -> None:
         await rq.add_request('https://example.com')
         await kvs.set_value('key', 'value')
         transaction.after_commit(calls.after_commit)
+        transaction.after_storage_commit(calls.after_storage_commit)
 
         await transaction.commit()
 
-    assert [call[0] for call in calls.mock_calls] == ['set_value', 'add_batch_of_requests', 'push_data', 'after_commit']
+    assert [call[0] for call in calls.mock_calls] == [
+        'set_value',
+        'add_batch_of_requests',
+        'push_data',
+        'after_commit',
+        'after_storage_commit',
+    ]
 
 
 async def test_failed_commit_writes_pass_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -381,7 +684,7 @@ async def test_deferred_adds_applied_on_commit() -> None:
         fetched = await rq.get_request(request.unique_key)
         assert fetched is not None
         fetched.user_data['fetched'] = True
-        assert await rq.get_total_count() == 0
+        assert (await rq._backend.get_metadata()).total_request_count == 0
 
         await transaction.commit()
 
@@ -393,6 +696,22 @@ async def test_deferred_adds_applied_on_commit() -> None:
     next_request = await rq.fetch_next_request()
     assert next_request is not None
     assert next_request.url == 'https://example.com/4'
+
+
+async def test_deferred_new_adds_counted() -> None:
+    """The counts of a queue include the deferred requests new to it."""
+    rq = await RequestQueue.open()
+    await rq.add_request('https://example.com/stored')
+
+    with StorageTransaction(defer_request_queue_adds=True).activate():
+        await rq.add_requests(['https://example.com/stored', 'https://example.com/1'], max_new_requests=2)
+        await rq.add_request('https://example.com/stored', forefront=True)
+        await rq.add_request('https://example.com/2')
+
+        metadata = await rq.get_metadata()
+        assert (metadata.total_request_count, metadata.pending_request_count) == (3, 3)
+        assert await rq.get_total_count() == 3
+        assert await rq.get_pending_count() == 3
 
 
 async def test_deferred_readd_moves_to_front() -> None:
@@ -412,6 +731,113 @@ async def test_deferred_readd_moves_to_front() -> None:
     assert first is not None
     assert second is not None
     assert [first.url, second.url] == ['https://example.com/b', 'https://example.com/a']
+
+
+@pytest.mark.parametrize(
+    ('known', 'looked_up'),
+    [
+        pytest.param(False, ['https://example.com/stored', 'https://example.com/1'], id='looked-up'),
+        pytest.param(True, ['https://example.com/1'], id='known'),
+    ],
+)
+async def test_deferred_limit_skips_stored_requests(
+    monkeypatch: pytest.MonkeyPatch, looked_up: list[str], *, known: bool
+) -> None:
+    """With `max_new_requests`, deferred adds look up only unknown requests, and a stored one doesn't count."""
+    rq = await RequestQueue.open()
+    await rq.add_request('https://example.com/stored')
+    stored = await rq.fetch_next_request()
+    assert stored is not None
+    await rq.mark_request_as_handled(stored)
+    if not known:
+        rq = RequestQueue(rq._backend, id=rq.id, name=rq.name)
+    get_request = AsyncMock(wraps=rq._backend.get_request)
+    monkeypatch.setattr(rq._backend, 'get_request', get_request)
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        result = await rq.add_requests(
+            ['https://example.com/stored', 'https://example.com/1', 'https://example.com/2'], max_new_requests=1
+        )
+        await transaction.commit()
+
+    assert [
+        (request.unique_key, request.was_already_present, request.was_already_handled)
+        for request in result.processed_requests
+    ] == [('https://example.com/stored', True, True), ('https://example.com/1', False, False)]
+    assert [request.url for request in result.requests_over_limit] == ['https://example.com/2']
+    assert [call.args[0] for call in get_request.await_args_list] == looked_up
+    assert await rq.get_total_count() == 2
+
+
+async def test_deferred_readds_not_counted() -> None:
+    """Deferred adds of requests that the queue knows report their state and don't change the counts of the queue."""
+    rq = await RequestQueue.open()
+    await rq.add_requests(['https://example.com/handled', 'https://example.com/pending'])
+    handled = await rq.fetch_next_request()
+    assert handled is not None
+    await rq.mark_request_as_handled(handled)
+
+    with StorageTransaction(defer_request_queue_adds=True).activate():
+        single_result = await rq.add_request('https://example.com/handled')
+        batch_result = await rq.add_requests(['https://example.com/pending'])
+
+        assert await rq.get_total_count() == 2
+        assert await rq.get_pending_count() == 1
+
+    assert single_result is not None
+    assert [
+        (request.unique_key, request.was_already_present, request.was_already_handled)
+        for request in [single_result, *batch_result.processed_requests]
+    ] == [('https://example.com/handled', True, True), ('https://example.com/pending', True, False)]
+
+
+async def test_deferred_adds_skip_lookup_without_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without `max_new_requests`, deferred adds don't look up the queue."""
+    rq = await RequestQueue.open()
+    get_request = AsyncMock(wraps=rq._backend.get_request)
+    monkeypatch.setattr(rq._backend, 'get_request', get_request)
+
+    with StorageTransaction(defer_request_queue_adds=True).activate():
+        await rq.add_requests(['https://example.com/1'])
+
+    get_request.assert_not_awaited()
+
+
+async def test_deferred_add_closed_in_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deferred add whose transaction closes during the lookup adds the requests to the queue right away."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    def close_transaction(_unique_key: str) -> None:
+        transaction.rollback()
+
+    monkeypatch.setattr(rq._backend, 'get_request', AsyncMock(side_effect=close_transaction))
+
+    with transaction.activate():
+        result = await rq.add_requests(['https://example.com/1', 'https://example.com/2'], max_new_requests=1)
+
+    assert [request.unique_key for request in result.processed_requests] == ['https://example.com/1']
+    assert [request.url for request in result.requests_over_limit] == ['https://example.com/2']
+    assert await rq.get_total_count() == 1
+
+
+async def test_deferred_add_closed_keeps_batch_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deferred add whose transaction closes during the lookup adds the requests in batches of its `batch_size`."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    def close_transaction(_unique_key: str) -> None:
+        transaction.rollback()
+
+    monkeypatch.setattr(rq._backend, 'get_request', AsyncMock(side_effect=close_transaction))
+    add_batch = AsyncMock(wraps=rq._backend.add_batch_of_requests)
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_batch)
+
+    with transaction.activate():
+        await rq.add_requests([f'https://example.com/{index}' for index in range(3)], batch_size=1, max_new_requests=3)
+
+    assert add_batch.await_count == 3
 
 
 async def test_rq_adds_right_away_by_default() -> None:

@@ -285,6 +285,19 @@ def test_default_statistics_use_crawler_id(crawler_id: str | None, expected_id: 
     assert crawler.statistics._id == expected_id
 
 
+@pytest.mark.parametrize(
+    'factory',
+    [
+        pytest.param(AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser, id='beautifulsoup'),
+        pytest.param(AdaptivePlaywrightCrawler.with_parsel_static_parser, id='parsel'),
+    ],
+)
+def test_rejects_disabled_transactions(factory: Callable[..., AdaptivePlaywrightCrawler]) -> None:
+    """`transactional_storage=False` is rejected when the crawler is created."""
+    with pytest.raises(ValueError, match='needs storage transactions'):
+        factory(transactional_storage=False)
+
+
 def test_invalid_id_names_the_crawler() -> None:
     """An invalid crawler `id` raises an error that names `AdaptivePlaywrightCrawler`, not its statistics."""
     with pytest.raises(ValueError, match='The `id` of `AdaptivePlaywrightCrawler` must'):

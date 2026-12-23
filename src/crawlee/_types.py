@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from crawlee.configuration import Configuration
     from crawlee.http_clients import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
+    from crawlee.request_loaders import AddRequestsResult
     from crawlee.sessions import SessionCookies
     from crawlee.sessions._types import ISession
     from crawlee.storage_backends import StorageBackend
@@ -38,12 +39,17 @@ HttpPayload = bytes
 DeferredCleanupCallback = Callable[[], 'Awaitable[Any]']
 """An async callback to be called after request processing completes (including error handlers)."""
 
+AfterStorageCommitCallback = Callable[[Exception | None], 'Awaitable[None] | None']
+"""A callback, sync or async, to be called with the error of storing the writes of the request, or with `None`."""
+
 RequestTransformAction = Literal['skip', 'unchanged']
 
 EnqueueStrategy = Literal['all', 'same-domain', 'same-hostname', 'same-origin']
 """Enqueue strategy to be used for determining which links to extract and enqueue."""
 
-SkippedReason = Literal['robots_txt']
+SkippedReason = Literal['robots_txt', 'limit']
+"""Why a request was skipped: `robots_txt` when the robots.txt file disallows it, `limit` when adding it would go over
+`max_requests_per_crawl` or the `limit` argument."""
 
 LogLevel = Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
 
@@ -153,8 +159,10 @@ class EnqueueLinksKwargs(TypedDict):
     """Keyword arguments for the `enqueue_links` methods."""
 
     limit: NotRequired[int]
-    """Maximum number of requests to be enqueued. It's applied last, after the URL filters and the
-    `transform_request_function`, so the requests they skip don't count towards it."""
+    """Maximum number of new requests to be enqueued. Requests the request manager already holds don't count towards it,
+    and the requests over it go to the `on_skipped_request` callback with the `limit` reason. It's applied last, after
+    the URL filters and the `transform_request_function`, so the requests they skip don't count towards it either. With
+    `extract_links`, it's the maximum number of requests returned."""
 
     base_url: NotRequired[str]
     """Base URL to be used for relative URLs."""
@@ -205,7 +213,7 @@ class AddRequestsFunction(Protocol):
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> Coroutine[None, None, None]:
+    ) -> Coroutine[None, None, AddRequestsResult]:
         """Call dunder method.
 
         Args:
@@ -217,6 +225,9 @@ class AddRequestsFunction(Protocol):
             rq_alias: Alias of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`
                 can be provided.
             **kwargs: Additional keyword arguments.
+
+        Returns:
+            The requests the call processed and the requests over `limit` or `max_requests_per_crawl`.
         """
 
 
@@ -252,7 +263,7 @@ class EnqueueLinksFunction(Protocol):
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> Coroutine[None, None, None]: ...
+    ) -> Coroutine[None, None, AddRequestsResult]: ...
 
     @overload
     def __call__(
@@ -268,7 +279,7 @@ class EnqueueLinksFunction(Protocol):
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> Coroutine[None, None, None]: ...
+    ) -> Coroutine[None, None, AddRequestsResult]: ...
 
     def __call__(
         self,
@@ -283,7 +294,7 @@ class EnqueueLinksFunction(Protocol):
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> Coroutine[None, None, None]:
+    ) -> Coroutine[None, None, AddRequestsResult]:
         """Call enqueue links function.
 
         Args:
@@ -307,6 +318,9 @@ class EnqueueLinksFunction(Protocol):
             rq_alias: Alias of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`
                 can be provided.
             **kwargs: Additional keyword arguments.
+
+        Returns:
+            The requests the call processed and the requests over `limit` or `max_requests_per_crawl`.
         """
 
 
@@ -315,10 +329,11 @@ class ExtendTimeoutFunction(Protocol):
     """A function for giving the running part of the request processing more time.
 
     Called from a navigation hook, it extends the navigation timeout. Called from the request handler or an error
-    handler, it extends the timeout of that handler. It also keeps the request locked in the request manager for longer.
-    Use it when the time a request needs only becomes apparent while it runs. Otherwise, set `request_handler_timeout`
-    on the crawler or on the router handler. It doesn't extend a timeout that has already expired, or any timeout when
-    called from a callback that runs outside the request processing, such as a Playwright event callback.
+    handler, it extends the timeout of that handler, and called from an `after_storage_commit` callback, the timeout of
+    the callbacks. It also keeps the request locked in the request manager for longer. Use it when the time a request
+    needs only becomes apparent while it runs. Otherwise, set `request_handler_timeout` on the crawler or on the router
+    handler. It doesn't extend a timeout that has already expired, or any timeout when called from a callback that runs
+    outside the request processing, such as a Playwright event callback.
     """
 
     def __call__(self, delta: timedelta) -> Coroutine[None, None, None]:
@@ -546,6 +561,58 @@ class BasicCrawlingContext:
     async def get_snapshot(self) -> PageSnapshot:
         """Get snapshot of crawled page."""
         return PageSnapshot()
+
+    def after_storage_commit(self, callback: AfterStorageCommitCallback) -> None:
+        """Register a callback that the crawler calls once it stores the storage writes of the request, or fails to.
+
+        The crawler stores the writes only after the request handler succeeds, so the callback is where to react to what
+        was stored, such as counting the stored items in the state from `use_state`. It gets the error of storing the
+        writes, or `None`.
+
+        The callbacks are called in the order they were registered, before the request is marked as handled and outside
+        the storage transaction, so their own writes are stored right away. The first one that raises stops the rest.
+        When storing the writes failed, the error of that callback replaces the error of storing them. Once the writes
+        are stored, the request fails without a retry, and the error is wrapped in an `AfterCommitError`, unless it's a
+        `NonRetryableError`. A `CriticalError` ends the crawl, and once the writes are stored, the request is marked as
+        failed, so a later `run()` doesn't process it again. The callbacks together get the crawler's internal timeout,
+        which `extend_timeout` extends, after which they raise a `TimeoutError`.
+
+        The callbacks aren't called when the request handler fails. In `AdaptivePlaywrightCrawler`, they're called only
+        for the sub crawler run whose writes the crawler keeps.
+
+        ### Usage
+
+        ```python
+        @crawler.router.default_handler
+        async def handler(context: BasicCrawlingContext) -> None:
+            state = await context.use_state({'item_count': 0})
+            await context.push_data({'url': context.request.url})
+
+            def count_item(error: Exception | None) -> None:
+                item_count = state['item_count']
+                if error is None and isinstance(item_count, int):
+                    state['item_count'] = item_count + 1
+
+            context.after_storage_commit(count_item)
+        ```
+
+        Args:
+            callback: A function, sync or async, that gets the error of storing the writes, or `None`.
+
+        Raises:
+            RuntimeError: If no storage transaction is active, such as in an error handler, inside
+                `direct_storage_access()` or in a crawler with `transactional_storage=False`.
+        """
+        from crawlee.storages._transaction import active_storage_transaction  # noqa: PLC0415 avoid circular import
+
+        transaction = active_storage_transaction()
+        if transaction is None:
+            raise RuntimeError(
+                '`after_storage_commit()` needs an active storage transaction, such as in a request handler. With '
+                '`transactional_storage=False`, the crawler writes to the storages right away, so a write that fails '
+                'raises where it is made.'
+            )
+        transaction.after_storage_commit(callback)
 
     def __hash__(self) -> int:
         """Return hash of the context. Each context is considered unique."""
