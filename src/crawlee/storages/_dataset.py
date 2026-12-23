@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from io import StringIO
 from typing import TYPE_CHECKING, overload
 
@@ -12,6 +13,7 @@ from crawlee._utils.file import export_csv_to_stream, export_json_to_stream
 
 from ._base import Storage
 from ._key_value_store import KeyValueStore
+from ._stats import DatasetStats
 from ._transaction import active_storage_transaction, reject_in_storage_transaction
 from ._utils import DatasetItemSnapshots, snapshot_dataset_items, validate_storage_name
 
@@ -80,6 +82,7 @@ class Dataset(Storage):
         self._backend = backend
         self._id = id
         self._name = name
+        self._stats = DatasetStats()
 
     @property
     @override
@@ -90,6 +93,14 @@ class Dataset(Storage):
     @override
     def name(self) -> str | None:
         return self._name
+
+    @property
+    def stats(self) -> DatasetStats:
+        """The number of reads and writes issued to the storage backend by this instance.
+
+        Each access returns a new copy. Writes recorded by a storage transaction count once they're committed.
+        """
+        return replace(self._stats)
 
     @override
     async def get_metadata(self) -> DatasetMetadata:
@@ -165,6 +176,7 @@ class Dataset(Storage):
             transaction.record_dataset_items(self, snapshots)
             return
 
+        self._stats.write_count += 1
         await self._backend.push_data(snapshots)
 
     async def get_data(
@@ -214,6 +226,7 @@ class Dataset(Storage):
         """
         _check_offset_and_limit(offset=offset, limit=limit)
 
+        self._stats.read_count += 1
         page = await self._backend.get_data(
             offset=offset,
             limit=limit,
@@ -473,6 +486,7 @@ class Dataset(Storage):
 
         while end is None or offset < end:
             page_limit = chunk_size if end is None else min(chunk_size, end - offset)
+            self._stats.read_count += 1
             page = await self._backend.get_data(offset=offset, limit=page_limit, desc=desc, **list_options)
             offset += page_limit
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, cast
@@ -14,6 +15,7 @@ from crawlee.request_loaders import FinishedStatus, ReadyStatus, RequestManager,
 from crawlee.storage_backends.models import ProcessedRequest
 
 from ._base import Storage
+from ._stats import RequestQueueStats
 from ._transaction import active_storage_transaction, reject_in_storage_transaction
 from ._utils import validate_storage_name
 
@@ -89,6 +91,7 @@ class RequestQueue(Storage, RequestManager):
         self._backend = backend
         self._id = id
         self._name = name
+        self._stats = RequestQueueStats()
 
         self._add_requests_tasks = list[asyncio.Task]()
         """A list of tasks for adding requests to the queue."""
@@ -105,6 +108,14 @@ class RequestQueue(Storage, RequestManager):
     @override
     def name(self) -> str | None:
         return self._name
+
+    @property
+    def stats(self) -> RequestQueueStats:
+        """The number of writes and queue head reads issued to the storage backend by this instance.
+
+        Each access returns a new copy. Writes recorded by a storage transaction count once they're committed.
+        """
+        return replace(self._stats)
 
     @override
     async def get_metadata(self) -> RequestQueueMetadata:
@@ -322,6 +333,7 @@ class RequestQueue(Storage, RequestManager):
             RuntimeError: If called inside a storage transaction.
         """
         reject_in_storage_transaction('`RequestQueue.fetch_next_request()`')
+        self._stats.head_item_read_count += 1
         return await self._backend.fetch_next_request()
 
     async def get_request(self, unique_key: str) -> Request | None:
@@ -361,6 +373,7 @@ class RequestQueue(Storage, RequestManager):
         reject_in_storage_transaction('`RequestQueue.mark_request_as_handled()`')
         handled_at = request.handled_at or datetime.now(UTC)
         request_copy = request.model_copy(update={'handled_at': handled_at})
+        self._stats.write_count += 1
         processed_request = await self._backend.mark_request_as_handled(request_copy)
         if processed_request is not None:
             request.handled_at = handled_at
@@ -391,6 +404,7 @@ class RequestQueue(Storage, RequestManager):
             RuntimeError: If called inside a storage transaction.
         """
         reject_in_storage_transaction('`RequestQueue.reclaim_request()`')
+        self._stats.write_count += 1
         return await self._backend.reclaim_request(request, forefront=forefront)
 
     @override
@@ -460,6 +474,7 @@ class RequestQueue(Storage, RequestManager):
         forefront: bool = False,
     ) -> AddRequestsResponse:
         """Add a batch of requests and warn about the ones that the storage backend didn't add."""
+        self._stats.write_count += 1
         response = await self._backend.add_batch_of_requests(batch, forefront=forefront)
 
         request_count = len(batch) - len(response.unprocessed_requests)

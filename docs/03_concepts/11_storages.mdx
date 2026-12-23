@@ -93,6 +93,14 @@ Each storage type (<ApiLink to="class/Dataset">`Dataset`</ApiLink>, <ApiLink to=
     {OpeningExample}
 </RunnableCodeBlock>
 
+### Usage counters
+
+Each storage instance counts the operations it issues to its storage backend, whichever backend you use. Read the counters from its `stats` property, for example `dataset.stats.write_count`:
+
+- <ApiLink to="class/DatasetStats">`DatasetStats`</ApiLink>: pages of items read and pushes.
+- <ApiLink to="class/KeyValueStoreStats">`KeyValueStoreStats`</ApiLink>: records read, set and deleted, and pages of keys listed.
+- <ApiLink to="class/RequestQueueStats">`RequestQueueStats`</ApiLink>: writes (added batches, handled and reclaimed requests) and attempts to fetch the next request.
+
 ## Request queue
 
 The <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink> is the primary storage for URLs in Crawlee, especially useful for deep crawling. It supports dynamic addition of URLs, making it ideal for recursive tasks where URLs are discovered and added during the crawling process (e.g., following links across multiple pages). Each Crawlee project has a **default request queue**, which can be used to store URLs during a specific run. For how the queue deduplicates requests, see [Requests](./requests#unique-key-and-deduplication).
