@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import warnings
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Generic, Literal, NotRequired, TypedDict, cast
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Unpack
 
-    from playwright.async_api import Download, Page, Response
+    from playwright.async_api import BrowserContext, Download, Page, Response
 
     from crawlee import RequestTransformAction
     from crawlee._types import (
@@ -252,6 +253,10 @@ class PlaywrightCrawler(
 
         self._browser_pool = self._own_or_borrow(browser_pool, build_browser_pool)
 
+        # Cookies set from the `Cookie` headers of the requests in progress, as `(context, name, value, domain)`, with
+        # the number of requests using each. Pages can share a browser context, so requests can share a cookie too.
+        self._header_cookies: Counter[tuple[BrowserContext, str, str, str]] = Counter()
+
         super().__init__(**kwargs)
 
         # `PlaywrightHttpClient` sends requests from a browser page, which is not available for robots.txt fetching.
@@ -413,16 +418,27 @@ class PlaywrightCrawler(
         # during error handler execution.
         await context.page.__aenter__()
 
+        # Cleanups run in the order of registration, and closing the page can close its browser context too.
+        request_host = URL(context.request.url).host_subcomponent
+        header_cookies = _parse_cookie_header(context.request.headers.get('cookie', '')) if request_host else {}
+        if request_host and header_cookies:
+            context.register_deferred_cleanup(
+                lambda: self._remove_header_cookies(context.page, header_cookies, request_host)
+            )
         context.register_deferred_cleanup(lambda: context.page.__aexit__(None, None, None))
 
         session_cookies = context.session.cookies.get_cookies_as_playwright_format()
         # A cookie without a domain applies to any domain, but a browser stores every cookie under one, so such a cookie
         # is set for the host of the request.
-        if request_host := URL(context.request.url).host_subcomponent:
+        if request_host:
             for cookie in session_cookies:
                 if not cookie.get('domain'):
                     cookie['domain'] = request_host
         await self._update_cookies(context.page, session_cookies)
+
+        # Set after the session cookies, so that a header cookie wins over a session cookie of the same name.
+        if request_host and header_cookies:
+            await self._set_header_cookies(context.page, header_cookies, request_host, context.request.url)
 
         if context.request.method != 'GET':
             # Call the notification only once
@@ -436,11 +452,12 @@ class PlaywrightCrawler(
         # Apply the custom method, headers, and payload to the navigation request only; the details of doing
         # that correctly live in `NavigationRequestInterceptor`.
         interceptor = None
-        if context.request.headers or context.request.method != 'GET':
+        headers = {name: value for name, value in context.request.headers.items() if name != 'cookie'}
+        if headers or context.request.method != 'GET':
             interceptor = NavigationRequestInterceptor(
                 context.page,
                 method=context.request.method,
-                headers=context.request.headers,
+                headers=headers,
                 payload=context.request.payload,
             )
             await interceptor.register()
@@ -762,7 +779,8 @@ class PlaywrightCrawler(
         """Copy the browser cookies into the session, when `save_response_cookies` is on.
 
         Cookies equal to one in `skip` did not change in the browser since that snapshot, so they are not copied and
-        cannot overwrite a session cookie that `send_request` updated in the meantime. A cookie that the server sets
+        cannot overwrite a session cookie that `send_request` updated in the meantime. Unchanged cookies from a `Cookie`
+        request header belong to that request only, so they are not copied either. A cookie that the server sets
         again in the browser with the same value and attributes is skipped too, so the session keeps its own value.
         Returns all the browser cookies.
         """
@@ -783,6 +801,7 @@ class PlaywrightCrawler(
             cookie
             for cookie in changed_cookies
             if (cookie.get('name'), cookie.get('value'), cookie.get('path')) not in any_domain_cookies
+            and not self._is_header_cookie(context.page, cookie)
         ]
         context.session.cookies.set_cookies_from_playwright_format(changed_cookies)
         return pw_cookies
@@ -811,6 +830,55 @@ class PlaywrightCrawler(
     async def _update_cookies(self, page: Page, cookies: list[PlaywrightCookieParam]) -> None:
         """Update the cookies in the page context."""
         await page.context.add_cookies([{**cookie} for cookie in cookies])
+
+    async def _set_header_cookies(self, page: Page, cookies: dict[str, str], host: str, url: str) -> None:
+        """Set the cookies from a `Cookie` request header in the browser, for the host of the request."""
+        self._header_cookies.update((page.context, name, value, host) for name, value in cookies.items())
+
+        # The browser rejects a whole batch because of one invalid cookie, so each cookie is set on its own.
+        for name, value in cookies.items():
+            try:
+                await page.context.add_cookies([{'name': name, 'value': value, 'url': str(URL(url).origin())}])
+            except playwright.async_api.Error as exc:
+                self._logger_once.log(
+                    f'The browser rejected the cookie `{name}` from the `Cookie` request header: {exc.message}',
+                    key=f'rejected-header-cookie-{name}',
+                    level=logging.WARNING,
+                )
+
+    async def _remove_header_cookies(self, page: Page, cookies: dict[str, str], host: str) -> None:
+        """Remove the unchanged cookies of a `Cookie` request header, unless another request still uses them."""
+        keys = [(page.context, name, value, host) for name, value in cookies.items()]
+        unchanged_cookies = list[PlaywrightCookieParam]()
+        try:
+            browser_cookies = await self._get_cookies(page)
+            unchanged_cookies = [cookie for cookie in browser_cookies if self._is_header_cookie(page, cookie)]
+        finally:
+            self._header_cookies.subtract(keys)
+            unused_keys = {key for key in keys if self._header_cookies[key] <= 0}
+            for key in unused_keys:
+                del self._header_cookies[key]
+
+        # An expired cookie replaces the stored one, which removes it. `BrowserContext.clear_cookies` is not used, since
+        # it removes all the cookies and adds the rest back, so other pages could send a request without their cookies.
+        expired_cookies = [
+            PlaywrightCookieParam(**{**cookie, 'expires': 1.0})
+            for cookie in unchanged_cookies
+            if (page.context, cookie.get('name'), cookie.get('value'), cookie.get('domain')) in unused_keys
+        ]
+        if expired_cookies:
+            await self._update_cookies(page, expired_cookies)
+
+    def _is_header_cookie(self, page: Page, cookie: PlaywrightCookieParam) -> bool:
+        """Check whether a browser cookie is an unchanged one from the `Cookie` header of a request in progress."""
+        key = (page.context, cookie.get('name', ''), cookie.get('value', ''), cookie.get('domain', ''))
+        return cookie.get('path') == '/' and key in self._header_cookies
+
+
+def _parse_cookie_header(header: str) -> dict[str, str]:
+    """Parse a `Cookie` request header into cookie values by name, skipping the parts without a name."""
+    pairs = (part.partition('=') for part in header.split(';'))
+    return {name.strip(): value.strip() for name, separator, value in pairs if separator and name.strip()}
 
 
 class _PlaywrightCrawlerAdditionalOptions(TypedDict):
