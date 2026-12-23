@@ -134,6 +134,17 @@ async def test_reset_restores_default_state() -> None:
     assert recoverable_state.current_value is not state
 
 
+async def test_state_stays_loaded_after_teardown() -> None:
+    """`is_loaded` turns true once `initialize` loads the state, and stays true after `teardown`."""
+    recoverable_state = _build_state()
+    assert recoverable_state.is_loaded is False
+
+    await recoverable_state.initialize()
+    await recoverable_state.teardown()
+
+    assert recoverable_state.is_loaded is True
+
+
 async def test_teardown_without_persistence() -> None:
     """`teardown` without persistence keeps the state and marks the object as not initialized."""
     recoverable_state = _build_state(persistence_enabled=False)

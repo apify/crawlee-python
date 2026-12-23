@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from crawlee.configuration import Configuration
     from crawlee.http_clients import HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
+    from crawlee.request_loaders import AddRequestsResult
     from crawlee.sessions import SessionCookies
     from crawlee.sessions._types import ISession
     from crawlee.storage_backends import StorageBackend
@@ -43,7 +44,9 @@ RequestTransformAction = Literal['skip', 'unchanged']
 EnqueueStrategy = Literal['all', 'same-domain', 'same-hostname', 'same-origin']
 """Enqueue strategy to be used for determining which links to extract and enqueue."""
 
-SkippedReason = Literal['robots_txt']
+SkippedReason = Literal['robots_txt', 'limit']
+"""Why a request was skipped: `robots_txt` when the robots.txt file disallows it, `limit` when adding it would go over
+`max_requests_per_crawl` or the `limit` argument."""
 
 LogLevel = Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
 
@@ -153,16 +156,21 @@ class EnqueueLinksKwargs(TypedDict):
     """Keyword arguments for the `enqueue_links` methods."""
 
     limit: NotRequired[int]
-    """Maximum number of requests to be enqueued. It's applied last, after the URL filters and the
-    `transform_request_function`, so the requests they skip don't count towards it."""
+    """Maximum number of new requests to be enqueued. Requests the request manager already holds don't count towards it,
+    and the requests over it go to the `on_skipped_request` callback with the `limit` reason. It's applied last, after
+    the URL filters and the `transform_request_function`, so the requests they skip don't count towards it either. With
+    `extract_links`, it's the maximum number of requests returned."""
 
     base_url: NotRequired[str]
-    """Base URL to be used for relative URLs."""
+    """Absolute URL that relative URLs are resolved against, in place of the URL of the current page. The `strategy`
+    compares URLs with it too. For the links extracted from the page, its `<base href>` still applies, and a relative
+    one is resolved against `base_url`."""
 
     strategy: NotRequired[EnqueueStrategy]
     """Enqueue strategy that determines which URLs are enqueued based on their relation to the page the crawler
     is currently on. With `enqueue_links` it filters the links extracted from the page. With `add_requests` it
-    filters the explicitly provided requests.
+    filters the explicitly provided requests. Without it, `add_requests` accepts every URL, and each `Request` keeps
+    the strategy it has.
 
     Options:
         all: Enqueue every URL encountered, regardless of the target domain. Use this option to ensure that all
@@ -205,7 +213,7 @@ class AddRequestsFunction(Protocol):
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> Coroutine[None, None, None]:
+    ) -> Coroutine[None, None, AddRequestsResult]:
         """Call dunder method.
 
         Args:
@@ -217,6 +225,9 @@ class AddRequestsFunction(Protocol):
             rq_alias: Alias of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`
                 can be provided.
             **kwargs: Additional keyword arguments.
+
+        Returns:
+            The requests the call processed and the requests over `limit` or `max_requests_per_crawl`.
         """
 
 
@@ -246,13 +257,14 @@ class EnqueueLinksFunction(Protocol):
         attribute: str | None = None,
         label: str | None = None,
         user_data: Mapping[str, JsonSerializable] | None = None,
-        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None = None,
+        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None]
+        | None = None,
         requests: None = None,
         rq_id: str | None = None,
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> Coroutine[None, None, None]: ...
+    ) -> Coroutine[None, None, AddRequestsResult]: ...
 
     @overload
     def __call__(
@@ -268,7 +280,7 @@ class EnqueueLinksFunction(Protocol):
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> Coroutine[None, None, None]: ...
+    ) -> Coroutine[None, None, AddRequestsResult]: ...
 
     def __call__(
         self,
@@ -277,13 +289,14 @@ class EnqueueLinksFunction(Protocol):
         attribute: str | None = None,
         label: str | None = None,
         user_data: Mapping[str, JsonSerializable] | None = None,
-        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None = None,
+        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None]
+        | None = None,
         requests: Sequence[str | Request] | None = None,
         rq_id: str | None = None,
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> Coroutine[None, None, None]:
+    ) -> Coroutine[None, None, AddRequestsResult]:
         """Call enqueue links function.
 
         Args:
@@ -295,9 +308,11 @@ class EnqueueLinksFunction(Protocol):
             attribute: Which node attribute to extract the links from.
             label: Label for the newly created `Request` objects, used for request routing.
             user_data: User data to be provided to the newly created `Request` objects.
-            transform_request_function: A function that takes `RequestOptions` and returns either:
+            transform_request_function: A function that takes the `RequestOptions` of each link that passes the URL
+                filters. The requests it returns aren't filtered again, and returned options without an
+                `enqueue_strategy` get the `strategy` of the call. It returns either:
                 - Modified `RequestOptions` to update the request configuration,
-                - `'skip'` to exclude the request from being enqueued,
+                - `'skip'` or `None` to exclude the request from being enqueued,
                 - `'unchanged'` to use the original request options without modification.
             requests: Requests to be added to the `RequestManager`.
             rq_id: ID of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be
@@ -307,6 +322,9 @@ class EnqueueLinksFunction(Protocol):
             rq_alias: Alias of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`
                 can be provided.
             **kwargs: Additional keyword arguments.
+
+        Returns:
+            The requests the call processed and the requests over `limit` or `max_requests_per_crawl`.
         """
 
 
@@ -348,7 +366,8 @@ class ExtractLinksFunction(Protocol):
         attribute: str = 'href',
         label: str | None = None,
         user_data: Mapping[str, JsonSerializable] | None = None,
-        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None = None,
+        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None]
+        | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
     ) -> Coroutine[None, None, list[Request]]:
         """Call extract links function.
@@ -362,9 +381,11 @@ class ExtractLinksFunction(Protocol):
             attribute: Which node attribute to extract the links from.
             label: Label for the newly created `Request` objects, used for request routing.
             user_data: User data to be provided to the newly created `Request` objects.
-            transform_request_function: A function that takes `RequestOptions` and returns either:
+            transform_request_function: A function that takes the `RequestOptions` of each link that passes the URL
+                filters. The requests it returns aren't filtered again, and returned options without an
+                `enqueue_strategy` get the `strategy` of the call. It returns either:
                 - Modified `RequestOptions` to update the request configuration,
-                - `'skip'` to exclude the request from being enqueued,
+                - `'skip'` or `None` to exclude the request from being enqueued,
                 - `'unchanged'` to use the original request options without modification.
             **kwargs: Additional keyword arguments.
         """

@@ -11,8 +11,9 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
-from crawlee import ConcurrencySettings, Glob, Request
+from crawlee import ConcurrencySettings, CrawlingRequest, Glob, Request
 from crawlee.crawlers import PlaywrightCrawler
+from crawlee.request_loaders import AddRequestsResult
 from crawlee.storages import RequestQueue
 from tests.integration import server
 
@@ -237,13 +238,35 @@ async def test_filters_and_request_options(server_url: URL) -> None:
     }
 
 
+async def test_transform_after_filters(server_url: URL) -> None:
+    """A request changed by `transform_request_function` isn't filtered again and keeps the strategy it got there."""
+
+    def transform(options: RequestOptions) -> RequestOptions:
+        options['url'] = options['url'].replace('/a/', '/b/')
+        options['enqueue_strategy'] = 'same-domain'
+        return options
+
+    results = await _crawl_clicked(
+        server_url,
+        '<div class="link" onclick="location.href = `/a/1`"></div>',
+        include=[Glob('http*://**/a/*')],
+        transform_request_function=transform,
+    )
+
+    assert set(results) == {'/b/1'}
+    assert CrawlingRequest.from_request(results['/b/1'][0]).enqueue_strategy == 'same-domain'
+
+
 async def test_limit(server_url: URL) -> None:
-    """Test that at most `limit` requests are enqueued."""
+    """Test that at most `limit` new requests are enqueued, so a request already in the queue doesn't count."""
     links = [f'<div class="link" onclick="location.href = `/{i}`"></div>' for i in range(4)]
+    # One page at a time, so the queued request isn't open in the browser while the elements are clicked.
+    crawler = PlaywrightCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    await crawler.add_requests([Request.from_url(str(server_url / '0'), label='CLICKED')])
 
-    results = await _crawl_clicked(server_url, ''.join(links), limit=2)
+    results = await _crawl_clicked(server_url, ''.join(links), crawler=crawler, limit=2)
 
-    assert set(results) == {'/0', '/1'}
+    assert set(results) == {'/0', '/1', '/2'}
 
 
 async def test_respects_robots_txt(server_url: URL) -> None:
@@ -321,7 +344,7 @@ async def test_page_usable_after_clicking(server_url: URL) -> None:
     @crawler.router.default_handler
     async def handler(context: PlaywrightCrawlingContext) -> None:
         page = context.page
-        object.__setattr__(context, 'add_requests', AsyncMock())
+        object.__setattr__(context, 'add_requests', AsyncMock(return_value=AddRequestsResult()))
         await page.evaluate('() => { window.calls = []; history.pushState = (...args) => calls.push(args[2]); }')
         await context.enqueue_links_by_clicking_elements(selector='.link', limit=0)
 

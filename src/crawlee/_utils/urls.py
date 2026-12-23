@@ -61,6 +61,32 @@ def to_absolute_url_iterator(base_url: str, urls: Iterator[str], logger: Logger 
         yield converted_url
 
 
+def resolve_base_url(page_url: str, base_href: str | None, logger: Logger) -> str:
+    """Return the URL that the links of a page are resolved against.
+
+    A relative `<base href>` is resolved against `page_url`. One that doesn't resolve to an absolute URL (malformed,
+    `mailto:`, ...) is ignored.
+
+    Args:
+        page_url: The URL of the page, or the one to use in its place.
+        base_href: The `href` of the `<base>` element of the page, or `None` if it has none.
+        logger: The logger to report an ignored `base_href` to.
+    """
+    if base_href is None:
+        return page_url
+
+    try:
+        resolved_base_url = convert_to_absolute_url(page_url, base_href)
+    except ValueError:
+        resolved_base_url = ''
+
+    if is_url_absolute(resolved_base_url):
+        return resolved_base_url
+
+    logger.debug('Ignoring invalid base URL "%s", using "%s".', base_href, page_url)
+    return page_url
+
+
 def validate_http_url(value: str | None) -> str | None:
     """Validate the given HTTP URL.
 

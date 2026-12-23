@@ -11,6 +11,7 @@ import pytest
 
 from crawlee import Request
 from crawlee.request_loaders import (
+    AddRequestsResult,
     FinishedStatus,
     RateLimitedSignal,
     ReadyStatus,
@@ -113,6 +114,19 @@ async def test_purge_forwards_to_the_manager() -> None:
 
     manager.purge.assert_awaited_once_with()
     assert loader.mock_calls == []
+
+
+async def test_add_requests_forwards_to_the_manager() -> None:
+    """Test that the tandem passes `max_new_requests` to its manager and returns the manager's result."""
+    loader = create_autospec(RequestLoader, instance=True, spec_set=True)
+    manager = create_autospec(RequestManager, instance=True, spec_set=True)
+    manager.add_requests.return_value = AddRequestsResult()
+
+    result = await RequestManagerTandem(loader, manager).add_requests(['https://a.placeholder.com'], max_new_requests=1)
+
+    assert result is manager.add_requests.return_value
+    assert manager.add_requests.await_args is not None
+    assert manager.add_requests.await_args.kwargs['max_new_requests'] == 1
 
 
 READY_AT = datetime(2026, 1, 1, tzinfo=UTC)

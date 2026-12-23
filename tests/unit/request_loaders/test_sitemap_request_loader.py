@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from crawlee import Glob, RequestOptions, service_locator
+from crawlee import CrawlingRequest, Glob, RequestOptions, service_locator
 from crawlee._utils.sitemap import DEFAULT_MAX_DEPTH
 from crawlee.crawlers import BasicCrawler
 from crawlee.events import EventManager
@@ -510,6 +510,45 @@ async def test_restored_request_not_transformed_again() -> None:
     assert restored_request is not None
     assert restored_request.url == request.url
     assert restored_request.user_data['page'] == 2
+
+
+async def test_transform_returning_none_skips_url() -> None:
+    """A URL is skipped and not counted when `transform_request_function` returns `None` for it."""
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, _ = make_status_stream_client({sitemap_url: [(200, get_basic_sitemap().encode())]})
+
+    def skip_home_page(request_options: RequestOptions) -> RequestOptions | None:
+        return None if request_options['url'] == DEFAULT_URL else request_options
+
+    loader = SitemapRequestLoader([sitemap_url], http_client=client, transform_request_function=skip_home_page)
+
+    fetched = await drain(loader)
+
+    assert set(fetched) == get_basic_results() - {DEFAULT_URL}
+    assert await loader.get_total_count() == 4
+
+
+@pytest.mark.parametrize(
+    ('options', 'expected_strategy'),
+    [
+        pytest.param(RequestOptions(url=f'{DEFAULT_URL}page'), 'same-hostname', id='without-strategy'),
+        pytest.param(RequestOptions(url=f'{DEFAULT_URL}page', enqueue_strategy='all'), 'all', id='with-strategy'),
+    ],
+)
+async def test_transform_new_options_strategy(options: RequestOptions, expected_strategy: str) -> None:
+    """Returned options stay as they are, and the request gets their enqueue strategy or else the one of the loader."""
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, _ = make_status_stream_client({sitemap_url: [(200, get_basic_sitemap().encode())]})
+    returned_options = options.copy()
+    transform = Mock(return_value=returned_options)
+    loader = SitemapRequestLoader([sitemap_url], http_client=client, transform_request_function=transform)
+
+    request = await loader.fetch_next_request()
+    await loader.close()
+
+    assert request is not None
+    assert CrawlingRequest.from_request(request).enqueue_strategy == expected_strategy
+    assert returned_options == options
 
 
 async def test_mark_handled_twice_raises() -> None:

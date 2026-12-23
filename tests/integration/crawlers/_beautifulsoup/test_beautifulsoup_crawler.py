@@ -527,6 +527,26 @@ async def test_enqueue_strategy_after_redirect(server_url: URL, redirect_server_
     assert handler_calls.call_count == 1
 
 
+async def test_extracted_links_strategy_after_redirect(server_url: URL, redirect_server_url: URL) -> None:
+    """A link from `extract_links` that redirects outside of its strategy is skipped after `add_requests` too."""
+    crawler = BeautifulSoupCrawler()
+    visit = mock.Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: BeautifulSoupCrawlingContext) -> None:
+        visit(context.request.url)
+        links = await context.extract_links(strategy='same-origin')
+        await context.add_requests(links)
+
+    link = server_url.with_path('redirect').with_query(url=str(redirect_server_url))
+    start_url = str((server_url / 'echo_content').with_query(content=f'<a href="{link}">Link</a>'))
+    await crawler.run([start_url])
+
+    visit.assert_called_once_with(start_url)
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.get_total_count() == 2
+
+
 async def test_enqueue_links_with_limit(server_url: URL, http_client: BaseHttpClient) -> None:
     start_url = str(server_url / 'sub_index')
     requests = [start_url]
@@ -547,6 +567,26 @@ async def test_enqueue_links_with_limit(server_url: URL, http_client: BaseHttpCl
         mock.call(str(server_url / 'page_3')),
     ]
     visit.assert_has_calls(expected_visit_calls, any_order=True)
+
+
+async def test_enqueue_links_limit_counts_new(server_url: URL, http_client: BaseHttpClient) -> None:
+    """A link to a request already in the queue doesn't count towards the `limit` of `enqueue_links`."""
+    crawler = BeautifulSoupCrawler(http_client=http_client)
+    visit = mock.Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: BeautifulSoupCrawlingContext) -> None:
+        await context.enqueue_links(limit=1, label='child')
+
+    @crawler.router.handler('child')
+    async def child_handler(context: BeautifulSoupCrawlingContext) -> None:
+        visit(context.request.url)
+
+    # The first link of `sub_index` leads to `page_3`, which is already in the queue.
+    await crawler.run([str(server_url / 'sub_index'), Request.from_url(str(server_url / 'page_3'), label='child')])
+
+    visited = {call.args[0] for call in visit.call_args_list}
+    assert visited == {str(server_url / 'page_3'), str(server_url / 'page_2')}
 
 
 async def test_enqueue_links_limit_applied_after_transform(server_url: URL, http_client: BaseHttpClient) -> None:

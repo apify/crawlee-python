@@ -5,6 +5,7 @@ from ._request_manager_tandem import RequestManagerTandem
 from ._sitemap_request_loader import SitemapRequestLoader
 from ._throttling_request_manager import OpenRequestManagerFunction, ThrottlingRequestManager
 from ._types import (
+    AddRequestsResult,
     FinishedStatus,
     MinIntervalSignal,
     PacingScope,
@@ -18,6 +19,7 @@ from ._types import (
 )
 
 __all__ = [
+    'AddRequestsResult',
     'FinishedStatus',
     'MinIntervalSignal',
     'OpenRequestManagerFunction',

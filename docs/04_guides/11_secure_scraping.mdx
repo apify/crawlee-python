@@ -46,7 +46,7 @@ The same rules apply to URLs read by a <ApiLink to="class/SitemapRequestLoader">
 
 ### Widening the scope
 
-Many legitimate crawls need a broader scope: passing `strategy='all'`, accepting a list of arbitrary user-supplied start URLs, or following cross-host links. That's a valid choice, but Crawlee can't guarantee the crawl stays on hosts you trust anymore. Validating destinations becomes your responsibility. Allow-list hosts before adding requests, and lean on network isolation.
+Many legitimate crawls need a broader scope: passing `strategy='all'`, accepting a list of arbitrary user-supplied start URLs, or following cross-host links. That's a valid choice, but Crawlee can't guarantee the crawl stays on hosts you trust anymore. Validating destinations becomes your responsibility. Allow-list hosts before adding requests, and lean on network isolation. A `transform_request_function` that builds URLs from the data of a page needs the same care, since the requests it returns aren't filtered again.
 
 ## Crawlers exposed as a service
 
