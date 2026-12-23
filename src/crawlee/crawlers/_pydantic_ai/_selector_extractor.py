@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import json
+import logging
 import re
 import types
 from collections import defaultdict
@@ -10,17 +12,19 @@ from contextlib import AsyncExitStack
 from enum import Enum
 from functools import lru_cache
 from logging import getLogger
-from typing import TYPE_CHECKING, Literal, Union, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Literal, Union, get_args, get_origin
 
 from cssselect import SelectorError
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 from pydantic_ai import Agent, ModelRetry
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.usage import RunUsage
 
 from crawlee._utils.context import ensure_context
 from crawlee._utils.docs import docs_group
+from crawlee._utils.log import LoggerOnce
 from crawlee._utils.recoverable_state import RecoverableState
+from crawlee.crawlers._parsel._utils import html_to_text
 
 from ._base_extractor import BasePydanticAiHtmlExtractor
 from ._prompts import _SELECTOR_INSTRUCTIONS
@@ -42,18 +46,34 @@ logger = getLogger(__name__)
 # Matches a value pseudo-element (`::text` or `::attr(name)`) at the end of a selector.
 _LEAF_PSEUDO_RE = re.compile(r'::(?:text|attr\([^()]*\))\s*$')
 
+# Matches the `::attr(name)` pseudo-element at the end of a selector.
+_ATTR_PSEUDO_RE = re.compile(r'::attr\([^()]*\)\s*$')
 
-class FieldSelector(BaseModel):
-    """One node of a selector map. It is a leaf selector or an item group. It mirrors the user schema shape."""
 
+class _BlankText(str):
+    """The empty string for a required field whose selector matches only blank text. An empty attribute is a value."""
+
+    __slots__ = ()
+
+
+class _NamedSelector(BaseModel):
+    """The selector of one item field, as the model returns it."""
+
+    name: str = Field(description='Name of the schema field.')
     selector: str = Field(
         description=(
-            'Parsel CSS selector. For data fields it must end with ::text or ::attr(...). '
-            'For item-group fields it is a container selector matching every item element, '
+            'Parsel CSS selector. For data fields it ends with ::text for a short value or with ::attr(...) for an '
+            'attribute. Without them, a data field gets the whole text of the matched elements, such as an article '
+            'body. For item-group fields it is a container selector matching every item element, '
             'without ::text or ::attr.'
         )
     )
-    fields: dict[str, FieldSelector] | None = Field(
+
+
+class _NamedFieldSelector(_NamedSelector):
+    """The selector of one schema field, as the model returns it."""
+
+    fields: list[_NamedSelector] | None = Field(
         default=None,
         description=(
             'Sub-selectors for the item fields. Set only for item-group fields. '
@@ -62,13 +82,34 @@ class FieldSelector(BaseModel):
     )
 
 
+def _index_by_name(value: Any) -> Any:
+    """Turn a list of named selectors into a mapping. The persisted cache already holds a mapping."""
+    if not isinstance(value, list):
+        return value
+    named_selectors = [_NamedFieldSelector.model_validate(item) for item in value]
+    return {named.name: named.model_dump(exclude={'name'}) for named in named_selectors}
+
+
+class FieldSelector(BaseModel):
+    """One node of a selector map. It is a leaf selector or an item group. It mirrors the user schema shape."""
+
+    selector: str
+    fields: Annotated[dict[str, FieldSelector] | None, BeforeValidator(_index_by_name)] = None
+
+
+# The docstrings of this class and of the two named selector classes reach the model as schema descriptions.
 class SelectorMap(BaseModel):
     """LLM output for `PydanticAiSelectorExtractor`. A tree of Parsel CSS selectors that mirrors the user schema."""
 
-    selectors: dict[str, FieldSelector] = Field(
+    # The model returns lists of named selectors. Native structured output doesn't support an object with free-form
+    # keys, so the model could only return an empty one.
+    selectors: Annotated[
+        dict[str, FieldSelector],
+        BeforeValidator(_index_by_name, json_schema_input_type=list[_NamedFieldSelector]),
+    ] = Field(
         description=(
-            'Maps each schema field name to its selector. A leaf field maps to one selector. '
-            'An item-group field maps to a container selector with sub-selectors.'
+            'One entry per schema field. A leaf field has one selector. '
+            'An item-group field has a container selector with sub-selectors.'
         )
     )
 
@@ -180,20 +221,72 @@ def _classify_field(annotation: Any) -> tuple[_FieldKind, type[BaseModel] | None
     return _FieldKind.LEAF, None
 
 
+def _is_omittable(info: FieldInfo) -> bool:
+    """Return whether a required field is a list, a set or a nested item, which can be empty when the page lacks it."""
+    kind, _ = _classify_field(info.annotation)
+    return kind is not _FieldKind.LEAF and not _field_is_optional(info)
+
+
+def _has_value(raw: Any) -> bool:
+    """Return whether an extracted value, or any value nested in it, is neither missing nor a blank text."""
+    if isinstance(raw, dict):
+        return any(_has_value(value) for value in raw.values())
+    if isinstance(raw, list):
+        return any(_has_value(value) for value in raw)
+    return raw is not None and not isinstance(raw, _BlankText)
+
+
+def _covers_required_fields(items: list[dict[str, Any]], schema: type[BaseModel], *, allow_empty: bool) -> bool:
+    """Return whether each required field of `schema` has a value in at least one of the raw `items`.
+
+    With `allow_empty`, the fields that the model may omit need no value.
+    """
+    for name, info in schema.model_fields.items():
+        kind, inner = _classify_field(info.annotation)
+        values = [item[name] for item in items if item.get(name) is not None]
+
+        needs_value = not _field_is_optional(info) and not (allow_empty and _is_omittable(info))
+        if needs_value and not _has_value(values):
+            return False
+
+        if inner is None:
+            continue
+        if kind is _FieldKind.LIST_MODEL:
+            values = [item for value in values for item in value]
+        if values and not _covers_required_fields(values, inner, allow_empty=allow_empty):
+            return False
+    return True
+
+
+def _markup_names(selector: Selector) -> set[str]:
+    """Return the names of all tags and classes under `selector`."""
+    names: set[str] = set()
+    if isinstance(selector.root, str):  # a scope that ends with `::text` or `::attr(...)`
+        return names
+    for element in selector.root.iter('*'):
+        names.add(element.tag)
+        names.update(f'.{name}' for name in element.get('class', '').split())
+    return names
+
+
 @lru_cache(maxsize=128)
 def _schema_shape(schema: type[BaseModel]) -> tuple[Any, ...]:
-    """Return the selector-relevant shape: `((name, kind, inner_shape_or_None), ...)` in declaration order."""
+    """Return the selector-relevant shape: `((name, kind, is_optional, inner_shape_or_None), ...)` in declaration order.
+
+    A map learned for an optional field can lack its selector, so it doesn't suit a schema that requires the field.
+    """
     shape: list[Any] = []
     for field_name, field_info in schema.model_fields.items():
         kind, inner_model = _classify_field(field_info.annotation)
+        is_optional = _field_is_optional(field_info)
         if inner_model is None:
-            shape.append((field_name, kind.value, None))
+            shape.append((field_name, kind.value, is_optional, None))
             continue
         inner_shape = tuple(
-            (inner_name, _classify_field(inner_info.annotation)[0].value)
+            (inner_name, _classify_field(inner_info.annotation)[0].value, _field_is_optional(inner_info))
             for inner_name, inner_info in inner_model.model_fields.items()
         )
-        shape.append((field_name, kind.value, inner_shape))
+        shape.append((field_name, kind.value, is_optional, inner_shape))
     return tuple(shape)
 
 
@@ -251,9 +344,19 @@ def _unsupported_schema_reason(schema: type[BaseModel], depth: int = 0) -> str |
 class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
     """Extractor that learns reusable CSS selectors and reuses them for free.
 
-    On each call it first tries the cached selector maps and extracts with no LLM call when one fits. On a miss it
-    asks the model for a new map, validates it against the live page, and caches it. A bucket keeps several maps,
-    so A/B-tested markup variants can coexist.
+    On each call it first tries the cached selector maps and extracts with no LLM call when one fits. A map fits when
+    the data it finds is valid for the schema and has a value for every required field that doesn't accept `None`, lists
+    and nested items included, and for at least one field overall. A required field of an item needs a value in at least
+    one of the items. On a miss the extractor asks the model for a new map, validates it against the live page, and
+    caches it. A bucket keeps several maps, so A/B-tested markup variants can coexist.
+
+    A page can lack a required list or nested item. When the model finds no content for it, the field is empty and the
+    map isn't cached. A cached map that finds the rest of the data can serve later pages without the field, with no LLM
+    call, unless the page has a tag or a class that is new for this map in the current run. For such a page the model is
+    asked again, and the map learns the new tags and classes if it finds the same data.
+
+    A default hides a change of the markup. When the selector of a field with a default stops matching, the field gets
+    the default and the model isn't asked.
 
     The cache is a `RecoverableState` persisted to a `KeyValueStore`. It loads when the extractor is first entered
     with `async with` and is saved when it's exited, so `extract` needs an entered extractor.
@@ -289,6 +392,9 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
 
     _MAX_RENDER_DEPTH = 5
     """Hard cap on `_format_fields` recursion depth."""
+
+    _MAX_WAITING_GENERATIONS = 2
+    """How many calls per bucket may generate selectors at once after waiting for another generation."""
 
     def __init__(
         self,
@@ -341,6 +447,16 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
             logger=logger,
         )
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._waiting_slots: defaultdict[str, asyncio.Semaphore] = defaultdict(
+            lambda: asyncio.Semaphore(self._MAX_WAITING_GENERATIONS)
+        )
+        # The tag and class names of the pages on which the model confirmed a cached map, by the `id` of the map.
+        self._known_markup: defaultdict[int, set[str]] = defaultdict(set)
+        # The order in which the cached maps were last used in this run, by `id`. The least recently used one is evicted
+        # first.
+        self._last_used: dict[int, int] = {}
+        self._use_counter = itertools.count(1)
+        self._logger_once = LoggerOnce(logger)
 
     def set_ai_usage(self, value: PydanticAiUsageStats) -> None:
         """Adopt `value` and, while the extractor is entered, share it with the fallback chain."""
@@ -440,35 +556,120 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
         cache_digest = _build_cache_digest(schema, scope, cache_tag)
         variants = self._selector_cache.current_value.selectors.setdefault(cache_digest, [])
 
-        extracted = self._try_cached_variants(variants, selector, schema)
+        extracted = self._extract_from_cache(variants, selector, schema)
         if extracted is not None:
             logger.debug('Cache hit for %s (tag=%r); extracted with no model call.', schema.__name__, cache_tag)
             return extracted
 
-        async with self._locks[cache_digest]:
-            # A concurrent miss may have generated selectors while we waited for the lock, so check the cache again.
-            extracted = self._try_cached_variants(variants, selector, schema)
-            if extracted is not None:
-                logger.debug('Cache hit for %s (tag=%r) after waiting on the lock.', schema.__name__, cache_tag)
-                return extracted
-
-            logger.debug('Cache miss for %s (tag=%r); generating selectors.', schema.__name__, cache_tag)
-            try:
-                selector_map = await self._generate_selectors(selector, schema, additional_instructions)
-            except UnexpectedModelBehavior:
-                if self._fallback is not None:
-                    logger.info(
-                        'Selector generation failed for %s (tag=%r). Delegating to the fallback extractor.',
-                        schema.__name__,
-                        cache_tag,
+        lock = self._locks[cache_digest]
+        waited = lock.locked()
+        try:
+            async with lock:
+                # A concurrent miss may have generated selectors while we waited for the lock, so check the cache again.
+                extracted = self._extract_from_cache(variants, selector, schema)
+                if extracted is not None:
+                    logger.debug('Cache hit for %s (tag=%r) after waiting on the lock.', schema.__name__, cache_tag)
+                    return extracted
+                if not waited:
+                    return await self._extract_with_new_selectors(
+                        variants,
+                        selector,
+                        schema,
+                        cache_tag=cache_tag,
+                        additional_instructions=additional_instructions,
                     )
-                    return await self._delegate_to_fallback(selector, schema, cache_tag, additional_instructions)
+            # The generation we waited for left no selectors that fit this page. A few slots keep such pages from
+            # queueing for one model call after another, and from all calling the model at once for the same markup.
+            async with self._waiting_slots[cache_digest]:
+                extracted = self._extract_from_cache(variants, selector, schema)
+                if extracted is not None:
+                    logger.debug('Cache hit for %s (tag=%r) after waiting for a slot.', schema.__name__, cache_tag)
+                    return extracted
+                return await self._extract_with_new_selectors(
+                    variants,
+                    selector,
+                    schema,
+                    cache_tag=cache_tag,
+                    additional_instructions=additional_instructions,
+                )
+        except UnexpectedModelBehavior:
+            if self._fallback is None:
                 raise
+            logger.info(
+                'Selector generation failed for %s (tag=%r). Delegating to the fallback extractor.',
+                schema.__name__,
+                cache_tag,
+            )
+        return await self._delegate_to_fallback(selector, schema, cache_tag, additional_instructions)
 
-            variants.insert(0, selector_map)
+    def _extract_from_cache(
+        self,
+        variants: list[SelectorMap],
+        selector: Selector,
+        schema: type[TSchema],
+    ) -> TSchema | None:
+        """Extract with a cached selector map, or return `None` when the model has to be asked.
+
+        A page without a required list or item looks like one with changed markup or another layout. A map serves it
+        only when the map is known to suit all tags and classes of the page.
+        """
+        extracted = self._try_cached_variants(variants, selector, schema)
+        if extracted is not None:
+            return extracted
+
+        page_markup = _markup_names(selector)
+        suitable = [variant for variant in variants if page_markup <= self._known_markup[id(variant)]]
+        extracted = self._try_cached_variants(suitable, selector, schema, allow_empty=True)
+        if extracted is not None:
+            logger.debug(
+                'The page has no value for a required list or item of %s and no new markup, so the field stays empty.',
+                schema.__name__,
+            )
+        return extracted
+
+    async def _extract_with_new_selectors(
+        self,
+        variants: list[SelectorMap],
+        selector: Selector,
+        schema: type[TSchema],
+        *,
+        cache_tag: str | None,
+        additional_instructions: str | None,
+    ) -> TSchema:
+        """Generate a selector map for the page, extract with it, and add it to `variants` when it covers the page."""
+        logger.debug('Cache miss for %s (tag=%r); generating selectors.', schema.__name__, cache_tag)
+        selector_map = await self._generate_selectors(selector, schema, additional_instructions)
+
+        raw = self._apply_fields(selector_map.selectors, selector, schema)
+        # Checked before the validation, since a `before` validator of the schema can change `raw` in place.
+        is_covered = self._is_page_covered(raw, schema)
+        if not is_covered:
+            self._confirm_cached_variant(variants, raw, selector, schema)
+        extracted = schema.model_validate(raw, by_name=True)
+        if not is_covered:
+            self._logger_once.log(
+                'The page has no value for a required field of %s (tag=%r), or for any of its fields, so its selectors '
+                'are not cached. More such pages can cost a model call each.',
+                schema.__name__,
+                cache_tag,
+                key=f'{schema.__module__}.{schema.__qualname__}:{cache_tag}',
+                level=logging.WARNING,
+            )
+            return extracted
+
+        # A concurrent call may have cached selectors that fit this page. A second map for the same markup would push
+        # out the other variants.
+        if self._try_cached_variants(variants, selector, schema) is None:
+            variants.append(selector_map)
+            self._known_markup[id(selector_map)] = _markup_names(selector)
+            self._last_used[id(selector_map)] = next(self._use_counter)
             # `variants` is a live reference into the cached state, so trim it in place. Reassigning would shadow it
             # instead of updating the cache.
-            del variants[self._max_variants :]
+            while len(variants) > self._max_variants:
+                evicted = min(variants, key=lambda variant: self._last_used.get(id(variant), 0))
+                variants.remove(evicted)
+                self._last_used.pop(id(evicted), None)
+                self._known_markup.pop(id(evicted), None)
 
             logger.debug(
                 'Cached new selectors for %s (tag=%r); %s variant(s) in bucket.',
@@ -476,7 +677,43 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
                 cache_tag,
                 len(variants),
             )
-            return self._apply_selectors(selector_map, selector, schema)
+        return extracted
+
+    def _confirm_cached_variant(
+        self,
+        variants: list[SelectorMap],
+        raw: dict[str, Any],
+        selector: Selector,
+        schema: type[BaseModel],
+    ) -> None:
+        """Add the markup of the page to the cached map that finds the same data as the model's answer `raw`.
+
+        A map of another layout can find a value for every required scalar too, only a wrong one. When several maps
+        find the same data, the one that finds the most fields gets the markup.
+        """
+        best_map: SelectorMap | None = None
+        best_count = -1
+        for variant in variants:
+            try:
+                cached_raw = self._apply_fields(variant.selectors, selector, schema)
+            except (ValueError, SelectorError):
+                continue
+            count = sum(_has_value(value) for value in cached_raw.values())
+            if count > best_count and self._is_same_data(cached_raw, raw, schema):
+                best_map, best_count = variant, count
+
+        if best_map is not None:
+            self._known_markup[id(best_map)] |= _markup_names(selector)
+
+    @staticmethod
+    def _is_same_data(cached_raw: dict[str, Any], raw: dict[str, Any], schema: type[BaseModel]) -> bool:
+        """Return whether a cached map finds the same data as the model's answer, except for missing optional fields."""
+        for name, info in schema.model_fields.items():
+            cached_value = cached_raw.get(name)
+            is_missing_optional = _field_is_optional(info) and not _has_value(cached_value)
+            if cached_value != raw.get(name) and not is_missing_optional:
+                return False
+        return True
 
     async def _delegate_to_fallback(
         self,
@@ -500,17 +737,59 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
         variants: list[SelectorMap],
         selector: Selector,
         schema: type[TSchema],
+        *,
+        allow_empty: bool = False,
     ) -> TSchema | None:
-        for index, selector_map in enumerate(variants):
+        """Extract with the cached map that finds the most required fields, or return `None` when no map fits.
+
+        On a tie the map learned first wins, so a map learned on an unusual page doesn't replace a proven one. With
+        `allow_empty`, tied maps that find different required scalars belong to different layouts, so none of them fits.
+
+        Args:
+            variants: The cached selector maps, in the order in which they were learned.
+            selector: The page.
+            schema: The Pydantic model describing the desired output.
+            allow_empty: Whether a map also fits when it finds no value for a required list or item.
+        """
+        required = {name: info for name, info in schema.model_fields.items() if not _field_is_optional(info)}
+        scalar_names = [name for name, info in required.items() if not _is_omittable(info)]
+        best: TSchema | None = None
+        best_map: SelectorMap | None = None
+        best_count = -1
+        best_scalars: list[Any] = []
+        is_ambiguous = False
+        for selector_map in variants:
             try:
-                extracted = self._apply_selectors(selector_map, selector, schema)
+                raw = self._apply_fields(selector_map.selectors, selector, schema)
+                if not self._is_page_covered(raw, schema, allow_empty=allow_empty):
+                    continue
+                count = sum(_has_value(raw.get(name)) for name in required)
+                scalars = [raw.get(name) for name in scalar_names]
+                extracted = schema.model_validate(raw, by_name=True)
             except (ValidationError, ValueError, SelectorError):
                 continue  # belongs to a different template variant or is malformed
-            if index > 0:
-                # Move-to-front so this variant is tried first next time.
-                variants.insert(0, variants.pop(index))
-            return extracted
-        return None
+
+            if count > best_count:
+                best, best_map, best_count, best_scalars = extracted, selector_map, count, scalars
+                is_ambiguous = False
+            elif count == best_count and scalars != best_scalars:
+                is_ambiguous = True
+            if not allow_empty:
+                break  # the map finds every required field
+
+        if best_map is None or is_ambiguous:
+            return None
+        self._last_used[id(best_map)] = next(self._use_counter)
+        return best
+
+    @staticmethod
+    def _is_page_covered(raw: dict[str, Any], schema: type[BaseModel], *, allow_empty: bool = False) -> bool:
+        """Return whether `raw` has a value for every required field and for at least one field overall.
+
+        Validation alone accepts an empty list for a required field, and an empty page for a schema with only optional
+        fields. With `allow_empty`, required lists and items need no value.
+        """
+        return _has_value(raw) and _covers_required_fields([raw], schema, allow_empty=allow_empty)
 
     async def _generate_selectors(
         self,
@@ -559,11 +838,14 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
 
     @staticmethod
     def _check_fields_covered(plan: SelectorMap, schema: type[BaseModel]) -> None:
-        """Raise `ModelRetry` when the plan misses a required schema field."""
+        """Raise `ModelRetry` when the plan misses a required schema field.
+
+        A required list or item may be missing, which is how the model says that the page has none.
+        """
         missing = [
             name
             for name, info in schema.model_fields.items()
-            if name not in plan.selectors and not _field_is_optional(info)
+            if name not in plan.selectors and not _field_is_optional(info) and not _is_omittable(info)
         ]
         if missing:
             raise ModelRetry(f'No selector provided for required fields: {missing}')
@@ -573,66 +855,73 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
         """Whether a selector targets a value (ends with `::text` or `::attr(...)`)."""
         return _LEAF_PSEUDO_RE.search(selector) is not None
 
+    @staticmethod
+    def _check_selector_compiles(field: str, css: str, scope: Selector) -> None:
+        """Raise `ModelRetry` when `css` is not a valid Parsel CSS selector."""
+        try:
+            scope.css(css)
+        except (SelectorError, ValueError) as exc:
+            raise ModelRetry(
+                f'The selector for field {field} is not valid Parsel CSS ({exc}). Use plain CSS, optionally ending '
+                'with ::text or ::attr(...). Sub-selectors must be RELATIVE to one item container.'
+            ) from exc
+
     def _check_selectors_compile_and_match(
         self, plan: SelectorMap, selector: Selector, schema: type[BaseModel]
     ) -> None:
-        """Raise `ModelRetry` on invalid CSS, wrong selector form, or no matches.
+        """Raise `ModelRetry` on invalid CSS, wrong container form, or no matches.
 
         A selector matching nothing is rejected here so a useless map is not cached. Optional fields are exempt:
-        their content may be genuinely absent, so a missing or empty match is allowed for them.
+        their content may be genuinely absent, so a missing or empty match is allowed for them. An item group that
+        matches elements but no value in them is rejected, since the model can omit it.
         """
-        optional = {name for name, info in schema.model_fields.items() if _field_is_optional(info)}
         empty: list[str] = []
-        for name, field_selector in plan.selectors.items():
-            is_container = field_selector.fields is not None
-            is_leaf_form = self._is_leaf_selector_form(field_selector.selector)
-            # A container with ::text/::attr yields text nodes instead of elements, breaking `_apply_fields` on item
-            # groups. A leaf without that form yields whole elements instead of a value. Flag both so the model
-            # fixes the form, not a downstream symptom.
-            if is_container and is_leaf_form:
-                raise ModelRetry(
-                    f'The container selector for field {name!r} must not end with ::text or ::attr(...); '
-                    'that form is only for leaf fields. A container selects item ELEMENTS, and sub-selectors '
-                    'extract leaves relative to each item.'
-                )
-            if not is_container and not is_leaf_form:
-                raise ModelRetry(
-                    f'The selector for leaf field {name!r} must end with ::text or ::attr(...) so it yields a '
-                    'value, not an element. Append ::text for the element text or ::attr(name) for an attribute.'
-                )
-            try:
-                matched = selector.css(field_selector.selector)
-            except SelectorError as exc:
-                raise ModelRetry(
-                    f'The selector for field {name!r} is not valid Parsel CSS ({exc}). '
-                    'Use plain CSS ending with ::text or ::attr(...).'
-                ) from exc
-            if not matched:
-                if name not in optional:
+        for name, info in schema.model_fields.items():
+            field_selector = plan.selectors.get(name)
+            if field_selector is None:
+                continue
+            self._check_selector_compiles(repr(name), field_selector.selector, selector)
+
+            kind, inner = _classify_field(info.annotation)
+            if inner is None:
+                if not _field_is_optional(info) and not self._select_values(field_selector.selector, selector):
                     empty.append(name)
                 continue
-            # Check sub-selectors against the first matched item. Cheap, and turns a vague "field required" error
-            # into a targeted "this relative selector matches nothing in an item".
-            for sub_name, sub in (field_selector.fields or {}).items():
-                if not self._is_leaf_selector_form(sub.selector):
-                    raise ModelRetry(
-                        f'The selector for field {name!r}[].{sub_name!r} must end with ::text or ::attr(...); '
-                        'sub-selectors extract leaf values relative to one item container.'
-                    )
-                try:
-                    sub_matched = matched[0].css(sub.selector)
-                except SelectorError as exc:
-                    raise ModelRetry(
-                        f'The selector for field {name!r}[].{sub_name!r} is not valid Parsel CSS ({exc}). '
-                        'Use plain CSS ending with ::text or ::attr(...). '
-                        'Sub-selectors must be RELATIVE to one item container.'
-                    ) from exc
-                if not sub_matched:
+
+            # A container with ::text/::attr yields text nodes instead of elements, breaking `_apply_fields` on item
+            # groups. Flag it so the model fixes the form, not a downstream symptom.
+            if self._is_leaf_selector_form(field_selector.selector) or not field_selector.fields:
+                raise ModelRetry(
+                    f'Field {name!r} is an item group. Its container selector must select item ELEMENTS, so it must '
+                    'not end with ::text or ::attr(...), and `fields` must hold a sub-selector for each item field, '
+                    'relative to one item.'
+                )
+            matched = selector.css(field_selector.selector)
+            if not matched:
+                if not _field_is_optional(info):
+                    empty.append(name)
+                continue
+            # Turns a vague "field required" error into a targeted "this relative selector matches nothing in an item".
+            # Only the first match of a single nested item is extracted.
+            items = matched if kind is _FieldKind.LIST_MODEL else matched[:1]
+            has_value = False
+            for sub_name, sub_info in inner.model_fields.items():
+                sub = field_selector.fields.get(sub_name)
+                if sub is None:
+                    continue
+                self._check_selector_compiles(f'{name!r}[].{sub_name!r}', sub.selector, items[0])
+                if any(self._select_values(sub.selector, item) for item in items):
+                    has_value = True
+                elif not _field_is_optional(sub_info):
                     empty.append(f'{name}[].{sub_name}')
+            if not has_value:
+                empty.append(name)
         if empty:
             raise ModelRetry(
-                f'Selectors matched no elements on this page for fields: {empty}. '
-                'Anchor them to elements that actually exist in the document.'
+                f'Selectors found no value on this page for fields: {empty}. Anchor them to elements that actually '
+                'exist in the document and hold the value, with ::attr(name) when it is in an attribute, or with '
+                '::text when it is in a `title` element. If the page has no content for a list or item field, '
+                'omit its selector instead of picking unrelated elements.'
             )
 
     def _check_apply_succeeds(
@@ -642,23 +931,15 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
         schema: type[BaseModel],
     ) -> None:
         """Raise `ModelRetry` when applying the plan produces schema-invalid data."""
+        raw = self._apply_fields(plan.selectors, selector, schema)
         try:
-            self._apply_selectors(plan, selector, cast('type[TSchema]', schema))
+            schema.model_validate(raw, by_name=True)
         except ValidationError as exc:
             failures = '; '.join(f'{".".join(map(str, error["loc"]))}: {error["msg"]}' for error in exc.errors())
             raise ModelRetry(
                 f'Applying the selectors to the live page produced invalid data: {failures}. '
                 'Adjust the failing selectors.'
             ) from exc
-
-    def _apply_selectors(
-        self,
-        plan: SelectorMap,
-        selector: Selector,
-        schema: type[TSchema],
-    ) -> TSchema:
-        """Run `plan` against `selector` and build a validated `schema` instance."""
-        return schema.model_validate(self._apply_fields(plan.selectors, selector, schema), by_name=True)
 
     def _apply_fields(
         self,
@@ -668,37 +949,78 @@ class PydanticAiSelectorExtractor(BasePydanticAiHtmlExtractor):
     ) -> dict[str, Any]:
         """Apply one level of the selector tree relative to `scope`.
 
-        Item-group fields recurse. A field with no selector falls back to its default, or to `None` when nullable.
+        Item-group fields recurse. A field with no value is left out, so its default applies or the validation reports
+        it. The exceptions are required fields that have an empty value of their own: `None` for a nullable field, `[]`
+        for a list, an item without values for a nested model, and an empty string for a selector that matches only
+        blank text.
         """
         raw: dict[str, Any] = {}
         for name, info in schema.model_fields.items():
             field_selector = fields.get(name)
-            if field_selector is None:
-                # No selector: fill None for a nullable field, otherwise leave it out so its default applies.
-                if info.is_required() and _is_nullable(info.annotation):
-                    raw[name] = None
+            value = None if field_selector is None else self._extract_field(field_selector, scope, info)
+            if value is not None:
+                raw[name] = value
+            elif not info.is_required():
                 continue
-            kind, inner = _classify_field(info.annotation)
-
-            if kind is _FieldKind.LIST_MODEL and inner is not None:
-                raw[name] = [
-                    self._apply_fields(field_selector.fields or {}, element, inner)
-                    for element in scope.css(field_selector.selector)
-                ]
-            elif kind is _FieldKind.NESTED_MODEL and inner is not None:
-                matched = scope.css(field_selector.selector)
-                if matched:
-                    raw[name] = self._apply_fields(field_selector.fields or {}, matched[0], inner)
-                elif _is_nullable(info.annotation):
-                    raw[name] = None  # nullable region absent on this page
-                else:
-                    raw[name] = {}  # required region absent: let the inner schema accept or reject `{}`
-            elif kind is _FieldKind.LIST_SCALAR:
-                raw[name] = [value.strip() for value in scope.css(field_selector.selector).getall()]
-            else:
-                value = scope.css(field_selector.selector).get()
-                raw[name] = value.strip() if isinstance(value, str) else value
+            elif _is_nullable(info.annotation):
+                raw[name] = None
+            elif _is_omittable(info):
+                kind, inner = _classify_field(info.annotation)
+                is_item = kind is _FieldKind.NESTED_MODEL and inner is not None
+                raw[name] = self._apply_fields({}, scope, inner) if is_item else []
+            elif field_selector is not None and scope.css(field_selector.selector):
+                raw[name] = _BlankText()
         return raw
+
+    def _extract_field(self, field_selector: FieldSelector, scope: Selector, info: FieldInfo) -> Any:
+        """Return the raw value of one field, or `None` when its selector finds none."""
+        kind, inner = _classify_field(info.annotation)
+
+        if inner is not None:
+            matched = scope.css(field_selector.selector)
+            if kind is _FieldKind.NESTED_MODEL:
+                matched = matched[:1]
+            items = [self._apply_fields(field_selector.fields or {}, element, inner) for element in matched]
+            # An element without values is a placeholder, such as `<li>No reviews yet</li>`. An optional field keeps it,
+            # since its default would hide that the selector of a required item field stopped matching.
+            if not items or (_is_omittable(info) and not _has_value(items)):
+                return None
+            return items if kind is _FieldKind.LIST_MODEL else items[0]
+
+        values = self._select_values(field_selector.selector, scope)
+        if not values:
+            return None
+        if kind is _FieldKind.LIST_SCALAR:
+            return values
+        if self._is_leaf_selector_form(field_selector.selector):
+            return values[0]
+        return '\n'.join(values)
+
+    @staticmethod
+    def _select_values(css: str, scope: Selector) -> list[str]:
+        """Return the values a data selector finds in `scope`, without blank texts.
+
+        A matched text node or attribute gives its own value. A matched element gives its whole text.
+        """
+        matched = scope.css(css)
+        roots = {node.root for node in matched}
+        # An empty attribute, such as `alt=""`, is a value.
+        keep_blank = _ATTR_PSEUDO_RE.search(css) is not None
+
+        values: list[str] = []
+        for node in matched:
+            if isinstance(node.root, str):
+                value = node.root.strip()
+                if value or keep_blank:
+                    values.append(value)
+            # The text of an element inside another matched one is already a part of the outer text.
+            elif roots.isdisjoint(node.root.iterancestors()):
+                # Whitespace is kept inside `<pre>`, and the element alone doesn't show that it was in one.
+                source = f'<pre>{node.get()}</pre>' if node.xpath('ancestor::pre') else node.get()
+                text = html_to_text(source)
+                if text:
+                    values.append(text)
+        return values
 
     def _format_fields(self, schema: type[BaseModel]) -> str:
         """Render the schema fields as an indented text block for the prompt.
