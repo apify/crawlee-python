@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import MutableMapping  # noqa: TC003
+from dataclasses import replace
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, TypeVar, overload
 
@@ -17,6 +18,7 @@ from crawlee.storage_backends._utils import batch_records_by_size
 from crawlee.storage_backends.models import KeyValueStoreMetadata, KeyValueStoreRecord
 
 from ._base import Storage
+from ._stats import KeyValueStoreStats
 from ._transaction import active_storage_transaction, reject_in_storage_transaction
 from ._utils import parse_value, serialize_value, validate_storage_name
 
@@ -97,6 +99,7 @@ class KeyValueStore(Storage):
         self._backend = backend
         self._id = id
         self._name = name
+        self._stats = KeyValueStoreStats()
 
         self._autosaved_values: dict[str, RecoverableState[AutosavedValue]] = {}
         """Cache for recoverable (auto-saved) values by key. Each value saves to this instance's backend."""
@@ -113,6 +116,14 @@ class KeyValueStore(Storage):
     @override
     def name(self) -> str | None:
         return self._name
+
+    @property
+    def stats(self) -> KeyValueStoreStats:
+        """The number of reads, writes, deletes and key listings issued to the storage backend by this instance.
+
+        Each access returns a new copy. Writes recorded by a storage transaction count once they're committed.
+        """
+        return replace(self._stats)
 
     @override
     async def get_metadata(self) -> KeyValueStoreMetadata:
@@ -252,6 +263,7 @@ class KeyValueStore(Storage):
 
         recoverable_state = self._get_autosaved_state(key)
         if recoverable_state is None:
+            self._stats.write_count += 1
             await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
             return
 
@@ -272,6 +284,7 @@ class KeyValueStore(Storage):
             transaction.record_key_value_store_change(self, key, None)
             return
 
+        self._stats.delete_count += 1
         await self._backend.delete_value(key=key)
         self._clear_autosaved_value(key)
 
@@ -387,6 +400,7 @@ class KeyValueStore(Storage):
             )
             for batch in batches:
                 keys = [item.key for item in batch]
+                self._stats.read_count += len(keys)
                 records = await self._backend.get_values(keys=keys)
                 for key in keys:
                     record = records.get(key)
@@ -546,6 +560,7 @@ class KeyValueStore(Storage):
         cached_value = recoverable_state.current_value.root
         new_value = cached_value if value is cached_value else _parse_json_object(value_bytes, content_type)
 
+        self._stats.write_count += 1
         await self._backend.set_value(key=key, value=value_bytes, content_type=content_type)
 
         # The value may have been dropped by a purge during the write.
@@ -586,6 +601,7 @@ class KeyValueStore(Storage):
             if remaining is not None:
                 page_limit = min(page_limit, remaining)
 
+            self._stats.list_count += 1
             page = await self._backend.list_keys(
                 prefix=prefix,
                 exclusive_start_key=exclusive_start_key,
@@ -609,6 +625,7 @@ class KeyValueStore(Storage):
                 # A copy, so that a change to the returned record doesn't change what's committed.
                 return None if record is None else record.model_copy()
 
+        self._stats.read_count += 1
         return await self._backend.get_value(key=key)
 
     @staticmethod
