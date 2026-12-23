@@ -2772,6 +2772,31 @@ async def test_context_use_state_crawlers_own_state() -> None:
 
 
 @pytest.mark.parametrize(
+    ('crawler_ids', 'expected_warnings'),
+    [
+        pytest.param([None], 0, id='single-crawler'),
+        pytest.param([None, None], 1, id='two-generated-ids'),
+        pytest.param([None, 'my-crawler'], 0, id='one-generated-id'),
+        pytest.param(['first', 'second'], 0, id='explicit-ids'),
+    ],
+)
+async def test_use_state_warns_about_multiple_generated_ids(
+    caplog: pytest.LogCaptureFixture, crawler_ids: list[str | None], expected_warnings: int
+) -> None:
+    """A second crawler without an `id` that uses `use_state` warns once, on its first call."""
+    caplog.set_level(logging.WARNING)
+
+    for crawler_id in crawler_ids:
+        crawler = BasicCrawler(id=crawler_id)
+        await crawler.use_state()
+        await crawler.use_state()
+        await crawler.destroy()
+
+    warnings = [record for record in caplog.records if 'without an `id` call `use_state`' in record.message]
+    assert len(warnings) == expected_warnings
+
+
+@pytest.mark.parametrize(
     ('crawler_id', 'expected_id'),
     [
         pytest.param(None, '1', id='generated-id'),
