@@ -21,6 +21,7 @@ from crawlee.storage_backends import MemoryStorageBackend
 from crawlee.storages import KeyValueStore
 
 URLS = ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com']
+MANY_URLS = [f'https://placeholder.com/{index}' for index in range(2500)]
 
 
 async def _read_persisted_requests(key: str) -> list[dict[str, Any]]:
@@ -110,6 +111,18 @@ async def test_readiness_during_traversal() -> None:
         await request_list.mark_request_as_handled(item)
 
     assert (await request_list.check_readiness()).status == 'finished'
+
+
+async def test_ended_source_not_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that checking readiness after the end of a sync source doesn't read it in a worker thread again."""
+    request_list = RequestList(URLS)
+    await drain(request_list)
+    to_thread = Mock(wraps=asyncio.to_thread)
+    monkeypatch.setattr(asyncio, 'to_thread', to_thread)
+
+    assert (await request_list.check_readiness()).status == 'finished'
+
+    to_thread.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -253,8 +266,55 @@ async def test_close_cancels_pending_read(*, cancel_fetch: bool) -> None:
     assert served == URLS[:1]
 
 
+async def test_close_stops_reading_sync_source() -> None:
+    """Test that closing the list ends a fetch that waits on a sync source and stops reading the source."""
+    reached = threading.Event()
+    release = threading.Event()
+    request_list = RequestList(_gated_sync_source(reached, release))
+
+    fetch = asyncio.create_task(request_list.fetch_next_request())
+    try:
+        assert await asyncio.to_thread(reached.wait, 5)
+        await asyncio.wait_for(request_list.close(), timeout=5)
+        # The cancelled read still blocks its worker thread, so the fetch has to end without the source.
+        request = await asyncio.wait_for(fetch, timeout=5)
+    finally:
+        release.set()
+
+    assert request is not None
+    assert request.url == URLS[0]
+    assert await drain(request_list) == []
+
+
+@pytest.mark.parametrize(
+    'create_source',
+    [
+        pytest.param(_gated_sync_source, id='sync-source'),
+        pytest.param(_gated_async_source, id='async-source'),
+    ],
+)
+async def test_close_during_load_persists_all_requests(
+    create_source: Callable[[threading.Event, threading.Event], Iterator[str] | AsyncGenerator[str]],
+) -> None:
+    """Test that closing a named list while it reads the source to persist lets the load persist the whole source."""
+    reached = threading.Event()
+    release = threading.Event()
+    request_list = RequestList(create_source(reached, release), name='my-list')
+
+    fetch = asyncio.create_task(request_list.fetch_next_request())
+    try:
+        assert await asyncio.to_thread(reached.wait, 5)
+        await asyncio.wait_for(request_list.close(), timeout=5)
+    finally:
+        release.set()
+    await asyncio.wait_for(fetch, timeout=5)
+
+    persisted_requests = await _read_persisted_requests('CRAWLEE_REQUEST_LIST_REQUESTS_my-list')
+    assert [persisted['url'] for persisted in persisted_requests] == URLS
+
+
 async def test_close_persists_before_read_ends() -> None:
-    """Test that closing the list persists the position before it waits for a pending read that ignores the cancel."""
+    """Test that closing persists the position before a cancel-ignoring read ends, keeps its request, reads no more."""
     reached = asyncio.Event()
     cancel_received = asyncio.Event()
     release = asyncio.Event()
@@ -268,6 +328,8 @@ async def test_close_persists_before_read_ends() -> None:
         except asyncio.CancelledError:
             cancel_received.set()
             await release.wait()
+        yield URLS[2]
+        yield 'https://d.placeholder.com'
 
     request_list = RequestList(generator(), persist_state_key='state')
     assert await request_list.fetch_next_request() is not None
@@ -289,6 +351,7 @@ async def test_close_persists_before_read_ends() -> None:
 
     assert state is not None
     assert state['nextIndex'] == 1
+    assert await drain(request_list) == URLS[1:]
 
 
 def test_close_in_new_event_loop() -> None:
@@ -312,6 +375,33 @@ def test_close_in_new_event_loop() -> None:
 
     request_list = asyncio.run(leave_read_behind())
     asyncio.run(request_list.close())
+
+
+def test_loop_end_stops_reading_sync_source() -> None:
+    """Test that a sync read cut off by the end of its event loop ends the source, so no request is skipped."""
+    reached = threading.Event()
+    release = threading.Event()
+    request_list = RequestList(_gated_sync_source(reached, release))
+
+    async def leave_read_behind() -> None:
+        fetch = asyncio.create_task(request_list.fetch_next_request())
+        try:
+            assert await asyncio.to_thread(reached.wait, 5)
+            fetch.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await fetch
+            # The read left behind is cancelled as `asyncio.run()` cancels it at the end of the loop, but before the
+            # worker thread reads on, so that the thread takes an item after the cancel.
+            reads = asyncio.all_tasks() - {asyncio.current_task()}
+            for read in reads:
+                read.cancel()
+            await asyncio.wait(reads, timeout=5)
+        finally:
+            release.set()
+
+    asyncio.run(leave_read_behind())
+
+    assert asyncio.run(drain(request_list)) == URLS[:1]
 
 
 @pytest.mark.parametrize(
@@ -356,6 +446,18 @@ async def test_persist_requests_key_with_sync_iterable() -> None:
     assert [request['url'] for request in persisted_requests] == urls
 
 
+async def test_named_list_reads_sync_source_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A named list reads a sync source in batches of 1000 and serves the persisted requests without worker threads."""
+    # The file system backend works in worker threads too, which the count would include.
+    service_locator.set_storage_backend(MemoryStorageBackend())
+    to_thread = Mock(wraps=asyncio.to_thread)
+    monkeypatch.setattr(asyncio, 'to_thread', to_thread)
+
+    assert await drain(RequestList(MANY_URLS, name='my-list')) == MANY_URLS
+
+    assert to_thread.call_count == 3
+
+
 async def test_persist_requests_key_with_empty_iterator() -> None:
     """Test behavior when persist_requests_key is provided but the iterator is empty."""
     persist_key = 'test_empty_iterator'
@@ -384,7 +486,8 @@ async def test_requests_restoration_without_state() -> None:
 
     # Create second request list with same persist key (simulating restart)
     # Since we don't have state persistence, it will start from the beginning of the persisted data
-    spy = iter(['1', '2', '3'])
+    spy = Mock(spec=Iterable)
+    spy.__iter__ = Mock(return_value=iter(['1', '2', '3']))
     request_list_2 = RequestList(spy, persist_requests_key=persist_requests_key)
 
     # Should be able to fetch requests from persisted data, but starts from beginning
@@ -393,8 +496,8 @@ async def test_requests_restoration_without_state() -> None:
     assert first_request_again.url == 'https://restore1.placeholder.com'
     await request_list_2.mark_request_as_handled(first_request_again)
 
-    # Make sure that the second instance did not consume the input iterator
-    assert len(list(spy)) == 3
+    # Make sure that the second instance never iterated the input
+    spy.__iter__.assert_not_called()
 
 
 async def test_state_restoration() -> None:
@@ -642,6 +745,20 @@ async def test_restore_skips_fetched_requests(
     assert await drain(restored_list) == expected_rest
 
 
+async def test_restore_skips_sync_source_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restoring the position reads the requests before it from a sync source in batches of 1000."""
+    to_thread = Mock(wraps=asyncio.to_thread)
+    monkeypatch.setattr(asyncio, 'to_thread', to_thread)
+    request_list = RequestList(MANY_URLS, state=RequestListState(next_index=2000))
+
+    request = await request_list.fetch_next_request()
+
+    assert request is not None
+    assert request.url == MANY_URLS[2000]
+    # Two batches before the position, then a read for each of the two requests the list reads ahead.
+    assert to_thread.call_count == 4
+
+
 async def test_duplicates_served_once(caplog: pytest.LogCaptureFixture) -> None:
     """Only the first request with a given unique key is served and counted, and the rest are skipped silently."""
     source = [
@@ -807,6 +924,60 @@ async def test_failed_load_persists_no_requests(*, cancel_load: bool) -> None:
 
     kvs = await KeyValueStore.open()
     assert await kvs.get_value('CRAWLEE_REQUEST_LIST_REQUESTS_my-list') is None
+
+
+async def test_cancelled_restore_stops_reading_source() -> None:
+    """Test that cancelling a fetch that restores the position stops reading the source before the list is closed."""
+    reached = asyncio.Event()
+    source_closed = asyncio.Event()
+
+    async def generator() -> AsyncGenerator[str]:
+        try:
+            yield URLS[0]
+            reached.set()
+            await asyncio.Event().wait()
+        finally:
+            source_closed.set()
+
+    async with RequestList(generator(), state=RequestListState(next_index=2)) as request_list:
+        fetch = asyncio.create_task(request_list.fetch_next_request())
+        await reached.wait()
+        fetch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fetch
+
+        await asyncio.wait_for(source_closed.wait(), timeout=5)
+
+
+def test_cancelled_load_stops_worker_thread() -> None:
+    """Test that cancelling a load that reads a sync source in a worker thread stops the thread after its item."""
+    reached = threading.Event()
+    release = threading.Event()
+    read_on = threading.Event()
+
+    def source() -> Iterator[str]:
+        yield URLS[0]
+        reached.set()
+        release.wait()
+        yield URLS[1]
+        read_on.set()
+        yield URLS[2]
+
+    async def cancel_load() -> None:
+        request_list = RequestList(source(), persist_requests_key='requests')
+        fetch = asyncio.create_task(request_list.fetch_next_request())
+        try:
+            assert await asyncio.to_thread(reached.wait, 5)
+            fetch.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await fetch
+        finally:
+            release.set()
+
+    # `asyncio.run()` returns only after the worker thread has ended.
+    asyncio.run(cancel_load())
+
+    assert not read_on.is_set()
 
 
 async def _source_failing_after_first() -> AsyncGenerator[str]:
