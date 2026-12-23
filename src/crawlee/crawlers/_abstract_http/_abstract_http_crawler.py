@@ -13,7 +13,7 @@ from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestSt
 from crawlee._utils.docs import docs_group
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.time import SharedTimeout
-from crawlee._utils.urls import convert_to_absolute_url, is_url_absolute, to_absolute_url_iterator
+from crawlee._utils.urls import resolve_base_url, to_absolute_url_iterator
 from crawlee.crawlers._basic import BasicCrawler, BasicCrawlerOptions, ContextPipeline
 from crawlee.errors import RequestThrottledError, SessionError
 from crawlee.sessions import SessionCookies
@@ -213,7 +213,7 @@ class AbstractHttpCrawler(
             attribute: str = 'href',
             label: str | None = None,
             user_data: Mapping[str, JsonSerializable] | None = None,
-            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction]
+            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None]
             | None = None,
             **kwargs: Unpack[EnqueueLinksKwargs],
         ) -> list[Request]:
@@ -231,19 +231,9 @@ class AbstractHttpCrawler(
                 self._parser.find_links(parsed_content, selector=selector, attribute=attribute)
             )
 
-            # A relative `<base href>` is resolved against the page URL, and one that does not resolve to an absolute
-            # URL (malformed, `mailto:`, ...) is ignored.
-            base_url = context.request.loaded_url or context.request.url
-            extracted_base_urls = list(self._parser.find_links(parsed_content, 'base[href]', attribute='href'))
-            if extracted_base_urls:
-                try:
-                    resolved_base_url = convert_to_absolute_url(base_url, extracted_base_urls[0])
-                except ValueError:
-                    resolved_base_url = ''
-                if is_url_absolute(resolved_base_url):
-                    base_url = resolved_base_url
-                else:
-                    context.log.debug('Ignoring invalid base URL "%s", using the page URL.', extracted_base_urls[0])
+            page_url = kwargs.get('base_url') or context.request.loaded_url or context.request.url
+            base_hrefs = iter(self._parser.find_links(parsed_content, 'base[href]', attribute='href'))
+            base_url = resolve_base_url(page_url, next(base_hrefs, None), logger=context.log)
             links_iterator = to_absolute_url_iterator(base_url, links_iterator, logger=context.log)
 
             if robots_txt_file:
@@ -261,10 +251,12 @@ class AbstractHttpCrawler(
 
                 if transform_request_function:
                     transform_request_options = transform_request_function(request_options)
-                    if transform_request_options == 'skip':
+                    if not transform_request_options or transform_request_options == 'skip':
                         continue
                     if transform_request_options != 'unchanged':
-                        request_options = transform_request_options
+                        # Without a strategy, a redirect of the request to another website isn't skipped.
+                        request_options = transform_request_options.copy()
+                        request_options.setdefault('enqueue_strategy', strategy)
 
                 try:
                     request = CrawlingRequest.from_url(**request_options)

@@ -527,6 +527,26 @@ async def test_enqueue_strategy_after_redirect(server_url: URL, redirect_server_
     assert handler_calls.call_count == 1
 
 
+async def test_extracted_links_strategy_after_redirect(server_url: URL, redirect_server_url: URL) -> None:
+    """A link from `extract_links` that redirects outside of its strategy is skipped after `add_requests` too."""
+    crawler = BeautifulSoupCrawler()
+    visit = mock.Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: BeautifulSoupCrawlingContext) -> None:
+        visit(context.request.url)
+        links = await context.extract_links(strategy='same-origin')
+        await context.add_requests(links)
+
+    link = server_url.with_path('redirect').with_query(url=str(redirect_server_url))
+    start_url = str((server_url / 'echo_content').with_query(content=f'<a href="{link}">Link</a>'))
+    await crawler.run([start_url])
+
+    visit.assert_called_once_with(start_url)
+    request_manager = await crawler.get_request_manager()
+    assert await request_manager.get_total_count() == 2
+
+
 async def test_enqueue_links_with_limit(server_url: URL, http_client: BaseHttpClient) -> None:
     start_url = str(server_url / 'sub_index')
     requests = [start_url]

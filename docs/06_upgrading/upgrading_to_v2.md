@@ -268,7 +268,7 @@ request = await request_queue.fetch_next_request()
 print(CrawlingRequest.from_request(request).crawl_depth)
 ```
 
-The crawler makes a `CrawlingRequest` copy of every request it fetches from its request manager. A custom request manager gets that copy back in `reclaim_request` and `mark_request_as_handled`, so it has to match requests by `unique_key`, not by identity. The crawler also copies the `Request` objects that you pass to `context.add_requests`. It sets the crawl depth and the enqueue strategy on the copies, and your objects stay unchanged. A `CrawlingRequest` that you pass is not copied, so the crawler sets these properties on your object.
+The crawler makes a `CrawlingRequest` copy of every request it fetches from its request manager. A custom request manager gets that copy back in `reclaim_request` and `mark_request_as_handled`, so it has to match requests by `unique_key`, not by identity. The crawler also copies the `Request` objects that you pass to `context.add_requests`. On the copies, it sets the crawl depth and the `strategy` you pass, if any, and your objects stay unchanged. A `CrawlingRequest` that you pass is not copied, so the crawler sets these properties on your object.
 
 A crawling context that you build yourself, such as in a test of a router, needs a `CrawlingRequest` as its `request`. The router sets `request.state`, so with a plain `Request` it raises `ValueError`. A `Request` and a `CrawlingRequest` with the same data are equal. The crawler changes the crawler data of `context.request`, such as `state`, so to check whether `context.request` is a request that you added, compare their `unique_key` values.
 
@@ -1609,6 +1609,26 @@ The requests over the `limit` go to the `on_skipped_request` callback with the n
 
 Only the request manager tells which requests are new, so `enqueue_links` calls the `transform_request_function` for every link that robots.txt allows and that passes the strategy, `include` and `exclude` filters. In v1, it called the function for at most `limit` links. With `extract_links`, `limit` is still the number of requests returned.
 
+### Links are filtered only before `transform_request_function`
+
+`enqueue_links` applies `strategy`, `include` and `exclude` only to the links as they are on the page. The requests that `transform_request_function` returns aren't filtered again, so it can point them to another host or path, and an `enqueue_strategy` it sets is kept. Options that it returns without one get the `strategy` of the call. In v1, `enqueue_links` filtered the requests a second time after the function, which silently dropped the ones it had moved outside the filters, and overwrote their strategy. If your function relied on the second filter, return `'skip'` for the requests you don't want.
+
+A `transform_request_function` that returns `None` now skips the request, the same as `'skip'`. In v1, it raised a `TypeError`. A function that changes the options in place still has to return them, or every link is skipped. The same goes for `SitemapRequestLoader`. Options that its `transform_request_function` returns without an `enqueue_strategy` get the one of the loader, so the crawler skips the requests that redirect outside of it. In v1, they got no strategy, and the crawler followed every redirect.
+
+### `base_url` applies to extracted links
+
+`enqueue_links` and `extract_links` resolve relative links against the `base_url` you pass. A `<base href>` on the page still applies, and a relative one is resolved against `base_url`. The `strategy` compares URLs with `base_url` too, also in `context.add_requests`. With the default `same-hostname` strategy, `enqueue_links(base_url='https://example.com')` therefore adds only links to `example.com`. To add links to other hosts too, pass another `strategy`. In v1, `base_url` had no effect on the links extracted from the page, and the `strategy` always compared URLs with the current page.
+
+A `base_url` that isn't an absolute URL, such as `example.com`, raises a `ValueError`. In v1, it was ignored for the links extracted from the page, and `context.add_requests` skipped the relative URLs.
+
+### `add_requests` keeps the strategy of a `Request`
+
+`context.add_requests` without a `strategy` keeps the `enqueue_strategy` that each `Request` was created with. The requests that `extract_links` returns have the `strategy` you passed to it, `same-hostname` by default, so the crawler skips the ones that redirect outside of it, the same as with `enqueue_links`. In v1, the strategy was reset to `all`, and the crawler followed every redirect. To follow every redirect again, pass `strategy='all'` to `context.add_requests`.
+
+### `enqueue_links` with an empty `requests` adds nothing
+
+`enqueue_links(requests=[])` adds no requests. With `selector`, `attribute`, `label`, `user_data` or `transform_request_function`, it raises a `ValueError`, the same as with any other `requests`. In v1, it enqueued the links from the page, as if `requests` wasn't passed.
+
 ### Unique keys keep the URL casing
 
 The default `Request.unique_key` lowercases only the scheme and host of the URL. The path and query keep their casing, since they're case-sensitive. So does the fragment when you pass `keep_url_fragment=True`. In v1, the whole URL was lowercased, so URLs that differed only in casing, such as `https://example.com/Product/ABC` and `https://example.com/product/abc`, got the same unique key, and the crawler visited only one of them.
@@ -2188,6 +2208,8 @@ The crawler logs the first message at most once per run, the next time it looks 
 When `max_requests_per_crawl` leaves no room for a request that's being added, the crawler logs the INFO `The crawler reached its limit of <n> requests per crawl, so it adds no more requests.` once per crawler, also over several `run()` calls. In v1, there was no such message. For details, see [Adding requests stops at `max_requests_per_crawl`](#adding-requests-stops-at-max_requests_per_crawl).
 
 When `RequestQueue.get_request()` doesn't find the request, `FileSystemStorageBackend` logs `Request file "<path>" not found.` and `Request with unique key "<key>" not found in the queue.`, and `SqlStorageBackend` logs `Request with ID "<key>" not found in the queue.`, all at DEBUG level. In v1, they were WARNING messages. `AdaptivePlaywrightCrawler` looks up each new request this way under a limit, so a miss is expected. `Request file "<path>" not found.` is a DEBUG message on the other reads of a request file too. Where `FileSystemStorageBackend` reads the next requests to serve, it still logs the WARNING `Request file for "<key>" is missing or invalid, skipping.`
+
+The DEBUG message about an invalid `<base href>` on a page now names the URL used in its place, as in `Ignoring invalid base URL "<href>", using "<url>".` In v1, it ended with `using the page URL.`
 
 When the statistics, the session pool or another component fails to persist its state on a `PERSIST_STATE` event, it now logs a WARNING `Failed to persist the state under key '<key>'.` with the traceback. The WARNING comes from the component's own logger, such as `crawlee.statistics._statistics`. In v1, the `crawlee.events._event_manager` logger logged the ERROR `Exception in the event listener`. A failed persist when the component is exited logs the same WARNING, where v1 raised the error.
 

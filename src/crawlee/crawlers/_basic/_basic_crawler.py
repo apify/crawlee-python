@@ -1502,7 +1502,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             attribute: str | None = None,
             label: str | None = None,
             user_data: Mapping[str, JsonSerializable] | None = None,
-            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction]
+            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None]
             | None = None,
             requests: Sequence[str | Request] | None = None,
             rq_id: str | None = None,
@@ -1512,7 +1512,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         ) -> AddRequestsResult:
             kwargs.setdefault('strategy', 'same-hostname')
 
-            if requests:
+            if requests is not None:
                 if any((selector, attribute, label, user_data, transform_request_function)):
                     raise ValueError(
                         'You cannot provide `selector`, `attribute`, `label`, `user_data` or '
@@ -1521,9 +1521,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 # Add directly passed requests.
                 return await context.add_requests(requests, rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
 
-            # The `limit` counts only the requests new to the request manager, so every link goes to `add_requests`.
-            extract_kwargs = kwargs.copy()
-            extract_kwargs.pop('limit', None)
+            # The `limit` counts only the requests new to the request manager, so every link goes to `add_requests`. The
+            # filters go only to `extract_links`, which applies them before the `transform_request_function`.
+            add_kwargs = EnqueueLinksKwargs()
+            if 'limit' in kwargs:
+                add_kwargs['limit'] = kwargs.pop('limit')
 
             # Add requests from extracted links.
             return await context.add_requests(
@@ -1533,12 +1535,12 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                     label=label,
                     user_data=user_data,
                     transform_request_function=transform_request_function,
-                    **extract_kwargs,
+                    **kwargs,
                 ),
                 rq_id=rq_id,
                 rq_name=rq_name,
                 rq_alias=rq_alias,
-                **kwargs,
+                **add_kwargs,
             )
 
         return enqueue_links
@@ -1546,9 +1548,19 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     def _enqueue_links_filter_iterator(
         self, request_iterator: Iterator[TRequestIterator], origin_url: str, **kwargs: Unpack[EnqueueLinksKwargs]
     ) -> Iterator[TRequestIterator]:
-        """Filter requests based on the enqueue strategy and URL patterns."""
+        """Filter requests based on the enqueue strategy and URL patterns.
+
+        A `base_url` takes the place of `origin_url`. Without a `strategy`, the URLs aren't compared with `origin_url`,
+        and the requests keep the strategy they have.
+        """
+        base_url = kwargs.get('base_url')
+        if base_url is not None:
+            if not is_url_absolute(base_url):
+                raise ValueError(f'`base_url` must be an absolute URL, got {base_url!r}.')
+            origin_url = base_url
         parsed_origin_url = URL(origin_url)
-        strategy = kwargs.get('strategy', 'all')
+        requested_strategy = kwargs.get('strategy')
+        strategy = requested_strategy or 'all'
 
         if strategy == 'all' and not parsed_origin_url.host:
             self.log.warning('Skipping enqueue: Missing hostname in origin_url = %s.', origin_url)
@@ -1560,8 +1572,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         for request in request_iterator:
             if isinstance(request, CrawlingRequest):
-                if request.enqueue_strategy != strategy:
-                    request.enqueue_strategy = strategy
+                if requested_strategy is not None and request.enqueue_strategy != requested_strategy:
+                    request.enqueue_strategy = requested_strategy
                 target_url = request.url
             else:
                 target_url = request
@@ -1854,8 +1866,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     ) -> Iterator[str | CrawlingRequest]:
         """Convert relative URL strings to absolute URLs and `Request` objects to `CrawlingRequest` objects.
 
-        A `CrawlingRequest`, such as one that `enqueue_links` builds, is used as is and gets the crawl depth and enqueue
-        strategy set. Any other `Request` is copied, so the caller's object doesn't change.
+        A `CrawlingRequest`, such as one that `enqueue_links` builds, is used as is and gets the crawl depth and the
+        requested enqueue strategy set. Any other `Request` is copied, so the caller's object doesn't change.
         """
         for url in urls:
             if isinstance(url, CrawlingRequest):

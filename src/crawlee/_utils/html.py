@@ -130,7 +130,8 @@ class FormRequestOptions(TypedDict):
     """Options for the `Request` created from a form.
 
     Mirrors `RequestOptions` without the URL, method and payload, which come from the form, without `unique_key`,
-    which can't be shared by several forms, and without `enqueue_strategy`, which enqueuing sets.
+    which can't be shared by several forms, and without `enqueue_strategy`, which the `strategy` of the call that adds
+    the request sets.
     """
 
     label: NotRequired[str | None]

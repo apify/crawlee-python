@@ -11,7 +11,7 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
-from crawlee import ConcurrencySettings, Glob, Request
+from crawlee import ConcurrencySettings, CrawlingRequest, Glob, Request
 from crawlee.crawlers import PlaywrightCrawler
 from crawlee.request_loaders import AddRequestsResult
 from crawlee.storages import RequestQueue
@@ -236,6 +236,25 @@ async def test_filters_and_request_options(server_url: URL) -> None:
         '/a/1': 'value',
         '/a/3': 'changed',
     }
+
+
+async def test_transform_after_filters(server_url: URL) -> None:
+    """A request changed by `transform_request_function` isn't filtered again and keeps the strategy it got there."""
+
+    def transform(options: RequestOptions) -> RequestOptions:
+        options['url'] = options['url'].replace('/a/', '/b/')
+        options['enqueue_strategy'] = 'same-domain'
+        return options
+
+    results = await _crawl_clicked(
+        server_url,
+        '<div class="link" onclick="location.href = `/a/1`"></div>',
+        include=[Glob('http*://**/a/*')],
+        transform_request_function=transform,
+    )
+
+    assert set(results) == {'/b/1'}
+    assert CrawlingRequest.from_request(results['/b/1'][0]).enqueue_strategy == 'same-domain'
 
 
 async def test_limit(server_url: URL) -> None:

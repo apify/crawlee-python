@@ -79,7 +79,8 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
         max_wait_for_page_idle: timedelta = ...,
         label: str | None = None,
         user_data: Mapping[str, JsonSerializable] | None = None,
-        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None = None,
+        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None]
+        | None = None,
         rq_id: str | None = None,
         rq_name: str | None = None,
         rq_alias: str | None = None,
@@ -96,9 +97,11 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
             max_wait_for_page_idle: The maximum time to wait for the page to become idle. Defaults to 5 seconds.
             label: Label for the newly created `Request` objects, used for request routing.
             user_data: User data to be provided to the newly created `Request` objects.
-            transform_request_function: A function that takes `RequestOptions` and returns either:
+            transform_request_function: A function that takes the `RequestOptions` of each link that passes the URL
+                filters. The requests it returns aren't filtered again, and returned options without an
+                `enqueue_strategy` get the `strategy` of the call. It returns either:
                 - Modified `RequestOptions` to update the request configuration,
-                - `'skip'` to exclude the request from being enqueued,
+                - `'skip'` or `None` to exclude the request from being enqueued,
                 - `'unchanged'` to use the original request options without modification.
             rq_id: ID of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be
                 provided.

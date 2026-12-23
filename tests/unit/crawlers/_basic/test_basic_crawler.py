@@ -1945,6 +1945,16 @@ INCLUDE_TEST_URLS = (
             ),
             id='redirect-enqueue-strategy-same-origin',
         ),
+        pytest.param(
+            AddRequestsTestInput(
+                start_url=STRATEGY_TEST_URLS[0],
+                loaded_url=STRATEGY_TEST_URLS[0],
+                requests=['page', *STRATEGY_TEST_URLS],
+                kwargs=EnqueueLinksKwargs(strategy='same-hostname', base_url='https://other.place.com/dir/'),
+                expected_urls=['https://other.place.com/dir/page', STRATEGY_TEST_URLS[4]],
+            ),
+            id='enqueue-strategy-with-base-url',
+        ),
         # Include/exclude
         pytest.param(
             AddRequestsTestInput(
@@ -2034,6 +2044,32 @@ async def test_enqueue_strategy(test_input: AddRequestsTestInput) -> None:
     assert visited == set(test_input.expected_urls)
 
 
+@pytest.mark.parametrize(
+    ('kwargs', 'expected_strategy'),
+    [
+        pytest.param(EnqueueLinksKwargs(), 'same-domain', id='without-strategy'),
+        pytest.param(EnqueueLinksKwargs(strategy='all'), 'all', id='with-strategy'),
+    ],
+)
+async def test_add_requests_enqueue_strategy_of_request(kwargs: EnqueueLinksKwargs, expected_strategy: str) -> None:
+    """`context.add_requests` keeps the enqueue strategy of a `Request` unless the call passes one."""
+    crawler = BasicCrawler()
+    handler_call = Mock()
+
+    @crawler.router.handler('start')
+    async def start_handler(context: BasicCrawlingContext) -> None:
+        request = Request.from_url('https://b.placeholder.com', enqueue_strategy='same-domain')
+        await context.add_requests([request], **kwargs)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        handler_call(context.request.enqueue_strategy)
+
+    await crawler.run([Request.from_url('https://a.placeholder.com', label='start')])
+
+    handler_call.assert_called_once_with(expected_strategy)
+
+
 def test_enqueue_links_filter_skips_url_with_invalid_idna_host() -> None:
     """The enqueue links filter skips a URL whose host cannot be decoded and keeps the other URLs."""
     crawler = BasicCrawler()
@@ -2042,6 +2078,23 @@ def test_enqueue_links_filter_skips_url_with_invalid_idna_host() -> None:
     filtered = crawler._enqueue_links_filter_iterator(iter(urls), 'http://example.com/', strategy='same-hostname')
 
     assert list(filtered) == ['http://example.com/a', 'http://example.com/b']
+
+
+@pytest.mark.parametrize(
+    'base_url',
+    [
+        pytest.param('', id='empty'),
+        pytest.param('/dir/', id='path'),
+        pytest.param('example.com', id='without-scheme'),
+        pytest.param('//example.com/', id='protocol-relative'),
+    ],
+)
+def test_enqueue_links_filter_rejects_relative_base_url(base_url: str) -> None:
+    """The enqueue links filter raises for a `base_url` that isn't absolute, even without any URL to filter."""
+    crawler = BasicCrawler()
+
+    with pytest.raises(ValueError, match=f"`base_url` must be an absolute URL, got '{base_url}'"):
+        list(crawler._enqueue_links_filter_iterator(iter([]), 'http://example.com/', base_url=base_url))
 
 
 def test_enqueue_links_filter_warns_once_per_call(caplog: pytest.LogCaptureFixture) -> None:

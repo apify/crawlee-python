@@ -6,7 +6,15 @@ from unittest import mock
 
 import pytest
 
-from crawlee import ConcurrencySettings, Glob, HttpHeaders, Request, RequestTransformAction, SkippedReason
+from crawlee import (
+    ConcurrencySettings,
+    CrawlingRequest,
+    Glob,
+    HttpHeaders,
+    Request,
+    RequestTransformAction,
+    SkippedReason,
+)
 from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
 from crawlee.storages import RequestQueue
 
@@ -632,3 +640,119 @@ async def test_enqueue_links_limit_applied_after_transform(server_url: URL, http
 
     visited = {call.args[0] for call in visit.call_args_list}
     assert visited == {str(server_url / 'page_2')}
+
+
+async def test_enqueue_links_transform_after_filters(server_url: URL) -> None:
+    """A request changed by `transform_request_function` isn't filtered again and keeps the strategy it got there."""
+    crawler = ParselCrawler()
+
+    def to_api_request(request_options: RequestOptions) -> RequestOptions:
+        request_options['url'] = request_options['url'].replace(str(server_url), 'https://api.placeholder.com/')
+        request_options['enqueue_strategy'] = 'same-domain'
+        return request_options
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        await context.enqueue_links(
+            include=[Glob(f'{server_url}page_1')],
+            exclude=[Glob('https://api.placeholder.com/*')],
+            transform_request_function=to_api_request,
+            rq_alias='links',
+        )
+
+    await crawler.run([str(server_url / 'start_enqueue')])
+
+    rq = await RequestQueue.open(alias='links')
+    request = await rq.fetch_next_request()
+    assert request is not None
+    assert request.url == 'https://api.placeholder.com/page_1'
+    assert CrawlingRequest.from_request(request).enqueue_strategy == 'same-domain'
+    assert await rq.get_total_count() == 1
+
+
+async def test_enqueue_links_transform_new_options(server_url: URL) -> None:
+    """Returned options without an enqueue strategy stay as they are, and the request gets the one of the call."""
+    crawler = ParselCrawler()
+    new_options: RequestOptions = {'url': 'https://api.placeholder.com/', 'label': 'new'}
+    transform = mock.Mock(return_value=new_options)
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        await context.enqueue_links(transform_request_function=transform, strategy='same-origin', rq_alias='links')
+
+    await crawler.run([str(server_url / 'start_enqueue')])
+
+    rq = await RequestQueue.open(alias='links')
+    request = await rq.fetch_next_request()
+    assert request is not None
+    assert request.label == 'new'
+    assert CrawlingRequest.from_request(request).enqueue_strategy == 'same-origin'
+    assert 'enqueue_strategy' not in new_options
+
+
+async def test_enqueue_links_transform_returns_none(server_url: URL) -> None:
+    """A link is skipped when `transform_request_function` returns `None` for it."""
+    crawler = ParselCrawler()
+
+    def skip_page_1(request_options: RequestOptions) -> RequestOptions | None:
+        return None if request_options['url'].endswith('/page_1') else request_options
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        await context.enqueue_links(transform_request_function=skip_page_1, rq_alias='links')
+
+    await crawler.run([str(server_url / 'start_enqueue')])
+
+    rq = await RequestQueue.open(alias='links')
+    request = await rq.fetch_next_request()
+    assert request is not None
+    assert request.url == str(server_url / 'sub_index')
+    assert await rq.get_total_count() == 1
+
+
+@pytest.mark.parametrize(
+    ('head', 'expected_url'),
+    [
+        pytest.param('', 'https://other.placeholder.com/dir/page', id='no-base-href'),
+        pytest.param('<base href="sub/">', 'https://other.placeholder.com/dir/sub/page', id='relative-base-href'),
+        pytest.param(
+            '<base href="https://other.placeholder.com ">',
+            'https://other.placeholder.com/page',
+            id='base-href-with-whitespace',
+        ),
+        pytest.param('<base href="mailto:a@b.c">', 'https://other.placeholder.com/dir/page', id='invalid-base-href'),
+    ],
+)
+async def test_enqueue_links_base_url(server_url: URL, head: str, expected_url: str) -> None:
+    """Relative links are resolved against `base_url`, and the default strategy keeps only the links to its host."""
+    crawler = ParselCrawler()
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        await context.enqueue_links(base_url='https://other.placeholder.com/dir/', rq_alias='links')
+
+    page = f'<head>{head}</head><body><a href="page">Page</a><a href="{server_url}page_1">Page 1</a></body>'
+    await crawler.run([str((server_url / 'echo_content').with_query(content=page))])
+
+    rq = await RequestQueue.open(alias='links')
+    request = await rq.fetch_next_request()
+    assert request is not None
+    assert request.url == expected_url
+    assert await rq.get_total_count() == 1
+
+
+async def test_enqueue_links_empty_requests(server_url: URL) -> None:
+    """`enqueue_links` with an empty `requests` doesn't enqueue the links of the page and rejects options for them."""
+    crawler = ParselCrawler()
+    visit = mock.Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        visit(context.request.url)
+        await context.enqueue_links(requests=[])
+        with pytest.raises(ValueError, match='You cannot provide `selector`'):
+            await context.enqueue_links(requests=[], label='page')  # ty: ignore[no-matching-overload]
+
+    await crawler.run([str(server_url / 'start_enqueue')])
+
+    visit.assert_called_once_with(str(server_url / 'start_enqueue'))

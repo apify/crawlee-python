@@ -19,7 +19,7 @@ from crawlee._utils.blocked import RETRY_CSS_SELECTORS, ROTATE_PROXY_ERRORS
 from crawlee._utils.docs import docs_group
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.time import SharedTimeout
-from crawlee._utils.urls import is_url_absolute, to_absolute_url_iterator
+from crawlee._utils.urls import is_url_absolute, resolve_base_url, to_absolute_url_iterator
 from crawlee.browsers import BrowserPool
 from crawlee.crawlers._basic import BasicCrawler, BasicCrawlerOptions, ContextPipeline
 from crawlee.errors import DownloadStartedError, ProxyError, RequestThrottledError, SessionError
@@ -491,7 +491,7 @@ class PlaywrightCrawler(
             attribute: str = 'href',
             label: str | None = None,
             user_data: Mapping[str, JsonSerializable] | None = None,
-            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction]
+            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None]
             | None = None,
             **kwargs: Unpack[EnqueueLinksKwargs],
         ) -> list[Request]:
@@ -515,12 +515,19 @@ class PlaywrightCrawler(
                 [url.strip() for element in elements if (url := await element.get_attribute(attribute)) is not None]
             )
 
-            # The browser resolves `<base href>` itself. Chromium reports an invalid one as `about:blank` and a
-            # `mailto:`-like one as-is, so the page URL is used whenever the base is not an absolute URL.
-            extracted_base_url = await context.page.evaluate('document.baseURI')
-            base_url = context.request.loaded_url or context.request.url
-            if is_url_absolute(extracted_base_url):
-                base_url = extracted_base_url
+            if user_base_url := kwargs.get('base_url'):
+                # `document.baseURI` is already resolved against the page URL, so `<base href>` is read as written.
+                base_href = await context.page.evaluate(
+                    "document.querySelector('base[href]')?.getAttribute('href').trim()"
+                )
+                base_url = resolve_base_url(user_base_url, base_href, logger=context.log)
+            else:
+                # The browser resolves `<base href>` itself. Chromium reports an invalid one as `about:blank` and a
+                # `mailto:`-like one as-is, so the page URL is used whenever the base is not an absolute URL.
+                extracted_base_url = await context.page.evaluate('document.baseURI')
+                base_url = context.request.loaded_url or context.request.url
+                if is_url_absolute(extracted_base_url):
+                    base_url = extracted_base_url
 
             links_iterator = to_absolute_url_iterator(base_url, links_iterator, logger=context.log)
 
@@ -573,7 +580,7 @@ class PlaywrightCrawler(
             max_wait_for_page_idle: timedelta = timedelta(seconds=5),
             label: str | None = None,
             user_data: Mapping[str, JsonSerializable] | None = None,
-            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction]
+            transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None]
             | None = None,
             rq_id: str | None = None,
             rq_name: str | None = None,
@@ -620,7 +627,11 @@ class PlaywrightCrawler(
                         requests.append(request)
 
             await self._handle_requests_skipped_by_robots_txt(context, skipped)
-            return await context.add_requests(requests, rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
+            # The filters are already applied, before the `transform_request_function`.
+            add_kwargs: EnqueueLinksKwargs = {}
+            if 'limit' in kwargs:
+                add_kwargs['limit'] = kwargs['limit']
+            return await context.add_requests(requests, rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **add_kwargs)
 
         return enqueue_links_by_clicking_elements
 
@@ -628,17 +639,20 @@ class PlaywrightCrawler(
     def _create_request_from_options(
         context: TPostNavContext,
         request_options: RequestOptions,
-        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None,
+        transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction | None] | None,
     ) -> Request | None:
         """Create a request from the options, or return `None` if it is skipped by the transform or it is invalid."""
         url = request_options['url']
+        strategy = request_options['enqueue_strategy']
 
         if transform_request_function:
             transform_request_options = transform_request_function(request_options)
-            if transform_request_options == 'skip':
+            if not transform_request_options or transform_request_options == 'skip':
                 return None
             if transform_request_options != 'unchanged':
-                request_options = transform_request_options
+                # Without a strategy, a redirect of the request to another website isn't skipped.
+                request_options = transform_request_options.copy()
+                request_options.setdefault('enqueue_strategy', strategy)
 
         try:
             return CrawlingRequest.from_url(**request_options)
