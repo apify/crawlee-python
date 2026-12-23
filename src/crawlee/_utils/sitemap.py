@@ -24,7 +24,7 @@ from crawlee._utils.web import is_status_code_server_error, is_status_code_succe
 from crawlee.errors import ProxyError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
     from xml.sax.xmlreader import AttributesImpl
 
     from crawlee import EnqueueStrategy
@@ -45,7 +45,7 @@ SITEMAP_NAMESPACES = frozenset(
 """Namespaces of the sitemap protocol (https://www.sitemaps.org/protocol.html), including Google's legacy ones."""
 
 SITEMAP_HEADERS = {'accept': 'text/plain, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8'}
-SITEMAP_URL_PATTERN = re.compile(r'\/sitemap\.(?:xml|txt)(?:\.gz)?$', re.IGNORECASE)
+SITEMAP_URL_PATTERN = re.compile(r'\/sitemap(?:_index)?\.(?:xml|txt)(?:\.gz)?$', re.IGNORECASE)
 COMMON_SITEMAP_PATHS = ['/sitemap.xml', '/sitemap.txt', '/sitemap_index.xml']
 
 MAX_SITEMAP_SIZE = 50 * 1024 * 1024
@@ -726,7 +726,10 @@ async def parse_sitemap(
         raise source_errors[0]
 
 
-async def _merge_async_generators(*generators: AsyncGenerator) -> AsyncGenerator:
+async def _merge_async_generators(
+    *generators: AsyncGenerator,
+    on_timeout: Callable[[], None] | None = None,
+) -> AsyncGenerator:
     queue: asyncio.Queue = asyncio.Queue()
 
     end_feed = object()
@@ -735,6 +738,9 @@ async def _merge_async_generators(*generators: AsyncGenerator) -> AsyncGenerator
         try:
             async for item in gen:
                 await queue.put(item)
+        except TimeoutError:
+            if on_timeout is not None:
+                on_timeout()
         except Exception:
             logger.warning('Error in generator: %s', gen, exc_info=True)
         finally:
@@ -763,6 +769,7 @@ async def _discover_for_hostname(
     http_client: IHttpClient,
     proxy_info: ProxyInfo | None = None,
     request_timeout: timedelta,
+    deadline: float | None = None,
     method_for_checking: Literal['HEAD', 'GET'] = 'HEAD',
 ) -> AsyncGenerator[str, None]:
     # Import here to avoid circular imports.
@@ -779,12 +786,21 @@ async def _discover_for_hostname(
 
     # Try getting sitemaps from robots.txt first
     try:
-        robots = await RobotsTxtFile.find(url=hostname_urls[0], http_client=http_client, proxy_info=proxy_info)
+        async with asyncio.timeout_at(deadline):
+            robots = await RobotsTxtFile.find(
+                url=hostname_urls[0],
+                http_client=http_client,
+                proxy_info=proxy_info,
+                timeout=request_timeout,
+            )
+    except TimeoutError:
+        raise
     except Exception:  # noqa: S110
         # `RobotsTxtFile.load` already logged the error, and discovery goes on with the other sources.
         pass
     else:
-        for sitemap_url in robots.get_sitemaps(enqueue_strategy='same-hostname'):
+        # Surface all referenced sitemaps, including cross-host; scoping happens at load time.
+        for sitemap_url in robots.get_sitemaps(enqueue_strategy='all'):
             if _check_and_add(sitemap_url):
                 yield sitemap_url
 
@@ -796,20 +812,24 @@ async def _discover_for_hostname(
             if _check_and_add(sitemap_url):
                 yield sitemap_url
     else:
-        # Check common sitemap locations
+        # Probe common sitemap locations concurrently, yielding finished hits in COMMON_SITEMAP_PATHS order.
         base_url = URL(hostname_urls[0])
-        for path in COMMON_SITEMAP_PATHS:
-            candidate = str(base_url.with_path(path))
-            if candidate in domain_seen:
-                continue
+        candidates = [
+            candidate
+            for path in COMMON_SITEMAP_PATHS
+            if (candidate := str(base_url.with_path(path))) not in domain_seen
+        ]
+
+        async def _check_candidate(candidate: str) -> bool:
             try:
                 response = await http_client.send_request(
                     candidate, method=method_for_checking, proxy_info=proxy_info, timeout=request_timeout
                 )
-                # Only the status code is checked, the body is never read.
-                await response.aclose()
-                if is_status_code_successful(response.status_code) and _check_and_add(candidate):
-                    yield candidate
+                try:
+                    return is_status_code_successful(response.status_code)
+                finally:
+                    # Only the status code is checked, the body is never read.
+                    await response.aclose()
             except ProxyError:
                 logger.warning('Proxy error when checking %s with sitemap discovery for %s', candidate, hostname)
             except TimeoutError:
@@ -818,6 +838,45 @@ async def _discover_for_hostname(
                 logger.warning(
                     'Error when checking %s with sitemap discovery for %s', candidate, hostname, exc_info=True
                 )
+            return False
+
+        if candidates:
+            loop = asyncio.get_running_loop()
+            if deadline is not None and loop.time() >= deadline:
+                raise TimeoutError
+
+            probe_tasks = [asyncio.create_task(_check_candidate(candidate)) for candidate in candidates]
+            pending: set[asyncio.Task[bool]] = set(probe_tasks)
+            next_idx = 0
+            timed_out = False
+
+            try:
+                while pending:
+                    remaining = None if deadline is None else max(0.0, deadline - loop.time())
+                    done, pending = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+                    if not done:
+                        timed_out = True
+                        break
+                    while next_idx < len(probe_tasks) and probe_tasks[next_idx].done():
+                        task = probe_tasks[next_idx]
+                        if not task.cancelled() and task.result() and _check_and_add(candidates[next_idx]):
+                            yield candidates[next_idx]
+                        next_idx += 1
+            finally:
+                for task in probe_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*probe_tasks, return_exceptions=True)
+
+            # Flush any probes that finished before timeout even if an earlier candidate timed out.
+            while next_idx < len(probe_tasks):
+                task = probe_tasks[next_idx]
+                if task.done() and not task.cancelled() and task.result() and _check_and_add(candidates[next_idx]):
+                    yield candidates[next_idx]
+                next_idx += 1
+
+            if timed_out:
+                raise TimeoutError
 
 
 async def discover_valid_sitemaps(
@@ -825,6 +884,7 @@ async def discover_valid_sitemaps(
     *,
     http_client: IHttpClient,
     proxy_info: ProxyInfo | None = None,
+    timeout: timedelta | None = timedelta(seconds=60),
     request_timeout: timedelta = timedelta(seconds=20),
     method_for_checking: Literal['HEAD', 'GET'] = 'HEAD',
 ) -> AsyncGenerator[str, None]:
@@ -834,7 +894,8 @@ async def discover_valid_sitemaps(
         urls: List of URLs to discover sitemaps for.
         http_client: The HTTP client to use for making requests.
         proxy_info: Proxy configuration to use for requests.
-        request_timeout: Timeout for each request when checking for sitemaps.
+        timeout: Overall timeout for sitemap discovery across all domains, or None for no overall limit.
+        request_timeout: Timeout for each request when checking for sitemaps or fetching robots.txt.
         method_for_checking: HTTP method to use when checking for sitemap existence (HEAD or GET).
     """
     # Use a set to track seen sitemap URLs and avoid duplicates
@@ -856,6 +917,13 @@ async def discover_valid_sitemaps(
 
         grouped_urls[hostname].append(url)
 
+    deadline = None if timeout is None else asyncio.get_running_loop().time() + timeout.total_seconds()
+    timed_out = False
+
+    def _mark_timed_out() -> None:
+        nonlocal timed_out
+        timed_out = True
+
     generators = [
         _discover_for_hostname(
             hostname,
@@ -863,12 +931,16 @@ async def discover_valid_sitemaps(
             http_client=http_client,
             proxy_info=proxy_info,
             request_timeout=request_timeout,
+            deadline=deadline,
             method_for_checking=method_for_checking,
         )
         for hostname, hostname_urls in grouped_urls.items()
     ]
 
-    async for sitemap_url in _merge_async_generators(*generators):
+    async for sitemap_url in _merge_async_generators(*generators, on_timeout=_mark_timed_out):
         if sitemap_url not in seen:
             seen.add(sitemap_url)
             yield sitemap_url
+
+    if timed_out:
+        logger.warning('Sitemap discovery timed out after %s', timeout)

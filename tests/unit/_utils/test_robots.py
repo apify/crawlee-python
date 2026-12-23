@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -266,3 +267,24 @@ async def test_sitemaps_fetched_through_session_proxy() -> None:
 
     calls = [(call.args[0], call.kwargs['proxy_info']) for call in http_client.send_request.call_args_list]
     assert calls == [(robots_url, proxy_info), (sitemap_url, proxy_info)]
+
+
+async def test_find_forwards_timeout_straight_to_send_request() -> None:
+    """`RobotsTxtFile.find` passes `timeout` (defaulting to `'default'`) straight to `send_request`."""
+    response = MagicMock(spec=HttpResponse)
+    response.status_code = 200
+    response.read = AsyncMock(return_value=b'User-agent: *\nAllow: /')
+    http_client = AsyncMock(spec=IHttpClient)
+    http_client.send_request.return_value = response
+
+    await RobotsTxtFile.find('https://example.com/page', http_client)
+    http_client.send_request.assert_awaited_once_with(
+        'https://example.com/robots.txt', session=None, cookies=None, proxy_info=None, timeout='default'
+    )
+
+    http_client.send_request.reset_mock()
+    req_timeout = timedelta(seconds=7)
+    await RobotsTxtFile.find('https://example.com/page', http_client, timeout=req_timeout)
+    http_client.send_request.assert_awaited_once_with(
+        'https://example.com/robots.txt', session=None, cookies=None, proxy_info=None, timeout=req_timeout
+    )
