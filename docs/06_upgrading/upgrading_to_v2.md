@@ -1518,6 +1518,12 @@ The `include` and `exclude` arguments of `enqueue_links`, `extract_links` and `c
 
 A `Glob` matches URLs regardless of casing, so `Glob('https://example.com/products/**')` also matches `https://example.com/Products/ABC`. In v1, the matching was case-sensitive. `Glob.regexp` is compiled with `re.IGNORECASE` too. For case-sensitive matching, use a regular expression instead.
 
+### `**` in a glob matches the whole URL
+
+A `**` in a `Glob` also matches the empty segment between the two slashes of `https://`, the same as minimatch in Crawlee JS. So globs that start with `**`, such as `Glob('**/*.pdf')` and `Glob('**/docs/**')`, and a lone `Glob('**')` now match full URLs like `https://example.com/docs/report.pdf`. In v1, they matched no URL, so in `exclude` they excluded nothing and in `include` they let nothing through. Check such globs, since they now filter the URLs they describe.
+
+A `Glob` also splits the pattern only at `/`. In v1 on Windows, a backslash in a glob matched `/` too.
+
 ### Regular expressions match anywhere in the URL
 
 A regular expression in `include` or `exclude` matches if it's found anywhere in the URL, the same as `re.search`. In v1, it had to match at the start of the URL, the same as `re.match`. For example, `re.compile(r'/products/')` now matches `https://example.com/products/1`, where v1 needed `re.compile(r'https://example\.com/products/')`. To match only at the start of the URL again, start the pattern with `^`, for example `re.compile(r'^https://example\.com/products/')`.
