@@ -25,7 +25,7 @@ Call <ApiLink to="class/BasicCrawler#stop">`crawler.stop()`</ApiLink> to stop th
 
 ## Keeping a crawler alive
 
-To keep the crawler running even when there are no requests to process at the moment, pass `keep_alive=True` to the crawler's constructor (see <ApiLink to="class/BasicCrawlerOptions">`BasicCrawlerOptions`</ApiLink>). The crawler then waits for more requests to be added instead of finishing. This setup is useful when another component adds requests over time, as in the [Running in web server](./running-in-web-server) guide. A crawler started with `keep_alive=True` is stopped by calling `crawler.stop()`.
+To keep the crawler running even when there are no requests to process at the moment, pass `keep_alive=True` to the crawler's constructor (see <ApiLink to="class/BasicCrawlerOptions">`BasicCrawlerOptions`</ApiLink>). The crawler then waits for more requests to be added instead of finishing. This setup is useful when another component adds requests over time, as in the [Running in web server](./running-in-web-server) guide. A crawler started with `keep_alive=True` is stopped by calling `crawler.stop()`. When another crawler feeds this one, use the <ApiLink to="class/BasicCrawlerOptions#is_finished_function">`is_finished_function`</ApiLink> option instead, since `stop()` leaves the queued requests unprocessed. For an example, see [Running crawlers in parallel](./run-parallel-crawlers).
 
 <RunnableCodeBlock className="language-python" language="python">
     {CrawlerKeepAliveExample}

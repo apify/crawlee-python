@@ -18,19 +18,6 @@ async def main() -> None:
 
     # Use a shared session pool between both crawlers
     async with SessionPool() as session_pool:
-        playwright_crawler = PlaywrightCrawler(
-            # Set the request queue for Playwright crawler
-            request_manager=playwright_rq,
-            session_pool=session_pool,
-            # Configure concurrency settings for Playwright crawler
-            concurrency_settings=ConcurrencySettings(
-                max_concurrency=5, desired_concurrency=5
-            ),
-            # Set `keep_alive`` so that the crawler does not stop working when there are
-            # no requests in the queue.
-            keep_alive=True,
-        )
-
         parsel_crawler = ParselCrawler(
             # Set the request queue for Parsel crawler
             request_manager=parsel_rq,
@@ -41,6 +28,22 @@ async def main() -> None:
             ),
             # Set maximum requests per crawl for Parsel crawler
             max_requests_per_crawl=50,
+        )
+
+        async def is_parsel_finished() -> bool:
+            # The Parsel crawler may add more links until its run is over
+            return not parsel_crawler.running
+
+        playwright_crawler = PlaywrightCrawler(
+            # Set the request queue for Playwright crawler
+            request_manager=playwright_rq,
+            session_pool=session_pool,
+            # Configure concurrency settings for Playwright crawler
+            concurrency_settings=ConcurrencySettings(
+                max_concurrency=5, desired_concurrency=5
+            ),
+            # Finish only once the Parsel crawler can't add any more links
+            is_finished_function=is_parsel_finished,
         )
 
         @playwright_crawler.router.default_handler
@@ -72,22 +75,11 @@ async def main() -> None:
             # Enqueue other links to the Parsel request queue
             await context.enqueue_links(selector='a:not([href*="/blog/"])')
 
-        # Start the Playwright crawler in the background
-        background_crawler_task = asyncio.create_task(playwright_crawler.run([]))
-
-        # Run the Parsel crawler with the initial URL and wait for it to finish
-        await parsel_crawler.run(['https://crawlee.dev/blog'])
-
-        # Wait for the Playwright crawler to finish processing all requests
-        while (await playwright_rq.check_readiness()).status != 'finished':
-            playwright_crawler.log.info('Waiting for Playwright crawler to finish...')
-            await asyncio.sleep(5)
-
-        # Stop the Playwright crawler after all requests are processed
-        playwright_crawler.stop()
-
-        # Wait for the background Playwright crawler task to complete
-        await background_crawler_task
+        # Start both crawlers together. `parsel_crawler.running` is False until its
+        # `run()` starts, so the Playwright crawler alone would finish right away.
+        async with asyncio.TaskGroup() as task_group:
+            task_group.create_task(parsel_crawler.run(['https://crawlee.dev/blog']))
+            task_group.create_task(playwright_crawler.run())
 
 
 if __name__ == '__main__':

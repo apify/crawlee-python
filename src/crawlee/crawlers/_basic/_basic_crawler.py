@@ -205,6 +205,13 @@ class _BasicCrawlerOptions(TypedDict):
     keep_alive: NotRequired[bool]
     """Flag that can keep crawler running even when there are no requests in queue."""
 
+    is_task_ready_function: NotRequired[Callable[[], Awaitable[bool]]]
+    """An extra condition for starting another request, checked before the request manager is asked for one."""
+
+    is_finished_function: NotRequired[Callable[[], Awaitable[bool]]]
+    """An extra condition for ending the run, checked before the request manager is asked whether it's finished. Cannot
+    be combined with `keep_alive`."""
+
     additional_http_error_status_codes: NotRequired[Iterable[int]]
     """Additional HTTP status codes to treat as errors, triggering automatic retries when encountered."""
 
@@ -359,6 +366,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         statistics: Statistics[TStatisticsState] | None = None,
         abort_on_error: bool = False,
         keep_alive: bool = False,
+        is_task_ready_function: Callable[[], Awaitable[bool]] | None = None,
+        is_finished_function: Callable[[], Awaitable[bool]] | None = None,
         configure_logging: bool = True,
         logger: logging.Logger | None = None,
         statistics_log_format: Literal['table', 'inline'] = 'table',
@@ -421,8 +430,21 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 another.
             abort_on_error: If True, the crawler stops immediately when processing any request fails, such as with an
                 error in the request handler or in storing its results.
-            keep_alive: If True, it will keep crawler alive even if there are no requests in queue.
-                Use `crawler.stop()` to exit the crawler.
+            keep_alive: If True, it will keep crawler alive even if there are no requests in queue. Use `crawler.stop()`
+                to exit the crawler. For a crawler that another crawler feeds, use `is_finished_function` instead, since
+                `stop()` leaves the queued requests unprocessed.
+            is_task_ready_function: An extra condition for starting another request, which the crawler checks whenever
+                it has capacity for one, before it asks the request manager. A request starts only when the function
+                returns True and the request manager has one ready. A False holds the queued requests back without
+                ending the run. An exception from it fails the run. It should return promptly, since the crawler's task
+                loop waits for it and a stopped run can't end until it returns.
+            is_finished_function: An extra condition for ending the run, which the crawler checks while none of its
+                requests is in progress, before it asks the request manager. Unless the run is stopped or fails, it ends
+                only when the function returns True and the request manager is finished, so a crawler that another
+                crawler feeds can wait until the other one's run is over. While the function returns False, a request
+                manager that reports `stalled` doesn't fail the run. To end the run with requests left, call `stop()`.
+                An exception from the function fails the run. It should return promptly, since the crawler's task loop
+                waits for it and a stopped run can't end until it returns. Cannot be combined with `keep_alive`.
             configure_logging: If True, the crawler will set up logging infrastructure automatically, unless the root
                 logger already has handlers configured by the host application.
             logger: The logger the crawler and its components log to. Defaults to a logger named
@@ -447,14 +469,21 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
 
         Raises:
-            ValueError: If both `session_pool` and `proxy_configuration` are passed, or if `id` is already in use by
-                another live crawler.
+            ValueError: If both `session_pool` and `proxy_configuration`, both `concurrency_settings` and
+                `concurrency_system`, or both `keep_alive` and `is_finished_function` are passed, or if `id` is
+                malformed or already in use by another live crawler.
         """
         if session_pool is not None and proxy_configuration is not None:
             raise ValueError(
                 'Both `session_pool` and `proxy_configuration` were passed to the crawler, but a passed session pool '
                 'ignores the `proxy_configuration` of the crawler. Pass `proxy_configuration` to the `SessionPool` '
                 'instead.'
+            )
+
+        if keep_alive and is_finished_function is not None:
+            raise ValueError(
+                '`keep_alive` cannot be combined with `is_finished_function` - a crawler kept alive never finishes on '
+                'its own. Drop `keep_alive` and let `is_finished_function` decide when the crawl is over.'
             )
 
         if id is not None:
@@ -590,6 +619,9 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             func=self._crawler_state_task,
             delay=status_message_logging_interval,
         )
+
+        self._custom_is_task_ready_function = is_task_ready_function
+        self._custom_is_finished_function = is_finished_function
 
         # State flags
         self._keep_alive = keep_alive
@@ -733,6 +765,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     def statistics(self) -> Statistics[TStatisticsState]:
         """Statistics of the crawler's runs, which add up from one run to the next."""
         return self._statistics
+
+    @property
+    def running(self) -> bool:
+        """Whether a `run()` call is in progress on this instance."""
+        return self._live_run is not None
 
     @property
     def _run(self) -> CrawlerRun[TStatisticsState]:
@@ -957,7 +994,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             CriticalError: If the request handler, a navigation hook, the error handler or the failed request handler
                 raised it, once the requests in progress finish.
             PersistentRateLimitError: If a domain throttled by a `ThrottlingRequestManager` has rate-limited every
-                request for longer than the manager's `max_domain_stall` and no other requests are left.
+                request for longer than the manager's `max_domain_stall` and no other requests are left. Never with
+                `keep_alive`, and with an `is_finished_function` only once that function returns True.
         """
         # A crawler run from a request handler of another crawler isn't part of that request's storage transaction.
         with direct_storage_access():
@@ -1902,8 +1940,21 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         if self._keep_alive:
             return False
 
+        # The custom function is asked first, so that a request that a feeding crawler adds right before its run ends
+        # is already in the request manager when the request manager is asked.
+        if self._custom_is_finished_function is not None:
+            is_custom_finished = await self._custom_is_finished_function()
+            if not is_custom_finished:
+                return False
+
         request_manager = await self.get_request_manager()
         readiness = await request_manager.check_readiness()
+
+        # `stop()` can arrive while the custom function or the request manager is being asked. It ends the run, also
+        # when the request manager has stalled.
+        if self._run.stop_requested:
+            self._logger.info('The crawler has finished all the remaining ongoing requests and will shut down now.')
+            return True
 
         # The pool asks only while none of this crawler's requests are in flight, so none of them can still enqueue
         # new work or end the stall.
@@ -1912,7 +1963,14 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             self._logger.error("Giving up the crawl because the request manager can't make progress.", exc_info=error)
             raise error
 
-        return readiness.status == 'finished'
+        is_finished = readiness.status == 'finished'
+        if is_finished and self._custom_is_finished_function is not None:
+            self._logger.info(
+                'The custom `is_finished_function` returned True and the request manager is finished, the crawler '
+                'will shut down.'
+            )
+
+        return is_finished
 
     async def __is_task_ready_function(self) -> bool:
         self._stop_if_max_requests_count_exceeded()
@@ -1928,11 +1986,16 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         if self._run.failed:
             return False
 
+        if self._custom_is_task_ready_function is not None:
+            is_custom_ready = await self._custom_is_task_ready_function()
+            if not is_custom_ready:
+                return False
+
         request_manager = await self.get_request_manager()
         readiness = await request_manager.check_readiness()
 
-        # The run can fail while the request manager is being asked.
-        if self._run.failed:
+        # The run can be stopped or fail while the custom function or the request manager is being asked.
+        if self._run.stop_requested or self._run.failed:
             return False
 
         # Without a wake-up, a paced crawl would resume only at the pool's next poll.

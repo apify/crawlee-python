@@ -171,8 +171,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             base_delay: Initial delay after the first 429 response from a domain. Must be positive.
             max_delay: Maximum delay between requests to a rate-limited domain. Must be positive.
             max_domain_stall: How long a domain may rate-limit every request before the crawler raises
-                `PersistentRateLimitError`. A crawler running with `keep_alive` never raises it. The crawler checks
-                for a stall about twice a second, so a window under a second may not be detected.
+                `PersistentRateLimitError`. A crawler running with `keep_alive` never raises it, and one with an
+                `is_finished_function` only once that function returns True. The crawler checks for a stall about twice
+                a second, so a window under a second may not be detected.
             min_crawl_delay: Minimum interval between two requests to each throttled domain. A longer robots.txt
                 crawl-delay takes precedence.
             max_throttled_domains: How many domains `domains='all'` throttles before it refuses new ones, since each of
