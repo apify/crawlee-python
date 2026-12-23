@@ -92,6 +92,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
     The crawler reports HTTP 429 responses and robots.txt crawl-delay directives through `record_pacing_signal`, which
     wrapping managers such as `RequestManagerTandem` forward, so the throttler paces its domains wherever it sits.
 
+    The crawler's `same_domain_delay` builds one with `domains='all'` and `throttle_by='registrable_domain'`. Pass one
+    like that as the crawler's `request_manager`, and `same_domain_delay` raises its `min_crawl_delay` instead.
+
     The class is generic over the wrapped manager type. The first asynchronous operation opens one sub-manager per
     throttled domain through `request_manager_opener`, so all of them share the subclass and backing store of `inner`;
     `record_pacing_signal` never opens anything. The opener must accept `alias`, `storage_backend`, and `configuration`
@@ -174,7 +177,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 `PersistentRateLimitError`. A crawler running with `keep_alive` never raises it. The crawler checks
                 for a stall about twice a second, so a window under a second may not be detected.
             min_crawl_delay: Minimum interval between two requests to each throttled domain. A longer robots.txt
-                crawl-delay takes precedence.
+                crawl-delay takes precedence. A `MinIntervalEverywhereSignal` raises it, and never lowers it. Under
+                `domains='all'`, it also paces the requests already in `inner`.
             max_throttled_domains: How many domains `domains='all'` throttles before it refuses new ones, since each of
                 them holds a sub-manager of its own. Adding a request for a domain beyond this limit raises
                 `RuntimeError`, and from then on so do `fetch_next_request` and `check_readiness`, so a crawler stops.
@@ -244,7 +248,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._listed_domains = list(dict.fromkeys(listed_keys))
         self._domain_states: dict[str, _DomainState] = {key: _DomainState(domain=key) for key in self._listed_domains}
         """Throttle state of each domain. Under `domains='all'`, a domain can have a state but no sub-manager, such as
-        one whose robots.txt crawl-delay arrived before its first request."""
+        one whose robots.txt crawl-delay arrived before its first request, or one dispatched from `inner` under
+        `min_crawl_delay`."""
         # A generated ID is taken only after the calls that can raise, so a failed construction doesn't skip one.
         if id is None:
             id = str(ThrottlingRequestManager.__next_id)
@@ -515,11 +520,12 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         request = await self._fetch_from_inner()
         if request is None:
             return None
-        if self._throttles_every_domain:
+        # A floor paces them from the first dispatch to their domain, see `_mark_domain_dispatched`.
+        if self._throttles_every_domain and self._min_crawl_delay == timedelta(0):
             self._logger_once.log(
                 "Under `domains='all'`, requests fetched from `inner` go out unpaced unless their domain is already "
-                'throttled, because they were not added through the throttler. Add requests through the '
-                '`ThrottlingRequestManager` to pace them.',
+                'throttled, because they were not added through the throttler. Add them through the crawler, with '
+                '`crawler.run(requests)` or `crawler.add_requests()`, to pace them.',
                 key='inner_not_throttled',
                 level=WARNING,
             )
@@ -608,12 +614,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         cooling: list[str] = []
         candidates: list[str] = []
 
-        for domain, state in self._domain_states.items():
-            # A domain without a sub-manager, such as one with only a crawl-delay so far, has no requests of its own.
-            if domain not in self._sub_managers:
-                continue
+        # A domain without a sub-manager has no requests of its own, so only the sub-managers are walked.
+        for domain in self._sub_managers:
             if domain in skipped:
                 continue
+            state = self._domain_states[domain]
             # A domain that turned away every request for the whole window isn't dispatchable just because its backoff
             # lapsed between two 429s.
             if state.is_stall_candidate(now, self._max_domain_stall):
@@ -676,22 +681,24 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     @override
     def record_pacing_signal(self, signal: PacingSignal) -> bool:
-        """Record a pacing signal for the domain of its URL.
+        """Record a pacing signal for the domain of its URL, or for every domain.
 
         A `RateLimitedSignal` backs the domain off for the signal's `wait` if it's positive, and exponentially from
         `base_delay` otherwise. Only the first refusal of a burst advances the backoff. A `MinIntervalSignal` becomes
         the domain's crawl-delay, unless the domain already has a longer one or `min_crawl_delay` is longer. So the
         strictest robots.txt among the origins a domain covers sets the pace, and a robots.txt re-fetch can't speed up
-        the dispatch cadence. A crawl-delay raised after a dispatch holds the domain from that dispatch.
+        the dispatch cadence. A `MinIntervalEverywhereSignal` raises `min_crawl_delay`. A crawl-delay or
+        `min_crawl_delay` raised after a dispatch holds the domain from that dispatch.
 
         Returns:
             `True` if the URL's domain is throttled, so the manager paces it by the signal. `False` if the domain isn't
                 throttled or the signal's `reason` isn't one this manager handles, in which case the call is a no-op.
                 Under `domains='all'`, a crawl-delay counts for any domain, and a 429 for a domain the manager already
-                tracks.
+                tracks. A `MinIntervalEverywhereSignal` is refused only by a manager that throttles no domain.
 
         Raises:
-            ValueError: If the signal's `scope` is wider than `throttle_by`, or one this manager doesn't know.
+            ValueError: If the signal's `scope` is wider than `throttle_by`, or one this manager doesn't know, or if a
+                `MinIntervalEverywhereSignal` arrives while only listed domains are throttled.
         """
         if signal.reason == 'rate_limited':
             self._check_scope(signal.scope, signal.url)
@@ -701,16 +708,19 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             self._check_scope(signal.scope, signal.url)
             return self._record_declared_interval(signal.url, signal.interval)
 
+        if signal.reason == 'min_interval_everywhere':
+            return self._record_everywhere_floor(signal.interval, signal.scope)
+
         return False
 
-    def _check_scope(self, scope: PacingScope | None, url: str) -> None:
+    def _check_scope(self, scope: PacingScope | None, url: str | None) -> None:
         """Raise unless a signal scoped to `scope` can be honored as declared or wider."""
         # No scope means the reporter can't tell how far the signal reaches, so `throttle_by` is as good as any.
         if scope is None or scope == self._throttle_by:
             return
 
         if scope == 'hostname' and self._throttle_by == 'registrable_domain':
-            state = self._get_domain_state(url)
+            state = self._get_domain_state(url) if url is not None else None
             # A host without a registrable domain is paced on its own, so the signal isn't widened.
             if state is not None and public_suffix_list.get_registrable_domain(state.domain) is not None:
                 self._logger_once.log(
@@ -731,6 +741,28 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             f'Cannot honor a pacing signal scoped to "{scope}": this manager paces by "{self._throttle_by}", so it '
             f'would leave part of what the signal covers unpaced. {hint}'
         )
+
+    def _record_everywhere_floor(self, interval: timedelta, scope: PacingScope) -> bool:
+        """Raise `min_crawl_delay` to `interval`, if this manager throttles every domain."""
+        # Refused before the scope check, so a caller can pace a manager that throttles nothing from the outside.
+        if not (self._listed_domains or self._throttles_every_domain):
+            return False
+
+        self._check_scope(scope, None)
+
+        if not self._throttles_every_domain:
+            raise ValueError(
+                'Cannot honor a minimum interval for every domain: this manager throttles only the `domains` it was '
+                "given, so the others would go unpaced. Set `domains='all'`, or set `min_crawl_delay` on this manager "
+                'instead.'
+            )
+
+        self._min_crawl_delay = max(self._min_crawl_delay, interval)
+        now = datetime.now(UTC)
+        for state in self._domain_states.values():
+            state.extend_crawl_delay(now, self._min_crawl_delay)
+        logger.debug('Set crawl-delay floor for every domain to %.1fs', self._min_crawl_delay.total_seconds())
+        return True
 
     def _record_rate_limit(self, url: str, wait: timedelta | None) -> bool:
         """Put the URL's domain into a backoff after a refusal, doubling from `base_delay` while it keeps refusing.
@@ -993,7 +1025,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             f'Cannot throttle {named}: {self._max_throttled_domains} domains are already throttled '
             '(`max_throttled_domains`). Each of them holds a sub-manager of its own, so a crawl that keeps finding new '
             'domains would fill the storage with them. Narrow the crawl down, pace it with '
-            '`ConcurrencySettings.max_tasks_per_minute` instead, or raise `max_throttled_domains`.'
+            "`ConcurrencySettings.max_tasks_per_minute` instead, or raise `max_throttled_domains`. With a crawler's "
+            '`same_domain_delay`, pass a `ThrottlingRequestManager` of your own to raise it.'
         )
         if self._domain_limit_message is None:
             self._domain_limit_message = message
@@ -1045,7 +1078,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         """Move a request fetched from `inner` into its domain's sub-manager."""
         domain = self._extract_domain(request.url)
         try:
-            # Under `domains='all'`, the domain may have only a crawl-delay so far.
+            # Under `domains='all'`, the domain may have only a state so far.
             sub_manager = await self._get_sub_manager(domain)
             # A copy, because some storage backends keep the added object and `inner` marks this one handled below.
             processed = await sub_manager.add_request(request.model_copy(deep=True))
@@ -1084,8 +1117,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         now = datetime.now(UTC)
         available = [
             domain
-            for domain, state in self._domain_states.items()
-            if domain in self._sub_managers and domain not in self._exhausted_domains and now >= state.throttled_until
+            for domain in self._sub_managers
+            if domain not in self._exhausted_domains and now >= self._domain_states[domain].throttled_until
         ]
         available.sort(key=lambda domain: self._domain_states[domain].throttled_until)
         return available
@@ -1108,6 +1141,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
     def _mark_domain_dispatched(self, domain: str) -> None:
         """Record a dispatch to the domain and arm its crawl-delay or `min_crawl_delay`, whichever is longer."""
         state = self._domain_states.get(domain)
+        # Under `domains='all'`, `min_crawl_delay` holds a domain from its first dispatch, even one from `inner`.
+        if state is None and domain and self._throttles_every_domain and self._min_crawl_delay > timedelta(0):
+            state = self._domain_states[domain] = _DomainState(domain=domain)
         if state is not None:
             now = datetime.now(UTC)
             state.last_dispatched_at = now

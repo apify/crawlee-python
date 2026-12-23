@@ -8,6 +8,7 @@ import ApiLink from '@site/src/components/ApiLink';
 import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 
 import ThrottlingExample from '!!raw-loader!roa-loader!./code_examples/request_throttling/throttling_example.py';
+import SameDomainDelayExample from '!!raw-loader!roa-loader!./code_examples/request_throttling/same_domain_delay_example.py';
 
 When crawling websites that enforce rate limits (HTTP 429) or specify `crawl-delay` in their `robots.txt`, you need a way to throttle requests per domain without blocking unrelated domains. The <ApiLink to="class/ThrottlingRequestManager">`ThrottlingRequestManager`</ApiLink> provides exactly this.
 
@@ -36,6 +37,16 @@ To use request throttling, create a <ApiLink to="class/ThrottlingRequestManager"
 
 To throttle every domain the crawl meets, pass `domains='all'`. Each domain gets its sub-manager the first time one of its requests is added, so a crawl that follows links to new sites paces each of them on its own.
 
+The crawler's <ApiLink to="class/BasicCrawler#__init__">`same_domain_delay`</ApiLink> option builds such a manager for you. It sets `throttle_by='registrable_domain'` and passes the delay as `min_crawl_delay`, so each site, its subdomains included, gets at most one request per delay. HTTP 429 responses are honored for every site too, and so are `robots.txt` crawl-delays with `respect_robots_txt_file=True`.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {SameDomainDelayExample}
+</RunnableCodeBlock>
+
+The throttler wraps the request manager you pass, or the crawler's own request queue. For a <ApiLink to="class/RequestManagerTandem">`RequestManagerTandem`</ApiLink>, it wraps the tandem's request manager instead, so the requests of the tandem's loader are paced too. A subclass of `RequestManagerTandem` makes the crawler raise `ValueError`, since a rebuilt tandem would lose its overrides. Give such a tandem a `ThrottlingRequestManager` with `domains='all'` and `throttle_by='registrable_domain'` as its request manager instead. If you pass a `ThrottlingRequestManager` with `domains='all'` and `throttle_by='registrable_domain'` yourself, `same_domain_delay` raises its `min_crawl_delay`, and the crawler builds nothing. One with a list of domains, or one that paces each hostname on its own, makes the crawler raise `ValueError`, since part of what the delay covers would go unpaced.
+
+The throttler's sub-managers are aliased request queues in the crawler's storage backend, so a restart with the default `purge_on_start=True` empties them, even if the queue you pass is named. The throttler takes the crawler's `id` if you pass one, so a restart with the same `id` reopens its sub-managers. A crawler without `same_domain_delay` doesn't read them, so keep it set when you resume a crawl with `purge_on_start=False`. Purging the queue you pass doesn't empty them, and in one process, neither does passing a fresh queue to a new crawler with the same `id`. To crawl the same URLs again, purge the crawler's request manager with `await (await crawler.get_request_manager()).purge()`. For details, see [Sub-manager storage](#sub-manager-storage).
+
 A sub-manager is a store of its own, so `max_throttled_domains` caps how many domains the manager throttles, 100 by default. Adding a request for a domain beyond the cap raises `RuntimeError`. From then on, fetching and readiness checks raise it too, so the crawl stops once the requests in progress finish. Whether a restart recovers the requests beyond the cap depends on where they came from:
 
 - In a crawler, the page whose links went over the cap fails its attempt. If it has retries left, it stays in the queue, so after raising `max_throttled_domains`, a restart with the same `id` and `purge_on_start=False` crawls it again.
@@ -43,7 +54,7 @@ A sub-manager is a store of its own, so `max_throttled_domains` caps how many do
 
 The manager keeps the domains it throttles in the default key-value store under `persist_state_key`, which defaults to `CRAWLEE_THROTTLED_DOMAINS_<id>`. A restart with `purge_on_start=False` reads the list and reopens their sub-managers. `drop()` deletes the list together with the sub-managers.
 
-Requests already in the wrapped queue when the crawl starts never went through the throttler. The manager hands them out unpaced and logs a warning when it hands out the first one. They're also not deduplicated against the requests added through the manager, so a URL that's still pending in the wrapped queue can be crawled twice. Once their domain has a robots.txt crawl-delay or a sub-manager, a request fetched during the domain's cooldown moves into its sub-manager, which counts toward `max_throttled_domains`.
+Requests already in the wrapped queue when the crawl starts never went through the throttler. They're not deduplicated against the requests added through the manager, so a URL that's still pending in the wrapped queue can be crawled twice. With `min_crawl_delay`, which `same_domain_delay` sets, the manager still paces them, since the first one it hands out for a domain starts the domain's cooldown. Without it, the manager hands them out unpaced until their domain has a robots.txt crawl-delay or a sub-manager, and logs a warning when it hands out the first one. A request fetched during its domain's cooldown moves into the domain's sub-manager, which counts toward `max_throttled_domains`.
 
 ## How it works
 
@@ -58,6 +69,8 @@ Requests already in the wrapped queue when the crawl starts never went through t
 5. **Cooldown handling**: While a domain is in a cooldown, its queued requests don't count as dispatchable, so the crawler's autoscaled pool idles instead of keeping a worker slot blocked. The requests still count towards completion, so the crawl waits for them and finishes only once every one has been handled. A domain that never stops rate-limiting doesn't keep the crawl running forever. For details, see [Persistent rate limiting](#persistent-rate-limiting).
 
 The crawler reports 429 responses and crawl-delays through <ApiLink to="class/RequestManager#record_pacing_signal">`RequestManager.record_pacing_signal`</ApiLink>, which <ApiLink to="class/RequestManagerTandem">`RequestManagerTandem`</ApiLink> forwards to the manager it wraps, so a `ThrottlingRequestManager` also paces its domains as the writable side of a tandem. For details, see [Pacing signals](./request-loaders#pacing-signals).
+
+The manager paces the requests it hands out, not page loads. An <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink> loads a page twice for one request when it detects the page's rendering type, or when the HTTP crawl fails and it falls back to the browser. The site gets both loads without a delay between them.
 
 ## Persistent rate limiting
 
@@ -90,6 +103,6 @@ Named storages are exempt from `purge_on_start`, but aliased ones aren't. If you
 
 :::tip
 
-The `ThrottlingRequestManager` is an opt-in feature. If you don't pass it to your crawler, requests are processed normally without any per-domain throttling.
+The `ThrottlingRequestManager` is an opt-in feature. If you neither pass it to your crawler nor set `same_domain_delay`, requests are processed normally without any per-domain throttling.
 
 :::

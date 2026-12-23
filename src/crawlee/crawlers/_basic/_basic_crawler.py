@@ -73,7 +73,13 @@ from crawlee.errors import (
 )
 from crawlee.events._types import Event, EventPersistStateData, EventStatusMessageData
 from crawlee.http_clients import ImpitHttpClient
-from crawlee.request_loaders import MinIntervalSignal, RateLimitedSignal
+from crawlee.request_loaders import (
+    MinIntervalEverywhereSignal,
+    MinIntervalSignal,
+    RateLimitedSignal,
+    RequestManagerTandem,
+    ThrottlingRequestManager,
+)
 from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import Statistics, StatisticsState
@@ -137,6 +143,13 @@ class _BasicCrawlerOptions(TypedDict):
 
     request_manager: NotRequired[RequestManager]
     """Manager of requests that should be processed by the crawler."""
+
+    same_domain_delay: NotRequired[timedelta]
+    """Minimum interval between two requests to one site, its subdomains included. A request manager that paces every
+    domain takes it. Otherwise the crawler wraps the request manager in a `ThrottlingRequestManager` with
+    `domains='all'`, which also honors HTTP 429 responses and robots.txt crawl-delays. For a `RequestManagerTandem`,
+    it wraps the tandem's request manager. That throttler paces at most 100 sites, and a crawl that meets more stops
+    with `RuntimeError`."""
 
     session_pool: NotRequired[ISessionPool]
     """A custom `SessionPool` instance, allowing the use of non-default configuration, or another implementation of
@@ -230,9 +243,9 @@ class _BasicCrawlerOptions(TypedDict):
 
     id: NotRequired[str]
     """Identifier of the crawler. The crawler keeps its `use_state` state under it, every crawler but the first uses it
-    in the alias of its default request queue, and the crawler passes it to the default statistics and session pool.
-    Without it, the ID follows the order in which crawlers are created, and the statistics and the session pool generate
-    their own IDs. Two live crawler instances can't use the same ID, and `BasicCrawler.destroy` or leaving an
+    in the alias of its default request queue, and the crawler passes it to the default statistics, session pool and
+    `same_domain_delay` throttler. Without it, the ID follows the order in which crawlers are created, and the three
+    generate their own IDs. Two live crawler instances can't use the same ID, and `BasicCrawler.destroy` or leaving an
     `async with` block frees it. Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like
     `'0'` or `'1'`. To share state between crawlers, use `crawlee.storages.use_state`. The ID is part of key-value store
     keys, so it must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`."""
@@ -342,6 +355,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         configuration: Configuration | None = None,
         storage_backend: StorageBackend | None = None,
         request_manager: RequestManager | None = None,
+        same_domain_delay: timedelta = timedelta(0),
         session_pool: ISessionPool | None = None,
         proxy_configuration: IProxyConfiguration | None = None,
         http_client: IHttpClient | None = None,
@@ -375,6 +389,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             configuration: The `Configuration` instance. Some of its properties are used as defaults for the crawler.
             storage_backend: The storage backend for managing storages for the crawler and all its components.
             request_manager: Manager of requests that should be processed by the crawler.
+            same_domain_delay: Minimum interval between two requests to one site, its subdomains included. A request
+                manager that paces every domain takes it. Otherwise the crawler wraps the request manager in a
+                `ThrottlingRequestManager` with `domains='all'`, which also honors HTTP 429 responses and robots.txt
+                crawl-delays. For a `RequestManagerTandem`, it wraps the tandem's request manager. That throttler paces
+                at most 100 sites, and a crawl that meets more stops with `RuntimeError`.
             session_pool: A custom `SessionPool` instance, allowing the use of non-default configuration, or another
                 implementation of `ISessionPool`. Keep it open with `async with` until every crawler using it has
                 finished.
@@ -437,19 +456,24 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 provided in the parameters. Returning `None` suppresses the status message.
             id: Identifier of the crawler. The crawler keeps its `use_state` state under it, every crawler but the
                 first uses it in the alias of its default request queue, and the crawler passes it to the default
-                statistics and session pool. Without it, the ID follows the order in which crawlers are created, and the
-                statistics and the session pool generate their own IDs. Two live crawler instances can't use the same
-                ID, and `BasicCrawler.destroy` or leaving an `async with` block frees it. Explicit IDs share one
-                namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. To share state between
+                statistics, session pool and `same_domain_delay` throttler. Without it, the ID follows the order in
+                which crawlers are created, and the three generate their own IDs. Two live crawler instances can't use
+                the same ID, and `BasicCrawler.destroy` or leaving an `async with` block frees it. Explicit IDs share
+                one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. To share state between
                 crawlers, use `crawlee.storages.use_state`. The ID is part of key-value store keys, so it must be at
                 most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`.
             _context_pipeline: Enables extending the request lifecycle and modifying the crawling context.
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
 
         Raises:
-            ValueError: If both `session_pool` and `proxy_configuration` are passed, or if `id` is already in use by
-                another live crawler.
+            ValueError: If both `session_pool` and `proxy_configuration` are passed, if `id` is already in use by
+                another live crawler, if `same_domain_delay` is negative, or if `request_manager` can't apply
+                `same_domain_delay` to every site, such as a subclass of `RequestManagerTandem` whose request manager
+                doesn't pace every site.
         """
+        if same_domain_delay < timedelta(0):
+            raise ValueError(f'same_domain_delay must not be negative, got {same_domain_delay}.')
+
         if session_pool is not None and proxy_configuration is not None:
             raise ValueError(
                 'Both `session_pool` and `proxy_configuration` were passed to the crawler, but a passed session pool '
@@ -475,7 +499,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         config = self._service_locator.get_configuration()
 
         # Core components
-        self._request_manager = request_manager
+        self._request_manager = (
+            self._pace_request_manager(request_manager, same_domain_delay, id=id)
+            if same_domain_delay > timedelta(0)
+            else request_manager
+        )
         self._session_pool: ISessionPool = self._own_or_borrow(
             session_pool,
             lambda: SessionPool(
@@ -826,15 +854,75 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         )
 
     async def get_request_manager(self) -> RequestManager:
-        """Return the configured request manager. If none is configured, open and return the crawler's own queue."""
+        """Return the request manager passed in or built for `same_domain_delay`, or open the crawler's own queue."""
         if not self._request_manager:
-            self._request_manager = await RequestQueue.open(
-                alias=self._default_rq_alias,
-                storage_backend=self._service_locator.get_storage_backend(),
-                configuration=self._service_locator.get_configuration(),
-            )
+            self._request_manager = await self._open_request_queue()
 
         return self._request_manager
+
+    async def _open_request_queue(
+        self,
+        *,
+        alias: str | None = None,
+        storage_backend: StorageBackend | None = None,
+        configuration: Configuration | None = None,
+    ) -> RequestQueue:
+        """Open the queue under `alias`, or the crawler's own queue without it."""
+        if storage_backend is None:
+            storage_backend = self._service_locator.get_storage_backend()
+        if configuration is None:
+            configuration = self._service_locator.get_configuration()
+        return await RequestQueue.open(
+            alias=alias if alias is not None else self._default_rq_alias,
+            storage_backend=storage_backend,
+            configuration=configuration,
+        )
+
+    def _pace_request_manager(
+        self, request_manager: RequestManager | None, same_domain_delay: timedelta, *, id: str | None
+    ) -> RequestManager:
+        """Hand `same_domain_delay` to the request manager, or wrap the manager in a `ThrottlingRequestManager`."""
+        signal = MinIntervalEverywhereSignal(interval=same_domain_delay, scope='registrable_domain')
+        if request_manager is not None:
+            try:
+                taken = request_manager.record_pacing_signal(signal)
+            except ValueError as e:
+                raise ValueError(
+                    "`same_domain_delay` can't pace every site through the passed request manager. Pass a "
+                    "`ThrottlingRequestManager` with `domains='all'` and `throttle_by='registrable_domain'`, or a "
+                    "request manager that doesn't pace, for the crawler to wrap."
+                ) from e
+            if taken:
+                return request_manager
+
+        # A rebuilt tandem would lose the overrides, and a wrapped one wouldn't deduplicate its loader's requests
+        # against the ones added through the throttler.
+        if isinstance(request_manager, RequestManagerTandem) and type(request_manager) is not RequestManagerTandem:
+            raise ValueError(
+                "`same_domain_delay` can't rebuild a subclass of `RequestManagerTandem` around a throttler. Give the "
+                "tandem a `ThrottlingRequestManager` with `domains='all'` and `throttle_by='registrable_domain'` as "
+                'its request manager instead.'
+            )
+
+        # A tandem moves the requests of its loader into its manager, so the throttler goes in between to pace them.
+        inner = request_manager
+        if isinstance(request_manager, RequestManagerTandem):
+            inner = request_manager._read_write_manager  # noqa: SLF001
+
+        throttler = ThrottlingRequestManager(
+            inner,
+            domains='all',
+            throttle_by='registrable_domain',
+            min_crawl_delay=same_domain_delay,
+            request_manager_opener=self._open_request_queue,
+            # Only an explicit ID, since a generated one would collide with the IDs the throttler generates itself.
+            id=id,
+            service_locator=self._service_locator,
+        )
+
+        if isinstance(request_manager, RequestManagerTandem):
+            return RequestManagerTandem(request_manager._read_only_loader, throttler)  # noqa: SLF001
+        return throttler
 
     def _get_expected_processing_time(self) -> timedelta:
         """Get how long the request manager should keep a fetched request locked."""
@@ -1128,7 +1216,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                     self._logger_once.log(
                         'This crawl processed no requests - the request manager holds %s %s, all of them already '
                         'handled, and a failed request counts as handled too. Nothing empties a queue between runs, '
-                        'so to crawl them again, purge it (`await queue.purge()`) or use a fresh one '
+                        "so to crawl them again, purge the crawler's request manager "
+                        '(`await (await crawler.get_request_manager()).purge()`) or use a fresh queue '
                         "(e.g. `RequestQueue.open(alias='second-run')`) with a freshly created crawler instance.",
                         handled_count,
                         noun,
@@ -2204,8 +2293,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         self._logger_once.log(
             "`RequestThrottledError` was raised for %s, but the crawler's request manager does not pace its domain, "
-            "so it's handled as an ordinary error. Pass a `ThrottlingRequestManager` covering the domain as "
-            '`request_manager` to retry such requests once the domain stops rate-limiting.',
+            "so it's handled as an ordinary error. Set `same_domain_delay`, or pass a `ThrottlingRequestManager` "
+            'covering the domain as `request_manager`, to retry such requests once the domain stops rate-limiting.',
             request.url,
             key='throttled_error_without_backoff',
             level=logging.WARNING,
@@ -2295,8 +2384,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         domain = URL(request_url).host or request_url
         self._logger_once.log(
             '"%s" responded with HTTP 429 (Too Many Requests), but the crawler\'s request manager does not pace that '
-            'domain, so the response is handled like any other, with no per-domain delay. Pass a '
-            '`ThrottlingRequestManager` covering "%s" as `request_manager` to honor `Retry-After` and apply '
+            'domain, so the response is handled like any other, with no per-domain delay. Set `same_domain_delay`, or '
+            'pass a `ThrottlingRequestManager` covering "%s" as `request_manager`, to honor `Retry-After` and apply '
             'exponential backoff instead.',
             domain,
             domain,
@@ -2376,8 +2465,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         self._logger_once.log(
             'robots.txt for "%s" defines a crawl-delay of %ss, but the crawler\'s request manager does not pace that '
-            'domain, so its requests will not be paced. Pass a `ThrottlingRequestManager` covering "%s" as '
-            '`request_manager`.',
+            'domain, so its requests will not be paced. Set `same_domain_delay`, or pass a `ThrottlingRequestManager` '
+            'covering "%s" as `request_manager`.',
             domain,
             delay_seconds,
             domain,
