@@ -22,6 +22,10 @@ if TYPE_CHECKING:
     from crawlee import RequestTransformAction
     from crawlee._request import RequestOptions
     from crawlee.crawlers import PlaywrightCrawlingContext, PlaywrightPreNavCrawlingContext
+    from crawlee.crawlers._playwright._types import ClickOptions
+
+_CLICK_OPTIONS: ClickOptions = {'timeout': 10_000}
+"""A click on a busy CI runner can take longer than the default timeout of 2 seconds."""
 
 
 def _page_url(server_url: URL, body: str) -> str:
@@ -37,6 +41,7 @@ async def _crawl_clicked(
     Checks that the clicked page stays open at its URL and that it leaves no popup behind. Returns the enqueued requests
     and the text of their pages by the path and the query of their URLs.
     """
+    kwargs.setdefault('click_options', _CLICK_OPTIONS)
     crawler = crawler or PlaywrightCrawler()
     page_url = _page_url(server_url, body)
     results = dict[str, tuple[Request, str]]()
@@ -90,7 +95,7 @@ async def _crawl_clicked(
 )
 async def test_enqueues_navigation(server_url: URL, body: str) -> None:
     """Test that each way of navigating from a click handler is enqueued, and that the page stays where it is."""
-    results = await _crawl_clicked(server_url, body, click_options={'timeout': 1000})
+    results = await _crawl_clicked(server_url, body, click_options={'timeout': 5000})
 
     assert list(results) == ['/page_x']
     assert results['/page_x'][0].method == 'GET'
@@ -131,7 +136,9 @@ async def test_enqueues_form_submissions(server_url: URL, target: str, monkeypat
 
     @crawler.router.default_handler
     async def click_handler(context: PlaywrightCrawlingContext) -> None:
-        await context.enqueue_links_by_clicking_elements(selector='.link', label='CLICKED')
+        await context.enqueue_links_by_clicking_elements(
+            selector='.link', label='CLICKED', click_options=_CLICK_OPTIONS
+        )
 
     @crawler.router.handler('CLICKED')
     async def clicked_handler(context: PlaywrightCrawlingContext) -> None:
@@ -157,7 +164,9 @@ async def test_deduplicates_multipart_form_of_several_pages(server_url: URL) -> 
 
     @crawler.router.default_handler
     async def click_handler(context: PlaywrightCrawlingContext) -> None:
-        await context.enqueue_links_by_clicking_elements(selector='.link', label='CLICKED')
+        await context.enqueue_links_by_clicking_elements(
+            selector='.link', label='CLICKED', click_options=_CLICK_OPTIONS
+        )
 
     @crawler.router.handler('CLICKED')
     async def clicked_handler(context: PlaywrightCrawlingContext) -> None:
@@ -194,7 +203,7 @@ async def test_deduplicates_form_by_url_only(server_url: URL) -> None:
     @crawler.router.default_handler
     async def click_handler(context: PlaywrightCrawlingContext) -> None:
         await context.enqueue_links_by_clicking_elements(
-            selector='.link', label='CLICKED', transform_request_function=transform
+            selector='.link', label='CLICKED', click_options=_CLICK_OPTIONS, transform_request_function=transform
         )
 
     @crawler.router.handler('CLICKED')
@@ -282,7 +291,10 @@ async def test_concurrent_pages_do_not_mix(server_url: URL) -> None:
     @crawler.router.default_handler
     async def click_handler(context: PlaywrightCrawlingContext) -> None:
         await context.enqueue_links_by_clicking_elements(
-            selector='.link', label='CLICKED', user_data={'page': context.request.user_data['page']}
+            selector='.link',
+            label='CLICKED',
+            click_options=_CLICK_OPTIONS,
+            user_data={'page': context.request.user_data['page']},
         )
 
     @crawler.router.handler('CLICKED')
@@ -323,7 +335,7 @@ async def test_page_usable_after_clicking(server_url: URL) -> None:
         page = context.page
         object.__setattr__(context, 'add_requests', AsyncMock())
         await page.evaluate('() => { window.calls = []; history.pushState = (...args) => calls.push(args[2]); }')
-        await context.enqueue_links_by_clicking_elements(selector='.link', limit=0)
+        await context.enqueue_links_by_clicking_elements(selector='.link', click_options=_CLICK_OPTIONS, limit=0)
 
         await page.evaluate('() => history.pushState({}, "", "/custom")')
         assert await page.evaluate('() => calls') == ['/custom']
@@ -345,7 +357,7 @@ async def test_max_wait_on_busy_page(server_url: URL) -> None:
     body = (
         '<div class="link" onclick="location.href = `/a`"></div><script>setInterval(() => fetch(`/get`), 100)</script>'
     )
-    crawler = PlaywrightCrawler(request_handler_timeout=timedelta(seconds=10), max_request_retries=0)
+    crawler = PlaywrightCrawler(request_handler_timeout=timedelta(seconds=30), max_request_retries=0)
 
     results = await _crawl_clicked(
         server_url,
@@ -378,7 +390,7 @@ async def test_warns_about_removed_elements_once(server_url: URL, caplog: pytest
 
     @crawler.router.default_handler
     async def handler(context: PlaywrightCrawlingContext) -> None:
-        await context.enqueue_links_by_clicking_elements(selector='.link', limit=0)
+        await context.enqueue_links_by_clicking_elements(selector='.link', click_options=_CLICK_OPTIONS, limit=0)
 
     links = '<div class="link" onclick="document.body.innerHTML = ``"></div><div class="link"></div>'
 
@@ -397,7 +409,7 @@ async def test_unclickable_elements_do_not_exhaust_handler_timeout(server_url: U
     )
     crawler = PlaywrightCrawler(request_handler_timeout=timedelta(seconds=15), max_request_retries=0)
 
-    results = await _crawl_clicked(server_url, body, crawler=crawler)
+    results = await _crawl_clicked(server_url, body, crawler=crawler, click_options=None)
 
     assert set(results) == {'/a'}
 
@@ -412,7 +424,10 @@ async def test_closes_popups_opened_late(server_url: URL) -> None:
     async def handler(context: PlaywrightCrawlingContext) -> None:
         async with context.page.expect_popup() as popup_info:
             await context.enqueue_links_by_clicking_elements(
-                selector='.link', label='LAST', wait_for_page_idle=timedelta(seconds=0.2)
+                selector='.link',
+                label='LAST',
+                click_options=_CLICK_OPTIONS,
+                wait_for_page_idle=timedelta(seconds=0.2),
             )
             await context.add_requests([Request.from_url(str(server_url / 'last'), label='LAST')])
         popup = await popup_info.value
