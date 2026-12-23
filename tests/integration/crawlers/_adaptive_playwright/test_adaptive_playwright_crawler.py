@@ -4,6 +4,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from itertools import cycle
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -495,6 +496,27 @@ async def test_result_comparator_gets_run_writes(test_urls: list[str]) -> None:
     assert result_context.request.url == test_urls[0]
 
 
+async def test_after_storage_commit_only_kept_run(test_urls: list[str]) -> None:
+    """Only the `after_storage_commit` callbacks of the sub crawler run whose writes are kept are called."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(),
+    )
+    callback = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            context.page  # noqa:B018 Intentionally "useless expression". Can trigger exception.
+            handler = 'pw'
+        except AdaptiveContextError:
+            handler = 'bs'
+        context.after_storage_commit(partial(callback, handler))
+
+    await crawler.run(test_urls[:1])
+
+    callback.assert_called_once_with('pw', None)
+
+
 @pytest.mark.parametrize(
     ('pw_saved_data', 'static_saved_data', 'expected_result_rendering_type'),
     [
@@ -966,6 +988,13 @@ async def test_adaptive_playwright_crawler_default_predictor(test_urls: list[str
 
 
 @pytest.mark.parametrize(
+    ('reason', 'skipped_paths'),
+    [
+        pytest.param('robots_txt', ['page_1', 'page_2', 'page_3', 'page_4'], id='robots-txt'),
+        pytest.param('limit', ['sub_index', 'page_1'], id='limit'),
+    ],
+)
+@pytest.mark.parametrize(
     ('rendering_type', 'detection_probability', 'static_result_valid'),
     [
         pytest.param('static', 0, True, id='static'),
@@ -975,31 +1004,63 @@ async def test_adaptive_playwright_crawler_default_predictor(test_urls: list[str
     ],
 )
 async def test_on_skipped_request(
-    server_url: URL, rendering_type: RenderingType, detection_probability: float, *, static_result_valid: bool
+    server_url: URL,
+    rendering_type: RenderingType,
+    detection_probability: float,
+    reason: SkippedReason,
+    skipped_paths: list[str],
+    *,
+    static_result_valid: bool,
 ) -> None:
-    """Links skipped because of robots.txt reach the callback once, from the sub crawler run that is committed."""
+    """Skipped links reach the callback once, with their reason, from the sub crawler run that is committed."""
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
         rendering_type_predictor=_SimpleRenderingTypePredictor(
             rendering_types=cycle([rendering_type]),
             detection_probability_recommendation=cycle([detection_probability]),
         ),
         result_checker=lambda _result, _context: static_result_valid,
-        respect_robots_txt_file=True,
+        respect_robots_txt_file=reason == 'robots_txt',
     )
     skip = Mock()
 
     @crawler.router.default_handler
     async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
-        await context.enqueue_links()
+        if reason == 'limit':
+            await context.enqueue_links(limit=0)
+        else:
+            await context.enqueue_links()
 
     @crawler.on_skipped_request
-    async def skipped_hook(request: Request, _reason: SkippedReason) -> None:
-        skip(request.url)
+    async def skipped_hook(request: Request, skip_reason: SkippedReason) -> None:
+        skip(request.url, skip_reason)
 
     await crawler.run([str(server_url / 'start_enqueue')])
 
-    assert skip.call_count == 4
-    skip.assert_has_calls([call(str(server_url / f'page_{index}')) for index in range(1, 5)], any_order=True)
+    assert skip.call_count == len(skipped_paths)
+    skip.assert_has_calls([call(str(server_url / path), reason) for path in skipped_paths], any_order=True)
+
+
+async def test_on_skipped_request_other_crawler(server_url: URL) -> None:
+    """Requests that another adaptive crawler skips during a sub crawler run reach the callback of that crawler."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([0])),
+    )
+    other_crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(max_requests_per_crawl=1)
+    skip = AsyncMock()
+    crawler.on_skipped_request(skip)
+    other_skip = AsyncMock()
+    other_crawler.on_skipped_request(other_skip)
+
+    @crawler.router.default_handler
+    async def request_handler(_context: AdaptivePlaywrightCrawlingContext) -> None:
+        await other_crawler.add_requests([str(server_url / 'page_1'), str(server_url / 'page_2')])
+
+    await crawler.run([str(server_url / 'start_enqueue')])
+
+    skip.assert_not_awaited()
+    assert [(call.args[0].url, call.args[1]) for call in other_skip.await_args_list] == [
+        (str(server_url / 'page_2'), 'limit')
+    ]
 
 
 async def test_on_skipped_request_error_fails_request(server_url: URL) -> None:

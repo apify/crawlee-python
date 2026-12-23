@@ -280,6 +280,8 @@ The callback registered with `on_skipped_request` gets the skipped `Request` as 
 
 For links that `enqueue_links` skips because of `robots.txt`, the `Request` carries the `label` and `user_data` passed to `enqueue_links`. The `transform_request_function` isn't applied to these links.
 
+The callback now also gets the requests left out by `max_requests_per_crawl` or by the `limit` argument of `enqueue_links` and `context.add_requests`. The reason is then `'limit'`. If your callback handles only the robots.txt skips, check that the reason is `'robots_txt'`. For details, see [Adding requests stops at `max_requests_per_crawl`](#adding-requests-stops-at-max_requests_per_crawl) and [`limit` counts the new requests](#limit-counts-the-new-requests).
+
 **Before (v1):**
 
 ```python
@@ -326,11 +328,11 @@ The crawler now makes one attempt at each call to its request manager and its se
 
 ## Storage writes of a failed request are dropped
 
-The crawler runs each request in a storage transaction. Items pushed to a `Dataset` and records set or deleted in a `KeyValueStore` are stored only once the request handler succeeds, and dropped when the request fails. The transaction covers every storage that the handler or a navigation hook writes to, also one it opens itself, such as with `Dataset.open()`. In v1, only `context.push_data` and the key-value store from `context.get_key_value_store()` waited for the handler, and a storage opened in the handler was written right away. Error handlers, failed request handlers, the `on_skipped_request` callback and event listeners write right away, and changes to the state from `use_state` stay when the request fails, as in v1. `enqueue_links` in an error handler or a failed request handler now adds its links. In v1, it added nothing.
+The crawler runs each request in a storage transaction. Items pushed to a `Dataset` and records set or deleted in a `KeyValueStore` are stored only once the request handler succeeds, and dropped when the request fails. The transaction covers every storage that the handler or a navigation hook writes to, also one it opens itself, such as with `Dataset.open()`. In v1, only `context.push_data` and the key-value store from `context.get_key_value_store()` waited for the handler, and a storage opened in the handler was written right away. Error handlers, failed request handlers, the `on_skipped_request` callback and event listeners write right away, and changes to the state from `use_state` stay when the request fails, as in v1. To change the state only once the writes of the request are stored, do it in a callback registered with the new `context.after_storage_commit()`. `enqueue_links` in an error handler or a failed request handler now adds its links. In v1, it added nothing.
 
 In the handler, `get_value`, `get_record` and `record_exists` see the records that the handler has set or deleted. Listing the keys of a key-value store and reading the items of a dataset, such as with `iterate_keys`, `get_data` or `export_to`, return only the stored data, without the writes of the handler. `context.get_key_value_store()` now returns a `KeyValueStore`, so all of its methods are available.
 
-For a storage that the handler opens itself, an error of the storage backend, such as a size limit, now comes when the writes are stored after the handler. A `try`/`except` around `push_data` or `set_value` no longer catches it, and the request is retried. Invalid data still raises at the call. The recorded items and records also stay in memory until the handler succeeds. To store a large amount of data, or to handle the error of the backend yourself, write inside `direct_storage_access()`. For details, see [Operations that can't be rolled back raise](#operations-that-cant-be-rolled-back-raise).
+For a storage that the handler opens itself, an error of the storage backend, such as a size limit, now comes when the writes are stored after the handler. A `try`/`except` around `push_data` or `set_value` no longer catches it, and the request is retried. A callback registered with `context.after_storage_commit()` gets the error of storing the writes and can choose the error that the request fails with, but the request still fails. Invalid data still raises at the call. The recorded items and records also stay in memory until the handler succeeds. To store a large amount of data, or to handle the error of the backend yourself, write inside `direct_storage_access()`. For details, see [Operations that can't be rolled back raise](#operations-that-cant-be-rolled-back-raise).
 
 ### Requests are added right away
 
@@ -413,7 +415,7 @@ Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of
 
 ## `PersistentRateLimitError` is a `CriticalError`
 
-`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
+`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler, the failed request handler or an `after_storage_commit` callback can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
 
 ## A request with no matching handler fails without a retry
 
@@ -822,7 +824,7 @@ async def main() -> None:
 
 In v1, calling `crawler.run()` again on the same instance purged the request queue, unless the queue was named or the previous run had failed. In v2, the request queue isn't purged between runs, the same as Crawlee JS. A repeated `run()` continues with the same request manager and skips the requests an earlier run handled, failed ones included.
 
-The statistics and the session pool carry over too. A repeated `run()` adds to the statistics of the earlier runs, error trackers included, and keeps the sessions. In v1, it reset both. The `max_requests_per_crawl` limit counts the requests in the statistics, so it includes the earlier runs. A run that starts with the limit already reached stops right away. In v1, a `stop()` call, including the one made when the limit was reached, also stopped every later `run()` on the instance. Now it stops only the run in progress, or the next run when none is in progress. To count from zero, call `crawler.statistics.reset()` before the next `run()`. To start with fresh sessions, pass your own `SessionPool` and call its `reset()` between runs.
+The statistics and the session pool carry over too. A repeated `run()` adds to the statistics of the earlier runs, error trackers included, and keeps the sessions. In v1, it reset both. The `max_requests_per_crawl` limit counts the requests in the statistics, so it includes the earlier runs. A repeated `run()` that starts with the limit already reached adds none of the requests passed to it and stops right away. In v1, a `stop()` call, including the one made when the limit was reached, also stopped every later `run()` on the instance. Now it stops only the run in progress, or the next run when none is in progress. To count from zero, call `crawler.statistics.reset()` before the next `run()`. It doesn't bring back the links that the earlier run left out at the limit. To keep them, see [Requests over the limit aren't added later](#requests-over-the-limit-arent-added-later). To start with fresh sessions, pass your own `SessionPool` and call its `reset()` between runs.
 
 The `purge_request_queue` argument of `run()` is removed. If you passed `purge_request_queue=False`, drop the argument. To crawl the same requests again, purge the request manager yourself. To also count from zero, as v1 did, call `reset()` and `reset_store()` on the statistics.
 
@@ -1510,6 +1512,83 @@ The `http_client` option of a crawler and the `http_client` argument of `Sitemap
 
 The `curl-impersonate` extra requires `curl-cffi` 0.17.1 or newer. In v1, it accepted 0.9.0 and newer. If you pin `curl-cffi` to an older version, raise the pin.
 
+## Adding requests stops at `max_requests_per_crawl`
+
+`crawler.run()`, `crawler.add_requests()`, `context.add_requests` and `enqueue_links` add only as many requests new to the request manager as `max_requests_per_crawl` leaves. In v1, every request was added, and the crawler only stopped once it had processed `max_requests_per_crawl` requests. The crawler still stops then.
+
+The change affects you in the following cases:
+
+- You crawl a site in parts, or several crawlers share a request queue. The links over the limit aren't in the queue, so no later run and no other crawler gets them. To keep them, see [Requests over the limit aren't added later](#requests-over-the-limit-arent-added-later).
+- Your `on_skipped_request` callback handles only the robots.txt skips. It now gets the requests over the limit too, with the new `limit` reason, so check that the reason is `'robots_txt'`.
+- You pass more than one batch of requests to `crawler.run()` or `crawler.add_requests()`. With `max_requests_per_crawl`, both wait for every batch and raise the error of the first one that fails. For details, see [`RequestQueue.add_requests` reports a failed batch](#requestqueueadd_requests-reports-a-failed-batch).
+
+The following requests use up the limit:
+
+- The processed requests in the statistics, failed ones included. Statistics restored from an earlier process count only after the first `run()` has added the requests passed to it.
+- The requests pending in the request manager.
+- The batches that other calls in the same process are sending to a request queue at the moment.
+
+Requests added to another queue through `rq_id`, `rq_name` or `rq_alias` don't count, and `max_requests_per_crawl` doesn't limit them.
+
+Once the limit is used up, a call doesn't ask the storage backend which requests are new. `RequestQueue` still recognizes the requests that [it remembers](#requestqueue-doesnt-send-known-requests-again). The other requests that it already holds are reported as over the limit too, and with a `ThrottlingRequestManager`, so are the ones that its queues remember. An add with `forefront=True` still moves the remembered ones to the front, except with a `ThrottlingRequestManager`.
+
+### Requests over the limit aren't added later
+
+The crawler doesn't come back to the requests over the limit, even when there's room for them later. The page that links to them is already handled by then, so a later run finds them again only through another page. For example, a crawl can process fewer requests than in v1 in the following cases:
+
+- Each run continues where the previous one reached the limit, with a named request queue and a new crawler in each run. In v1, the next run continued with the links left in the queue. In v2, the links over the limit aren't there, so the next run can end without processing any request. The same goes for repeated `run()` calls with `crawler.statistics.reset()` between them.
+- Several crawlers share a request queue. The pending requests use up the limit even when another crawler then processes them, and the links over the limit are missing for all the crawlers.
+- Some pending requests end without counting towards `max_requests_per_crawl`, because robots.txt disallows them or they redirect to a URL that the enqueue strategy doesn't allow. They use up the limit while they're pending, so the crawl can end before it has processed `max_requests_per_crawl` requests.
+
+To keep every link in the queue, as in v1, add the ones over the limit to the request manager yourself. The crawler still stops once it has processed `max_requests_per_crawl` requests.
+
+```python
+from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
+
+crawler = ParselCrawler(max_requests_per_crawl=100)
+
+
+@crawler.router.default_handler
+async def request_handler(context: ParselCrawlingContext) -> None:
+    result = await context.enqueue_links()
+
+    # The request manager itself doesn't apply `max_requests_per_crawl`.
+    request_manager = await crawler.get_request_manager()
+    await request_manager.add_requests(
+        result.requests_over_limit,
+        wait_for_all_requests_to_be_added=True,
+    )
+```
+
+If you pass `limit` to `enqueue_links`, `requests_over_limit` also holds the links over that `limit`.
+
+### The limit isn't exact
+
+In the following cases, more requests can be added than the limit leaves. The crawler still stops at the limit, and the requests it doesn't get to stay in the queue:
+
+- Several calls run at the same time, more so when several processes share the queue. A call counts only the batches that the other calls in its process are sending at the moment, not their later ones.
+- A request finishes while a call counts the requests.
+- The crawler uses a `RequestManagerTandem`. The requests that its loader hasn't read yet, such as the rest of a `RequestList`, don't count.
+- The crawler is an `AdaptivePlaywrightCrawler`. For details, see [Adding requests under a limit](../concepts/adaptive-playwright-crawler#adding-requests-under-a-limit).
+
+A call can also leave out a request that would still fit, and the crawler doesn't add it later either:
+
+- The requests that other calls are sending count before the storage backend tells which of them it already holds, unless the queue remembers them.
+- While a `RequestManagerTandem` or a `ThrottlingRequestManager` moves a request from one of its parts to another, the request counts twice.
+
+## `add_requests` and `enqueue_links` return what they added
+
+`crawler.add_requests()`, `context.add_requests`, `enqueue_links` and the `add_requests()` method of a request manager, such as `RequestQueue`, return an `AddRequestsResult` from `crawlee.request_loaders`. Its `processed_requests` tell whether the request manager already held each request, and its `requests_over_limit` lists the requests left out by `limit` or `max_requests_per_crawl`. In v1, these functions returned `None`.
+
+In a request handler of `AdaptivePlaywrightCrawler`, `processed_requests` reliably tell it only under a limit. Without one, a request that the queue holds but doesn't remember looks new. For details, see [Adding requests under a limit](../concepts/adaptive-playwright-crawler#adding-requests-under-a-limit).
+
+Some requests are in neither list:
+
+- The requests left out by robots.txt, the URL filters, the `transform_request_function` or `max_crawl_depth`.
+- The requests that the storage backend doesn't take. The request queue logs a warning about them.
+- The requests still being added when `wait_for_all_requests_to_be_added_timeout` runs out. The request queue cancels them and logs a warning.
+- The requests added in the background. `RequestQueue.add_requests()`, and `crawler.add_requests()` without `max_requests_per_crawl`, wait only for the first batch unless you pass `wait_for_all_requests_to_be_added=True`.
+
 ## URL filters and unique keys
 
 The `include` and `exclude` arguments of `enqueue_links`, `extract_links` and `context.add_requests` now match URLs the same way as in Crawlee JS. `SitemapRequestLoader` follows the same matching rules for its `include` and `exclude`.
@@ -1522,9 +1601,13 @@ A `Glob` matches URLs regardless of casing, so `Glob('https://example.com/produc
 
 A regular expression in `include` or `exclude` matches if it's found anywhere in the URL, the same as `re.search`. In v1, it had to match at the start of the URL, the same as `re.match`. For example, `re.compile(r'/products/')` now matches `https://example.com/products/1`, where v1 needed `re.compile(r'https://example\.com/products/')`. To match only at the start of the URL again, start the pattern with `^`, for example `re.compile(r'^https://example\.com/products/')`.
 
-### `limit` is applied last
+### `limit` counts the new requests
 
-The `limit` argument counts only the requests that pass all the filters. It's applied after the strategy, `include` and `exclude` filters, the `transform_request_function` and the `max_crawl_depth` check. In v1, it was applied before the `transform_request_function`, so the requests that `transform_request_function` skipped still counted towards the limit. For example, with `limit=5` and a `transform_request_function` that skips 2 of the first 5 links, v2 enqueues 5 requests, where v1 enqueued 3. A `limit` of 0 or less enqueues nothing, where v1 still enqueued one request.
+The `limit` argument of `enqueue_links` and `context.add_requests` counts only the requests that pass all the filters and that the request manager doesn't hold yet. It's applied after the strategy, `include` and `exclude` filters, the `transform_request_function` and the `max_crawl_depth` check. In v1, links to pages already in the queue counted too, and so did the requests that the `transform_request_function` skipped. For example, with `limit=5` and a `transform_request_function` that skips 2 of the first 5 links, v2 enqueues 5 requests, where v1 enqueued 3. A `limit` of 0 or less enqueues nothing, where v1 still enqueued one request.
+
+The requests over the `limit` go to the `on_skipped_request` callback with the new `limit` reason. They can include requests already in the queue, since a call doesn't ask the storage backend about the rest once the `limit` is used up. In v1, they were dropped without a report.
+
+Only the request manager tells which requests are new, so `enqueue_links` calls the `transform_request_function` for every link that robots.txt allows and that passes the strategy, `include` and `exclude` filters. In v1, it called the function for at most `limit` links. With `extract_links`, `limit` is still the number of requests returned.
 
 ### Unique keys keep the URL casing
 
@@ -1620,13 +1703,15 @@ A custom request loader or manager implements new abstract methods:
 
 A request manager that wraps another one also forwards the new `set_expected_request_processing_time` and `extend_request_processing_time` methods, which do nothing by default. Otherwise, the crawler's lock time and `context.extend_timeout()` don't reach the wrapped queue.
 
+`RequestManager.add_requests` takes a new `max_new_requests` argument and returns an `AddRequestsResult`. A manager that overrides it adds at most `max_new_requests` requests that it doesn't hold yet and returns the rest in `requests_over_limit`. The crawler always passes the argument, as `None` when no limit applies. A manager that wraps another one passes it on.
+
 ### `RequestQueue.purge` raises when the storage backend can't purge
 
 In v1, `RequestQueue.purge()` worked around a storage backend that didn't support purging. It dropped an unnamed queue and opened the default queue in its place, and it skipped a named queue with a warning. In v2, it raises the backend's `NotImplementedError`, the same as Crawlee JS. The Apify platform's storage backend doesn't support purging, so on the platform, call `drop()` or open a new queue instead.
 
 ### `RequestQueue.add_requests` reports a failed batch
 
-`RequestQueue.add_requests()` adds the first batch before it returns and the rest in the background. With `wait_for_all_requests_to_be_added=True`, it now raises the error of the first background batch that fails, and the batches after it aren't added. In v1, it logged a warning and returned normally. A batch error that comes after the wait timed out or was cancelled is logged as an error. In v1, an error that the storage backend raised for the cancel came out of `add_requests()`, even in place of the caller's `CancelledError`. Without the wait, a batch that fails in the background is logged as an error, and the batches after it are still added. In v1, the first failed batch stopped the rest. `crawler.add_requests()` passes these options to the queue, so it behaves the same.
+`RequestQueue.add_requests()` adds the first batch before it returns and the rest in the background. With `wait_for_all_requests_to_be_added=True`, it now raises the error of the first background batch that fails, and the batches after it aren't added. In v1, it logged a warning and returned normally. A batch error that comes after the wait timed out or was cancelled is logged as an error. In v1, an error that the storage backend raised for the cancel came out of `add_requests()`, even in place of the caller's `CancelledError`. Without the wait, a batch that fails in the background is logged as an error, and the batches after it are still added. In v1, the first failed batch stopped the rest. `crawler.add_requests()` passes these options to the queue, so it behaves the same. With `max_requests_per_crawl`, it always waits for every batch, and so does `crawler.run()` for the requests passed to it.
 
 ### `RequestQueue.add_requests` rejects a `batch_size` below 1
 
@@ -1635,6 +1720,12 @@ In v1, `RequestQueue.purge()` worked around a storage backend that didn't suppor
 ### `RequestQueue.add_requests` no longer retries unprocessed requests
 
 `RequestQueue.add_requests()` and `RequestQueue.add_request()` no longer try again the requests that the storage backend didn't process. They log a warning for them. `SqlStorageBackend` and `RedisStorageBackend` try the requests that failed with a transient error again up to 5 times, waiting 1 second before the first retry, 2 seconds before the second, and so on. In v1, `RequestQueue.add_requests()` retried them up to 5 times and waited `wait_time_between_batches` times the number of the attempt, so `crawler.add_requests()`, which passes no pause by default, retried at once. A custom request queue backend that can fail for a moment, such as over the network, should try the requests again itself.
+
+### `RequestQueue` doesn't send known requests again
+
+`RequestQueue` remembers up to a million requests that it added, reclaimed or marked as handled. Adding one of them again doesn't call the storage backend, unless the request isn't handled yet and `forefront=True` has to move it to the front. In v1, every add went to the storage backend.
+
+When several clients share a queue, a client doesn't notice that another one purged or dropped it, so adding a request it already knows can have no effect. After you purge or drop a shared queue, restart its other clients. For a request that another client handled, the result of an add can also say `was_already_handled=False`.
 
 ### `SitemapRequestLoader` and requests in progress
 
@@ -2093,6 +2184,10 @@ The crawler has finished all the remaining ongoing requests and will shut down n
 ```
 
 The crawler logs the first message at most once per run, the next time it looks for a new request after the stop. It logs the second one once the ongoing requests have finished, where v1 logged it right after the stop. In `Crawler.stop() was called with following reason: ...`, the trailing periods and spaces of the reason are dropped, so the message ends with a single period. In v1, it ended with `..` for the default reason and with `. .` for the `max_requests_per_crawl` one.
+
+When `max_requests_per_crawl` leaves no room for a request that's being added, the crawler logs the INFO `The crawler reached its limit of <n> requests per crawl, so it adds no more requests.` once per crawler, also over several `run()` calls. In v1, there was no such message. For details, see [Adding requests stops at `max_requests_per_crawl`](#adding-requests-stops-at-max_requests_per_crawl).
+
+When `RequestQueue.get_request()` doesn't find the request, `FileSystemStorageBackend` logs `Request file "<path>" not found.` and `Request with unique key "<key>" not found in the queue.`, and `SqlStorageBackend` logs `Request with ID "<key>" not found in the queue.`, all at DEBUG level. In v1, they were WARNING messages. `AdaptivePlaywrightCrawler` looks up each new request this way under a limit, so a miss is expected. `Request file "<path>" not found.` is a DEBUG message on the other reads of a request file too. Where `FileSystemStorageBackend` reads the next requests to serve, it still logs the WARNING `Request file for "<key>" is missing or invalid, skipping.`
 
 When the statistics, the session pool or another component fails to persist its state on a `PERSIST_STATE` event, it now logs a WARNING `Failed to persist the state under key '<key>'.` with the traceback. The WARNING comes from the component's own logger, such as `crawlee.statistics._statistics`. In v1, the `crawlee.events._event_manager` logger logged the ERROR `Exception in the event listener`. A failed persist when the component is exited logs the same WARNING, where v1 raised the error.
 

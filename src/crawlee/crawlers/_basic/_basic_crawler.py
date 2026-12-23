@@ -73,7 +73,7 @@ from crawlee.errors import (
 )
 from crawlee.events._types import Event, EventPersistStateData, EventStatusMessageData
 from crawlee.http_clients import ImpitHttpClient
-from crawlee.request_loaders import MinIntervalSignal, RateLimitedSignal
+from crawlee.request_loaders import AddRequestsResult, MinIntervalSignal, RateLimitedSignal
 from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import Statistics, StatisticsState
@@ -162,7 +162,11 @@ class _BasicCrawlerOptions(TypedDict):
     """Maximum number of pages to open during a crawl. The crawl stops upon reaching this limit.
     Setting this value can help avoid infinite loops in misconfigured crawlers. `None` means no limit.
     Due to concurrency settings, the actual number of pages visited may slightly exceed this value. The limit counts
-    the requests in the statistics, so it includes earlier runs and other crawlers that share the statistics."""
+    the requests in the statistics, so it includes earlier runs and other crawlers that share the statistics. Adding
+    requests stops at the limit too, counting the pending requests and, once a run has loaded the statistics, those in
+    them. The requests over it go to the `on_skipped_request` callback with the `limit` reason and aren't added later.
+    Adds that run at the same time can together go over the limit, and requests that a request loader hasn't read yet
+    don't count."""
 
     max_crawl_depth: NotRequired[int | None]
     """Specifies the maximum crawl depth. If set, the crawler will stop processing links beyond this depth.
@@ -395,7 +399,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 no limit. Due to concurrency settings, the actual number of pages visited may slightly exceed
                 this value. If used together with `keep_alive`, then the crawler will be kept alive only until
                 `max_requests_per_crawl` is achieved. The limit counts the requests in the statistics, so it includes
-                earlier runs and other crawlers that share the statistics.
+                earlier runs and other crawlers that share the statistics. Adding requests stops at the limit too,
+                counting the pending requests and, once a run has loaded the statistics, those in them. The requests
+                over it go to the `on_skipped_request` callback with the `limit` reason and aren't added later. Adds
+                that run at the same time can together go over the limit, and requests that a request loader hasn't read
+                yet don't count.
             max_crawl_depth: Specifies the maximum crawl depth. If set, the crawler will stop processing links beyond
                 this depth. The crawl depth starts at 0 for initial requests and increases with each subsequent level
                 of links. Requests at the maximum depth will still be processed, but no new links will be enqueued
@@ -799,13 +807,19 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
     def _stop_if_max_requests_count_exceeded(self) -> None:
         """Call `stop` when the maximum number of requests to crawl has been reached."""
-        if self._max_requests_per_crawl is None or self._run.stop_requested:
+        if self._run.stop_requested:
             return
 
-        if self._statistics.state.requests_total >= self._max_requests_per_crawl:
+        if self._is_max_requests_count_reached():
             self.stop(
                 reason=f'The crawler has reached its limit of {self._max_requests_per_crawl} requests per crawl. '
             )
+
+    def _is_max_requests_count_reached(self) -> bool:
+        if self._max_requests_per_crawl is None:
+            return False
+
+        return self._statistics.state.requests_total >= self._max_requests_per_crawl
 
     async def _get_session(self) -> ISession:
         """Take a session from the session pool."""
@@ -929,8 +943,9 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     def on_skipped_request(self, callback: SkippedRequestCallback) -> SkippedRequestCallback:
         """Register a function to handle skipped requests.
 
-        The skipped request handler is invoked when a request is skipped due to a collision or other reasons. It
-        receives the skipped `Request`, including its `user_data` and `label`, and the reason it was skipped.
+        The callback receives the skipped `Request`, including its `user_data` and `label`, and the reason: `robots_txt`
+        when the robots.txt file disallows the request, `limit` when adding it would go over `max_requests_per_crawl` or
+        the `limit` argument.
         """
         self._on_skipped_request = callback
         return callback
@@ -954,8 +969,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         Raises:
             RuntimeError: If the crawler is already running, an object passed to it, such as a `SessionPool`, isn't
                 entered, or its statistics are already active.
-            CriticalError: If the request handler, a navigation hook, the error handler or the failed request handler
-                raised it, once the requests in progress finish.
+            CriticalError: If the request handler, a navigation hook, the error handler, the failed request handler or
+                an `after_storage_commit` callback raised it, once the requests in progress finish.
             PersistentRateLimitError: If a domain throttled by a `ThrottlingRequestManager` has rate-limited every
                 request for longer than the manager's `max_domain_stall` and no other requests are left.
         """
@@ -1112,8 +1127,9 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
             # A crawl that did nothing while the manager holds only handled requests is a mistake, whoever handled them.
             # Starting against handled requests is not, since that is what resuming a crawl looks like. The statistics
-            # can't tell, as they don't count skipped requests and may be restored from a previous process.
-            if not self._run.handled_request:
+            # can't tell, as they don't count skipped requests and may be restored from a previous process. A crawl that
+            # starts with `max_requests_per_crawl` already reached processes nothing whatever the manager holds.
+            if not self._run.handled_request and not self._is_max_requests_count_reached():
                 # The diagnostic must never fail the run.
                 try:
                     is_finished = (await request_manager.check_readiness()).status == 'finished'
@@ -1248,11 +1264,16 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         wait_time_between_batches: timedelta = timedelta(0),
         wait_for_all_requests_to_be_added: bool = False,
         wait_for_all_requests_to_be_added_timeout: timedelta | None = None,
-    ) -> None:
+    ) -> AddRequestsResult:
         """Add requests to the underlying request manager in batches.
 
         With `respect_robots_txt_file`, a call outside `run()` that has to fetch a robots.txt file enters the crawler's
         default session pool, which stays entered until the next `run()` finishes.
+
+        With `max_requests_per_crawl`, the call waits for every batch and adds only as many requests new to the request
+        manager as the limit leaves. The pending requests count towards it, and once a run has loaded the statistics, so
+        do the requests in them. The requests over it go to the `on_skipped_request` callback with the `limit` reason
+        and aren't added later.
 
         Args:
             requests: A list of requests to add to the queue.
@@ -1264,6 +1285,9 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 batch is awaited, and a later batch that fails is logged.
             wait_for_all_requests_to_be_added_timeout: Timeout for waiting for all requests to be added. `None` waits
                 without a limit, zero cancels the requests still being added right away.
+
+        Returns:
+            The requests the call processed, without those added in the background, and the requests over the limit.
 
         Raises:
             RuntimeError: If it has to fetch a robots.txt file while a session pool passed to the crawler isn't entered.
@@ -1288,15 +1312,24 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             self._logger.warning('Some requests were skipped because they were disallowed based on the robots.txt file')
 
         request_manager = await self.get_request_manager()
+        # A caller that doesn't wait gets every batch added, so its timeout doesn't cut short the wait for the limit.
+        timeout = wait_for_all_requests_to_be_added_timeout if wait_for_all_requests_to_be_added else None
 
-        await request_manager.add_requests(
+        max_new_requests = await self._get_max_new_requests(request_manager, limit=None)
+        result = await request_manager.add_requests(
             requests=allowed_requests,
             forefront=forefront,
             batch_size=batch_size,
             wait_time_between_batches=wait_time_between_batches,
-            wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
-            wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
+            # Only the call that waits for every batch learns which requests are over the limit.
+            wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added or max_new_requests is not None,
+            wait_for_all_requests_to_be_added_timeout=timeout,
+            max_new_requests=max_new_requests,
         )
+        await self._handle_requests_over_limit(
+            result.requests_over_limit, max_new_requests=max_new_requests, limit=None
+        )
+        return result
 
     async def use_state(
         self,
@@ -1476,7 +1509,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             rq_name: str | None = None,
             rq_alias: str | None = None,
             **kwargs: Unpack[EnqueueLinksKwargs],
-        ) -> None:
+        ) -> AddRequestsResult:
             kwargs.setdefault('strategy', 'same-hostname')
 
             if requests:
@@ -1486,25 +1519,27 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                         '`transform_request_function` arguments when `requests` is provided.'
                     )
                 # Add directly passed requests.
-                await context.add_requests(
-                    requests or list[str | Request](), rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs
-                )
-            else:
-                # Add requests from extracted links.
-                await context.add_requests(
-                    await extract_links(
-                        selector=selector or 'a',
-                        attribute=attribute or 'href',
-                        label=label,
-                        user_data=user_data,
-                        transform_request_function=transform_request_function,
-                        **kwargs,
-                    ),
-                    rq_id=rq_id,
-                    rq_name=rq_name,
-                    rq_alias=rq_alias,
-                    **kwargs,
-                )
+                return await context.add_requests(requests, rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
+
+            # The `limit` counts only the requests new to the request manager, so every link goes to `add_requests`.
+            extract_kwargs = kwargs.copy()
+            extract_kwargs.pop('limit', None)
+
+            # Add requests from extracted links.
+            return await context.add_requests(
+                await extract_links(
+                    selector=selector or 'a',
+                    attribute=attribute or 'href',
+                    label=label,
+                    user_data=user_data,
+                    transform_request_function=transform_request_function,
+                    **extract_kwargs,
+                ),
+                rq_id=rq_id,
+                rq_name=rq_name,
+                rq_alias=rq_alias,
+                **kwargs,
+            )
 
         return enqueue_links
 
@@ -1841,9 +1876,15 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         rq_name: str | None = None,
         rq_alias: str | None = None,
         **kwargs: Unpack[EnqueueLinksKwargs],
-    ) -> None:
+    ) -> AddRequestsResult:
         """Add requests found while processing the `origin` request, and wait until every batch is processed."""
-        if rq_id or rq_name or rq_alias:
+        limit = kwargs.get('limit')
+        if limit is not None:
+            # A limit of 0 or less adds nothing.
+            limit = max(0, limit)
+
+        adds_to_other_queue = bool(rq_id or rq_name or rq_alias)
+        if adds_to_other_queue:
             request_manager: RequestManager = await RequestQueue.open(
                 id=rq_id,
                 name=rq_name,
@@ -1854,15 +1895,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         else:
             request_manager = await self.get_request_manager()
 
-        limit = kwargs.get('limit')
         context_aware_requests = list[CrawlingRequest]()
         base_url = kwargs.get('base_url') or origin.loaded_url or origin.url
         requests_iterator = self._convert_url_to_absolute_url_iterator(requests, base_url)
         filter_requests_iterator = self._enqueue_links_filter_iterator(requests_iterator, origin.url, **kwargs)
         for dst in filter_requests_iterator:
-            if limit is not None and len(context_aware_requests) >= limit:
-                break
-
             # Build `Request` objects only after the filter, since `Request` rejects the URL schemes the filter skips.
             dst_request = (
                 dst
@@ -1875,19 +1912,71 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             if self._max_crawl_depth is None or dst_request.crawl_depth <= self._max_crawl_depth:
                 context_aware_requests.append(dst_request)
 
+        if not context_aware_requests:
+            return AddRequestsResult()
+
+        if adds_to_other_queue:
+            # The crawler doesn't crawl another queue, so `max_requests_per_crawl` doesn't apply to it.
+            max_new_requests = limit
+        else:
+            max_new_requests = await self._get_max_new_requests(request_manager, limit=limit)
+
         # The request succeeds only once every batch is added, so a batch that fails fails the request. The batches go
         # without a pause, which would use up the time of the request handler.
-        return await request_manager.add_requests(
+        result = await request_manager.add_requests(
             context_aware_requests,
             wait_time_between_batches=timedelta(0),
             wait_for_all_requests_to_be_added=True,
+            max_new_requests=max_new_requests,
         )
+        await self._handle_requests_over_limit(
+            result.requests_over_limit, max_new_requests=max_new_requests, limit=limit
+        )
+        return result
+
+    async def _get_max_new_requests(self, request_manager: RequestManager, *, limit: int | None) -> int | None:
+        """Return how many new requests `request_manager` may get under `limit` and `max_requests_per_crawl`.
+
+        The requests counted towards `max_requests_per_crawl` and those pending in `request_manager` use up its part.
+        Until a run loads the statistics, only the pending ones count, so more requests may be added than the crawler
+        then processes.
+        """
+        if self._max_requests_per_crawl is None:
+            return limit
+
+        # The statistics turn active before they load their state, so the state is read only once it's loaded.
+        statistics_loaded = self._statistics._state.is_loaded  # noqa: SLF001
+        requests_total = self._statistics.state.requests_total if statistics_loaded else 0
+        pending_count = await request_manager.get_pending_count()
+        remaining = max(0, self._max_requests_per_crawl - requests_total - pending_count)
+        return remaining if limit is None else min(remaining, limit)
+
+    async def _handle_requests_over_limit(
+        self, requests: Sequence[Request], *, max_new_requests: int | None, limit: int | None
+    ) -> None:
+        """Report the requests that an add left out once it reached `max_new_requests`."""
+        if not requests:
+            return
+
+        # `max_new_requests` differs from `limit` only when `max_requests_per_crawl` leaves fewer new requests.
+        if max_new_requests != limit:
+            self._logger_once.log(
+                'The crawler reached its limit of %s requests per crawl, so it adds no more requests.',
+                self._max_requests_per_crawl,
+                key='max_requests_per_crawl_reached',
+            )
+
+        # Only the callback reads the skipped requests.
+        if self._on_skipped_request is None:
+            return
+
+        await asyncio.gather(*(self._handle_skipped_request(request, 'limit') for request in requests))
 
     async def _commit_request_handler_result(
         self, context: BasicCrawlingContext, transaction: StorageTransaction
     ) -> None:
         """Apply the storage writes that processing the request of `context` recorded in `transaction`."""
-        await transaction.commit()
+        await transaction.commit(timeout=self._internal_timeout)
         self._logger.debug('Committed the request handler result', extra=request_log_extra(context.request))
 
     async def __is_finished_function(self) -> bool:
@@ -2149,16 +2238,17 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         else:
             try:
-                await wait_for(
-                    partial(self._commit_request_handler_result, context, transaction),
-                    timeout=self._internal_timeout,
-                    timeout_message='Committing the request handler result timed out after '
-                    f'{self._internal_timeout.total_seconds()} seconds',
-                )
+                await self._commit_request_handler_result(context, transaction)
             except Exception as storage_error:
                 self._logger.debug(
                     'Failed to store the request result', exc_info=storage_error, extra=request_log_extra(request)
                 )
+                # The writes are stored, so the request is marked as failed rather than processed again by a later run.
+                if isinstance(storage_error, CriticalError) and transaction.is_committed:
+                    request.state = RequestState.ERROR
+                    await self._mark_request_as_handled(request)
+                    self._statistics.record_request_processing_failure(request.unique_key)
+                    raise
                 # A storage error isn't the session's fault.
                 await self._handle_request_error(context, storage_error, mark_session_bad=False)
                 return

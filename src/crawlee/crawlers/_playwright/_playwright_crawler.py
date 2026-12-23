@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         JsonSerializable,
     )
     from crawlee.browsers._types import BrowserType
+    from crawlee.request_loaders import AddRequestsResult
 
 
 TPreNavContext = TypeVar(
@@ -578,10 +579,9 @@ class PlaywrightCrawler(
             rq_name: str | None = None,
             rq_alias: str | None = None,
             **kwargs: Unpack[EnqueueLinksKwargs],
-        ) -> None:
+        ) -> AddRequestsResult:
             kwargs.setdefault('strategy', 'same-hostname')
             strategy = kwargs.get('strategy', 'same-hostname')
-            limit = kwargs.get('limit')
 
             robots_txt_file = await self._get_robots_txt_file_for_url(context.request.url)
 
@@ -620,7 +620,7 @@ class PlaywrightCrawler(
                         requests.append(request)
 
             await self._handle_requests_skipped_by_robots_txt(context, skipped)
-            await context.add_requests(requests[:limit], rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
+            return await context.add_requests(requests, rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
 
         return enqueue_links_by_clicking_elements
 
