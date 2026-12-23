@@ -433,6 +433,24 @@ The `context.html_to_text()` helper of `BeautifulSoupCrawler` and `ParselCrawler
 - Whitespace is kept in elements nested in `<pre>`, such as `<pre><code>`, and the newline right after `<pre>` is dropped.
 - The content of `template`, `iframe`, `noembed` and `noframes` is skipped.
 
+## `PydanticAiSelectorExtractor` checks what the cached selectors find
+
+`PydanticAiSelectorExtractor` now checks what cached selectors find on a page. They fit when they find a value for every required field that doesn't accept `None`, lists and nested items included, and for at least one field overall. A required field of an item needs a value in at least one of the items. On any other page, it asks the model for new selectors, except for some of the pages that only lack a list or nested item. In v1, a required list with no matches was returned as `[]`, so a page with different markup silently gave empty data.
+
+A required list or nested item can still be empty. When the model finds no content for it, the list is `[]`, each field of the item gets its default or an empty value, and the selectors aren't cached. Later pages that only lack the list or item can be served by cached selectors, with no model call, as long as they have no new tags or classes. For details, see [PydanticAiSelectorExtractor](../concepts/pydantic-ai-crawler#pydanticaiselectorextractor).
+
+Selectors that v1 cached aren't reused, so the first page of each layout costs a model call.
+
+Set a `fallback`, since more pages can now reach it. When the model can't provide selectors that find a required field, the page goes to the `fallback`, or the extraction raises `UnexpectedModelBehavior` without one. Blank text doesn't count as a value, but an empty attribute, such as `alt=""`, does. In v1, cached selectors were accepted when they found no items for a list or only blank text.
+
+The extracted values change too:
+
+- For a longer text, such as an article body, the model can now select whole elements, and the field gets all of their text. In v1, a `str` field always got a single text node or attribute, so a longer text was cut at the first link or paragraph end.
+- Blank text nodes are skipped.
+- For a required list or nested item, elements without any value, such as a single `<li>No reviews yet</li>`, count as no match. In v1, a list got an item without values if all fields of the item were optional.
+- A field with a default keeps it when its selector matches nothing. In v1, a list got `[]`, a nullable field got `None`, and other scalar fields failed the validation.
+- A required `list[str] | None` field gets `None` when its selector matches nothing. In v1, it got `[]`.
+
 ## Storage backends
 
 ### Storage data uses camelCase keys

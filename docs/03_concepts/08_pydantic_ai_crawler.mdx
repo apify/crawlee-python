@@ -102,7 +102,24 @@ To focus the model on the data you want, use `additional_instructions`:
     {SelectorExtractorExample}
 </CodeBlock>
 
-It supports schemas built from scalar fields, lists of scalars, lists of items, and a single nested item, one level deep. For shapes it can't serve (such as a `dict` field), set a `fallback` or use <ApiLink to="class/PydanticAiDirectExtractor">`PydanticAiDirectExtractor`</ApiLink>.
+A cached set of selectors fits a page when the data it finds is valid for the schema and has a value for every required field that doesn't accept `None`, lists and nested items included, and for at least one field overall. A required field of an item needs a value in at least one of the items. On any other page, the extractor asks the model for a new set, except for some of the pages that only lack a list or nested item.
+
+A page can lack a required list or nested item, for example a product without reviews. When the model finds no content for it, the list is `[]`, each field of the item gets its default or an empty value, and the set isn't cached. A nested item can be missing only if each of its fields can be empty too.
+
+A cached set that finds the rest of the data can serve later pages without the list or item, with no model call. It does so when every tag and class of the page is already known for this set. When a page has a new one, the extractor asks the model again. If the cached set finds the same data as the model, apart from optional fields that the set lacks, the new tags and classes become known too, until the end of the run. A page without the list still costs a model call in these cases:
+
+- No page with the list was crawled yet, or the schema has no other field.
+- No cached set finds the same data as the model, for example because pages of this layout never have the list.
+- Several cached sets fit the page equally well, but find different data.
+- Each page of the site has a class of its own.
+
+For pages without the list or item, the extractor tells layouts apart only by their tags and classes, so it can pick the wrong set, for example when the layouts differ only in an `id`. Then the list stays empty although the page has it, or other fields get wrong values. If you can tell the layouts apart yourself, pass a different `cache_tag` for each of them.
+
+Give a field a default, such as `tags: list[str] = []`, or let it accept `None` only if you can do without its value. Such a field also hides a change of the markup. When its selector stops matching, the field gets the default or `None`, and the model isn't asked. If the page the selectors were generated on doesn't have the field, later pages of the same layout don't get it either, even when they have it.
+
+For a short value, the model picks a selector that takes the first matching text. For a longer text, such as an article body, the selector points at the elements, and the field gets their whole text, including the text of links and other nested elements.
+
+The extractor supports schemas built from scalar fields, lists of scalars, lists of items, and a single nested item, one level deep. For shapes it can't serve (such as a `dict` field), set a `fallback` or use <ApiLink to="class/PydanticAiDirectExtractor">`PydanticAiDirectExtractor`</ApiLink>.
 
 The `fallback` is any extractor implementing <ApiLink to="class/IPydanticAiHtmlExtractor">`IPydanticAiHtmlExtractor`</ApiLink>. It can be a <ApiLink to="class/PydanticAiDirectExtractor">`PydanticAiDirectExtractor`</ApiLink> with its own settings, or another <ApiLink to="class/PydanticAiSelectorExtractor">`PydanticAiSelectorExtractor`</ApiLink> with a different model, distiller, or instructions. The argument takes a configured extractor rather than a boolean flag, since a fallback often needs fine-grained control. Without a `fallback`, a failed selector generation raises an `UnexpectedModelBehavior`, and a complex, unsupported schema raises a `ValueError`.
 
