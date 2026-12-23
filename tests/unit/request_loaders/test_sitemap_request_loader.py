@@ -68,6 +68,34 @@ async def test_nested_sitemap_chain_bounded_by_max_depth() -> None:
     assert len(fetched) == DEFAULT_MAX_DEPTH + 1
 
 
+async def test_nested_sitemap_filter_skips_sitemaps_before_fetch() -> None:
+    """The loader neither fetches a nested sitemap rejected by `nested_sitemap_filter` nor loads its URLs."""
+    index_url = f'{DEFAULT_URL}sitemap-index.xml'
+    old_url = f'{DEFAULT_URL}articles-2010.xml'
+    new_url = f'{DEFAULT_URL}articles-2026.xml'
+    page_url = f'{DEFAULT_URL}articles-2026/page'
+    entries = ''.join(f'<sitemap><loc>{url}</loc></sitemap>' for url in (old_url, new_url))
+    # The skipped sitemap also has a response, so fetching it would load its page.
+    client, attempts = make_status_stream_client(
+        {
+            index_url: [(200, f'<sitemapindex>{entries}</sitemapindex>'.encode())],
+            old_url: [(200, f'<urlset><url><loc>{DEFAULT_URL}articles-2010/page</loc></url></urlset>'.encode())],
+            new_url: [(200, f'<urlset><url><loc>{page_url}</loc></url></urlset>'.encode())],
+        }
+    )
+    loader = SitemapRequestLoader([index_url], http_client=client, nested_sitemap_filter=lambda url: '2026' in url)
+
+    loaded = []
+    while not finished(await loader.check_readiness()):
+        request = await loader.fetch_next_request()
+        if request:
+            loaded.append(request.url)
+            await loader.mark_request_as_handled(request)
+
+    assert loaded == [page_url]
+    assert attempts == [200, 200]
+
+
 async def test_sitemap_http_error_is_retried_before_loading_requests(monkeypatch: pytest.MonkeyPatch) -> None:
     """The loader retries transient HTTP errors and loads the eventual sitemap response."""
     monkeypatch.setattr('crawlee._utils.sitemap.SITEMAP_RETRY_DELAY', 0)
