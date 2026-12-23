@@ -74,12 +74,13 @@ from crawlee.router import Router
 from crawlee.sessions import ISession, ISessionPool, Session, SessionCookies, SessionPool
 from crawlee.statistics import FinalStatistics, Statistics, StatisticsState
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend
-from crawlee.storages import Dataset, KeyValueStore, RequestQueue, direct_storage_access, use_state
+from crawlee.storages import Dataset, KeyValueStore, RequestQueue, StorageWritePolicy, direct_storage_access, use_state
 from crawlee.storages import _utils as storages_utils
 from tests._utils import open_throttler_held_until_reclaim, poll_until_condition
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from crawlee._types import JsonSerializable
@@ -1205,9 +1206,16 @@ async def test_commit_timeout_retries_request(
     assert stats.requests_succeeded == 1
 
 
-async def test_failed_request_drops_writes() -> None:
-    """The storage writes of a failed handler run are dropped, also in storages that the handler opens itself."""
-    crawler = BasicCrawler(configure_logging=False, max_request_retries=1)
+@pytest.mark.parametrize(
+    ('transactional_storage', 'stored_attempts'),
+    [
+        pytest.param(True, [1], id='transactional'),
+        pytest.param(False, [0, 1], id='transactional-storage-off'),
+    ],
+)
+async def test_failed_request_writes_by_mode(*, transactional_storage: bool, stored_attempts: list[int]) -> None:
+    """A failed handler run's storage writes are dropped, also in storages it opens, unless transactions are off."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=1, transactional_storage=transactional_storage)
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
@@ -1219,13 +1227,76 @@ async def test_failed_request_drops_writes() -> None:
         if attempt == 0:
             raise RuntimeError('Handler failed')
 
-    await crawler.run(['https://a.placeholder.com'])
+    stats = await crawler.run(['https://a.placeholder.com'])
 
+    assert stats.requests_succeeded == 1
     dataset = await Dataset.open(name='opened-in-handler')
-    assert (await dataset.get_data()).items == [{'attempt': 1}]
+    data = await dataset.get_data()
+    assert data.items == [{'attempt': attempt} for attempt in stored_attempts]
     kvs = await KeyValueStore.open(name='results')
-    assert await kvs.get_value('attempt-0') is None
-    assert await kvs.get_value('attempt-1') == 1
+    for attempt in (0, 1):
+        expected_value = attempt if attempt in stored_attempts else None
+        assert await kvs.get_value(f'attempt-{attempt}') == expected_value
+
+
+@pytest.mark.parametrize(
+    ('policy', 'expected_urls'),
+    [
+        pytest.param(
+            StorageWritePolicy(),
+            [
+                'https://a.placeholder.com',
+                'https://b.placeholder.com',
+                'https://c.placeholder.com',
+                'https://d.placeholder.com',
+            ],
+            id='default',
+        ),
+        pytest.param(
+            StorageWritePolicy(request_queue='write_through'),
+            [
+                'https://a.placeholder.com',
+                'https://b.placeholder.com',
+                'https://c.placeholder.com',
+                'https://d.placeholder.com',
+            ],
+            id='write-through',
+        ),
+        pytest.param(
+            StorageWritePolicy(request_queue='deferred'),
+            ['https://a.placeholder.com', 'https://b.placeholder.com', 'https://c.placeholder.com'],
+            id='deferred',
+        ),
+    ],
+)
+async def test_failed_request_adds_by_rq_policy(policy: StorageWritePolicy, expected_urls: list[str]) -> None:
+    """A failed handler run's requests stay in the RQ when written through, and aren't added when deferred."""
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=0, transactional_storage=policy)
+    added_urls = {
+        'https://a.placeholder.com': 'https://c.placeholder.com',
+        'https://b.placeholder.com': 'https://d.placeholder.com',
+    }
+    handle = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        handle(context.request.url)
+        added_url = added_urls.get(context.request.url)
+        if added_url is not None:
+            await context.add_requests([added_url])
+        if context.request.url == 'https://b.placeholder.com':
+            raise RuntimeError('Handler failed')
+
+    await crawler.run(['https://a.placeholder.com', 'https://b.placeholder.com'])
+
+    handled_urls = sorted(handle_call.args[0] for handle_call in handle.call_args_list)
+    assert handled_urls == expected_urls
+
+
+def test_rejects_invalid_transactional_storage() -> None:
+    """A `transactional_storage` that's neither a bool nor a `StorageWritePolicy` is rejected."""
+    with pytest.raises(TypeError, match=re.escape('must be a bool or a `StorageWritePolicy`, got dict')):
+        BasicCrawler(transactional_storage={'request_queue': 'deferred'})  # ty: ignore[invalid-argument-type]
 
 
 async def test_after_storage_commit_sees_writes() -> None:
@@ -1334,22 +1405,35 @@ async def test_after_storage_commit_skipped_on_error() -> None:
     callback.assert_called_once_with(1, None)
 
 
-async def test_after_storage_commit_needs_transaction() -> None:
+@pytest.mark.parametrize(
+    ('transactional_storage', 'storage_access'),
+    [
+        pytest.param(True, direct_storage_access, id='direct-storage-access'),
+        pytest.param(False, nullcontext, id='transactional-storage-off'),
+    ],
+)
+async def test_after_storage_commit_needs_transaction(
+    *, transactional_storage: bool, storage_access: Callable[[], AbstractContextManager[None]]
+) -> None:
     """`after_storage_commit` raises outside of a storage transaction."""
     failed_request_handler = AsyncMock()
-    crawler = BasicCrawler(configure_logging=False, max_request_retries=0)
+    crawler = BasicCrawler(configure_logging=False, max_request_retries=0, transactional_storage=transactional_storage)
     crawler.failed_request_handler(failed_request_handler)
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
-        with direct_storage_access():
+        with storage_access():
             context.after_storage_commit(Mock())
 
     await crawler.run(['https://a.placeholder.com'])
 
     error = failed_request_handler.call_args.args[1]
     assert isinstance(error, RuntimeError)
-    assert str(error) == '`after_storage_commit()` needs an active storage transaction, such as in a request handler.'
+    assert str(error) == (
+        '`after_storage_commit()` needs an active storage transaction, such as in a request handler. With '
+        '`transactional_storage=False`, the crawler writes to the storages right away, so a write that fails raises '
+        'where it is made.'
+    )
 
 
 async def test_context_add_requests_without_pause(monkeypatch: pytest.MonkeyPatch) -> None:

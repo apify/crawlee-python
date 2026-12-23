@@ -66,6 +66,8 @@ The counts of the queue, such as <ApiLink to="class/RequestQueue#get_pending_cou
 - One run of the handler makes several calls at the same time, such as with `asyncio.gather`. They don't count each other's requests.
 - The crawler processes several requests at the same time. A run counts the requests that the other runs have recorded only once they're committed.
 
+To add the requests of every run right away, pass a <ApiLink to="class/StorageWritePolicy">`StorageWritePolicy`</ApiLink> from `crawlee.storages` with `request_queue='write_through'` as `transactional_storage` to the crawler. The `enqueued_requests` that `result_checker` and `result_comparator` get list these requests too, except the batches that <ApiLink to="class/RequestQueue#add_requests">`RequestQueue.add_requests`</ApiLink> adds in the background without `wait_for_all_requests_to_be_added`. The order of the listed requests can differ from the order in which the run added them. The crawler doesn't accept `transactional_storage=False`, since it has to drop the writes of the runs it doesn't keep.
+
 ## Crawler configuration
 
 To use <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink> it is recommended to use one of the prepared factory methods that will create the crawler with specific HTTP-based sub crawler variant: <ApiLink to="class/AdaptivePlaywrightCrawler#with_beautifulsoup_static_parser">`AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser`</ApiLink> or <ApiLink to="class/AdaptivePlaywrightCrawler#with_parsel_static_parser">`AdaptivePlaywrightCrawler.with_parsel_static_parser`</ApiLink>.

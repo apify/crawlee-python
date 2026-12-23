@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import suppress
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -16,13 +17,17 @@ from crawlee.storages import (
     KeyValueStore,
     RequestQueue,
     StorageTransactionView,
+    StorageWritePolicy,
     direct_storage_access,
     reject_in_storage_transaction,
 )
 from crawlee.storages._transaction import StorageTransaction
+from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from crawlee.storage_backends.models import AddRequestsResponse
 
 
 async def test_push_data_applied_once_on_commit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,19 +129,29 @@ async def test_invalid_key_records_nothing(key: str, value: str | None) -> None:
     assert transaction.view().key_value_store_changes == {}
 
 
-async def test_view_holds_recorded_writes() -> None:
-    """The view holds the pushed items, the last record of each key or `None` for a deletion, and the deferred adds."""
+@pytest.mark.parametrize(
+    'defer_request_queue_adds',
+    [
+        pytest.param(True, id='deferred-adds'),
+        pytest.param(False, id='adds-right-away'),
+    ],
+)
+async def test_view_holds_recorded_writes(*, defer_request_queue_adds: bool) -> None:
+    """The view holds the pushed items, the last record of each key or `None` for a deletion, and the added requests."""
     dataset = await Dataset.open()
     kvs = await KeyValueStore.open()
     rq = await RequestQueue.open()
-    transaction = StorageTransaction(defer_request_queue_adds=True)
+    transaction = StorageTransaction(
+        defer_request_queue_adds=defer_request_queue_adds, keep_written_request_queue_adds=True
+    )
 
     with transaction.activate():
         await dataset.push_data({'n': 1})
         await kvs.set_value('key', 'first')
         await kvs.set_value('key', 'last')
         await kvs.set_value('deleted', None)
-        await rq.add_request('https://example.com')
+        await rq.add_request('https://example.com/1')
+        await rq.add_requests(['https://example.com/2'])
 
     view = transaction.view()
     assert view.dataset_items == {dataset.id: [{'n': 1}]}
@@ -144,7 +159,63 @@ async def test_view_holds_recorded_writes() -> None:
     assert record is not None
     assert record.value == b'last'
     assert view.key_value_store_changes[kvs.id]['deleted'] is None
-    assert [request.url for request in view.enqueued_requests[rq.id]] == ['https://example.com']
+    enqueued_urls = [request.url for request in view.enqueued_requests[rq.id]]
+    assert enqueued_urls == ['https://example.com/1', 'https://example.com/2']
+
+
+async def test_view_holds_known_requests() -> None:
+    """The view holds the requests added right away also when the queue already knows them."""
+    rq = await RequestQueue.open()
+    await rq.add_requests(['https://example.com/1', 'https://example.com/2'])
+    transaction = StorageTransaction(keep_written_request_queue_adds=True)
+
+    with transaction.activate():
+        await rq.add_request('https://example.com/1')
+        await rq.add_requests(['https://example.com/2'])
+
+    enqueued_urls = [request.url for request in transaction.view().enqueued_requests[rq.id]]
+    assert enqueued_urls == ['https://example.com/1', 'https://example.com/2']
+
+
+async def test_view_skips_unkept_written_adds() -> None:
+    """The view leaves out the requests added right away unless the transaction keeps them."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction()
+
+    with transaction.activate():
+        await rq.add_request('https://example.com/1')
+        await rq.add_requests(['https://example.com/2'])
+
+    assert transaction.view().enqueued_requests == {}
+
+
+@pytest.mark.parametrize(
+    ('wait_for_all_requests_to_be_added', 'expected_urls'),
+    [
+        pytest.param(False, ['https://example.com/1'], id='background'),
+        pytest.param(True, ['https://example.com/1', 'https://example.com/2', 'https://example.com/3'], id='awaited'),
+    ],
+)
+async def test_view_holds_batches_if_awaited(
+    *, wait_for_all_requests_to_be_added: bool, expected_urls: list[str]
+) -> None:
+    """The view holds the later batches of `add_requests` added right away only when the call waits for them."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(keep_written_request_queue_adds=True)
+    urls = ['https://example.com/1', 'https://example.com/2', 'https://example.com/3']
+
+    with transaction.activate():
+        await rq.add_requests(
+            urls,
+            batch_size=1,
+            wait_time_between_batches=timedelta(0),
+            wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
+        )
+        total_count = await poll_until_condition(rq.get_total_count, lambda count: count == len(urls))
+        assert total_count == len(urls)
+
+    enqueued_urls = [request.url for request in transaction.view().enqueued_requests[rq.id]]
+    assert enqueued_urls == expected_urls
 
 
 @pytest.mark.parametrize(
@@ -155,12 +226,23 @@ async def test_view_holds_recorded_writes() -> None:
         pytest.param(lambda transaction: StorageTransaction().absorb(transaction), id='taken-over'),
     ],
 )
-async def test_closed_transaction_drops_writes(close: Callable[[StorageTransaction], None]) -> None:
+@pytest.mark.parametrize(
+    'defer_request_queue_adds',
+    [
+        pytest.param(True, id='deferred-adds'),
+        pytest.param(False, id='adds-right-away'),
+    ],
+)
+async def test_closed_transaction_drops_writes(
+    close: Callable[[StorageTransaction], None], *, defer_request_queue_adds: bool
+) -> None:
     """A committed, rolled back or taken over transaction no longer holds the writes it recorded."""
     dataset = await Dataset.open()
     kvs = await KeyValueStore.open()
     rq = await RequestQueue.open()
-    transaction = StorageTransaction(defer_request_queue_adds=True)
+    transaction = StorageTransaction(
+        defer_request_queue_adds=defer_request_queue_adds, keep_written_request_queue_adds=True
+    )
 
     with transaction.activate():
         await dataset.push_data({'n': 1})
@@ -173,6 +255,53 @@ async def test_closed_transaction_drops_writes(close: Callable[[StorageTransacti
     assert transaction.view() == StorageTransactionView(
         dataset_items={}, enqueued_requests={}, key_value_store_changes={}
     )
+
+
+async def test_closed_transaction_skips_late_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later batch of an awaited `add_requests` call isn't recorded once its transaction is committed."""
+    rq = await RequestQueue.open()
+    committed = asyncio.Event()
+    add_batch_of_requests = rq._backend.add_batch_of_requests
+
+    async def add_first_batch_after_commit(requests: Sequence[Request], *, forefront: bool) -> AddRequestsResponse:
+        if requests[0].url == 'https://example.com/1':
+            await committed.wait()
+        return await add_batch_of_requests(requests, forefront=forefront)
+
+    add_mock = AsyncMock(side_effect=add_first_batch_after_commit)
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_mock)
+    transaction = StorageTransaction(keep_written_request_queue_adds=True)
+
+    with transaction.activate():
+        add_task = asyncio.create_task(
+            rq.add_requests(
+                ['https://example.com/1', 'https://example.com/2'],
+                batch_size=1,
+                wait_time_between_batches=timedelta(0),
+                wait_for_all_requests_to_be_added=True,
+            )
+        )
+        # The call has to find the transaction open, which it does only if it starts before the commit.
+        assert await poll_until_condition(lambda: add_mock.called)
+    await transaction.commit()
+    committed.set()
+    await add_task
+
+    assert await rq.get_total_count() == 2
+    assert transaction.view().enqueued_requests == {}
+
+
+@pytest.mark.parametrize(
+    'request_queue',
+    [
+        pytest.param('Deferred', id='unknown-mode'),
+        pytest.param(['deferred'], id='unhashable'),
+    ],
+)
+def test_write_policy_rejects_unknown_mode(request_queue: object) -> None:
+    """`StorageWritePolicy` rejects a `request_queue` that isn't a known mode."""
+    with pytest.raises(ValueError, match=re.escape(f'got {request_queue!r}')):
+        StorageWritePolicy(request_queue=request_queue)  # ty: ignore[invalid-argument-type]
 
 
 async def test_absorb_takes_over_after_commit() -> None:

@@ -231,7 +231,7 @@ class AdaptivePlaywrightCrawler(
 
         Raises:
             ValueError: If the state model of `statistics` isn't `AdaptivePlaywrightCrawlerStatisticState` or a subclass
-                of it.
+                of it, or if `transactional_storage` is `False`.
         """
         # Adaptive crawling related.
         self.result_checker = result_checker or (lambda _result, _context: True)
@@ -251,6 +251,13 @@ class AdaptivePlaywrightCrawler(
                 'The `statistics` of `AdaptivePlaywrightCrawler` must use `AdaptivePlaywrightCrawlerStatisticState` or '
                 'a subclass of it as their state model, e.g. '
                 '`Statistics(state_model=AdaptivePlaywrightCrawlerStatisticState)`.'
+            )
+
+        if kwargs.get('transactional_storage') is False:
+            raise ValueError(
+                '`AdaptivePlaywrightCrawler` needs storage transactions to drop the storage writes of the sub crawler '
+                "runs it doesn't keep, so it doesn't accept `transactional_storage=False`. A `StorageWritePolicy` is "
+                'accepted.'
             )
 
         # Check the `id` before the statistics below do, so the error names the crawler. `BasicCrawler` checks it later.
@@ -519,9 +526,14 @@ class AdaptivePlaywrightCrawler(
         original `request` is shared, so its mutations persist. Only the storage writes and the skipped requests are
         isolated per sub crawler.
         """
-        # Each sub crawler run records its storage writes, the added requests included, in a transaction of its own. The
-        # caller hands the writes of the run it picks over to the transaction of the request.
-        transaction = StorageTransaction(defer_request_queue_adds=True)
+        # Each sub crawler run records its storage writes in a transaction of its own, the added requests too unless the
+        # write policy says otherwise. The transaction keeps the requests added right away for the view that
+        # `result_checker` and `result_comparator` get. The caller hands the writes of the run it picks over to the
+        # transaction of the request.
+        transaction = StorageTransaction(
+            defer_request_queue_adds=self._storage_write_policy.request_queue != 'write_through',
+            keep_written_request_queue_adds=True,
+        )
         run_context = dataclasses.replace(context, use_state=use_state or context.use_state)
         skipped_requests: list[tuple[Request, SkippedReason]] = []
         token = _run_skipped_requests.set((self, skipped_requests))

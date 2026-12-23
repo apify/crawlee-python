@@ -232,6 +232,9 @@ class RequestQueue(Storage, RequestManager):
             known_request = self._get_known_request(request, forefront=False)
             return self._record_request(transaction, request, forefront=forefront, stored_request=known_request)
 
+        if transaction is not None:
+            transaction.record_written_request_queue_adds(self, [request])
+
         known_request = self._get_known_request(request, forefront=forefront)
         if known_request is not None:
             return known_request
@@ -291,6 +294,8 @@ class RequestQueue(Storage, RequestManager):
                 requests_to_add.append(request)
             else:
                 processed_requests.append(known_request)
+                if transaction is not None:
+                    transaction.record_written_request_queue_adds(self, [request])
 
         wait_time_secs = wait_time_between_batches.total_seconds()
         next_index = 0
@@ -316,8 +321,10 @@ class RequestQueue(Storage, RequestManager):
             next_index += len(batch)
             return batch
 
-        async def add_batch(batch: list[Request]) -> None:
+        async def add_batch(batch: list[Request], *, record: bool) -> None:
             nonlocal remaining
+            if record and transaction is not None:
+                transaction.record_written_request_queue_adds(self, batch)
             response = await self._process_batch(batch, forefront=forefront)
             processed_requests.extend(response.processed_requests)
             if remaining is not None:
@@ -335,7 +342,7 @@ class RequestQueue(Storage, RequestManager):
         # Wait for the first batch to be added
         first_batch = take_batch()
         if first_batch:
-            await add_batch(first_batch)
+            await add_batch(first_batch, record=True)
 
         # Taken before the background task starts, which an eager task factory does right away.
         first_batch_result = build_result()
@@ -346,7 +353,8 @@ class RequestQueue(Storage, RequestManager):
             while batch := take_batch():
                 try:
                     try:
-                        await add_batch(batch)
+                        # A batch that the caller doesn't wait for can outlive the transaction, so it isn't recorded.
+                        await add_batch(batch, record=wait_for_all_requests_to_be_added)
                     except asyncio.CancelledError as exc:
                         # A backend that awaits a future that something else cancelled raises a `CancelledError` that
                         # no cancel of this task explains. It fails the batch like any other error.

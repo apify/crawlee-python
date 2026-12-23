@@ -75,7 +75,7 @@ At DEBUG, the crawler logs these messages for every request:
 
 - `Processing request` when it starts on the request.
 - `Received a response` when an HTTP-based or Playwright crawler gets a response, with its `status_code`.
-- `Committed the request handler result` when it stores the dataset items and the key-value store records from your handler. In `AdaptivePlaywrightCrawler`, it also adds the requests then. It comes after the `after_storage_commit` callbacks and is skipped when one of them raises.
+- `Committed the request handler result` when it stores the dataset items and the key-value store records from your handler. When the `transactional_storage` option of the crawler defers the requests, as it does by default in `AdaptivePlaywrightCrawler`, it also adds the requests then. It comes after the `after_storage_commit` callbacks and is skipped when one of them raises. With `transactional_storage=False`, the crawler doesn't log it.
 - `Request handled` when the request is done.
 
 ## Request context in log records

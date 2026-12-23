@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
 from itertools import cycle
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import impit
@@ -46,7 +46,7 @@ from crawlee.http_clients import HttpResponse, IHttpClient, ImpitHttpClient
 from crawlee.sessions import Session, SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import SqlStorageBackend
-from crawlee.storages import KeyValueStore, RequestQueue
+from crawlee.storages import KeyValueStore, RequestQueue, StorageWritePolicy
 from tests._utils import open_throttler_held_until_reclaim
 
 if TYPE_CHECKING:
@@ -449,6 +449,46 @@ async def test_adaptive_crawling_result(test_urls: list[str]) -> None:
     links = await RequestQueue.open(name='adaptive-links')
     assert await links.get_total_count() == 1
     assert await links.get_request('https://placeholder.com/pw') is not None
+
+
+@pytest.mark.parametrize(
+    ('request_queue', 'expected_count'),
+    [
+        pytest.param(None, 1, id='default'),
+        pytest.param('write_through', 2, id='write-through'),
+    ],
+)
+async def test_sub_run_adds_by_rq_policy(
+    test_urls: list[str], request_queue: Literal['write_through'] | None, expected_count: int
+) -> None:
+    """Only the kept sub crawler run adds requests unless they're written through, and the comparator sees both."""
+    result_comparator = Mock(return_value=True)
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(),
+        result_comparator=result_comparator,
+        transactional_storage=StorageWritePolicy(request_queue=request_queue),
+    )
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        try:
+            context.page  # noqa:B018 Intentionally "useless expression". Can trigger exception.
+            handler = 'pw'
+        except AdaptiveContextError:
+            handler = 'bs'
+
+        links = await RequestQueue.open(name='adaptive-links')
+        await links.add_request(f'https://placeholder.com/{handler}')
+
+    await crawler.run(test_urls[:1])
+
+    links = await RequestQueue.open(name='adaptive-links')
+    assert await links.get_total_count() == expected_count
+    static_result, browser_result, _ = result_comparator.call_args.args
+    static_urls = [request.url for request in static_result.enqueued_requests[links.id]]
+    assert static_urls == ['https://placeholder.com/bs']
+    browser_urls = [request.url for request in browser_result.enqueued_requests[links.id]]
+    assert browser_urls == ['https://placeholder.com/pw']
 
 
 async def test_result_checker_gets_run_writes(test_urls: list[str]) -> None:

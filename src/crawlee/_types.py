@@ -600,15 +600,17 @@ class BasicCrawlingContext:
             callback: A function, sync or async, that gets the error of storing the writes, or `None`.
 
         Raises:
-            RuntimeError: If no storage transaction is active, such as in an error handler or inside
-                `direct_storage_access()`.
+            RuntimeError: If no storage transaction is active, such as in an error handler, inside
+                `direct_storage_access()` or in a crawler with `transactional_storage=False`.
         """
         from crawlee.storages._transaction import active_storage_transaction  # noqa: PLC0415 avoid circular import
 
         transaction = active_storage_transaction()
         if transaction is None:
             raise RuntimeError(
-                '`after_storage_commit()` needs an active storage transaction, such as in a request handler.'
+                '`after_storage_commit()` needs an active storage transaction, such as in a request handler. With '
+                '`transactional_storage=False`, the crawler writes to the storages right away, so a write that fails '
+                'raises where it is made.'
             )
         transaction.after_storage_commit(callback)
 

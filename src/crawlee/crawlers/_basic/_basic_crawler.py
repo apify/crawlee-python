@@ -11,7 +11,7 @@ import threading
 import traceback
 from asyncio import CancelledError
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
-from contextlib import AsyncExitStack, suppress
+from contextlib import AsyncExitStack, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import cached_property, partial
@@ -77,7 +77,7 @@ from crawlee.request_loaders import AddRequestsResult, MinIntervalSignal, RateLi
 from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import Statistics, StatisticsState
-from crawlee.storages import Dataset, KeyValueStore, RequestQueue, direct_storage_access
+from crawlee.storages import Dataset, KeyValueStore, RequestQueue, StorageWritePolicy, direct_storage_access
 from crawlee.storages._transaction import StorageTransaction
 
 from ._context_pipeline import ContextPipeline
@@ -223,6 +223,11 @@ class _BasicCrawlerOptions(TypedDict):
     """If set to `True`, the crawler will automatically try to fetch the robots.txt file for each domain,
     and skip those that are not allowed. This also prevents disallowed URLs to be added via `EnqueueLinksFunction`."""
 
+    transactional_storage: NotRequired[bool | StorageWritePolicy]
+    """Whether the crawler records the storage writes of each request in a storage transaction, stores them once the
+    request handler succeeds and drops them when it fails. With `False`, the writes go to the storages right away. A
+    `StorageWritePolicy` keeps the transactions and sets when the requests added in the request handler go to the RQ."""
+
     status_message_logging_interval: NotRequired[timedelta]
     """Interval for logging the crawler status messages."""
 
@@ -367,6 +372,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         logger: logging.Logger | None = None,
         statistics_log_format: Literal['table', 'inline'] = 'table',
         respect_robots_txt_file: bool = False,
+        transactional_storage: bool | StorageWritePolicy = True,
         status_message_logging_interval: timedelta = timedelta(seconds=10),
         status_message_callback: Callable[[StatisticsState, StatisticsState | None, str], Awaitable[str | None]]
         | None = None,
@@ -440,6 +446,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             respect_robots_txt_file: If set to `True`, the crawler will automatically try to fetch the robots.txt file
                 for each domain, and skip those that are not allowed. This also prevents disallowed URLs to be added
                 via `EnqueueLinksFunction`
+            transactional_storage: Whether the crawler records the storage writes of each request in a storage
+                transaction, stores them once the request handler succeeds and drops them when it fails. With `False`,
+                the writes go to the storages right away. A `StorageWritePolicy` keeps the transactions and sets when
+                the requests added in the request handler go to the RQ.
             status_message_logging_interval: Interval for logging the crawler status messages.
             status_message_callback: Allows overriding the default status message. The default status message is
                 provided in the parameters. Returning `None` suppresses the status message.
@@ -457,12 +467,19 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         Raises:
             ValueError: If both `session_pool` and `proxy_configuration` are passed, or if `id` is already in use by
                 another live crawler.
+            TypeError: If `transactional_storage` is neither a bool nor a `StorageWritePolicy`.
         """
         if session_pool is not None and proxy_configuration is not None:
             raise ValueError(
                 'Both `session_pool` and `proxy_configuration` were passed to the crawler, but a passed session pool '
                 'ignores the `proxy_configuration` of the crawler. Pass `proxy_configuration` to the `SessionPool` '
                 'instead.'
+            )
+
+        if not isinstance(transactional_storage, bool | StorageWritePolicy):
+            raise TypeError(
+                '`transactional_storage` must be a bool or a `StorageWritePolicy`, got '
+                f'{type(transactional_storage).__name__}.'
             )
 
         if id is not None:
@@ -534,6 +551,12 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         self._max_requests_per_crawl = max_requests_per_crawl
         self._max_crawl_depth = max_crawl_depth
         self._respect_robots_txt_file = respect_robots_txt_file
+
+        # Storage transactions
+        self._transactional_storage = transactional_storage is not False
+        self._storage_write_policy = (
+            transactional_storage if isinstance(transactional_storage, StorageWritePolicy) else StorageWritePolicy()
+        )
 
         # Timeouts
         self._request_handler_timeout = request_handler_timeout
@@ -2140,7 +2163,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             session_error = error
             session = Session(id=request.session_id, retired=True)
         proxy_info = session.proxy_info
-        transaction = StorageTransaction()
+        transaction = None
+        if self._transactional_storage:
+            transaction = StorageTransaction(
+                defer_request_queue_adds=self._storage_write_policy.request_queue == 'deferred'
+            )
         send_request = (
             self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append)
             if session_error is None
@@ -2175,8 +2202,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                     raise RequestCollisionError(
                         f'The Session (id: {request.session_id}) bound to the Request is no longer usable'
                     )
-                # The writes of a request that fails are dropped, and its error handlers write to the storages directly.
-                with transaction.activate():
+                # In a transaction, the writes of a request that fails are dropped, and its error handlers write to the
+                # storages directly.
+                storage_scope = transaction.activate() if transaction is not None else nullcontext()
+                with storage_scope:
                     await self._run_request_handler(context=context)
             except TimeoutError as e:
                 raise RequestHandlerError(e, context) from e
@@ -2237,21 +2266,23 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             raise
 
         else:
-            try:
-                await self._commit_request_handler_result(context, transaction)
-            except Exception as storage_error:
-                self._logger.debug(
-                    'Failed to store the request result', exc_info=storage_error, extra=request_log_extra(request)
-                )
-                # The writes are stored, so the request is marked as failed rather than processed again by a later run.
-                if isinstance(storage_error, CriticalError) and transaction.is_committed:
-                    request.state = RequestState.ERROR
-                    await self._mark_request_as_handled(request)
-                    self._statistics.record_request_processing_failure(request.unique_key)
-                    raise
-                # A storage error isn't the session's fault.
-                await self._handle_request_error(context, storage_error, mark_session_bad=False)
-                return
+            if transaction is not None:
+                try:
+                    await self._commit_request_handler_result(context, transaction)
+                except Exception as storage_error:
+                    self._logger.debug(
+                        'Failed to store the request result', exc_info=storage_error, extra=request_log_extra(request)
+                    )
+                    # The writes are stored, so the request is marked as failed rather than processed again by a later
+                    # run.
+                    if isinstance(storage_error, CriticalError) and transaction.is_committed:
+                        request.state = RequestState.ERROR
+                        await self._mark_request_as_handled(request)
+                        self._statistics.record_request_processing_failure(request.unique_key)
+                        raise
+                    # A storage error isn't the session's fault.
+                    await self._handle_request_error(context, storage_error, mark_session_bad=False)
+                    return
 
             request.state = RequestState.DONE
             # A mark that fails twice ends the crawl. The request manager then can't record finished requests, and a
