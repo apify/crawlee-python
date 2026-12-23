@@ -196,18 +196,31 @@ async def test_noscript_matches_page_content(page: Page) -> None:
         pytest.param(_parse_with_html_parser_soup, id='beautifulsoup-html.parser'),
     ],
 )
-async def test_stray_end_tag_in_iframe_stays_in_replacement(page: Page, parse_text: Any) -> None:
-    """Test that an end tag in the content of an iframe can't close the replacement or drop what follows it."""
-    srcdoc = '<body><noscript></div></noscript><p id=in-frame>Inside iframe</p></body>'
-    await _load(page, f'<html><body><iframe srcdoc="{srcdoc}"></iframe><p id="after">After</p></body></html>')
+@pytest.mark.parametrize(
+    ('body', 'expected'),
+    [
+        pytest.param('<script>var a = 1;</script>', ['script'], id='only-script'),
+        pytest.param('<noscript></div></noscript><p>one</p>', ['noscript', 'p'], id='stray-div-end-tag'),
+        pytest.param('<noscript></body></noscript><p>one</p>', ['noscript', 'p'], id='stray-body-end-tag'),
+        pytest.param(
+            '<p>one</p><noscript><body><b>n</b></noscript><p>two</p>', ['p', 'noscript', 'p'], id='stray-body-tag'
+        ),
+    ],
+)
+async def test_iframe_content_stays_in_replacement(page: Page, parse_text: Any, body: str, expected: list[str]) -> None:
+    """Test that the whole body of an iframe ends up as children of the replacement, and the page after it stays."""
+    await _load(page, f'<html><body><iframe srcdoc="<body>{body}</body>"></iframe><p id=after>After</p></body></html>')
     parsed = await (await _snapshot(page)).parse(parse_text)
 
     if isinstance(parsed, Selector):
-        assert parsed.css('.crawlee-iframe-replacement > #in-frame::text').get() == 'Inside iframe'
+        children = [element.root.tag for element in parsed.css('.crawlee-iframe-replacement > *')]
         assert parsed.css('#after::text').get() == 'After'
+        assert len(parsed.css('html')) == 1
     else:
-        assert parsed.select_one('.crawlee-iframe-replacement > #in-frame').get_text() == 'Inside iframe'
+        children = [element.name for element in parsed.select('.crawlee-iframe-replacement > *')]
         assert parsed.select_one('#after').get_text() == 'After'
+        assert len(parsed.select('html')) <= 1
+    assert children == expected
 
 
 async def test_other_parse_results_get_the_replaced_html(page: Page) -> None:

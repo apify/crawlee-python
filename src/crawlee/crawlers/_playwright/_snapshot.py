@@ -85,8 +85,28 @@ _SNAPSHOT_SCRIPT = """
 """
 
 # Runs in the iframe. A document without a `body`, such as an SVG or XML document, gives its root element instead.
+# The iframe's document runs scripts, so the content of its `<noscript>` elements is raw text, which a static parser
+# reads as markup. That text can hold stray tags, such as `</div>` or `</body>`, that would break the element the
+# content is put into. So each such `<noscript>` is parsed in a copy without scripting, which gives its content as
+# elements and drops the stray tags, the same way a browser without scripting reads it.
 _IFRAME_CONTENT_SCRIPT = """
-() => document.body ? document.body.innerHTML : (document.documentElement?.outerHTML ?? '')
+() => {
+    if (!document.body) {
+        return document.documentElement?.outerHTML ?? '';
+    }
+    const raw = (element) => element.children.length === 0 && element.textContent !== '';
+    if (![...document.body.querySelectorAll('noscript')].some(raw)) {
+        return document.body.innerHTML;
+    }
+    const copy = document.implementation.createHTMLDocument('');
+    const body = copy.importNode(document.body, true);
+    for (const element of body.querySelectorAll('noscript')) {
+        if (raw(element)) {
+            element.innerHTML = element.textContent;
+        }
+    }
+    return body.innerHTML;
+}
 """
 
 
@@ -137,16 +157,12 @@ def _replace_in_beautifulsoup(parsed: object, snapshot: PageSnapshot) -> bool:
 
     for iframe in parsed.find_all('iframe', attrs={snapshot.iframe_attribute: True}):
         key = str(iframe[snapshot.iframe_attribute])
-        # The content is parsed on its own, so a stray end tag in it can't close the replacement element.
-        fragment = BeautifulSoup(snapshot.iframe_contents[key], parsed.builder.NAME)
-        if fragment.body is None:
-            nodes = list(fragment.contents)
-        else:
-            # Builders that make a whole document can move some elements, such as `<noscript>`, into `<head>`.
-            nodes = [*(fragment.head.contents if fragment.head else []), *fragment.body.contents]
-        replacement = parsed.new_tag('div', attrs={'class': IFRAME_REPLACEMENT_CLASS})
-        replacement.extend([node.extract() for node in nodes])
-        iframe.replace_with(replacement)
+        fragment = BeautifulSoup(_replacement_html(snapshot.iframe_contents[key]), parsed.builder.NAME)
+        replacement = fragment.find('div', class_=IFRAME_REPLACEMENT_CLASS)
+        if replacement is None:
+            del iframe[snapshot.iframe_attribute]
+            continue
+        iframe.replace_with(replacement.extract())
     return True
 
 
@@ -161,13 +177,7 @@ def _replace_in_parsel(parsed: object, snapshot: PageSnapshot) -> bool:
 
     for iframe in parsed.root.xpath(f'//iframe[@{snapshot.iframe_attribute}]'):
         key = iframe.get(snapshot.iframe_attribute)
-        replacement = lxml_html.Element('div', {'class': IFRAME_REPLACEMENT_CLASS})
-        # The content is parsed on its own, so a stray end tag in it can't close the replacement element.
-        for node in lxml_html.fragments_fromstring(snapshot.iframe_contents[key]):
-            if isinstance(node, str):
-                replacement.text = node
-            else:
-                replacement.append(node)
+        replacement = lxml_html.fragment_fromstring(_replacement_html(snapshot.iframe_contents[key]))
         # The text after an element belongs to the element in lxml, so it moves to the replacement.
         replacement.tail = iframe.tail
         iframe.getparent().replace(iframe, replacement)
