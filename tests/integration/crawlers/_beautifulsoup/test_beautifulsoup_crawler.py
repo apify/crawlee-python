@@ -549,6 +549,26 @@ async def test_enqueue_links_with_limit(server_url: URL, http_client: BaseHttpCl
     visit.assert_has_calls(expected_visit_calls, any_order=True)
 
 
+async def test_enqueue_links_limit_counts_new(server_url: URL, http_client: BaseHttpClient) -> None:
+    """A link to a request already in the queue doesn't count towards the `limit` of `enqueue_links`."""
+    crawler = BeautifulSoupCrawler(http_client=http_client)
+    visit = mock.Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: BeautifulSoupCrawlingContext) -> None:
+        await context.enqueue_links(limit=1, label='child')
+
+    @crawler.router.handler('child')
+    async def child_handler(context: BeautifulSoupCrawlingContext) -> None:
+        visit(context.request.url)
+
+    # The first link of `sub_index` leads to `page_3`, which is already in the queue.
+    await crawler.run([str(server_url / 'sub_index'), Request.from_url(str(server_url / 'page_3'), label='child')])
+
+    visited = {call.args[0] for call in visit.call_args_list}
+    assert visited == {str(server_url / 'page_3'), str(server_url / 'page_2')}
+
+
 async def test_enqueue_links_limit_applied_after_transform(server_url: URL, http_client: BaseHttpClient) -> None:
     """Requests skipped by `transform_request_function` don't count towards the `limit` of `enqueue_links`."""
     crawler = BeautifulSoupCrawler(http_client=http_client)

@@ -381,7 +381,7 @@ async def test_deferred_adds_applied_on_commit() -> None:
         fetched = await rq.get_request(request.unique_key)
         assert fetched is not None
         fetched.user_data['fetched'] = True
-        assert await rq.get_total_count() == 0
+        assert (await rq._backend.get_metadata()).total_request_count == 0
 
         await transaction.commit()
 
@@ -393,6 +393,22 @@ async def test_deferred_adds_applied_on_commit() -> None:
     next_request = await rq.fetch_next_request()
     assert next_request is not None
     assert next_request.url == 'https://example.com/4'
+
+
+async def test_deferred_new_adds_counted() -> None:
+    """The counts of a queue include the deferred requests new to it."""
+    rq = await RequestQueue.open()
+    await rq.add_request('https://example.com/stored')
+
+    with StorageTransaction(defer_request_queue_adds=True).activate():
+        await rq.add_requests(['https://example.com/stored', 'https://example.com/1'], max_new_requests=2)
+        await rq.add_request('https://example.com/stored', forefront=True)
+        await rq.add_request('https://example.com/2')
+
+        metadata = await rq.get_metadata()
+        assert (metadata.total_request_count, metadata.pending_request_count) == (3, 3)
+        assert await rq.get_total_count() == 3
+        assert await rq.get_pending_count() == 3
 
 
 async def test_deferred_readd_moves_to_front() -> None:
@@ -412,6 +428,113 @@ async def test_deferred_readd_moves_to_front() -> None:
     assert first is not None
     assert second is not None
     assert [first.url, second.url] == ['https://example.com/b', 'https://example.com/a']
+
+
+@pytest.mark.parametrize(
+    ('known', 'looked_up'),
+    [
+        pytest.param(False, ['https://example.com/stored', 'https://example.com/1'], id='looked-up'),
+        pytest.param(True, ['https://example.com/1'], id='known'),
+    ],
+)
+async def test_deferred_limit_skips_stored_requests(
+    monkeypatch: pytest.MonkeyPatch, looked_up: list[str], *, known: bool
+) -> None:
+    """With `max_new_requests`, deferred adds look up only unknown requests, and a stored one doesn't count."""
+    rq = await RequestQueue.open()
+    await rq.add_request('https://example.com/stored')
+    stored = await rq.fetch_next_request()
+    assert stored is not None
+    await rq.mark_request_as_handled(stored)
+    if not known:
+        rq = RequestQueue(rq._backend, id=rq.id, name=rq.name)
+    get_request = AsyncMock(wraps=rq._backend.get_request)
+    monkeypatch.setattr(rq._backend, 'get_request', get_request)
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    with transaction.activate():
+        result = await rq.add_requests(
+            ['https://example.com/stored', 'https://example.com/1', 'https://example.com/2'], max_new_requests=1
+        )
+        await transaction.commit()
+
+    assert [
+        (request.unique_key, request.was_already_present, request.was_already_handled)
+        for request in result.processed_requests
+    ] == [('https://example.com/stored', True, True), ('https://example.com/1', False, False)]
+    assert [request.url for request in result.requests_over_limit] == ['https://example.com/2']
+    assert [call.args[0] for call in get_request.await_args_list] == looked_up
+    assert await rq.get_total_count() == 2
+
+
+async def test_deferred_readds_not_counted() -> None:
+    """Deferred adds of requests that the queue knows report their state and don't change the counts of the queue."""
+    rq = await RequestQueue.open()
+    await rq.add_requests(['https://example.com/handled', 'https://example.com/pending'])
+    handled = await rq.fetch_next_request()
+    assert handled is not None
+    await rq.mark_request_as_handled(handled)
+
+    with StorageTransaction(defer_request_queue_adds=True).activate():
+        single_result = await rq.add_request('https://example.com/handled')
+        batch_result = await rq.add_requests(['https://example.com/pending'])
+
+        assert await rq.get_total_count() == 2
+        assert await rq.get_pending_count() == 1
+
+    assert single_result is not None
+    assert [
+        (request.unique_key, request.was_already_present, request.was_already_handled)
+        for request in [single_result, *batch_result.processed_requests]
+    ] == [('https://example.com/handled', True, True), ('https://example.com/pending', True, False)]
+
+
+async def test_deferred_adds_skip_lookup_without_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without `max_new_requests`, deferred adds don't look up the queue."""
+    rq = await RequestQueue.open()
+    get_request = AsyncMock(wraps=rq._backend.get_request)
+    monkeypatch.setattr(rq._backend, 'get_request', get_request)
+
+    with StorageTransaction(defer_request_queue_adds=True).activate():
+        await rq.add_requests(['https://example.com/1'])
+
+    get_request.assert_not_awaited()
+
+
+async def test_deferred_add_closed_in_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deferred add whose transaction closes during the lookup adds the requests to the queue right away."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    def close_transaction(_unique_key: str) -> None:
+        transaction.rollback()
+
+    monkeypatch.setattr(rq._backend, 'get_request', AsyncMock(side_effect=close_transaction))
+
+    with transaction.activate():
+        result = await rq.add_requests(['https://example.com/1', 'https://example.com/2'], max_new_requests=1)
+
+    assert [request.unique_key for request in result.processed_requests] == ['https://example.com/1']
+    assert [request.url for request in result.requests_over_limit] == ['https://example.com/2']
+    assert await rq.get_total_count() == 1
+
+
+async def test_deferred_add_closed_keeps_batch_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deferred add whose transaction closes during the lookup adds the requests in batches of its `batch_size`."""
+    rq = await RequestQueue.open()
+    transaction = StorageTransaction(defer_request_queue_adds=True)
+
+    def close_transaction(_unique_key: str) -> None:
+        transaction.rollback()
+
+    monkeypatch.setattr(rq._backend, 'get_request', AsyncMock(side_effect=close_transaction))
+    add_batch = AsyncMock(wraps=rq._backend.add_batch_of_requests)
+    monkeypatch.setattr(rq._backend, 'add_batch_of_requests', add_batch)
+
+    with transaction.activate():
+        await rq.add_requests([f'https://example.com/{index}' for index in range(3)], batch_size=1, max_new_requests=3)
+
+    assert add_batch.await_count == 3
 
 
 async def test_rq_adds_right_away_by_default() -> None:

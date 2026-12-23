@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from crawlee.request_loaders import RequestLoader
     from crawlee.storage_backends.models import ProcessedRequest
 
-    from ._types import PacingSignal, RequestSourceStatus
+    from ._types import AddRequestsResult, PacingSignal, RequestSourceStatus
 
 
 logger = getLogger(__name__)
@@ -132,7 +132,8 @@ class RequestManagerTandem(RequestManager):
         wait_time_between_batches: timedelta = timedelta(seconds=1),
         wait_for_all_requests_to_be_added: bool = False,
         wait_for_all_requests_to_be_added_timeout: timedelta | None = None,
-    ) -> None:
+        max_new_requests: int | None = None,
+    ) -> AddRequestsResult:
         return await self._read_write_manager.add_requests(
             requests,
             forefront=forefront,
@@ -140,6 +141,7 @@ class RequestManagerTandem(RequestManager):
             wait_time_between_batches=wait_time_between_batches,
             wait_for_all_requests_to_be_added=wait_for_all_requests_to_be_added,
             wait_for_all_requests_to_be_added_timeout=wait_for_all_requests_to_be_added_timeout,
+            max_new_requests=max_new_requests,
         )
 
     @override
