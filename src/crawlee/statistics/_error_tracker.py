@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import traceback
 from collections import Counter, defaultdict
+from datetime import timedelta
+from functools import partial
 from itertools import zip_longest
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from crawlee._utils.wait import wait_for
 from crawlee.statistics._error_snapshotter import ErrorSnapshotter
 
 if TYPE_CHECKING:
@@ -23,6 +26,9 @@ logger = getLogger(__name__)
 
 class ErrorTracker:
     """Track errors and aggregates their counts by similarity."""
+
+    # Longer than the 30 seconds after which Playwright gives up on a screenshot, so that the HTML is still saved.
+    _SNAPSHOT_TIMEOUT = timedelta(minutes=1)
 
     def __init__(
         self,
@@ -99,8 +105,17 @@ class ErrorTracker:
     ) -> None:
         if self.error_snapshotter:
             try:
-                await self.error_snapshotter.capture_snapshot(
-                    error_message=error_message, file_and_line=file_and_line, context=context
+                await wait_for(
+                    partial(
+                        self.error_snapshotter.capture_snapshot,
+                        error_message=error_message,
+                        file_and_line=file_and_line,
+                        context=context,
+                    ),
+                    timeout=self._SNAPSHOT_TIMEOUT,
+                    timeout_message=(
+                        f'Capturing the snapshot timed out after {self._SNAPSHOT_TIMEOUT.total_seconds()} seconds'
+                    ),
                 )
             except Exception:
                 logger.exception('Error when trying to collect error snapshot for exception: %s', error_message)

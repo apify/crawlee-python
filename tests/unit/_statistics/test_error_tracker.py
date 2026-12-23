@@ -200,6 +200,24 @@ async def test_statistics_reset_keeps_error_snapshots(monkeypatch: pytest.Monkey
     assert capture_snapshot.await_count == 2
 
 
+@pytest.mark.parametrize(
+    'tracker_name',
+    [
+        pytest.param('error_tracker', id='failed-request'),
+        pytest.param('error_tracker_retry', id='retried-attempt'),
+    ],
+)
+async def test_snapshots_saved_to_named_store(tracker_name: str) -> None:
+    """Both error trackers save their snapshots to the store named by `persist_state_kvs_name`."""
+    statistics = Statistics.with_default_state(save_error_snapshots=True, persist_state_kvs_name='snapshots')
+    context = Mock(get_snapshot=AsyncMock(return_value=PageSnapshot(html='<p>Page</p>')))
+
+    await getattr(statistics, tracker_name).add(ValueError('Some value error'), context=context)
+
+    kvs = await KeyValueStore.open(name='snapshots')
+    assert len([key async for key in kvs.iterate_keys()]) == 1
+
+
 async def test_snapshot_store_taken_at_creation() -> None:
     """An error snapshot goes to the storage backend of the service locator active when the snapshotter is created."""
     storage_backend = MemoryStorageBackend()
