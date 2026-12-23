@@ -11,14 +11,13 @@ from bs4 import BeautifulSoup
 from parsel import Selector
 from playwright.async_api import Frame, async_playwright
 
-from crawlee.crawlers._playwright._snapshot import take_page_snapshot
+from crawlee.crawlers._playwright._snapshot import PageSnapshot, take_page_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from playwright.async_api import Page
 
-    from crawlee.crawlers._playwright._snapshot import PageSnapshot
 
 PAGE = """
 <html>
@@ -63,6 +62,10 @@ async def _parse_with_lxml_soup(text: str) -> BeautifulSoup:
 
 async def _parse_with_html_parser_soup(text: str) -> BeautifulSoup:
     return BeautifulSoup(text, 'html.parser')
+
+
+async def _parse_with_html5lib_soup(text: str) -> BeautifulSoup:
+    return BeautifulSoup(text, 'html5lib')
 
 
 async def _parse_as_text(text: str) -> str:
@@ -194,6 +197,7 @@ async def test_noscript_matches_page_content(page: Page) -> None:
         pytest.param(_parse_with_parsel, id='parsel'),
         pytest.param(_parse_with_lxml_soup, id='beautifulsoup-lxml'),
         pytest.param(_parse_with_html_parser_soup, id='beautifulsoup-html.parser'),
+        pytest.param(_parse_with_html5lib_soup, id='beautifulsoup-html5lib'),
     ],
 )
 @pytest.mark.parametrize(
@@ -205,22 +209,44 @@ async def test_noscript_matches_page_content(page: Page) -> None:
         pytest.param(
             '<p>one</p><noscript><body><b>n</b></noscript><p>two</p>', ['p', 'noscript', 'p'], id='stray-body-tag'
         ),
+        pytest.param('<noscript></body></noscript>one <b>two</b> three', ['noscript', 'b'], id='text-after-body'),
     ],
 )
 async def test_iframe_content_stays_in_replacement(page: Page, parse_text: Any, body: str, expected: list[str]) -> None:
-    """Test that the whole body of an iframe ends up as children of the replacement, and the page after it stays."""
+    """Test that the whole body of an iframe ends up in the replacement, and the page after it stays as it is."""
     await _load(page, f'<html><body><iframe srcdoc="<body>{body}</body>"></iframe><p id=after>After</p></body></html>')
-    parsed = await (await _snapshot(page)).parse(parse_text)
+    snapshot = await _snapshot(page)
+    parsed = await snapshot.parse(parse_text)
+    expected_text = await parse_text(f'<html><body>{snapshot.iframe_contents["0"]}</body></html>')
 
     if isinstance(parsed, Selector):
         children = [element.root.tag for element in parsed.css('.crawlee-iframe-replacement > *')]
+        text = ''.join(parsed.css('.crawlee-iframe-replacement ::text').getall())
+        assert text == ''.join(expected_text.css('html ::text').getall())
         assert parsed.css('#after::text').get() == 'After'
         assert len(parsed.css('html')) == 1
+        assert len(parsed.css('body')) == 1
     else:
         children = [element.name for element in parsed.select('.crawlee-iframe-replacement > *')]
+        assert parsed.select_one('.crawlee-iframe-replacement').get_text() == expected_text.get_text()
         assert parsed.select_one('#after').get_text() == 'After'
-        assert len(parsed.select('html')) <= 1
+        assert len(parsed.select('html')) == 1
     assert children == expected
+
+
+async def test_iframe_with_trusted_types_is_read(page: Page) -> None:
+    """Test that the content of an iframe whose document enforces Trusted Types is read."""
+    csp = "<meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;require-trusted-types-for 'script'&quot;>"
+    body = '<body><noscript><p>n</p></noscript><p id=in-frame>Inside</p></body>'
+    await _load(page, f'<html><body><iframe srcdoc="{csp}{body}"></iframe></body></html>')
+    assert 'TrustedHTML' in await page.frames[1].evaluate(
+        "() => { try { document.body.innerHTML = '<p></p>'; return ''; } catch (error) { return error.message; } }"
+    )
+    selector = await (await _snapshot(page)).parse(_parse_with_parsel)
+
+    assert selector.css('.crawlee-iframe-replacement > #in-frame::text').get() == 'Inside'
+    assert selector.css('.crawlee-iframe-replacement > noscript').get() is not None
+    assert selector.css('iframe').get() is None
 
 
 async def test_other_parse_results_get_the_replaced_html(page: Page) -> None:
@@ -230,6 +256,19 @@ async def test_other_parse_results_get_the_replaced_html(page: Page) -> None:
     assert '<div class="crawlee-iframe-replacement"><p id="in-frame">Inside iframe</p></div>' in text
     assert text.count('<div class="crawlee-iframe-replacement">') == 3
     assert 'data-crawlee-iframe' not in text
+
+
+def test_replaced_html_with_greater_than_in_attribute() -> None:
+    """Test that an iframe is replaced when an attribute value holds a `>`, which older browsers don't escape."""
+    snapshot = PageSnapshot(
+        html='<p><iframe title="a > b" data-mark="0"></iframe><iframe data-mark="1" title="c > d"></iframe></p>',
+        iframe_attribute='data-mark',
+        iframe_contents={'0': 'zero', '1': 'one'},
+    )
+
+    assert snapshot.html_with_iframe_contents() == (
+        '<p><div class="crawlee-iframe-replacement">zero</div><div class="crawlee-iframe-replacement">one</div></p>'
+    )
 
 
 async def test_iframe_without_body(page: Page) -> None:
