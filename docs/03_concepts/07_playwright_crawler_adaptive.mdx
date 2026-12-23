@@ -90,6 +90,8 @@ To control which pages are crawled by which method you can use following argumen
 
 `should_propagate_error` - Is an optional synchronous or asynchronous callback called only when a static sub crawler run raises an exception (not during rendering type detection). It receives the unwrapped exception and the crawling context. When it returns `True`, the error propagates into normal retry and failure handling instead of falling back to the browser sub crawler. By default, errors fall back to the browser sub crawler, except a pipeline interruption, such as a redirect outside the enqueue strategy, which stops processing the request, and a <ApiLink to="class/MissingRouteError">`MissingRouteError`</ApiLink>, which fails it. Neither calls `should_propagate_error` or the browser sub crawler.
 
+An error in `result_checker`, `should_propagate_error` or the `predict()` method of the predictor fails the request, and the crawler retries it. Only an error in `should_propagate_error` marks the session as bad, since the static run has already failed by then. An error in `result_comparator` or the `store_result()` method of the predictor is logged as a warning, and the request keeps its result. The same goes for `result_checker` when it's called in place of `result_comparator`. A <ApiLink to="class/CriticalError">`CriticalError`</ApiLink> from any of them ends the crawl.
+
 See the following example about how to pass prediction related arguments:
 
 <CodeBlock className="language-python">

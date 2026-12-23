@@ -151,10 +151,14 @@ class HttpClientStatusCodeError(HttpStatusCodeError, NonRetryableError):
 class RequestHandlerError(Exception, Generic[TCrawlingContext]):
     """Wraps an exception thrown from a request handler (router) and extends it with crawling context."""
 
-    def __init__(self, wrapped_exception: Exception, crawling_context: TCrawlingContext) -> None:
+    def __init__(
+        self, wrapped_exception: Exception, crawling_context: TCrawlingContext, *, mark_session_bad: bool = True
+    ) -> None:
         super().__init__()
         self.wrapped_exception = wrapped_exception
         self.crawling_context = crawling_context
+        self.mark_session_bad = mark_session_bad
+        """Whether the error can count against the session of the request."""
 
 
 @docs_group('Errors')
