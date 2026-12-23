@@ -172,6 +172,44 @@ async def test_iframe_in_paragraph_keeps_paragraph(page: Page, parse_text: Any) 
         assert list(parsed.select_one('#paragraph').strings)[-1].strip() == 'after'
 
 
+async def test_noscript_matches_page_content(page: Page) -> None:
+    """Test that the content of `<noscript>` comes out as in `page.content()`, without escaping."""
+    await _load(page, '<html><body><noscript><img src="/a.jpg"></noscript><div id="host"></div></body></html>')
+    await page.evaluate(
+        """document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
+            '<noscript><img src="/b.jpg"></noscript>'"""
+    )
+    snapshot = await _snapshot(page)
+    selector = await snapshot.parse(_parse_with_parsel)
+
+    assert selector.css('body > noscript img::attr(src)').get() == '/a.jpg'
+    assert selector.css('#host > noscript img::attr(src)').get() == '/b.jpg'
+    assert '&lt;img' not in snapshot.html
+    assert (await _snapshot(page, ignore_shadow_roots=True, ignore_iframes=True)).html == await page.content()
+
+
+@pytest.mark.parametrize(
+    'parse_text',
+    [
+        pytest.param(_parse_with_parsel, id='parsel'),
+        pytest.param(_parse_with_lxml_soup, id='beautifulsoup-lxml'),
+        pytest.param(_parse_with_html_parser_soup, id='beautifulsoup-html.parser'),
+    ],
+)
+async def test_stray_end_tag_in_iframe_stays_in_replacement(page: Page, parse_text: Any) -> None:
+    """Test that an end tag in the content of an iframe can't close the replacement or drop what follows it."""
+    srcdoc = '<body><noscript></div></noscript><p id=in-frame>Inside iframe</p></body>'
+    await _load(page, f'<html><body><iframe srcdoc="{srcdoc}"></iframe><p id="after">After</p></body></html>')
+    parsed = await (await _snapshot(page)).parse(parse_text)
+
+    if isinstance(parsed, Selector):
+        assert parsed.css('.crawlee-iframe-replacement > #in-frame::text').get() == 'Inside iframe'
+        assert parsed.css('#after::text').get() == 'After'
+    else:
+        assert parsed.select_one('.crawlee-iframe-replacement > #in-frame').get_text() == 'Inside iframe'
+        assert parsed.select_one('#after').get_text() == 'After'
+
+
 async def test_other_parse_results_get_the_replaced_html(page: Page) -> None:
     """Test that a parser with a result that can't be changed gets the HTML with the iframes replaced."""
     text = await (await _snapshot(page)).parse(_parse_as_text)

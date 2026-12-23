@@ -65,9 +65,22 @@ _SNAPSHOT_SCRIPT = """
         iframes.forEach((iframe) => iframe.removeAttribute(attribute));
     }
 
+    // The copy has no scripting, so its serializer would escape the raw text of each `<noscript>` element. The text is
+    // swapped for a comment and put back after serializing, so `<noscript>` comes out as in `page.content()`.
+    const noscripts = [];
+    for (const element of root.querySelectorAll('noscript')) {
+        if (element.children.length === 0) {
+            const text = element.textContent;
+            element.replaceChildren(copy.createComment(`${attribute}-noscript-${noscripts.length}`));
+            noscripts.push(text);
+        }
+    }
+    const marker = new RegExp(`<!--${attribute}-noscript-([0-9]+)-->`, 'g');
+    const html = root.outerHTML.replace(marker, (_, index) => noscripts[Number(index)]);
+
     // Same doctype handling as `page.content()`.
     const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '';
-    return { html: doctype + root.outerHTML, iframes };
+    return { html: doctype + html, iframes };
 }
 """
 
@@ -124,12 +137,16 @@ def _replace_in_beautifulsoup(parsed: object, snapshot: PageSnapshot) -> bool:
 
     for iframe in parsed.find_all('iframe', attrs={snapshot.iframe_attribute: True}):
         key = str(iframe[snapshot.iframe_attribute])
-        fragment = BeautifulSoup(_replacement_html(snapshot.iframe_contents[key]), parsed.builder.NAME)
-        replacement = fragment.find('div', class_=IFRAME_REPLACEMENT_CLASS)
-        if replacement is None:
-            del iframe[snapshot.iframe_attribute]
-            continue
-        iframe.replace_with(replacement.extract())
+        # The content is parsed on its own, so a stray end tag in it can't close the replacement element.
+        fragment = BeautifulSoup(snapshot.iframe_contents[key], parsed.builder.NAME)
+        if fragment.body is None:
+            nodes = list(fragment.contents)
+        else:
+            # Builders that make a whole document can move some elements, such as `<noscript>`, into `<head>`.
+            nodes = [*(fragment.head.contents if fragment.head else []), *fragment.body.contents]
+        replacement = parsed.new_tag('div', attrs={'class': IFRAME_REPLACEMENT_CLASS})
+        replacement.extend([node.extract() for node in nodes])
+        iframe.replace_with(replacement)
     return True
 
 
@@ -144,7 +161,13 @@ def _replace_in_parsel(parsed: object, snapshot: PageSnapshot) -> bool:
 
     for iframe in parsed.root.xpath(f'//iframe[@{snapshot.iframe_attribute}]'):
         key = iframe.get(snapshot.iframe_attribute)
-        replacement = lxml_html.fragment_fromstring(_replacement_html(snapshot.iframe_contents[key]))
+        replacement = lxml_html.Element('div', {'class': IFRAME_REPLACEMENT_CLASS})
+        # The content is parsed on its own, so a stray end tag in it can't close the replacement element.
+        for node in lxml_html.fragments_fromstring(snapshot.iframe_contents[key]):
+            if isinstance(node, str):
+                replacement.text = node
+            else:
+                replacement.append(node)
         # The text after an element belongs to the element in lxml, so it moves to the replacement.
         replacement.tail = iframe.tail
         iframe.getparent().replace(iframe, replacement)
