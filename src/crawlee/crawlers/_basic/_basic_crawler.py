@@ -319,6 +319,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     """IDs of live crawlers, mapped to the identity of the crawler holding each. Explicit and generated IDs share this
     namespace."""
 
+    __generated_ids_with_state: ClassVar[set[str]] = set()
+    """Generated IDs of the crawlers that have used `use_state`. Destroying a crawler doesn't remove its ID, since its
+    saved state still depends on the creation order."""
+
     _SAFE_MIGRATION_WAIT = timedelta(seconds=20)
     """How long a migration, an abort or Ctrl+C waits for the requests in progress."""
 
@@ -1302,8 +1306,25 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         self,
         default_value: MutableMapping[str, JsonSerializable] | None = None,
     ) -> MutableMapping[str, JsonSerializable]:
+        self._warn_about_state_of_generated_ids()
         kvs = await self.get_key_value_store()
         return await kvs.get_auto_saved_value(f'{self._CRAWLEE_STATE_KEY}_{self._id}', default_value)
+
+    def _warn_about_state_of_generated_ids(self) -> None:
+        """Warn when this is not the first crawler without an explicit `id` that uses `use_state`."""
+        if self.__identity.has_explicit_id:
+            return
+
+        BasicCrawler.__generated_ids_with_state.add(self._id)
+
+        if len(BasicCrawler.__generated_ids_with_state) > 1:
+            self._logger_once.log(
+                'Multiple crawlers without an `id` call `use_state`. Their saved states are told apart only by the '
+                'creation order of the crawlers, so a different order on the next run can load the state of another '
+                'crawler. Pass a unique `id` to each crawler that uses `use_state`.',
+                key='use_state_without_id',
+                level=logging.WARNING,
+            )
 
     async def _save_crawler_state(self) -> None:
         store = await self.get_key_value_store()
