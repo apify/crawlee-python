@@ -12,6 +12,7 @@ import impit
 import pytest
 from bs4 import Tag
 from parsel import Selector
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from typing_extensions import override
 
 from crawlee import ConcurrencySettings, Request
@@ -1169,6 +1170,89 @@ async def test_adaptive_context_parse_with_static_parser_parsel(test_urls: list[
             call(expected_h2_tag),  # Playwright waited for h2 to appear.
         ]
     )
+
+
+@pytest.mark.parametrize(
+    ('ignore_shadow_roots', 'ignore_iframes', 'expected'),
+    [
+        pytest.param(False, False, {'shadow': ['Inside shadow'], 'iframe': ['Inside iframe'], 'tags': 0}, id='default'),
+        pytest.param(True, False, {'shadow': [], 'iframe': ['Inside iframe'], 'tags': 0}, id='ignore-shadow-roots'),
+        pytest.param(False, True, {'shadow': ['Inside shadow'], 'iframe': [], 'tags': 1}, id='ignore-iframes'),
+    ],
+)
+async def test_adaptive_context_parse_with_static_parser_shadow_roots_and_iframes(
+    server_url: URL, *, ignore_shadow_roots: bool, ignore_iframes: bool, expected: dict[str, Any]
+) -> None:
+    """Test that `parse_with_static_parser` sees shadow roots and iframes, unless the crawler ignores them."""
+    content = """
+<div id="host"></div>
+<iframe srcdoc="<p id='in-frame'>Inside iframe</p>"></iframe>
+<script>
+    document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<p id="in-shadow">Inside shadow</p>';
+</script>
+"""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        max_request_retries=1,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['client only']), detection_probability_recommendation=cycle([0])
+        ),
+        ignore_shadow_roots=ignore_shadow_roots,
+        ignore_iframes=ignore_iframes,
+    )
+    results: dict[str, Any] = {}
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        await context.page.frames[-1].wait_for_selector('#in-frame')
+        parsed = await context.parse_with_static_parser()
+        results['shadow'] = parsed.css('#host > #in-shadow::text').getall()
+        results['iframe'] = parsed.css('.crawlee-iframe-replacement > #in-frame::text').getall()
+        results['tags'] = len(parsed.css('iframe'))
+
+    await crawler.run([str(server_url.with_path('echo_content').with_query(content=content))])
+
+    assert results == expected
+
+
+async def test_adaptive_context_selector_helpers_ignore_iframes(server_url: URL) -> None:
+    """Test that `wait_for_selector` and `query_selector_*` only match the main document, like Playwright locators."""
+    content = """
+<iframe srcdoc="<h1>Iframe heading</h1><div class='content'>Iframe content</div>"></iframe>
+<iframe srcdoc="<p>Other iframe</p>"></iframe>
+<script>
+    setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<h1>Main heading</h1>'), 300);
+</script>
+"""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        max_request_retries=1,
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['client only']), detection_probability_recommendation=cycle([0])
+        ),
+    )
+    results: dict[str, Any] = {}
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        for frame in context.page.frames[1:]:
+            await frame.wait_for_load_state()
+        try:
+            await context.wait_for_selector('.content', timeout=timedelta(seconds=1))
+        except PlaywrightTimeoutError:
+            results['wait_for_selector'] = 'timeout'
+        heading = await context.query_selector_one('h1', timeout=timedelta(seconds=5))
+        results['query_selector_one'] = heading.css('::text').get() if heading else None
+        results['query_selector_all'] = len(await context.query_selector_all('iframe'))
+        parsed = await context.parse_with_static_parser('h1')
+        results['parse_with_static_parser'] = parsed.css('.crawlee-iframe-replacement > h1::text').getall()
+
+    await crawler.run([str(server_url.with_path('echo_content').with_query(content=content))])
+
+    assert results == {
+        'wait_for_selector': 'timeout',
+        'query_selector_one': 'Main heading',
+        'query_selector_all': 2,
+        'parse_with_static_parser': ['Iframe heading'],
+    }
 
 
 async def test_adaptive_context_helpers_on_changed_selector(test_urls: list[str]) -> None:
