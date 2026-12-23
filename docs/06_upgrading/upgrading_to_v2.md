@@ -1636,6 +1636,12 @@ In v1, `RequestQueue.purge()` worked around a storage backend that didn't suppor
 
 `RequestQueue.add_requests()` and `RequestQueue.add_request()` no longer try again the requests that the storage backend didn't process. They log a warning for them. `SqlStorageBackend` and `RedisStorageBackend` try the requests that failed with a transient error again up to 5 times, waiting 1 second before the first retry, 2 seconds before the second, and so on. In v1, `RequestQueue.add_requests()` retried them up to 5 times and waited `wait_time_between_batches` times the number of the attempt, so `crawler.add_requests()`, which passes no pause by default, retried at once. A custom request queue backend that can fail for a moment, such as over the network, should try the requests again itself.
 
+### `RequestQueue` doesn't send known requests again
+
+`RequestQueue` remembers up to a million requests that it added, reclaimed or marked as handled. Adding one of them again doesn't call the storage backend, unless the request isn't handled yet and `forefront=True` has to move it to the front. In v1, every add went to the storage backend.
+
+When several clients share a queue, a client doesn't notice that another one purged or dropped it, so adding a request it already knows can have no effect. After you purge or drop a shared queue, restart its other clients. For a request that another client handled, the result of `RequestQueue.add_request()` can also say `was_already_handled=False`.
+
 ### `SitemapRequestLoader` and requests in progress
 
 `SitemapRequestLoader.mark_request_as_handled` now raises a `ValueError` for a request that the loader isn't processing, such as one it never returned or one that's already handled. Crawlee JS raises in the same case. In v1, such a call did nothing.

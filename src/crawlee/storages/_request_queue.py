@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
+from cachetools import LRUCache
 from typing_extensions import override
 
 from crawlee import service_locator
@@ -18,7 +19,7 @@ from ._transaction import active_storage_transaction, reject_in_storage_transact
 from ._utils import validate_storage_name
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Sequence
 
     from crawlee import Request
     from crawlee.configuration import Configuration
@@ -30,6 +31,16 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 _BACKGROUND_BATCH_ERROR_MESSAGE = 'Failed to add a batch of requests to the request queue in the background'
+
+_MAX_KNOWN_REQUESTS = 1_000_000
+"""The maximum number of requests that a queue remembers as stored by the storage backend."""
+
+
+class _KnownRequest(NamedTuple):
+    """What a queue remembers about a request that the storage backend already has."""
+
+    id: str | None
+    was_already_handled: bool
 
 
 @docs_group('Storages')
@@ -43,6 +54,11 @@ class RequestQueue(Storage, RequestManager):
     Request queue maintains the state of each URL to be crawled, tracking whether it has been processed,
     is currently being handled, or is waiting in the queue. Each URL in the queue is uniquely identified
     by a `unique_key` property, which prevents duplicate processing unless explicitly configured otherwise.
+
+    The queue remembers up to a million requests that it added, reclaimed or marked as handled. Adding one of them again
+    doesn't call the storage backend, unless `forefront=True` has to move it to the front. When several clients share
+    the queue, it doesn't notice that another client purged or dropped it, so adding such a request again can have no
+    effect. It also doesn't notice that another client handled one, so `add_request` can report it as not handled yet.
 
     The class supports both breadth-first and depth-first crawling strategies through its `forefront` parameter
     when adding requests. It also provides mechanisms for error handling and request reclamation when
@@ -92,6 +108,9 @@ class RequestQueue(Storage, RequestManager):
 
         self._add_requests_tasks = list[asyncio.Task]()
         """A list of tasks for adding requests to the queue."""
+
+        self._known_requests: LRUCache[str, _KnownRequest] = LRUCache(maxsize=_MAX_KNOWN_REQUESTS)
+        """The requests that the storage backend already has, by unique key."""
 
         self._expected_request_processing_time = timedelta(0)
         """The longest expected processing time passed to the backend since the last purge."""
@@ -162,12 +181,21 @@ class RequestQueue(Storage, RequestManager):
         storage_instance_manager = service_locator.storage_instance_manager
         storage_instance_manager.remove_from_cache(self)
 
-        await self._backend.drop()
+        try:
+            await self._backend.drop()
+        finally:
+            self._forget_known_requests()
 
     @override
     async def purge(self) -> None:
         reject_in_storage_transaction('`RequestQueue.purge()`')
-        await self._backend.purge()
+        # An add during the purge has to reach the storage backend, which may have already removed the request.
+        self._forget_known_requests()
+        try:
+            await self._backend.purge()
+        finally:
+            # The purge may have removed requests added since, also when it failed midway.
+            self._forget_known_requests()
         self._expected_request_processing_time = timedelta(0)
 
     @override
@@ -184,6 +212,15 @@ class RequestQueue(Storage, RequestManager):
             was_already_present = transaction.record_request_queue_add(self, request, forefront=forefront)
             return ProcessedRequest(
                 unique_key=request.unique_key, was_already_present=was_already_present, was_already_handled=False
+            )
+
+        known_request = self._get_known_request(request, forefront=forefront)
+        if known_request is not None:
+            return ProcessedRequest(
+                id=known_request.id,
+                unique_key=request.unique_key,
+                was_already_present=True,
+                was_already_handled=known_request.was_already_handled,
             )
 
         # Route through `_process_batch` so a single add warns about an unprocessed request just like a batched one.
@@ -223,6 +260,11 @@ class RequestQueue(Storage, RequestManager):
             for request in transformed_requests:
                 transaction.record_request_queue_add(self, request, forefront=forefront)
             return
+
+        # Left out before batching, so that known requests don't make up batches with a pause after each.
+        transformed_requests = [
+            request for request in transformed_requests if self._get_known_request(request, forefront=forefront) is None
+        ]
 
         wait_time_secs = wait_time_between_batches.total_seconds()
 
@@ -361,7 +403,9 @@ class RequestQueue(Storage, RequestManager):
         reject_in_storage_transaction('`RequestQueue.mark_request_as_handled()`')
         handled_at = request.handled_at or datetime.now(UTC)
         request_copy = request.model_copy(update={'handled_at': handled_at})
-        processed_request = await self._backend.mark_request_as_handled(request_copy)
+        processed_request = await self._remember_result(
+            request, self._backend.mark_request_as_handled(request_copy), was_already_handled=True
+        )
         if processed_request is not None:
             request.handled_at = handled_at
         return processed_request
@@ -391,7 +435,9 @@ class RequestQueue(Storage, RequestManager):
             RuntimeError: If called inside a storage transaction.
         """
         reject_in_storage_transaction('`RequestQueue.reclaim_request()`')
-        return await self._backend.reclaim_request(request, forefront=forefront)
+        return await self._remember_result(
+            request, self._backend.reclaim_request(request, forefront=forefront), was_already_handled=False
+        )
 
     @override
     def record_pacing_signal(self, signal: PacingSignal) -> bool:
@@ -453,6 +499,39 @@ class RequestQueue(Storage, RequestManager):
         """
         return await self._backend.extend_request_processing_time(request, delta)
 
+    def _get_known_request(self, request: Request, *, forefront: bool) -> _KnownRequest | None:
+        """Return the known request if adding it again changes nothing in the queue."""
+        known_request = self._known_requests.get(request.unique_key)
+
+        # A forefront add moves a request that isn't handled yet to the front.
+        if known_request is not None and forefront and not known_request.was_already_handled:
+            return None
+
+        return known_request
+
+    async def _remember_result(
+        self, request: Request, backend_call: Awaitable[ProcessedRequest | None], *, was_already_handled: bool
+    ) -> ProcessedRequest | None:
+        """Await a call that marks or reclaims the request, and remember the request in its new state.
+
+        The state isn't read from the result, since a storage backend can return the one from before the call.
+        """
+        known_requests = self._known_requests
+        processed_request = None
+        try:
+            processed_request = await backend_call
+        finally:
+            if processed_request is not None:
+                known_requests[request.unique_key] = _KnownRequest(processed_request.id, was_already_handled)
+            else:
+                # The call may have changed the request before it failed, such as on a timeout.
+                known_requests.pop(request.unique_key, None)
+        return processed_request
+
+    def _forget_known_requests(self) -> None:
+        """Replace the known requests, so that a call that's still running doesn't add removed requests to them."""
+        self._known_requests = LRUCache(maxsize=_MAX_KNOWN_REQUESTS)
+
     async def _process_batch(
         self,
         batch: Sequence[Request],
@@ -460,7 +539,16 @@ class RequestQueue(Storage, RequestManager):
         forefront: bool = False,
     ) -> AddRequestsResponse:
         """Add a batch of requests and warn about the ones that the storage backend didn't add."""
+        known_requests = self._known_requests
         response = await self._backend.add_batch_of_requests(batch, forefront=forefront)
+
+        for processed_request in response.processed_requests:
+            known_request = known_requests.get(processed_request.unique_key)
+            # A request marked as handled during the call stays so, since the backend may have answered before the mark.
+            if known_request is None or not known_request.was_already_handled:
+                known_requests[processed_request.unique_key] = _KnownRequest(
+                    processed_request.id, processed_request.was_already_handled
+                )
 
         request_count = len(batch) - len(response.unprocessed_requests)
         if request_count:
