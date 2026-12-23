@@ -17,7 +17,7 @@ class Glob:
 
     def __init__(self, glob: str) -> None:
         self.glob = glob
-        self.regexp = re.compile(_translate(self.glob, recursive=True), re.IGNORECASE)
+        self.regexp = re.compile(_translate(self.glob, recursive=True, seps=('/',), empty_segments=True), re.IGNORECASE)
 
 
 def matches_url_pattern(pattern: re.Pattern[Any] | Glob, url: str) -> bool:
@@ -46,7 +46,12 @@ def check_url_patterns(
 
 
 def _translate(
-    pat: str, *, recursive: bool = False, include_hidden: bool = False, seps: Sequence[str] | None = None
+    pat: str,
+    *,
+    recursive: bool = False,
+    include_hidden: bool = False,
+    seps: Sequence[str] | None = None,
+    empty_segments: bool = False,
 ) -> str:
     """Translate a pathname with shell wildcards to a regular expression.
 
@@ -59,6 +64,9 @@ def _translate(
     If a sequence of separator characters is given to `seps`, they will be
     used to split the pattern into segments and match path separators. If not
     given, os.path.sep and os.path.altsep (where available) are used.
+
+    If `empty_segments` is true, '**' also matches empty segments, such as the one between the slashes of `https://`.
+    The standard library has no such option.
 
     HACK: This function is copied from CPython stdlib source. It will be released in Python 3.13 as `glob.translate`
     """
@@ -76,7 +84,7 @@ def _translate(
     else:
         one_last_segment = f'[^{escaped_seps}.]{not_sep}*'
         one_segment = f'{one_last_segment}{any_sep}'
-        any_segments = f'(?:{one_segment})*'
+        any_segments = f'(?:(?:{one_last_segment})?{any_sep})*' if empty_segments else f'(?:{one_segment})*'
         any_last_segments = f'{any_segments}(?:{one_last_segment})?'
 
     results = []
