@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup, Tag
 from typing_extensions import override
 
 from crawlee._utils.docs import docs_group
-from crawlee._utils.html import decode_html_body, get_declared_html_encoding
+from crawlee._utils.html import decode_html_body, get_html_encoding
 from crawlee.crawlers._abstract_http import AbstractHttpParser
 
 if TYPE_CHECKING:
@@ -28,6 +28,12 @@ class BeautifulSoupParser(AbstractHttpParser[BeautifulSoup, Tag]):
         body = await response.read()
         content_type = response.headers.get('content-type')
         return await asyncio.to_thread(self._parse_body, body, content_type)
+
+    @override
+    async def parse_with_encoding(self, response: HttpResponse, encoding: str) -> BeautifulSoup:
+        body = await response.read()
+        content_type = response.headers.get('content-type')
+        return await asyncio.to_thread(self._parse_body, body, content_type, encoding)
 
     @override
     async def parse_text(self, text: str) -> BeautifulSoup:
@@ -51,8 +57,8 @@ class BeautifulSoupParser(AbstractHttpParser[BeautifulSoup, Tag]):
                 urls.append(url.strip())
         return urls
 
-    def _parse_body(self, body: bytes, content_type: str | None) -> BeautifulSoup:
-        encoding = get_declared_html_encoding(body, content_type)
+    def _parse_body(self, body: bytes, content_type: str | None, encoding: str | None = None) -> BeautifulSoup:
+        encoding = get_html_encoding(body, content_type, forced=encoding)
         if encoding is None:
             return BeautifulSoup(body, features=self._parser)
         return BeautifulSoup(decode_html_body(body, encoding), features=self._parser)

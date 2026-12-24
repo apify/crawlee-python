@@ -38,6 +38,8 @@ def mock_context(html: str, page_request: Request | None, content_type: str | No
     body = html.encode(encoding or 'utf-8', 'xmlcharrefreplace')
     return Mock(
         request=page_request or Request.from_url(_PAGE_URL),
+        _suggested_encoding=None,
+        _forced_encoding=None,
         http_response=Mock(
             headers=HttpHeaders({'Content-Type': content_type} if content_type else {}),
             read=AsyncMock(return_value=body),

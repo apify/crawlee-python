@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Generic
 
 from crawlee._utils.blocked import RETRY_CSS_SELECTORS
 from crawlee._utils.docs import docs_group
+from crawlee._utils.html import decode_html_body
 from crawlee.crawlers._types import BlockedInfo
 
 from ._http_crawling_context import TParseResult, TSelectResult
@@ -29,6 +30,21 @@ class AbstractHttpParser(ABC, Generic[TParseResult, TSelectResult]):
         Returns:
             Parsed HTTP response.
         """
+
+    async def parse_with_encoding(self, response: HttpResponse, encoding: str) -> TParseResult:
+        """Parse HTTP response whose body has the given encoding, regardless of the encoding it declares.
+
+        The default implementation decodes the body and passes it to `parse_text`. Override this method if your parser
+        needs more than the text, or doesn't decode the body.
+
+        Args:
+            response: HTTP response to be parsed.
+            encoding: Python codec to decode the response body with.
+
+        Returns:
+            Parsed HTTP response.
+        """
+        return await self.parse_text(decode_html_body(await response.read(), encoding))
 
     @abstractmethod
     async def parse_text(self, text: str) -> TParseResult:

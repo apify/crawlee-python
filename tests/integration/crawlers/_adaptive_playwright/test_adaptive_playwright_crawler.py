@@ -1574,6 +1574,33 @@ async def test_static_crawler_specific_kwargs_applied(
     assert (await crawler.get_data()).items == [{'url': 'https://example.com'}]
 
 
+async def test_static_crawler_response_encoding() -> None:
+    """The static sub crawler reads pages in the encoding set in `static_crawler_specific_kwargs`."""
+    http_client = AsyncMock(spec=IHttpClient, active=True)
+    http_client.send_request.return_value = Mock(
+        spec=HttpResponse,
+        status_code=200,
+        headers={'content-type': 'text/html; charset=utf-8'},
+        url='https://example.com',
+        read=AsyncMock(return_value='<h1>kůň</h1>'.encode('cp1250')),
+    )
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+        ),
+        static_crawler_specific_kwargs={'http_client': http_client, 'force_response_encoding': 'cp1250'},
+    )
+    page_contents = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        page_contents(context.parsed_content.css('h1::text').get(), (await context.get_snapshot()).html)
+
+    await crawler.run(['https://example.com'])
+
+    page_contents.assert_called_once_with('kůň', '<h1>kůň</h1>')
+
+
 @pytest.mark.parametrize(
     ('rendering_type', 'save_response_cookies', 'expected_cookies'),
     [

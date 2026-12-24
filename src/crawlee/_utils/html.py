@@ -191,8 +191,25 @@ def get_declared_html_encoding(body: bytes, content_type: str | None) -> str | N
     return resolve_encoding(header_charset) or _find_declared_encoding(body)
 
 
+def get_html_encoding(
+    body: bytes, content_type: str | None, *, suggested: str | None = None, forced: str | None = None
+) -> str | None:
+    """Get the Python codec to decode an HTML response body with.
+
+    Args:
+        body: The raw response body.
+        content_type: The `Content-Type` header of the response.
+        suggested: The codec to use if the body declares no encoding.
+        forced: The codec to use whatever the body declares.
+
+    Returns:
+        The codec, or `None` if the body declares no encoding and neither `suggested` nor `forced` is set.
+    """
+    return forced or get_declared_html_encoding(body, content_type) or suggested
+
+
 def decode_html_body(body: bytes, encoding: str) -> str:
-    """Decode an HTML response body with the codec from `get_declared_html_encoding`, dropping a leading U+FEFF.
+    """Decode an HTML response body with the codec from `get_html_encoding`, dropping a leading U+FEFF.
 
     Undecodable bytes are replaced with U+FFFD.
 
@@ -208,6 +225,29 @@ def resolve_encoding(label: str | None) -> str | None:
     if not label:
         return None
     return _ENCODING_BY_LABEL.get(label.lower())
+
+
+def resolve_encoding_option(name: str | None) -> str | None:
+    """Get the Python codec for an encoding name set by the user, or `None` if no name is set.
+
+    WHATWG encoding labels are resolved as browsers do. Any other name has to be a Python text encoding.
+
+    Args:
+        name: The encoding name.
+
+    Raises:
+        ValueError: If the encoding is not known.
+    """
+    if name is None:
+        return None
+    if codec := resolve_encoding(name):
+        return codec
+    try:
+        # Unlike `codecs.lookup`, decoding also rejects the codecs that don't produce text, like `base64`.
+        b'\n'.decode(name, 'replace')
+    except (LookupError, ValueError) as exc:
+        raise ValueError(f'Unknown encoding: {name!r}') from exc
+    return codecs.lookup(name).name
 
 
 def strip_html_comments(body: bytes) -> bytes:
