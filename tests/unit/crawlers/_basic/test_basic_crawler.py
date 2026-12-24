@@ -26,7 +26,7 @@ import pytest
 from crawlee import ConcurrencySettings, CrawlingRequest, Glob, service_locator
 from crawlee._log_config import CrawleeLogFormatter
 from crawlee._request import Request, RequestState
-from crawlee._types import BasicCrawlingContext, EnqueueLinksKwargs
+from crawlee._types import BasicCrawlingContext, EnqueueLinksKwargs, HttpHeaders
 from crawlee._utils.console import BORDER
 from crawlee._utils.robots import RobotsTxtFile
 from crawlee._utils.time import SharedTimeout
@@ -1744,13 +1744,162 @@ async def test_send_request_forwards_arguments_to_http_client() -> None:
         url='https://example.com',
         method='POST',
         payload=b'Hello, world!',
-        headers={'Content-Type': 'text/plain'},
+        headers=HttpHeaders({'content-type': 'text/plain'}),
         session=session,
         cookies=cookies,
         proxy_info=None,
         timeout=timeout,
         ignore_tls_errors=True,
     )
+
+
+async def _get_send_request_arguments(request: Request, **kwargs: Any) -> dict[str, Any]:
+    """Call `context.send_request` while crawling `request` and return what the HTTP client received."""
+    http_client = AsyncMock(spec=IHttpClient, active=True)
+    http_client.send_request.return_value = Mock(spec=HttpResponse)
+    crawler = BasicCrawler(http_client=http_client, max_request_retries=0)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.send_request(**kwargs)
+
+    await crawler.run([request])
+
+    http_client.send_request.assert_awaited_once()
+    return http_client.send_request.call_args.kwargs
+
+
+def _create_post_request() -> Request:
+    return Request.from_url(
+        'https://a.placeholder.com/path?page=1',
+        method='POST',
+        headers={'Authorization': 'Bearer token', 'Content-Type': 'text/plain', 'X-Custom': 'crawled'},
+        payload=b'crawled',
+    )
+
+
+@pytest.mark.parametrize(
+    ('kwargs', 'expected'),
+    [
+        pytest.param({}, {}, id='no arguments'),
+        pytest.param({'method': 'PUT'}, {'method': 'PUT'}, id='method'),
+        pytest.param(
+            {'headers': {'x-custom': 'passed', 'X-Other': 'passed'}},
+            {
+                'headers': {
+                    'authorization': 'Bearer token',
+                    'content-type': 'text/plain',
+                    'x-custom': 'passed',
+                    'x-other': 'passed',
+                }
+            },
+            id='headers are merged',
+        ),
+        pytest.param(
+            {'method': 'GET'},
+            {'method': 'GET', 'payload': None, 'headers': {'authorization': 'Bearer token', 'x-custom': 'crawled'}},
+            id='GET has no payload',
+        ),
+        pytest.param(
+            {'payload': b''},
+            {'payload': b'', 'headers': {'authorization': 'Bearer token', 'x-custom': 'crawled'}},
+            id='empty payload',
+        ),
+        pytest.param(
+            {'url': 'https://a.placeholder.com/other'},
+            {'url': 'https://a.placeholder.com/other'},
+            id='same origin keeps credentials',
+        ),
+        pytest.param(
+            {'url': 'https://b.placeholder.com/'},
+            {'url': 'https://b.placeholder.com/', 'headers': {'content-type': 'text/plain', 'x-custom': 'crawled'}},
+            id='other origin drops credentials',
+        ),
+        pytest.param(
+            {'json': {'a': [1, None]}},
+            {
+                'payload': b'{"a": [1, null]}',
+                'headers': {
+                    'authorization': 'Bearer token',
+                    'content-type': 'application/json',
+                    'x-custom': 'crawled',
+                },
+            },
+            id='json',
+        ),
+        pytest.param(
+            {'form': {'q': 'a b', 'c': '&'}, 'headers': {'Content-Type': 'custom/form'}},
+            {
+                'payload': b'q=a+b&c=%26',
+                'headers': {'authorization': 'Bearer token', 'content-type': 'custom/form', 'x-custom': 'crawled'},
+            },
+            id='form with an explicit content type',
+        ),
+        pytest.param(
+            {'params': {'q': 'a&b', 'page': 2}},
+            {'url': 'https://a.placeholder.com/path?q=a%26b&page=2'},
+            id='params replace the query',
+        ),
+        pytest.param(
+            {'auth': ('user', 'pass')},
+            {
+                'headers': {
+                    'authorization': 'Basic dXNlcjpwYXNz',
+                    'content-type': 'text/plain',
+                    'x-custom': 'crawled',
+                }
+            },
+            id='auth',
+        ),
+    ],
+)
+async def test_send_request_defaults_to_crawled_request(kwargs: dict[str, Any], expected: dict[str, Any]) -> None:
+    """Test that `context.send_request` takes everything that isn't passed from the crawled request."""
+    arguments = await _get_send_request_arguments(_create_post_request(), **kwargs)
+
+    defaults = {
+        'url': 'https://a.placeholder.com/path?page=1',
+        'method': 'POST',
+        'payload': b'crawled',
+        'headers': {'authorization': 'Bearer token', 'content-type': 'text/plain', 'x-custom': 'crawled'},
+    }
+    actual = {key: arguments[key] for key in defaults}
+    assert actual | {'headers': dict(actual['headers'])} == defaults | expected
+
+
+async def test_send_request_keeps_content_type_of_crawled_get_request() -> None:
+    """Test that a crawled request without a payload is sent again with all its headers."""
+    request = Request.from_url('https://a.placeholder.com', headers={'Content-Type': 'application/json'})
+
+    arguments = await _get_send_request_arguments(request)
+
+    assert dict(arguments['headers']) == {'content-type': 'application/json'}
+
+
+async def test_send_request_with_proxy_info() -> None:
+    """Test that a passed `proxy_info` replaces the proxy of the session."""
+    proxy_info = ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000)
+
+    arguments = await _get_send_request_arguments(_create_post_request(), proxy_info=proxy_info)
+
+    assert arguments['proxy_info'] is proxy_info
+
+
+async def test_send_request_rejects_multiple_bodies() -> None:
+    """Test that only one of `payload`, `json` and `form` can be passed."""
+    crawler = BasicCrawler(max_request_retries=0)
+    errors = list[Exception]()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        try:
+            await context.send_request(json={}, form={'a': 'b'})
+        except ValueError as error:
+            errors.append(error)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert [str(error) for error in errors] == ['At most one of `payload`, `json` and `form` can be specified.']
 
 
 async def test_send_request_default_timeout() -> None:

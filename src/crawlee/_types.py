@@ -433,25 +433,42 @@ class SendRequestFunction(Protocol):
 
     def __call__(
         self,
-        url: str,
+        url: str | None = None,
         *,
-        method: HttpMethod = 'GET',
+        method: HttpMethod | None = None,
         payload: HttpPayload | None = None,
+        json: JsonSerializable = None,
+        form: Mapping[str, str] | None = None,
+        params: Mapping[str, str | int | float] | None = None,
         headers: HttpHeaders | dict[str, str] | None = None,
+        auth: tuple[str, str] | None = None,
         cookies: SessionCookies | None = None,
+        proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',
         ignore_tls_errors: bool = False,
     ) -> Coroutine[None, None, HttpResponse]:
         """Call send request function.
 
+        Without arguments, it sends the crawled request again. Pass at most one of `payload`, `json` and `form`.
+
         Args:
-            url: The URL to send the request to.
-            method: The HTTP method to use.
-            headers: The headers to include in the request.
-            payload: The payload to include in the request.
+            url: The URL to send the request to. Defaults to the URL of the crawled request.
+            method: The HTTP method to use. Defaults to the method of the crawled request.
+            payload: The payload to include in the request. Unless the method is `GET` or `HEAD`, it defaults to the
+                payload of the crawled request.
+            json: The value to serialize to JSON and send as the payload.
+            form: The form fields to URL-encode and send as the payload.
+            params: The query parameters, which replace the query of the URL.
+            headers: The headers to include in the request. They are merged with the headers of the crawled request and
+                win over them. The headers of the crawled request that describe its payload, such as `Content-Type`,
+                are left out when its payload isn't sent, and its `Authorization`, `Proxy-Authorization` and `Cookie`
+                headers are left out when `url` has another origin.
+            auth: The username and password for HTTP basic authentication.
             cookies: The cookies to send and store instead of the cookies of the session. With `PlaywrightCrawler`,
                 the response cookies are stored in the browser context as well, and so in the session after the
                 request handler unless `save_response_cookies` is disabled.
+            proxy_info: The proxy to send the request through instead of the proxy of the session. `PlaywrightCrawler`
+                ignores it and uses the proxy of the browser.
             timeout: Maximum time allowed to receive the response, including all redirects, and to read its body.
                 With `'default'`, the default timeout of the HTTP client applies. `None` disables the timeout, so the
                 request runs until it's cancelled.
