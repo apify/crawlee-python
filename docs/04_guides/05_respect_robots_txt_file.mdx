@@ -22,6 +22,18 @@ The code below demonstrates this behavior using the <ApiLink to="class/Beautiful
     {RespectRobotsTxt}
 </RunnableCodeBlock>
 
+## Follow the rules for your user agent
+
+A `robots.txt` file can have separate rules for individual bots. By default, the crawler follows the rules for any bot, `User-agent: *`. To follow the rules for your bot, pass its user agent in <ApiLink to="class/RobotsTxtFileOptions">`RobotsTxtFileOptions`</ApiLink>:
+
+```python
+crawler = BeautifulSoupCrawler(respect_robots_txt_file={'user_agent': 'MyBot'})
+```
+
+If the file has no rules for your bot, the rules for any bot apply. The option doesn't change the `User-Agent` header the crawler sends.
+
+The user agent also selects which `Crawl-delay` the crawler reads. The delay takes effect only with a <ApiLink to="class/ThrottlingRequestManager">`ThrottlingRequestManager`</ApiLink> that covers the domain. Without one, the crawler logs a warning and sends the requests without a delay. For details, see [Request throttling](../concepts/request-throttling).
+
 ## Handle with `on_skipped_request`
 
 If you want to process URLs skipped according to the `robots.txt` rules, for example for further analysis, you should use the `on_skipped_request` handler from <ApiLink to="class/BasicCrawler#on_skipped_request">`BasicCrawler`</ApiLink>.

@@ -12,6 +12,7 @@ from crawlee._types import (
 from ._basic_crawler import BasicCrawler, BasicCrawlerOptions
 from ._basic_crawling_context import BasicCrawlingContext
 from ._context_pipeline import ContextPipeline
+from ._types import RobotsTxtFileOptions
 
 __all__ = [
     'AddRequestsFunction',
@@ -24,6 +25,7 @@ __all__ = [
     'ExtractLinksFunction',
     'GetKeyValueStoreFunction',
     'PushDataFunction',
+    'RobotsTxtFileOptions',
     'SendRequestFunction',
     'UseStateFunction',
 ]

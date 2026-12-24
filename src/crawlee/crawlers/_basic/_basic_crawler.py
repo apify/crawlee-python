@@ -115,6 +115,8 @@ if TYPE_CHECKING:
     from crawlee.storage_backends import StorageBackend
     from crawlee.storage_backends.models import DatasetItemsListPage
 
+    from ._types import RobotsTxtFileOptions
+
 TCrawlingContext = TypeVar('TCrawlingContext', bound=BasicCrawlingContext, default=BasicCrawlingContext)
 TStatisticsState = TypeVar('TStatisticsState', bound=StatisticsState, default=StatisticsState)
 TRequestIterator = TypeVar('TRequestIterator', bound=str | CrawlingRequest)
@@ -215,9 +217,10 @@ class _BasicCrawlerOptions(TypedDict):
     """HTTP status codes that mean the website blocked the session. With `retry_on_blocked`, such a response retires the
     session and the request is retried with another one. Defaults to 401, 403 and 429."""
 
-    respect_robots_txt_file: NotRequired[bool]
+    respect_robots_txt_file: NotRequired[bool | RobotsTxtFileOptions]
     """If set to `True`, the crawler will automatically try to fetch the robots.txt file for each domain,
-    and skip those that are not allowed. This also prevents disallowed URLs to be added via `EnqueueLinksFunction`."""
+    and skip those that are not allowed. This also prevents disallowed URLs to be added via `EnqueueLinksFunction`.
+    Pass `RobotsTxtFileOptions` to follow the rules for a specific user agent."""
 
     status_message_logging_interval: NotRequired[timedelta]
     """Interval for logging the crawler status messages."""
@@ -362,7 +365,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         configure_logging: bool = True,
         logger: logging.Logger | None = None,
         statistics_log_format: Literal['table', 'inline'] = 'table',
-        respect_robots_txt_file: bool = False,
+        respect_robots_txt_file: bool | RobotsTxtFileOptions = False,
         status_message_logging_interval: timedelta = timedelta(seconds=10),
         status_message_callback: Callable[[StatisticsState, StatisticsState | None, str], Awaitable[str | None]]
         | None = None,
@@ -431,7 +434,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 outputs statistics as plain text log messages.
             respect_robots_txt_file: If set to `True`, the crawler will automatically try to fetch the robots.txt file
                 for each domain, and skip those that are not allowed. This also prevents disallowed URLs to be added
-                via `EnqueueLinksFunction`
+                via `EnqueueLinksFunction`. Pass `RobotsTxtFileOptions` to follow the rules for a specific user agent.
             status_message_logging_interval: Interval for logging the crawler status messages.
             status_message_callback: Allows overriding the default status message. The default status message is
                 provided in the parameters. Returning `None` suppresses the status message.
@@ -525,7 +528,12 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         self._max_request_retries = max_request_retries
         self._max_requests_per_crawl = max_requests_per_crawl
         self._max_crawl_depth = max_crawl_depth
-        self._respect_robots_txt_file = respect_robots_txt_file
+        if isinstance(respect_robots_txt_file, bool):
+            self._respect_robots_txt_file = respect_robots_txt_file
+            self._robots_txt_user_agent = '*'
+        else:
+            self._respect_robots_txt_file = True
+            self._robots_txt_user_agent = respect_robots_txt_file.get('user_agent', '*')
 
         # Timeouts
         self._request_handler_timeout = request_handler_timeout
@@ -2329,11 +2337,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         if not robots_txt_file:
             return True
 
-        crawl_delay = robots_txt_file.get_crawl_delay()
+        crawl_delay = robots_txt_file.get_crawl_delay(self._robots_txt_user_agent)
         if crawl_delay is not None:
             await self._apply_crawl_delay(url, crawl_delay)
 
-        return robots_txt_file.is_allowed(url)
+        return robots_txt_file.is_allowed(url, self._robots_txt_user_agent)
 
     async def _apply_crawl_delay(self, url: str, delay_seconds: float) -> None:
         """Hand a robots.txt crawl-delay to the request manager, warning if it won't be honored.
