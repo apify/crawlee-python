@@ -136,6 +136,7 @@ class PlaywrightCrawler(
         browser_per_proxy: bool | None = None,
         navigation_timeout: timedelta | None = None,
         save_response_cookies: bool = True,
+        ignore_tls_errors: bool = False,
         **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
@@ -172,6 +173,10 @@ class PlaywrightCrawler(
             goto_options: Additional options to pass to Playwright's `Page.goto()` method. The `timeout` option is
                 not supported, use `navigation_timeout` instead.
             save_response_cookies: Whether to save the cookies of the page and the robots.txt responses to the session.
+            ignore_tls_errors: Whether the browser ignores TLS certificate errors of the pages. The certificates are
+                verified by default. TLS errors are also ignored for a page whose proxy sets `ignore_tls_errors`. The
+                option doesn't apply to `context.send_request`. This option should not be used if `browser_pool` is
+                provided.
             kwargs: Additional keyword arguments to pass to the underlying `BasicCrawler`.
         """
         self._shared_navigation_timeouts: dict[int, SharedTimeout] = {}
@@ -195,6 +200,15 @@ class PlaywrightCrawler(
                 '`browser_new_context_options`, `use_incognito_pages`, `browser_per_proxy`, `user_data_dir` or '
                 '`fingerprint_generator` arguments when `browser_pool` is provided.'
             )
+
+        if browser_pool and ignore_tls_errors:
+            raise ValueError(
+                'You cannot provide the `ignore_tls_errors` argument when `browser_pool` is provided. Set '
+                '`ignore_https_errors` in the `browser_new_context_options` of its plugins instead.'
+            )
+
+        if ignore_tls_errors:
+            browser_new_context_options = {**(browser_new_context_options or {}), 'ignore_https_errors': True}
 
         # Before `super().__init__()`, so that a failure here doesn't take up a crawler id.
         generator: FingerprintGenerator | None = None
@@ -860,6 +874,10 @@ class PlaywrightCrawlerOptions(
     """
 
     # Kept out of `_PlaywrightCrawlerAdditionalOptions`, since `AdaptivePlaywrightCrawler` passes those to its browser
-    # sub-crawler only. It takes `save_response_cookies` as its own argument and passes it to both sub-crawlers.
+    # sub-crawler only. It takes `save_response_cookies` and `ignore_tls_errors` as its own arguments and passes them to
+    # both sub-crawlers.
     save_response_cookies: NotRequired[bool]
     """Whether to save the cookies of the page and the robots.txt responses to the session."""
+
+    ignore_tls_errors: NotRequired[bool]
+    """Whether the browser ignores TLS certificate errors of the pages. The certificates are verified by default."""

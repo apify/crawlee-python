@@ -332,3 +332,27 @@ async def test_suggested_filename_after_redirect(server_url: URL) -> None:
 
     assert stats.requests_failed == 0
     handler_call.assert_called_once_with(suggested_filename='report.pdf')
+
+
+@pytest.mark.parametrize(
+    ('ignore_tls_errors', 'expected_handled'),
+    [
+        pytest.param(False, False, id='verified'),
+        pytest.param(True, True, id='ignored'),
+    ],
+)
+async def test_ignore_tls_errors(
+    *, http_client: BaseHttpClient, https_server_url: URL, ignore_tls_errors: bool, expected_handled: bool
+) -> None:
+    """Test that a self-signed certificate fails the download, unless the crawler has `ignore_tls_errors`."""
+    crawler = FileDownloadCrawler(http_client=http_client, ignore_tls_errors=ignore_tls_errors, max_request_retries=0)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: FileDownloadCrawlingContext) -> None:
+        handler_call(size=len(await context.http_response.read()))
+
+    stats = await crawler.run([str(https_server_url.with_path('file').with_query(size=FILE_SIZE))])
+
+    assert handler_call.call_args_list == ([call(size=FILE_SIZE)] if expected_handled else [])
+    assert stats.requests_failed == int(not expected_handled)

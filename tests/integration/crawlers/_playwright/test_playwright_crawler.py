@@ -1969,3 +1969,25 @@ async def test_throttled_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> Non
     assert handled[0].request.retry_count == 0
     session = cast('Session', handled[0].session)
     assert session.error_score == 0
+
+
+@pytest.mark.parametrize(
+    ('ignore_tls_errors', 'expected_handled'),
+    [
+        pytest.param(False, False, id='verified'),
+        pytest.param(True, True, id='ignored'),
+    ],
+)
+async def test_ignore_tls_errors(*, https_server_url: URL, ignore_tls_errors: bool, expected_handled: bool) -> None:
+    """Test that a self-signed certificate fails the navigation, unless the crawler has `ignore_tls_errors`."""
+    crawler = PlaywrightCrawler(ignore_tls_errors=ignore_tls_errors, max_request_retries=0)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        handler_call(status=context.response.status)
+
+    stats = await crawler.run([str(https_server_url)])
+
+    assert handler_call.call_args_list == ([mock.call(status=200)] if expected_handled else [])
+    assert stats.requests_failed == int(not expected_handled)

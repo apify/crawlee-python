@@ -165,3 +165,38 @@ def test_explicit_id_is_free_when_browser_pool_fails(monkeypatch: pytest.MonkeyP
             PlaywrightCrawler(id='pw')
 
     BasicCrawler(id='pw')
+
+
+@pytest.mark.parametrize(
+    ('browser_new_context_options', 'expected_options'),
+    [
+        pytest.param(None, {'ignore_https_errors': True}, id='without-options'),
+        pytest.param(
+            {'locale': 'cs-CZ', 'ignore_https_errors': False},
+            {'locale': 'cs-CZ', 'ignore_https_errors': True},
+            id='with-options',
+        ),
+    ],
+)
+def test_ignore_tls_errors_sets_context_option(
+    browser_new_context_options: dict[str, Any] | None, expected_options: dict[str, Any]
+) -> None:
+    """Test that `ignore_tls_errors` makes the default browser pool ignore HTTPS errors, keeping the other options."""
+    crawler = PlaywrightCrawler(ignore_tls_errors=True, browser_new_context_options=browser_new_context_options)
+
+    [plugin] = crawler._browser_pool.plugins
+    assert {key: plugin.browser_new_context_options[key] for key in expected_options} == expected_options
+
+
+def test_ignore_tls_errors_default_verifies() -> None:
+    """Test that the default browser pool doesn't ignore HTTPS errors without `ignore_tls_errors`."""
+    crawler = PlaywrightCrawler()
+
+    [plugin] = crawler._browser_pool.plugins
+    assert 'ignore_https_errors' not in plugin.browser_new_context_options
+
+
+def test_ignore_tls_errors_with_browser_pool_raises() -> None:
+    """Test that `ignore_tls_errors` can't be combined with a browser pool, whose context options are already set."""
+    with pytest.raises(ValueError, match='ignore_tls_errors'):
+        PlaywrightCrawler(browser_pool=BrowserPool(), ignore_tls_errors=True)

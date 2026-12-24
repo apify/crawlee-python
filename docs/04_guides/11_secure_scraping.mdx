@@ -83,6 +83,8 @@ Crawlers route requests through [proxies](../concepts/proxy-management) to rotat
 
 The built-in HTTP clients verify TLS certificates by default. Keeping that on and keeping traffic on HTTPS stops a proxy from reading or rewriting payloads, though it still sees the destination host through SNI and `CONNECT`. Prefer proxy providers you trust. Don't send credentials or secrets through a proxy you don't control. Don't disable certificate verification just to make an untrusted proxy work.
 
+To crawl a site whose certificate you can't fix, such as a staging server with a self-signed certificate, create the crawler with <ApiLink to="class/HttpCrawlerOptions#ignore_tls_errors">`ignore_tls_errors=True`</ApiLink>. The HTTP crawlers, such as <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> and <ApiLink to="class/FileDownloadCrawler">`FileDownloadCrawler`</ApiLink>, take it, and so do <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> and <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>. It applies to the navigation requests of the crawler. `context.send_request` keeps verifying certificates unless the call passes `ignore_tls_errors=True` itself.
+
 ## Browser-based scraping
 
 A real browser driven by <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> executes the page's JavaScript, loads its subresources, and runs a large, complex native codebase. That's a far bigger attack surface than an HTTP client. A malicious page can attempt browser exploits, abuse a misconfigured automation setup, or just consume large amounts of CPU and memory. Treat any environment that runs browsers as one that runs untrusted code.

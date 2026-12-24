@@ -876,3 +876,48 @@ async def test_navigation_timeout_cancels_request(http_client: BaseHttpClient, s
     assert time.monotonic() - started < 5
     failed_request_handler.assert_called_once()
     assert isinstance(failed_request_handler.call_args.args[1], TimeoutError)
+
+
+@pytest.mark.parametrize(
+    ('ignore_tls_errors', 'expected_handled'),
+    [
+        pytest.param(False, False, id='verified'),
+        pytest.param(True, True, id='ignored'),
+    ],
+)
+async def test_ignore_tls_errors(
+    *, http_client: BaseHttpClient, https_server_url: URL, ignore_tls_errors: bool, expected_handled: bool
+) -> None:
+    """Test that a self-signed certificate fails the navigation, unless the crawler has `ignore_tls_errors`."""
+    crawler = HttpCrawler(http_client=http_client, ignore_tls_errors=ignore_tls_errors, max_request_retries=0)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: HttpCrawlingContext) -> None:
+        handler_call(status_code=context.http_response.status_code)
+
+    stats = await crawler.run([str(https_server_url)])
+
+    assert handler_call.call_count == int(expected_handled)
+    if expected_handled:
+        handler_call.assert_called_once_with(status_code=200)
+    assert stats.requests_failed == int(not expected_handled)
+
+
+async def test_ignore_tls_errors_not_applied_to_send_request(server_url: URL, https_server_url: URL) -> None:
+    """Test that `context.send_request` still verifies the certificate when the crawler has `ignore_tls_errors`."""
+    crawler = HttpCrawler(ignore_tls_errors=True, max_request_retries=0)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: HttpCrawlingContext) -> None:
+        with pytest.raises(Exception):  # noqa: B017, PT011  # Each HTTP client raises its own TLS error.
+            await context.send_request(str(https_server_url))
+        response = await context.send_request(str(https_server_url), ignore_tls_errors=True)
+        handler_call(status_code=response.status_code)
+        await response.aclose()
+
+    stats = await crawler.run([str(server_url)])
+
+    handler_call.assert_called_once_with(status_code=200)
+    assert stats.requests_failed == 0
