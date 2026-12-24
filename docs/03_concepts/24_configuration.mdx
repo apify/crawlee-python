@@ -1,7 +1,7 @@
 ---
 id: configuration
 title: Configuration
-description: How Crawlee's Configuration class resolves settings from code and environment variables, its most useful options, and how to apply it globally or per crawler.
+description: How Crawlee's Configuration class resolves settings from code, environment variables, and a crawlee.json file, its most useful options, and how to apply it globally or per crawler.
 ---
 
 import ApiLink from '@site/src/components/ApiLink';
@@ -9,6 +9,7 @@ import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 
 import GlobalConfigurationExample from '!!raw-loader!roa-loader!./code_examples/configuration/global_configuration.py';
 import CrawlerConfigurationExample from '!!raw-loader!roa-loader!./code_examples/configuration/crawler_configuration.py';
+import FileConfigurationExample from '!!raw-loader!roa-loader!./code_examples/configuration/file_configuration.py';
 
 The <ApiLink to="class/Configuration">`Configuration`</ApiLink> class holds the settings that Crawlee components share: where storages live, the log level, resource limits for autoscaling, browser launch defaults, and event intervals. Every option has a default, so a crawler runs without any configuration. You change a setting when the defaults don't fit your environment, for example to keep storages between runs or to cap memory in a container.
 
@@ -18,13 +19,35 @@ The <ApiLink to="class/Configuration">`Configuration`</ApiLink> class holds the 
 
 1. A keyword argument passed to the constructor, such as `Configuration(storage_dir='./data')`.
 2. An environment variable.
-3. The default value.
+3. A key in the `crawlee.json` file in the current working directory. For details, see [Configuration file](#configuration-file).
+4. The default value.
 
 Each option declares its environment variables explicitly. Most options accept two names, `CRAWLEE_<NAME>` and `APIFY_<NAME>`, so the same code reads the variables the Apify platform sets for an Actor. Names are case-insensitive. If both variables are set, the `APIFY_` one wins. An empty variable counts as unset. Some variable names differ from the field name. For example `storage_dir` maps to `CRAWLEE_STORAGE_DIR` and `APIFY_LOCAL_STORAGE_DIR`, and interval options use a `_MILLIS` suffix and take milliseconds.
 
 The constructor accepts the field name or any of its aliases. Interval options take a `timedelta`. Values coming from the environment are converted and validated, so `CRAWLEE_HEADLESS=false` becomes `False` and an out-of-range ratio raises a validation error.
 
 Because values are read at creation time, set environment variables before Crawlee creates its configuration. That happens on first use, when a crawler or a storage asks the [service locator](./service-locator) for it.
+
+## Configuration file
+
+Settings that belong to a project rather than to one run can live in a `crawlee.json` file. `Configuration` looks for it in the current working directory each time an instance is created, and uses its values for the settings that neither a constructor argument nor an environment variable sets.
+
+The file holds one JSON object. Its keys are the names the constructor accepts: the field name, such as `storage_dir`, or one of its aliases, such as `crawlee_storage_dir`. Keys are case-insensitive. Values are validated like the other sources, so interval options take milliseconds and a value of the wrong type raises a validation error.
+
+```json
+{
+    "storage_dir": "./my_storage",
+    "purge_on_start": false
+}
+```
+
+With this file in the working directory, the following crawler keeps its storages in `./my_storage` and doesn't purge them on start. Setting `CRAWLEE_PURGE_ON_START=true` in the environment would override the file for that run.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {FileConfigurationExample}
+</RunnableCodeBlock>
+
+Keys that don't name a setting are ignored, so the file can also hold settings of a `Configuration` subclass, such as the one in the Apify SDK. A file that can't be read, or that doesn't contain a JSON object, is ignored with a warning. The global configuration reads the file once, when it is first created, so later changes to the file apply only to configurations created after them.
 
 ## Most useful options
 

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from datetime import timedelta
-from typing import TYPE_CHECKING, Annotated
+from logging import getLogger
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import AliasChoices, BeforeValidator, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
 
 from crawlee._types import LogLevel
 from crawlee._utils.docs import docs_group
@@ -13,7 +16,13 @@ from crawlee._utils.models import timedelta_ms
 if TYPE_CHECKING:
     from typing import Self
 
+    from pydantic.fields import FieldInfo
+
 __all__ = ['Configuration']
+
+logger = getLogger(__name__)
+
+_CONFIGURATION_FILE_NAME = 'crawlee.json'
 
 
 @docs_group('Configuration')
@@ -26,6 +35,11 @@ class Configuration(BaseSettings):
     operations, and more.
 
     Settings can also be configured via environment variables, prefixed with `CRAWLEE_`. Empty ones are ignored.
+
+    Settings can also be read from a `crawlee.json` file in the current working directory. Its keys are the same names
+    the constructor accepts. Each value is resolved in this order: a constructor argument, an environment variable, the
+    `crawlee.json` file, the default value. Keys that don't name a setting are ignored, and a file that can't be read
+    or parsed as a JSON object is ignored with a warning.
 
     Instances are immutable, and assigning to a setting raises a `ValidationError`. To change a setting, pass the value
     to the constructor. `model_copy(update=...)` also creates a modified copy, but it takes field names, not aliases,
@@ -217,6 +231,24 @@ class Configuration(BaseSettings):
     """
 
     @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Add the `crawlee.json` file as the source with the lowest priority."""
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+            _ConfigurationFileSettingsSource(settings_cls),
+        )
+
+    @classmethod
     def get_global_configuration(cls) -> Self:
         """Retrieve the global instance of the configuration.
 
@@ -232,3 +264,83 @@ class Configuration(BaseSettings):
             raise TypeError(f'Requested global configuration object of type {cls}, but {config.__class__} was found')
 
         return config
+
+
+class _ConfigurationFileSettingsSource(InitSettingsSource):
+    """Settings source that reads the `crawlee.json` file from the current working directory.
+
+    The file is read each time a configuration is created, so its location follows the working directory at that
+    moment. Only the keys that name a field of the settings class are kept, so the file can hold settings for other
+    tools or for subclasses of `Configuration`.
+    """
+
+    def __init__(self, settings_cls: type[BaseSettings]) -> None:
+        file_data = _read_configuration_file()
+        super().__init__(settings_cls, _select_field_values(settings_cls, file_data))
+
+
+def _read_configuration_file() -> dict[str, Any]:
+    """Read `crawlee.json` from the current working directory and return its top-level object.
+
+    Returns an empty dict when the file doesn't exist or can't be used.
+    """
+    try:
+        path = Path.cwd() / _CONFIGURATION_FILE_NAME
+    except OSError:
+        # The working directory was removed, so there is no file to read.
+        return {}
+
+    if not path.is_file():
+        return {}
+
+    try:
+        # The `utf-8-sig` codec also accepts a leading byte order mark, which some Windows tools write.
+        content = path.read_text(encoding='utf-8-sig')
+        data = json.loads(content)
+    except (OSError, ValueError) as exc:
+        logger.warning('Ignoring the configuration file %s, it could not be read as JSON: %s', path, exc)
+        return {}
+
+    if not isinstance(data, dict):
+        logger.warning('Ignoring the configuration file %s, it does not contain a JSON object.', path)
+        return {}
+
+    return data
+
+
+def _select_field_values(settings_cls: type[BaseSettings], data: dict[str, Any]) -> dict[str, Any]:
+    """Return the values in `data` whose keys name a field of the settings class.
+
+    A key names a field when it matches the field name or one of its aliases, ignoring letter case. When several keys
+    name the same field, the alias listed first wins and the field name comes last. The returned keys are the first
+    alias of each field, or its name if it has no alias, so they match regardless of `populate_by_name`.
+    """
+    values_by_key = {key.lower(): value for key, value in data.items()}
+    selected = dict[str, Any]()
+
+    for field_name, field_info in settings_cls.model_fields.items():
+        input_names = _get_input_names(field_name, field_info)
+
+        for input_name in input_names:
+            if input_name.lower() in values_by_key:
+                selected[input_names[0]] = values_by_key[input_name.lower()]
+                break
+
+    return selected
+
+
+def _get_input_names(field_name: str, field_info: FieldInfo) -> list[str]:
+    """Return the string aliases of a field in order of preference, followed by its name."""
+    names = list[str]()
+
+    if field_info.alias is not None:
+        names.append(field_info.alias)
+
+    validation_alias = field_info.validation_alias
+    if isinstance(validation_alias, str):
+        names.append(validation_alias)
+    elif isinstance(validation_alias, AliasChoices):
+        names.extend(choice for choice in validation_alias.choices if isinstance(choice, str))
+
+    names.append(field_name)
+    return names
