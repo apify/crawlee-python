@@ -86,6 +86,7 @@ from ._logging_utils import (
     get_one_line_error_summary_if_possible,
     reduce_asyncio_timeout_error_to_relevant_traceback_parts,
 )
+from ._send_request import prepare_send_request_arguments
 from ._service_scope import _ServiceScopedCrawler
 
 if TYPE_CHECKING:
@@ -1753,28 +1754,44 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
     def _prepare_send_request_function(
         self,
+        request: CrawlingRequest,
         session: ISession,
         proxy_info: ProxyInfo | None,
         register_deferred_cleanup: Callable[[DeferredCleanupCallback], None],
     ) -> SendRequestFunction:
+        session_proxy_info = proxy_info
+
         async def send_request(
-            url: str,
+            url: str | None = None,
             *,
-            method: HttpMethod = 'GET',
+            method: HttpMethod | None = None,
             payload: HttpPayload | None = None,
+            json: JsonSerializable = None,
+            form: Mapping[str, str] | None = None,
+            params: Mapping[str, str | int | float] | None = None,
             headers: HttpHeaders | dict[str, str] | None = None,
+            auth: tuple[str, str] | None = None,
             cookies: SessionCookies | None = None,
+            proxy_info: ProxyInfo | None = None,
             timeout: timedelta | Literal['default'] | None = 'default',
             ignore_tls_errors: bool = False,
         ) -> HttpResponse:
-            response = await self._http_client.send_request(
+            arguments = prepare_send_request_arguments(
+                request,
                 url=url,
                 method=method,
                 payload=payload,
+                json=json,
+                form=form,
+                params=params,
                 headers=headers,
+                auth=auth,
+            )
+            response = await self._http_client.send_request(
+                **arguments,
                 session=session,
                 cookies=cookies,
-                proxy_info=proxy_info,
+                proxy_info=proxy_info or session_proxy_info,
                 timeout=timeout,
                 ignore_tls_errors=ignore_tls_errors,
             )
@@ -2053,7 +2070,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         proxy_info = session.proxy_info
         transaction = StorageTransaction()
         send_request = (
-            self._prepare_send_request_function(session, proxy_info, deferred_cleanup.append)
+            self._prepare_send_request_function(request, session, proxy_info, deferred_cleanup.append)
             if session_error is None
             else self._unavailable_send_request
         )

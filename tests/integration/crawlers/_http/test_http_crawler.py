@@ -278,6 +278,32 @@ async def test_sending_payload_as_form_data(http_client: BaseHttpClient, server_
     assert responses[0]['data'] == '', 'Response raw data should be empty when only form data is sent.'
 
 
+async def test_send_request_defaults_to_crawled_request(http_client: BaseHttpClient, server_url: URL) -> None:
+    crawler = HttpCrawler(http_client=http_client)
+    responses = []
+
+    @crawler.router.default_handler
+    async def request_handler(context: HttpCrawlingContext) -> None:
+        repeated = await context.send_request()
+        overridden = await context.send_request(json=PAYLOAD, params={'page': 2})
+        responses.extend([json.loads(await response.read()) for response in (repeated, overridden)])
+
+    request = Request.from_url(
+        url=str(server_url / 'post'),
+        method='POST',
+        headers={'content-type': 'application/x-www-form-urlencoded'},
+        payload=urlencode(PAYLOAD).encode(),
+    )
+
+    await crawler.run([request])
+
+    repeated, overridden = responses
+    assert repeated['form'] == PAYLOAD
+    assert overridden['form'] == {}
+    assert overridden['json'] == PAYLOAD
+    assert overridden['args'] == {'page': '2'}
+
+
 async def test_sending_payload_as_json(http_client: BaseHttpClient, server_url: URL) -> None:
     crawler = HttpCrawler(http_client=http_client)
     responses = []
