@@ -80,7 +80,10 @@ def _make_flaky_stream_client(body: bytes, *, fail_times: int) -> tuple[AsyncMoc
 
 
 def _make_stream_client(
-    body_for_url: 'Callable[[str], bytes]', *, chunk_size: int | None = None
+    body_for_url: 'Callable[[str], bytes]',
+    *,
+    chunk_size: int | None = None,
+    content_type: str = 'application/xml; charset=utf-8',
 ) -> tuple[AsyncMock, list[str]]:
     """Create a mock client whose `stream` serves `body_for_url(url)` and records fetched URLs.
 
@@ -102,7 +105,7 @@ def _make_stream_client(
 
         response = MagicMock(spec=HttpResponse)
         response.status_code = 200
-        response.headers = {'content-type': 'application/xml; charset=utf-8'}
+        response.headers = {'content-type': content_type}
         response.read_stream = read_stream
         yield cast('HttpResponse', response)
 
@@ -475,6 +478,24 @@ async def test_gzip_text_sitemap_parsed_by_extension_when_served_as_gzip() -> No
     items = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.txt.gz'}], client)]
 
     assert {item.loc for item in items} == urls
+
+
+@pytest.mark.parametrize(
+    ('file_name', 'body'),
+    [
+        pytest.param('sitemap.xml', get_basic_sitemap().encode(), id='xml'),
+        pytest.param('sitemap.xml.gz', compress_gzip(get_basic_sitemap()), id='gzipped-xml'),
+        pytest.param('sitemap', '\n'.join(get_basic_results()).encode(), id='no-extension'),
+    ],
+)
+async def test_sitemap_served_as_plain_text(file_name: str, body: bytes) -> None:
+    """A sitemap served as `text/plain` is parsed as XML when its path has an XML extension, otherwise as text."""
+    client, _ = _make_stream_client(lambda _url: body, content_type='text/plain; charset=utf-8')
+
+    sitemap = await Sitemap.load(f'{DEFAULT_URL}{file_name}', client)
+
+    assert len(sitemap.urls) == 5
+    assert set(sitemap.urls) == get_basic_results()
 
 
 @pytest.mark.parametrize(
