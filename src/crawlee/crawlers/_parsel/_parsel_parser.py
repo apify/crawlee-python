@@ -7,7 +7,7 @@ from parsel import Selector
 from typing_extensions import override
 
 from crawlee._utils.docs import docs_group
-from crawlee._utils.html import decode_html_body, get_declared_html_encoding
+from crawlee._utils.html import decode_html_body, get_html_encoding
 from crawlee._utils.http import parse_content_type_media_type
 from crawlee.crawlers._abstract_http import AbstractHttpParser
 
@@ -26,6 +26,12 @@ class ParselParser(AbstractHttpParser[Selector, Selector]):
         response_body = await response.read()
         content_type = response.headers.get('content-type')
         return await asyncio.to_thread(self._parse_body, response_body, content_type)
+
+    @override
+    async def parse_with_encoding(self, response: HttpResponse, encoding: str) -> Selector:
+        response_body = await response.read()
+        content_type = response.headers.get('content-type')
+        return await asyncio.to_thread(self._parse_body, response_body, content_type, encoding)
 
     @override
     async def parse_text(self, text: str) -> Selector:
@@ -50,12 +56,12 @@ class ParselParser(AbstractHttpParser[Selector, Selector]):
         return urls
 
     @staticmethod
-    def _parse_body(body: bytes, content_type: str | None) -> Selector:
+    def _parse_body(body: bytes, content_type: str | None, encoding: str | None = None) -> Selector:
         # Parsel rejects an empty body, but reads empty text as an empty HTML document.
         if not body:
             return Selector(text='')
 
-        encoding = get_declared_html_encoding(body, content_type)
+        encoding = get_html_encoding(body, content_type, forced=encoding)
         text = None if encoding is None else decode_html_body(body, encoding)
 
         # Parsel detects a JSON object or array as JSON, and servers can send JSON as `text/html`.

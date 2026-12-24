@@ -94,6 +94,16 @@ class _StaticCrawlerAdditionalOptions(TypedDict):
     retry_on_blocked: NotRequired[bool]
     """If True, the static sub-crawler attempts to detect blocked requests and fall back to the browser."""
 
+    suggest_response_encoding: NotRequired[str | None]
+    """Encoding of the pages that declare none, neither in the `Content-Type` header nor in the page itself. Accepts
+    the encoding labels that browsers know and the names of Python text encodings.
+    """
+
+    force_response_encoding: NotRequired[str | None]
+    """Encoding of all pages, used even if a page declares a different one. Accepts the same names as
+    `suggest_response_encoding`, and takes precedence over it.
+    """
+
 
 TStaticParseResult = TypeVar('TStaticParseResult')
 TStaticSelectResult = TypeVar('TStaticSelectResult')

@@ -23,6 +23,8 @@ import ScraplingParser from '!!raw-loader!roa-loader!./code_examples/http_crawle
 import FileDownloadExample from '!!raw-loader!roa-loader!./code_examples/http_crawlers/file_download.py';
 import FileDownloadStreamExample from '!!raw-loader!./code_examples/http_crawlers/file_download_stream.py';
 
+import ResponseEncodingExample from '!!raw-loader!./code_examples/http_crawlers/response_encoding.py';
+
 import SelectolaxParserSource from '!!raw-loader!./code_examples/http_crawlers/selectolax_parser.py';
 import SelectolaxContextSource from '!!raw-loader!./code_examples/http_crawlers/selectolax_context.py';
 import SelectolaxCrawlerSource from '!!raw-loader!./code_examples/http_crawlers/selectolax_crawler.py';
@@ -152,6 +154,19 @@ By default the whole file is buffered in memory, which doesn't scale to large do
 <CodeBlock className="language-python" language="python">
     {FileDownloadStreamExample}
 </CodeBlock>
+
+## Response encoding
+
+HTTP crawlers decode a page with the encoding it declares in the byte order mark, the `Content-Type` header, the XML declaration or a `<meta>` tag. Some websites declare no encoding or a wrong one, which garbles the text. Two constructor options help with such websites:
+
+- `suggest_response_encoding` sets the encoding of the pages that declare none.
+- `force_response_encoding` sets the encoding of all pages and ignores what they declare. If you set both options, this one is used.
+
+<CodeBlock className="language-python" language="python">
+    {ResponseEncodingExample}
+</CodeBlock>
+
+The options apply to the parsed content, the page snapshots and the forms submitted with `extract_form_requests`. The body returned by `context.http_response.read()` stays as the server sent it. With <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>, pass the options in `static_crawler_specific_kwargs`.
 
 ## Custom HTTP crawler
 
