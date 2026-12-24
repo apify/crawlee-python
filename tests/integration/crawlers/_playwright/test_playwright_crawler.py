@@ -44,7 +44,7 @@ from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.sessions import CookieParam, Session, SessionCookies, SessionPool
 from crawlee.statistics import Statistics
 from crawlee.statistics._error_snapshotter import ErrorSnapshotter
-from crawlee.storages import RequestQueue
+from crawlee.storages import KeyValueStore, RequestQueue
 from tests._utils import open_throttler_held_until_reclaim
 from tests.integration.server_endpoints import GENERIC_RESPONSE, HELLO_WORLD
 
@@ -1969,3 +1969,90 @@ async def test_throttled_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> Non
     assert handled[0].request.retry_count == 0
     session = cast('Session', handled[0].session)
     assert session.error_score == 0
+
+
+@pytest.mark.run_alone
+async def test_save_snapshot_defaults(server_url: URL) -> None:
+    """Checks that `save_snapshot` stores a JPEG screenshot and the HTML under the default key."""
+    crawler = PlaywrightCrawler()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        await context.save_snapshot()
+
+    await crawler.run([str(server_url)])
+
+    kvs = await crawler.get_key_value_store()
+
+    screenshot = await kvs.get_value('SNAPSHOT.jpg')
+    assert screenshot is not None
+    assert isinstance(screenshot, bytes)
+    # Check at least jpeg start and end expected bytes. Content is not relevant for the test.
+    assert screenshot.startswith(b'\xff\xd8')
+    assert screenshot.endswith(b'\xff\xd9')
+
+    html = await kvs.get_value('SNAPSHOT.html')
+    assert html == HELLO_WORLD.decode('utf-8')
+
+
+@pytest.mark.run_alone
+async def test_save_snapshot_options(server_url: URL) -> None:
+    """Checks the key, the selective saving and the named key-value store options of `save_snapshot`."""
+    crawler = PlaywrightCrawler()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        await context.save_snapshot(key='first', save_screenshot=False)
+        await context.save_snapshot(key='second', save_html=False, kvs_name='snapshot-store')
+
+    await crawler.run([str(server_url)])
+
+    default_kvs = await crawler.get_key_value_store()
+    assert await default_kvs.get_value('first.html') == HELLO_WORLD.decode('utf-8')
+    assert await default_kvs.get_value('first.jpg') is None
+    assert await default_kvs.get_value('second.jpg') is None
+
+    named_kvs = await KeyValueStore.open(name='snapshot-store')
+    second_screenshot = await named_kvs.get_value('second.jpg')
+    assert second_screenshot is not None
+    assert isinstance(second_screenshot, bytes)
+    assert second_screenshot.startswith(b'\xff\xd8')
+    assert second_screenshot.endswith(b'\xff\xd9')
+    assert await named_kvs.get_value('second.html') is None
+
+
+@pytest.mark.run_alone
+async def test_save_snapshot_invalid_options(server_url: URL) -> None:
+    """Checks that `save_snapshot` rejects an empty key, an out-of-range quality and a snapshot with no content."""
+    crawler = PlaywrightCrawler()
+    invalid_options = [
+        ({'key': ''}, 'The snapshot key must not be empty.'),
+        ({'screenshot_quality': 101}, 'The screenshot quality must be between 0 and 100.'),
+        ({'screenshot_quality': -1}, 'The screenshot quality must be between 0 and 100.'),
+        (
+            {'save_screenshot': False, 'save_html': False},
+            'At least one of save_screenshot or save_html must be True.',
+        ),
+    ]
+    # Recorded inside the handler, asserted after the run: the crawler logs and retries handler errors
+    # instead of failing the run, so an assertion there would not fail the test.
+    outcomes: list[tuple[str, str]] = []
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        async def record_outcome(kwargs: dict) -> None:
+            try:
+                await context.save_snapshot(**kwargs)  # type: ignore[arg-type]
+            except Exception as exc:
+                outcomes.append((type(exc).__name__, str(exc)))
+
+        for kwargs, _ in invalid_options:
+            await record_outcome(kwargs)
+
+    await crawler.run([str(server_url)])
+
+    assert outcomes == [('ValueError', message) for _, message in invalid_options]
+
+    kvs = await crawler.get_key_value_store()
+    assert await kvs.get_value('SNAPSHOT.jpg') is None
+    assert await kvs.get_value('SNAPSHOT.html') is None

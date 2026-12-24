@@ -4,6 +4,8 @@ import asyncio
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
+from crawlee.storages import KeyValueStore
+
 if TYPE_CHECKING:
     from datetime import timedelta
 
@@ -24,6 +26,9 @@ _DEFAULT_BLOCK_REQUEST_URL_PATTERNS = [
     '.pdf',
     '.zip',
 ]
+
+_MIN_SCREENSHOT_QUALITY = 0
+_MAX_SCREENSHOT_QUALITY = 100
 
 
 class DownloadCollector:
@@ -206,3 +211,51 @@ async def block_requests(
 
         if specific_files:
             await page.route(f'**/{{{",".join(specific_files)}}}*', lambda route, _: route.abort())
+
+
+async def save_snapshot(
+    page: Page,
+    *,
+    key: str = 'SNAPSHOT',
+    screenshot_quality: int = 50,
+    save_screenshot: bool = True,
+    save_html: bool = True,
+    kvs_name: str | None = None,
+) -> None:
+    """Save a snapshot of the current page to the key-value store.
+
+    It stores a full-page JPEG screenshot as `<key>.jpg` and the HTML content as `<key>.html`.
+
+    Args:
+        page: Playwright `Page` object to snapshot.
+        key: Key under which the snapshot is saved in the key-value store.
+        screenshot_quality: Quality of the JPEG screenshot, between 0 and 100.
+        save_screenshot: Whether to save a screenshot of the page.
+        save_html: Whether to save the HTML content of the page.
+        kvs_name: Name of the key-value store to save the snapshot to. If None, the default store is used.
+
+    Raises:
+        ValueError: If `screenshot_quality` is not between 0 and 100, `key` is empty or neither
+            `save_screenshot` nor `save_html` is True.
+    """
+    if not key:
+        raise ValueError('The snapshot key must not be empty.')
+    if not _MIN_SCREENSHOT_QUALITY <= screenshot_quality <= _MAX_SCREENSHOT_QUALITY:
+        raise ValueError('The screenshot quality must be between 0 and 100.')
+    if not save_screenshot and not save_html:
+        raise ValueError('At least one of save_screenshot or save_html must be True.')
+
+    kvs = await KeyValueStore.open(name=kvs_name)
+
+    try:
+        if save_screenshot:
+            screenshot = await page.screenshot(
+                full_page=True, quality=screenshot_quality, type='jpeg', animations='disabled'
+            )
+            await kvs.set_value(f'{key}.jpg', screenshot, content_type='image/jpeg')
+
+        if save_html:
+            html = await page.content()
+            await kvs.set_value(f'{key}.html', html, content_type='text/html')
+    except Exception as exc:
+        raise ValueError(f'save_snapshot with key {key} failed.') from exc

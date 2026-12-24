@@ -371,6 +371,39 @@ class ExtractLinksFunction(Protocol):
 
 
 @docs_group('Functions')
+class SaveSnapshotFunction(Protocol):
+    """A function for saving a snapshot of the current page to a `KeyValueStore`.
+
+    It saves a full-page JPEG screenshot and the HTML content of the page, so the page can be archived
+    or inspected later. It is the Python equivalent of the JavaScript crawlee `saveSnapshot` helper.
+    """
+
+    def __call__(
+        self,
+        *,
+        key: str = 'SNAPSHOT',
+        screenshot_quality: int = 50,
+        save_screenshot: bool = True,
+        save_html: bool = True,
+        kvs_name: str | None = None,
+    ) -> Coroutine[None, None, None]:
+        """Call save snapshot function.
+
+        Args:
+            key: Key under which the snapshot is saved in the key-value store. The screenshot is stored
+                as `<key>.jpg` and the HTML as `<key>.html`.
+            screenshot_quality: Quality of the JPEG screenshot, between 0 and 100.
+            save_screenshot: Whether to save a screenshot of the page.
+            save_html: Whether to save the HTML content of the page.
+            kvs_name: Name of the key-value store to save the snapshot to. If None, the default store is used.
+
+        Raises:
+            ValueError: If `screenshot_quality` is not between 0 and 100, `key` is empty or neither
+                `save_screenshot` nor `save_html` is True.
+        """
+
+
+@docs_group('Functions')
 class GetKeyValueStoreFunction(Protocol):
     """A function for accessing a `KeyValueStore`.
 

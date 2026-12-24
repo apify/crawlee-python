@@ -10,7 +10,7 @@ from ._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingCont
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from crawlee._types import EnqueueLinksFunction, ExtractLinksFunction
+    from crawlee._types import EnqueueLinksFunction, ExtractLinksFunction, SaveSnapshotFunction
 
     from ._types import EnqueueLinksByClickingElementsFunction
 
@@ -35,3 +35,7 @@ class PlaywrightCrawlingContext(PlaywrightPostNavCrawlingContext):
     infinite_scroll: Callable[[], Awaitable[None]]
     """A function to perform infinite scrolling on the page. This scrolls to the bottom, triggering
     the loading of additional content if present."""
+
+    save_snapshot: SaveSnapshotFunction
+    """A function to save a snapshot of the current page to the key-value store.
+    See `SaveSnapshotFunction` for the available options."""

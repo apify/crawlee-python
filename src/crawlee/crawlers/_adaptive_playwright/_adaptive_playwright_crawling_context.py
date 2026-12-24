@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Generic, TypeVar
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from crawlee._types import BasicCrawlingContext
+from crawlee._types import BasicCrawlingContext, SaveSnapshotFunction
 from crawlee._utils.docs import docs_group
 from crawlee.crawlers import AbstractHttpParser, ParsedHttpCrawlingContext, PlaywrightCrawlingContext
 from crawlee.crawlers._abstract_http._http_crawling_context import HttpCrawlingContext
@@ -50,6 +50,7 @@ class AdaptivePlaywrightCrawlingContext(
     _infinite_scroll: Callable[[], Awaitable[None]] | None = None
     _list_downloads: Callable[[], list[Download]] | None = None
     _enqueue_links_by_clicking_elements: EnqueueLinksByClickingElementsFunction | None = None
+    _save_snapshot: SaveSnapshotFunction | None = None
     _page: Page | None = None
 
     @property
@@ -92,6 +93,17 @@ class AdaptivePlaywrightCrawlingContext(
         if not self._enqueue_links_by_clicking_elements:
             raise AdaptiveContextError('Page was not crawled with PlaywrightCrawler.')
         return self._enqueue_links_by_clicking_elements
+
+    @property
+    def save_snapshot(self) -> SaveSnapshotFunction:
+        """A function to save a snapshot of the page to the key-value store.
+
+        It stores a full-page JPEG screenshot and the HTML content of the page.
+        Raises `AdaptiveContextError` if accessed during static crawling.
+        """
+        if not self._save_snapshot:
+            raise AdaptiveContextError('Page was not crawled with PlaywrightCrawler.')
+        return self._save_snapshot
 
     @property
     def response(self) -> Response:
@@ -215,6 +227,7 @@ class AdaptivePlaywrightCrawlingContext(
         context_kwargs['_infinite_scroll'] = context_kwargs.pop('infinite_scroll')
         context_kwargs['_list_downloads'] = context_kwargs.pop('list_downloads')
         context_kwargs['_enqueue_links_by_clicking_elements'] = context_kwargs.pop('enqueue_links_by_clicking_elements')
+        context_kwargs['_save_snapshot'] = context_kwargs.pop('save_snapshot')
         # This might not be always available.
         protocol_guess = await context_kwargs['_page'].evaluate('() => performance.getEntries()[0]?.nextHopProtocol')
         http_response = await PlaywrightHttpResponse.from_playwright_response(
@@ -329,6 +342,10 @@ class AdaptivePlaywrightPostNavCrawlingContext(HttpCrawlingContext):
         context_kwargs['_page'] = context_kwargs.pop('page', None)
         context_kwargs['_response'] = context_kwargs.pop('response', None)
         context_kwargs['_list_downloads'] = context_kwargs.pop('list_downloads', None)
+        if cls is AdaptivePlaywrightCrawlingContext:
+            # Playwright-specific helpers are exposed as properties rather than public fields.
+            context_kwargs['_infinite_scroll'] = context_kwargs.pop('infinite_scroll', None)
+            context_kwargs['_save_snapshot'] = context_kwargs.pop('save_snapshot', None)
 
         # block_requests and goto_options are useful only on pre-navigation contexts.
         context_kwargs.pop('block_requests', None)
