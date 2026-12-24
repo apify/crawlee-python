@@ -200,6 +200,8 @@ await crawler.export_data(path='results.csv', collect_all_keys=True)
 
 No value is dropped in that mode. Collecting all keys means reading the whole dataset before the first row can be written, so only the default mode writes rows as it goes. In both modes, cells for columns an item doesn't have stay empty, or hold the `restval` value if you pass one.
 
+A dict or a list in an item is written to its cell as JSON, such as `{"amount":1500,"currency":"PKR"}`, so you can read it back with `json.loads`.
+
 ## Key-value store
 
 The <ApiLink to="class/KeyValueStore">`KeyValueStore`</ApiLink> is designed to save and retrieve data records or files efficiently. Each record is uniquely identified by a key and is associated with a specific MIME type, making the <ApiLink to="class/KeyValueStore">`KeyValueStore`</ApiLink> ideal for tasks like saving web page screenshots, PDFs, or tracking the state of crawlers. A key can be at most 256 characters long and contain only the characters `a-zA-Z0-9!-_.'()`. Storing a value under any other key with <ApiLink to="class/KeyValueStore#set_value">`set_value`</ApiLink> raises `ValueError`. To build a key from a URL or a file name, use `sanitize_key` from `crawlee.storages`, which replaces every other character with `_`.

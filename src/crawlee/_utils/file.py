@@ -203,6 +203,18 @@ async def export_json_to_stream(
     json.dump(items, dst, **kwargs)
 
 
+def _to_csv_row(item: Mapping[str, JsonSerializable]) -> dict[str, JsonSerializable]:
+    """Copy the item with its dicts and lists written as JSON, as Crawlee JS does."""
+    row = dict(item)
+    for key, value in item.items():
+        if isinstance(value, (dict, list)):
+            text = json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)
+            # A dataset from the SQL storage of Crawlee v1 or from Crawlee JS v3 can hold an unpaired surrogate, such as
+            # an emoji cut in half. It can't be written as UTF-8, so it becomes a JSON escape.
+            row[key] = text.encode('utf-8', 'backslashreplace').decode()
+    return row
+
+
 async def export_csv_to_stream(
     iterator: AsyncIterator[Mapping[str, JsonSerializable]],
     dst: TextIO,
@@ -228,7 +240,7 @@ async def export_csv_to_stream(
         writer = csv.DictWriter(dst, fieldnames=fieldnames, extrasaction='ignore', **writer_kwargs)
         writer.writeheader()
         for item in items:
-            writer.writerow(item)
+            writer.writerow(_to_csv_row(item))
         return
 
     writer = None
@@ -245,7 +257,7 @@ async def export_csv_to_stream(
             header_keys = set(writer.fieldnames)
 
         dropped_keys.update(item.keys() - header_keys)
-        writer.writerow(item)
+        writer.writerow(_to_csv_row(item))
 
     # The header comes from the first item, so any key introduced by a later item is dropped. Dropping them is
     # intentional and matches Crawlee for JS. Doing it silently is not, so report it once for the whole export.

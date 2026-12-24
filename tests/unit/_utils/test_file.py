@@ -137,18 +137,51 @@ async def test_export_csv_to_stream_writes_before_consuming_all_items() -> None:
     assert dst.getvalue() == 'id\n1\n2\n'
 
 
-async def test_export_csv_to_stream_preserves_non_json_values() -> None:
-    """CSV values do not pass through JSON serialization."""
+@pytest.mark.parametrize(
+    'collect_all_keys',
+    [
+        pytest.param(False, id='header-from-first-item'),
+        pytest.param(True, id='all-keys-collected'),
+    ],
+)
+async def test_export_csv_to_stream_writes_nested_values_as_json(*, collect_all_keys: bool) -> None:
+    """Only a dict or a list is written as JSON, in either column mode, and the item itself doesn't change."""
     dst = StringIO()
-    value = datetime(2020, 1, 1, tzinfo=UTC)
+    item = {
+        'price': {'amount': 1500, 'currency': 'K\u010d', 'old': None},
+        'images': ['a.jpg', 'b.jpg'],
+        'new': True,
+        'note': None,
+    }
+    await export_csv_to_stream(async_iter([item]), dst, collect_all_keys=collect_all_keys, lineterminator='\n')
+
+    assert dst.getvalue() == (
+        'price,images,new,note\n'
+        '"{""amount"":1500,""currency"":""K\u010d"",""old"":null}","[""a.jpg"",""b.jpg""]",True,\n'
+    )
+    assert item['images'] == ['a.jpg', 'b.jpg']
+
+
+async def test_export_csv_to_stream_preserves_non_json_values() -> None:
+    """A value JSON doesn't support is written in its `str()` form, also inside a dict or a list."""
+    dst = StringIO()
+    value = cast('JsonSerializable', datetime(2020, 1, 1, tzinfo=UTC))
 
     await export_csv_to_stream(
-        async_iter([{'created_at': cast('JsonSerializable', value)}]),
+        async_iter([{'created_at': value, 'visits': [value]}]),
         dst,
         lineterminator='\n',
     )
 
-    assert dst.getvalue() == 'created_at\n2020-01-01 00:00:00+00:00\n'
+    assert dst.getvalue() == 'created_at,visits\n2020-01-01 00:00:00+00:00,"[""2020-01-01 00:00:00+00:00""]"\n'
+
+
+async def test_export_csv_to_stream_escapes_unpaired_surrogate_in_nested_value() -> None:
+    """An unpaired surrogate in a dict or a list is escaped, so the CSV can be encoded as UTF-8."""
+    dst = StringIO()
+    await export_csv_to_stream(async_iter([{'tags': ['cut emoji \ud83d']}]), dst, lineterminator='\n')
+
+    assert dst.getvalue() == 'tags\n"[""cut emoji \\ud83d""]"\n'
 
 
 async def test_export_csv_to_stream_warns_about_dropped_keys(caplog: pytest.LogCaptureFixture) -> None:
