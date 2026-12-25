@@ -630,7 +630,13 @@ class Sitemap:
         return self._urls
 
     @classmethod
-    async def try_common_names(cls, url: str, http_client: IHttpClient, proxy_info: ProxyInfo | None = None) -> Sitemap:
+    async def try_common_names(
+        cls,
+        url: str,
+        http_client: IHttpClient,
+        *,
+        proxy_info: ProxyInfo | None = None,
+    ) -> Sitemap:
         """Load the sitemaps found at the common sitemap paths of a website, such as `/sitemap.xml`.
 
         Args:
@@ -640,13 +646,14 @@ class Sitemap:
         """
         base_url = URL(url)
         sitemap_urls = [str(base_url.with_path(path)) for path in COMMON_SITEMAP_PATHS]
-        return await cls.load(sitemap_urls, http_client, proxy_info)
+        return await cls.load(sitemap_urls, http_client, proxy_info=proxy_info)
 
     @classmethod
     async def load(
         cls,
         urls: str | list[str],
         http_client: IHttpClient,
+        *,
         proxy_info: ProxyInfo | None = None,
         parse_sitemap_options: ParseSitemapOptions | None = None,
     ) -> Sitemap:
@@ -661,7 +668,10 @@ class Sitemap:
         if isinstance(urls, str):
             urls = [urls]
         return await cls.parse(
-            [SitemapSource(type='url', url=url) for url in urls], http_client, proxy_info, parse_sitemap_options
+            [SitemapSource(type='url', url=url) for url in urls],
+            http_client,
+            proxy_info=proxy_info,
+            parse_sitemap_options=parse_sitemap_options,
         )
 
     @classmethod
@@ -670,6 +680,8 @@ class Sitemap:
         content: str,
         *,
         sitemap_url: str | None = None,
+        http_client: IHttpClient | None = None,
+        proxy_info: ProxyInfo | None = None,
         parse_sitemap_options: ParseSitemapOptions | None = None,
     ) -> Sitemap:
         """Parse a sitemap from a raw XML string.
@@ -679,18 +691,24 @@ class Sitemap:
             sitemap_url: URL the content was retrieved from. Providing it enables the same URL filtering as for
                 URL-loaded sitemaps: entries are kept only if they match the enqueue strategy (`same-hostname` by
                 default) relative to this URL. Without it, no filtering is applied.
+            http_client: The `IHttpClient` instance used to fetch nested sitemaps. Required if the content is a sitemap
+                index.
+            proxy_info: Optional `ProxyInfo` to be used when fetching nested sitemaps. If None, no proxy is used.
             parse_sitemap_options: Options for parsing, see `ParseSitemapOptions`.
         """
         source = SitemapSource(type='raw', content=content)
         if sitemap_url is not None:
             source['url'] = sitemap_url
-        return await cls.parse([source], parse_sitemap_options=parse_sitemap_options)
+        return await cls.parse(
+            [source], http_client, proxy_info=proxy_info, parse_sitemap_options=parse_sitemap_options
+        )
 
     @classmethod
     async def parse(
         cls,
         sources: list[SitemapSource],
         http_client: IHttpClient | None = None,
+        *,
         proxy_info: ProxyInfo | None = None,
         parse_sitemap_options: ParseSitemapOptions | None = None,
     ) -> Sitemap:
@@ -698,18 +716,20 @@ class Sitemap:
 
         Args:
             sources: The sitemaps to parse.
-            http_client: The `IHttpClient` instance used to fetch sitemaps. Required for `url` sources.
+            http_client: The `IHttpClient` instance used to fetch sitemaps. Required for `url` sources and for nested
+                sitemaps.
             proxy_info: Optional `ProxyInfo` to be used when fetching the sitemaps. If None, no proxy is used.
             parse_sitemap_options: Options for parsing, see `ParseSitemapOptions`.
         """
-        urls = [item.loc async for item in parse_sitemap(sources, http_client, proxy_info, parse_sitemap_options)]
-        return cls(urls)
+        items = parse_sitemap(sources, http_client, proxy_info=proxy_info, options=parse_sitemap_options)
+        return cls([item.loc async for item in items])
 
 
 @docs_group('Functions')
 async def parse_sitemap(
     initial_sources: list[SitemapSource],
     http_client: IHttpClient | None = None,
+    *,
     proxy_info: ProxyInfo | None = None,
     options: ParseSitemapOptions | None = None,
 ) -> AsyncGenerator[SitemapUrl | NestedSitemap, None]:
@@ -728,7 +748,8 @@ async def parse_sitemap(
 
     Args:
         initial_sources: The sitemaps to parse.
-        http_client: The `IHttpClient` instance used to fetch sitemaps. Required for `url` sources.
+        http_client: The `IHttpClient` instance used to fetch sitemaps. Required for `url` sources and for nested
+            sitemaps.
         proxy_info: Optional `ProxyInfo` to be used when fetching sitemaps. If None, no proxy is used.
         options: Options for parsing, see `ParseSitemapOptions`.
     """

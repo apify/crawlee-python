@@ -40,3 +40,5 @@ To work with a `robots.txt` file directly, use <ApiLink to="class/RobotsTxtFile"
 <RunnableCodeBlock className="language-python" language="python">
     {ReadRobotsTxt}
 </RunnableCodeBlock>
+
+The rules of a `robots.txt` file apply only to its own origin, which is the scheme, host and port. For a URL of any other origin, including the `www.` or `http://` version of the same site, `is_allowed` returns `True`, because the file has no rules for it. That is not a permission from the other site. Before you request such a URL, load the `robots.txt` file of its origin and check the URL against that file.
