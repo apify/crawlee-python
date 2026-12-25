@@ -511,7 +511,7 @@ class PlaywrightCrawler(
             elements = await context.page.query_selector_all(selector)
             # Browsers ignore the whitespace around a URL, as `find_links` of the HTTP parsers does.
             links_iterator: Iterator[str] = iter(
-                [url.strip() for element in elements if (url := await element.get_attribute(attribute)) is not None]
+                [url.strip() for element in elements if (url := await element.get_attribute(attribute))]
             )
 
             # The browser resolves `<base href>` itself. Chromium reports an invalid one as `about:blank` and a

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from typing import TYPE_CHECKING, assert_never
 
-from pydantic import AnyHttpUrl, TypeAdapter
+from pydantic import AnyHttpUrl, AnyUrl, TypeAdapter
 from yarl import URL
 
 from crawlee._utils.public_suffix import public_suffix_list
@@ -41,11 +42,41 @@ def convert_to_absolute_url(base_url: str, relative_url: str) -> str:
     return str(_to_url(base_url).join(_to_url(relative_url)))
 
 
+def resolve_url(base_url: str, url: str) -> str:
+    """Resolve a URL against a base URL and normalize it the way browsers do.
+
+    The scheme and host are lowercased, the default port and dot segments are removed, and characters that a URL can't
+    contain, such as spaces and non-ASCII ones, are encoded.
+
+    Args:
+        base_url: The absolute URL that a relative `url` is resolved against.
+        url: The relative or absolute URL.
+
+    Raises:
+        ValueError: If the URL cannot be parsed.
+    """
+    url = _replace_backslashes(url)
+    if not is_url_absolute(url):
+        # The base is normalized first, since its backslashes and dot segments change the directory to join with.
+        # `encoded=True` keeps the characters as written, since yarl encodes more of them than browsers do.
+        base = URL(str(AnyUrl(base_url)), encoded=True).with_fragment(None)
+        relative_url = URL(url, encoded=True)
+        if relative_url.raw_path:
+            # yarl decodes the directories of a base path without a slash at the end, so `%2F` would become `/`.
+            directory = base.raw_path.rpartition('/')[0]
+            base = base.with_path(f'{directory}/', encoded=True)
+        elif url.startswith('?'):
+            # yarl keeps the query of the base for a lone `?`, which clears it in browsers.
+            base = base.with_query(None)
+        url = str(base.join(relative_url))
+    return str(AnyUrl(url))
+
+
 def to_absolute_url_iterator(base_url: str, urls: Iterator[str], logger: Logger | None = None) -> Iterator[str]:
-    """Convert an iterator of relative URLs to absolute URLs using a base URL."""
+    """Convert an iterator of URLs to normalized absolute URLs using a base URL."""
     for url in urls:
         try:
-            converted_url = url if is_url_absolute(url) else convert_to_absolute_url(base_url, url)
+            converted_url = resolve_url(base_url, url)
             _parse_url(converted_url)
         except ValueError as error:
             # The URL cannot be parsed, for example because its port is out of range or its host is invalid.
@@ -155,6 +186,13 @@ def _matches_enqueue_strategy(
         )
 
     assert_never(strategy)
+
+
+def _replace_backslashes(url: str) -> str:
+    """Replace the backslashes before the query and fragment with slashes, which is how browsers read them."""
+    path = re.split(r'[?#]', url, maxsplit=1)[0]
+    query_and_fragment = url[len(path) :]
+    return path.replace('\\', '/') + query_and_fragment
 
 
 def _to_url(value: str | URL) -> URL:

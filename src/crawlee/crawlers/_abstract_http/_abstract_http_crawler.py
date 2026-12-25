@@ -13,7 +13,7 @@ from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestSt
 from crawlee._utils.docs import docs_group
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.time import SharedTimeout
-from crawlee._utils.urls import convert_to_absolute_url, is_url_absolute, to_absolute_url_iterator
+from crawlee._utils.urls import is_url_absolute, resolve_url, to_absolute_url_iterator
 from crawlee.crawlers._basic import BasicCrawler, BasicCrawlerOptions, ContextPipeline
 from crawlee.errors import RequestThrottledError, SessionError
 from crawlee.sessions import SessionCookies
@@ -237,7 +237,7 @@ class AbstractHttpCrawler(
             extracted_base_urls = list(self._parser.find_links(parsed_content, 'base[href]', attribute='href'))
             if extracted_base_urls:
                 try:
-                    resolved_base_url = convert_to_absolute_url(base_url, extracted_base_urls[0])
+                    resolved_base_url = resolve_url(base_url, extracted_base_urls[0])
                 except ValueError:
                     resolved_base_url = ''
                 if is_url_absolute(resolved_base_url):

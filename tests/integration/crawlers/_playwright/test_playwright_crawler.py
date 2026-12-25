@@ -1470,6 +1470,22 @@ async def test_extract_links_whitespace(server_url: URL) -> None:
     handler.assert_awaited_once_with([str(server_url / 'page')])
 
 
+async def test_extract_links_empty_href(server_url: URL) -> None:
+    """A link with an empty `href` is skipped."""
+    crawler = PlaywrightCrawler()
+    handler = mock.AsyncMock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        links = await context.extract_links()
+        await handler([request.url for request in links])
+
+    page = '<body><a href="">Empty</a><a href="/page">Page</a></body>'
+    await crawler.run([str((server_url / 'echo_content').with_query(content=page))])
+
+    handler.assert_awaited_once_with([str(server_url / 'page')])
+
+
 async def test_extract_non_href_links(server_url: URL) -> None:
     crawler = PlaywrightCrawler()
     extracted_links: list[str] = []

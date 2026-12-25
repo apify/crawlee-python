@@ -48,7 +48,7 @@ from crawlee._utils.log import LoggerOnce, request_log_extra
 from crawlee._utils.recurring_task import RecurringTask
 from crawlee._utils.robots import RobotsTxtFile
 from crawlee._utils.time import context_without_active_timeouts, extend_active_timeouts, format_duration
-from crawlee._utils.urls import UNSUPPORTED_SCHEME_MESSAGE, convert_to_absolute_url, filter_url, is_url_absolute
+from crawlee._utils.urls import UNSUPPORTED_SCHEME_MESSAGE, filter_url, is_url_absolute, resolve_url
 from crawlee._utils.wait import as_error_unless_cancelled, wait_for, wait_for_all_tasks_to_finish, wait_for_extendable
 from crawlee._utils.web import is_status_code_client_error, is_status_code_server_error
 from crawlee.autoscaling import ConcurrencyConsumer, ConcurrencySystem
@@ -1819,6 +1819,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     ) -> Iterator[str | CrawlingRequest]:
         """Convert relative URL strings to absolute URLs and `Request` objects to `CrawlingRequest` objects.
 
+        A URL string that can't be parsed is skipped.
+
         A `CrawlingRequest`, such as one that `enqueue_links` builds, is used as is and gets the crawl depth and enqueue
         strategy set. Any other `Request` is copied, so the caller's object doesn't change.
         """
@@ -1827,10 +1829,15 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 yield url
             elif isinstance(url, Request):
                 yield CrawlingRequest.from_request(url)
-            elif not is_url_absolute(url):
-                yield convert_to_absolute_url(base_url, url)
             else:
-                yield url
+                try:
+                    # An absolute URL is resolved only to check that it can be parsed, since it's kept as written.
+                    resolved_url = resolve_url(base_url, url)
+                    absolute_url = url if is_url_absolute(url) else resolved_url
+                except ValueError as error:
+                    self.log.debug('Could not parse URL "%s": %s. Skipping it.', url, error)
+                    continue
+                yield absolute_url
 
     async def _add_requests(
         self,
