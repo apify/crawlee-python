@@ -1239,6 +1239,44 @@ async def test_context_add_requests_without_pause(monkeypatch: pytest.MonkeyPatc
     assert add_requests.await_args.kwargs['wait_time_between_batches'] == timedelta(0)
 
 
+async def test_context_add_requests_forefront() -> None:
+    """Requests added from a handler with `forefront=True` are processed before the requests already queued."""
+    crawler = BasicCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    visited = list[str]()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        visited.append(context.request.url)
+        if context.request.url == 'https://a.placeholder.com/start':
+            await context.add_requests(
+                ['https://a.placeholder.com/first', 'https://a.placeholder.com/second'], forefront=True
+            )
+
+    await crawler.run(['https://a.placeholder.com/start', 'https://a.placeholder.com/queued'])
+
+    assert visited[0] == 'https://a.placeholder.com/start'
+    assert visited[-1] == 'https://a.placeholder.com/queued'
+    assert set(visited[1:3]) == {'https://a.placeholder.com/first', 'https://a.placeholder.com/second'}
+
+
+async def test_context_add_requests_forefront_defaults_to_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`context.add_requests` adds to the end of the queue unless `forefront` is set."""
+    crawler = BasicCrawler()
+    request_manager = await crawler.get_request_manager()
+    add_requests = AsyncMock(wraps=request_manager.add_requests)
+    monkeypatch.setattr(request_manager, 'add_requests', add_requests)
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        if context.request.crawl_depth == 0:
+            await context.add_requests(['https://b.placeholder.com'])
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert add_requests.await_args is not None
+    assert add_requests.await_args.kwargs['forefront'] is False
+
+
 async def test_add_requests_failed_batch_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     """`context.add_requests` waits for every batch, so a batch that fails retries the request."""
     crawler = BasicCrawler(configure_logging=False)

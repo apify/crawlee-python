@@ -201,6 +201,7 @@ class AddRequestsFunction(Protocol):
         self,
         requests: Sequence[str | Request],
         *,
+        forefront: bool = False,
         rq_id: str | None = None,
         rq_name: str | None = None,
         rq_alias: str | None = None,
@@ -210,6 +211,8 @@ class AddRequestsFunction(Protocol):
 
         Args:
             requests: Requests to be added to the `RequestManager`.
+            forefront: If True, add the requests to the beginning of the queue, so they're processed before the
+                requests already in it.
             rq_id: ID of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be
                 provided.
             rq_name: Name of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`
@@ -248,6 +251,7 @@ class EnqueueLinksFunction(Protocol):
         user_data: Mapping[str, JsonSerializable] | None = None,
         transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None = None,
         requests: None = None,
+        forefront: bool = False,
         rq_id: str | None = None,
         rq_name: str | None = None,
         rq_alias: str | None = None,
@@ -264,6 +268,7 @@ class EnqueueLinksFunction(Protocol):
         user_data: None = None,
         transform_request_function: None = None,
         requests: Sequence[str | Request] | None = None,
+        forefront: bool = False,
         rq_id: str | None = None,
         rq_name: str | None = None,
         rq_alias: str | None = None,
@@ -279,6 +284,7 @@ class EnqueueLinksFunction(Protocol):
         user_data: Mapping[str, JsonSerializable] | None = None,
         transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction] | None = None,
         requests: Sequence[str | Request] | None = None,
+        forefront: bool = False,
         rq_id: str | None = None,
         rq_name: str | None = None,
         rq_alias: str | None = None,
@@ -300,6 +306,8 @@ class EnqueueLinksFunction(Protocol):
                 - `'skip'` to exclude the request from being enqueued,
                 - `'unchanged'` to use the original request options without modification.
             requests: Requests to be added to the `RequestManager`.
+            forefront: If True, add the requests to the beginning of the queue, so they're processed before the
+                requests already in it.
             rq_id: ID of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be
                 provided.
             rq_name: Name of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`

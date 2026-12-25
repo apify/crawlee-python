@@ -126,6 +126,36 @@ async def test_enqueue_links_selector(server_url: URL, http_client: BaseHttpClie
     visit.assert_has_calls(expected_visit_calls, any_order=True)
 
 
+@pytest.mark.parametrize('use_requests', [False, True], ids=['extracted-links', 'explicit-requests'])
+async def test_enqueue_links_forefront(server_url: URL, http_client: BaseHttpClient, *, use_requests: bool) -> None:
+    """Links enqueued with `forefront=True` are processed before the requests already queued."""
+    crawler = ParselCrawler(
+        http_client=http_client,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+    )
+    start_url = str(server_url / 'start_enqueue')
+    queued_url = str(server_url / 'page_3')
+    visited = list[str]()
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        visited.append(context.request.url)
+        if context.request.url != start_url:
+            return
+        if use_requests:
+            await context.enqueue_links(
+                requests=[str(server_url / 'sub_index'), str(server_url / 'page_1')], forefront=True
+            )
+        else:
+            await context.enqueue_links(forefront=True)
+
+    await crawler.run([start_url, queued_url])
+
+    assert visited[0] == start_url
+    assert set(visited[1:3]) == {str(server_url / 'sub_index'), str(server_url / 'page_1')}
+    assert visited[3] == queued_url
+
+
 async def test_enqueue_links_with_max_crawl(server_url: URL, http_client: BaseHttpClient) -> None:
     start_urls = [str(server_url / 'start_enqueue')]
     processed_urls = []

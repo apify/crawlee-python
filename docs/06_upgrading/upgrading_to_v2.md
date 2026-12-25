@@ -240,7 +240,7 @@ A session now gets its proxy once, when it's created, as described in [Sessions 
 
 ## `Request.forefront` is removed
 
-The `Request.forefront` property is removed. In v1, only proxy tiers set it, and a request on which you set it yourself was retried at the front of the queue. The crawler now reclaims a failed request for a retry at the back of the queue, and a request deferred by a `RequestThrottledError` at the front. To enqueue a request at the front, pass `forefront=True` to `crawler.add_requests()`, or to `add_requests` or `reclaim_request` of the request manager.
+The `Request.forefront` property is removed. In v1, only proxy tiers set it, and a request on which you set it yourself was retried at the front of the queue. The crawler now reclaims a failed request for a retry at the back of the queue, and a request deferred by a `RequestThrottledError` at the front. To enqueue a request at the front, pass `forefront=True` to `crawler.add_requests()`, to `context.add_requests()`, `context.enqueue_links()` or `context.enqueue_links_by_clicking_elements()` in a request handler, or to `add_requests` or `reclaim_request` of the request manager.
 
 ## Crawler properties move to `CrawlingRequest`
 

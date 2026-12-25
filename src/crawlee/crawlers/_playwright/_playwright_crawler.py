@@ -574,6 +574,7 @@ class PlaywrightCrawler(
             user_data: Mapping[str, JsonSerializable] | None = None,
             transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction]
             | None = None,
+            forefront: bool = False,
             rq_id: str | None = None,
             rq_name: str | None = None,
             rq_alias: str | None = None,
@@ -620,7 +621,9 @@ class PlaywrightCrawler(
                         requests.append(request)
 
             await self._handle_requests_skipped_by_robots_txt(context, skipped)
-            await context.add_requests(requests[:limit], rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs)
+            await context.add_requests(
+                requests[:limit], forefront=forefront, rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs
+            )
 
         return enqueue_links_by_clicking_elements
 
