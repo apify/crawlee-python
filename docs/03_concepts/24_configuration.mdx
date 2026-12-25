@@ -5,11 +5,12 @@ description: How Crawlee's Configuration class resolves settings from code, envi
 ---
 
 import ApiLink from '@site/src/components/ApiLink';
+import CodeBlock from '@theme/CodeBlock';
 import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 
 import GlobalConfigurationExample from '!!raw-loader!roa-loader!./code_examples/configuration/global_configuration.py';
 import CrawlerConfigurationExample from '!!raw-loader!roa-loader!./code_examples/configuration/crawler_configuration.py';
-import FileConfigurationExample from '!!raw-loader!roa-loader!./code_examples/configuration/file_configuration.py';
+import FileConfigurationExample from '!!raw-loader!./code_examples/configuration/file_configuration.py';
 
 The <ApiLink to="class/Configuration">`Configuration`</ApiLink> class holds the settings that Crawlee components share: where storages live, the log level, resource limits for autoscaling, browser launch defaults, and event intervals. Every option has a default, so a crawler runs without any configuration. You change a setting when the defaults don't fit your environment, for example to keep storages between runs or to cap memory in a container.
 
@@ -32,7 +33,7 @@ Because values are read at creation time, set environment variables before Crawl
 
 Settings that belong to a project rather than to one run can live in a `crawlee.json` file. `Configuration` looks for it in the current working directory each time an instance is created, and uses its values for the settings that neither a constructor argument nor an environment variable sets.
 
-The file holds one JSON object. Its keys are the names the constructor accepts: the field name, such as `storage_dir`, or one of its aliases, such as `crawlee_storage_dir`. Keys are case-insensitive. Values are validated like the other sources, so interval options take milliseconds and a value of the wrong type raises a validation error.
+The file holds one JSON object. Its keys are the names the constructor accepts: the field name, such as `storage_dir`, or one of its aliases, such as `crawlee_storage_dir`. Keys are case-insensitive. The keys of Crawlee for JavaScript work as well. For details, see [Sharing the file with Crawlee for JavaScript](#sharing-the-file-with-crawlee-for-javascript). Values are validated like the other sources, so interval options take milliseconds and a value of the wrong type raises a validation error.
 
 ```json
 {
@@ -43,11 +44,39 @@ The file holds one JSON object. Its keys are the names the constructor accepts: 
 
 With this file in the working directory, the following crawler keeps its storages in `./my_storage` and doesn't purge them on start. Setting `CRAWLEE_PURGE_ON_START=true` in the environment would override the file for that run.
 
-<RunnableCodeBlock className="language-python" language="python">
+<CodeBlock className="language-python">
     {FileConfigurationExample}
-</RunnableCodeBlock>
+</CodeBlock>
 
 Keys that don't name a setting are ignored, so the file can also hold settings of a `Configuration` subclass, such as the one in the Apify SDK. A file that can't be read, or that doesn't contain a JSON object, is ignored with a warning. The global configuration reads the file once, when it is first created, so later changes to the file apply only to configurations created after them.
+
+### Sharing the file with Crawlee for JavaScript
+
+[Crawlee for JavaScript](https://crawlee.dev/js) reads a `crawlee.json` file too, so one file can configure a project that uses both. For the settings both versions have, `Configuration` also reads the JavaScript key:
+
+| JavaScript key | Option |
+| --- | --- |
+| `storageDir` | `storage_dir` |
+| `purgeOnStart` | `purge_on_start` |
+| `logLevel` | `log_level` |
+| `memoryMbytes` | `memory_mbytes` |
+| `availableMemoryRatio` | `available_memory_ratio` |
+| `maxUsedCpuRatio` | `max_used_cpu_ratio` |
+| `headless` | `headless` |
+| `defaultBrowserPath` | `default_browser_path` |
+| `disableBrowserSandbox` | `disable_browser_sandbox` |
+| `persistStateIntervalMillis` | `persist_state_interval` |
+| `systemInfoIntervalMillis` | `system_info_interval` |
+| `internalTimeoutMillis` | `internal_timeout` |
+
+The values under these keys mean what they mean in JavaScript:
+
+- The three `Millis` keys take milliseconds. That differs from a number under `internal_timeout`, which means seconds.
+- `logLevel` takes a level name or its JavaScript number, from `0` for `OFF` to `6` for `PERF`. The levels that Python doesn't have become the nearest level that logs at least as much: `OFF` becomes `CRITICAL`, `SOFT_FAIL` becomes `WARNING`, and `PERF` becomes `DEBUG`.
+
+A value under one of these four keys that can't be converted, such as an unknown log level, is ignored with a warning. When the file has both the JavaScript key and a Python name of the same setting, the Python name wins, so the two versions can use different values. The other JavaScript settings, such as `persistStorage`, are ignored.
+
+The file has to be plain JSON. Crawlee for JavaScript also accepts JSON5 syntax, such as comments and trailing commas, which makes the whole file unreadable for `Configuration`.
 
 ## Most useful options
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -115,6 +117,10 @@ def test_configuration_model_copy_updates_setting() -> None:
     assert configuration.purge_on_start is True
 
 
+def _runs_as_root() -> bool:
+    return hasattr(os, 'geteuid') and os.geteuid() == 0
+
+
 def _write_configuration_file(directory: Path, content: Any) -> None:
     (directory / 'crawlee.json').write_text(json.dumps(content), encoding='utf-8')
 
@@ -137,6 +143,16 @@ def config_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         'CRAWLEE_LOG_LEVEL',
         'APIFY_LOG_LEVEL',
         'CRAWLEE_INTERNAL_TIMEOUT',
+        'CRAWLEE_PURGE_ON_START',
+        'APIFY_PURGE_ON_START',
+        'CRAWLEE_MAX_USED_CPU_RATIO',
+        'APIFY_MAX_USED_CPU_RATIO',
+        'CRAWLEE_SYSTEM_INFO_INTERVAL_MILLIS',
+        'APIFY_SYSTEM_INFO_INTERVAL_MILLIS',
+        'CRAWLEE_DEFAULT_BROWSER_PATH',
+        'APIFY_DEFAULT_BROWSER_PATH',
+        'CRAWLEE_DISABLE_BROWSER_SANDBOX',
+        'APIFY_DISABLE_BROWSER_SANDBOX',
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -144,32 +160,6 @@ def config_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     work_dir.mkdir()
     monkeypatch.chdir(work_dir)
     return work_dir
-
-
-def test_configuration_reads_settings_from_file(config_dir: Path) -> None:
-    """Settings in `crawlee.json` in the working directory are used when nothing else sets them."""
-    _write_configuration_file(
-        config_dir,
-        {
-            'storage_dir': './file_storage',
-            'headless': False,
-            'memory_mbytes': 512,
-            'available_memory_ratio': 0.5,
-            'persist_state_interval': 5000,
-            'internal_timeout': 30,
-            'log_level': 'debug',
-        },
-    )
-
-    config = Configuration()
-
-    assert config.storage_dir == './file_storage'
-    assert config.headless is False
-    assert config.memory_mbytes == 512
-    assert config.available_memory_ratio == 0.5
-    assert config.persist_state_interval == timedelta(seconds=5)
-    assert config.internal_timeout == timedelta(seconds=30)
-    assert config.log_level == 'DEBUG'
 
 
 @pytest.mark.parametrize(
@@ -327,6 +317,143 @@ def test_configuration_file_with_invalid_value_raises(config_dir: Path) -> None:
 
     with pytest.raises(ValidationError):
         Configuration()
+
+
+@pytest.mark.parametrize(
+    ('js_key', 'js_value', 'field_name', 'expected'),
+    [
+        pytest.param('purgeOnStart', False, 'purge_on_start', False, id='purge-on-start'),
+        pytest.param('maxUsedCpuRatio', 0.5, 'max_used_cpu_ratio', 0.5, id='max-used-cpu-ratio'),
+        pytest.param('availableMemoryRatio', 0.5, 'available_memory_ratio', 0.5, id='available-memory-ratio'),
+        pytest.param('memoryMbytes', 512, 'memory_mbytes', 512, id='memory-mbytes'),
+        pytest.param(
+            'persistStateIntervalMillis', 5000, 'persist_state_interval', timedelta(seconds=5), id='persist-state'
+        ),
+        pytest.param('internalTimeoutMillis', 30000, 'internal_timeout', timedelta(seconds=30), id='internal-timeout'),
+        pytest.param(
+            'internalTimeoutMillis', '30000', 'internal_timeout', timedelta(seconds=30), id='internal-timeout-string'
+        ),
+        pytest.param('systemInfoIntervalMillis', 2000, 'system_info_interval', timedelta(seconds=2), id='system-info'),
+        pytest.param('headless', False, 'headless', False, id='headless'),
+        pytest.param('defaultBrowserPath', '/opt/chrome', 'default_browser_path', '/opt/chrome', id='browser-path'),
+        pytest.param('disableBrowserSandbox', True, 'disable_browser_sandbox', True, id='disable-browser-sandbox'),
+        pytest.param('logLevel', 'DEBUG', 'log_level', 'DEBUG', id='log-level'),
+        pytest.param('storageDir', './js_storage', 'storage_dir', './js_storage', id='storage-dir'),
+    ],
+)
+def test_configuration_file_accepts_javascript_keys(
+    config_dir: Path, js_key: str, js_value: Any, field_name: str, expected: Any
+) -> None:
+    """The settings shared with Crawlee for JavaScript are read from its keys, with its units."""
+    _write_configuration_file(config_dir, {js_key: js_value})
+
+    assert getattr(Configuration(), field_name) == expected
+
+
+@pytest.mark.parametrize(
+    ('js_level', 'expected'),
+    [
+        pytest.param(0, 'CRITICAL', id='number-off'),
+        pytest.param(1, 'ERROR', id='number-error'),
+        pytest.param(2, 'WARNING', id='number-soft-fail'),
+        pytest.param(3, 'WARNING', id='number-warning'),
+        pytest.param(4, 'INFO', id='number-info'),
+        pytest.param(5, 'DEBUG', id='number-debug'),
+        pytest.param(6, 'DEBUG', id='number-perf'),
+        pytest.param('5', 'DEBUG', id='number-as-string'),
+        pytest.param('OFF', 'CRITICAL', id='off'),
+        pytest.param('soft_fail', 'WARNING', id='soft-fail'),
+        pytest.param('PERF', 'DEBUG', id='perf'),
+        pytest.param('warning', 'WARNING', id='lowercase-name'),
+    ],
+)
+def test_configuration_file_converts_javascript_log_level(config_dir: Path, js_level: Any, expected: str) -> None:
+    """A `logLevel` number, or a level that only JavaScript has, becomes the nearest Python level."""
+    _write_configuration_file(config_dir, {'logLevel': js_level})
+
+    assert Configuration().log_level == expected
+
+
+@pytest.mark.parametrize(
+    ('js_key', 'js_value', 'field_name'),
+    [
+        pytest.param('logLevel', 'LOUD', 'log_level', id='unknown-log-level'),
+        pytest.param('logLevel', 7, 'log_level', id='log-level-number-out-of-range'),
+        pytest.param('internalTimeoutMillis', 'soon', 'internal_timeout', id='timeout-not-a-number'),
+        pytest.param('persistStateIntervalMillis', True, 'persist_state_interval', id='interval-boolean'),
+    ],
+)
+def test_unconvertible_javascript_value_is_ignored_with_warning(
+    config_dir: Path, caplog: pytest.LogCaptureFixture, js_key: str, js_value: Any, field_name: str
+) -> None:
+    """A value under a JavaScript key that has no Python equivalent is ignored and a warning names the key."""
+    _write_configuration_file(config_dir, {js_key: js_value, 'storageDir': './js_storage'})
+
+    with caplog.at_level(logging.WARNING, logger='crawlee.configuration'):
+        config = Configuration()
+
+    assert getattr(config, field_name) == Configuration.model_fields[field_name].default
+    assert config.storage_dir == './js_storage'
+    assert any(js_key in record.getMessage() for record in caplog.records)
+
+
+def test_configuration_file_prefers_python_key_to_javascript_key(config_dir: Path) -> None:
+    """When the file has both keys of a setting, the Python one wins, so a shared file can differ for Python."""
+    _write_configuration_file(config_dir, {'internalTimeoutMillis': 30000, 'internal_timeout': 10, 'logLevel': 'OFF'})
+
+    config = Configuration()
+
+    assert config.internal_timeout == timedelta(seconds=10)
+    assert config.log_level == 'CRITICAL'
+
+
+def test_environment_variable_overrides_javascript_key(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A JavaScript key in the file has the same lowest priority as the other keys."""
+    _write_configuration_file(config_dir, {'storageDir': './js_storage'})
+    monkeypatch.setenv('CRAWLEE_STORAGE_DIR', './env')
+
+    assert Configuration().storage_dir == './env'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no POSIX file permissions')
+@pytest.mark.skipif(_runs_as_root(), reason='The superuser reads files regardless of permissions')
+def test_configuration_file_without_read_permission_is_ignored_with_warning(
+    config_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A file that the process isn't allowed to read is ignored and a warning names it."""
+    _write_configuration_file(config_dir, {'storage_dir': './file_storage'})
+    path = config_dir / 'crawlee.json'
+    path.chmod(0o000)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee.configuration'):
+        config = Configuration()
+
+    assert config.storage_dir == './storage'
+    assert any(str(path) in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no POSIX file permissions')
+@pytest.mark.skipif(_runs_as_root(), reason='The superuser enters directories regardless of permissions')
+def test_inaccessible_working_directory_uses_defaults(config_dir: Path) -> None:
+    """Without permission to look into the working directory, the configuration is created from the defaults."""
+    _write_configuration_file(config_dir, {'storage_dir': './file_storage'})
+    config_dir.chmod(0o000)
+
+    try:
+        config = Configuration()
+    finally:
+        # Lets pytest remove the temporary directory.
+        config_dir.chmod(0o700)
+
+    assert config.storage_dir == './storage'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows does not remove the working directory of a process')
+def test_removed_working_directory_uses_defaults(config_dir: Path) -> None:
+    """When the working directory no longer exists, the configuration is created from the defaults."""
+    config_dir.rmdir()
+
+    assert Configuration().storage_dir == './storage'
 
 
 def test_configuration_file_follows_working_directory(

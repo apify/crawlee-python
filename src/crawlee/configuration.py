@@ -4,7 +4,7 @@ import json
 from datetime import timedelta
 from logging import getLogger
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, get_args
 
 from pydantic import AliasChoices, BeforeValidator, Field
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
@@ -14,6 +14,7 @@ from crawlee._utils.docs import docs_group
 from crawlee._utils.models import timedelta_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from typing import Self
 
     from pydantic.fields import FieldInfo
@@ -23,6 +24,29 @@ __all__ = ['Configuration']
 logger = getLogger(__name__)
 
 _CONFIGURATION_FILE_NAME = 'crawlee.json'
+
+_JS_FILE_KEYS = {
+    'purge_on_start': 'purgeOnStart',
+    'max_used_cpu_ratio': 'maxUsedCpuRatio',
+    'available_memory_ratio': 'availableMemoryRatio',
+    'memory_mbytes': 'memoryMbytes',
+    'persist_state_interval': 'persistStateIntervalMillis',
+    'internal_timeout': 'internalTimeoutMillis',
+    'system_info_interval': 'systemInfoIntervalMillis',
+    'default_browser_path': 'defaultBrowserPath',
+    'disable_browser_sandbox': 'disableBrowserSandbox',
+    'log_level': 'logLevel',
+    'storage_dir': 'storageDir',
+}
+"""The keys that Crawlee for JavaScript reads from `crawlee.json` for the settings it shares with `Configuration`, by
+field name. `headless` has the same name in both."""
+
+_JS_LOG_LEVELS = ('OFF', 'ERROR', 'SOFT_FAIL', 'WARNING', 'INFO', 'DEBUG', 'PERF')
+"""The log levels of Crawlee for JavaScript, each at the index that is its number."""
+
+_JS_ONLY_LOG_LEVELS = {'OFF': 'CRITICAL', 'SOFT_FAIL': 'WARNING', 'PERF': 'DEBUG'}
+"""The log levels that only Crawlee for JavaScript has, mapped to the nearest `LogLevel` that logs at least as much.
+`PERF` logs more than any `LogLevel`, so it maps to the most verbose one."""
 
 
 @docs_group('Configuration')
@@ -40,6 +64,12 @@ class Configuration(BaseSettings):
     the constructor accepts. Each value is resolved in this order: a constructor argument, an environment variable, the
     `crawlee.json` file, the default value. Keys that don't name a setting are ignored, and a file that can't be read
     or parsed as a JSON object is ignored with a warning.
+
+    The file can be shared with a Crawlee for JavaScript project. The settings both versions have are also read from
+    their JavaScript keys, such as `storageDir`, `persistStateIntervalMillis` or `logLevel`, with the values that
+    JavaScript gives them: `internalTimeoutMillis` is in milliseconds, and `logLevel` can be a number or a level that
+    only JavaScript has, which becomes the nearest level of Python. A value of these keys that can't be converted is
+    ignored with a warning.
 
     Instances are immutable, and assigning to a setting raises a `ValidationError`. To change a setting, pass the value
     to the constructor. `model_copy(update=...)` also creates a modified copy, but it takes field names, not aliases,
@@ -286,11 +316,12 @@ def _read_configuration_file() -> dict[str, Any]:
     """
     try:
         path = Path.cwd() / _CONFIGURATION_FILE_NAME
+        is_file = path.is_file()
     except OSError:
-        # The working directory was removed, so there is no file to read.
+        # The working directory was removed, or the process has no access to it, so there is no file it could read.
         return {}
 
-    if not path.is_file():
+    if not is_file:
         return {}
 
     try:
@@ -311,20 +342,40 @@ def _read_configuration_file() -> dict[str, Any]:
 def _select_field_values(settings_cls: type[BaseSettings], data: dict[str, Any]) -> dict[str, Any]:
     """Return the values in `data` whose keys name a field of the settings class.
 
-    A key names a field when it matches the field name or one of its aliases, ignoring letter case. When several keys
-    name the same field, the alias listed first wins and the field name comes last. The returned keys are the first
-    alias of each field, or its name if it has no alias, so they match regardless of `populate_by_name`.
+    A key names a field when it matches the field name, one of its aliases, or the key that Crawlee for JavaScript
+    gives the setting, ignoring letter case. When several keys name the same field, the alias listed first wins, then
+    the field name, and the JavaScript key comes last. The returned keys are the first alias of each field, or its name
+    if it has no alias, so they match regardless of `populate_by_name`.
+
+    A value under a JavaScript key is converted to what the field expects. If it can't be converted, the key is
+    ignored with a warning.
     """
     values_by_key = {key.lower(): value for key, value in data.items()}
     selected = dict[str, Any]()
 
     for field_name, field_info in settings_cls.model_fields.items():
         input_names = _get_input_names(field_name, field_info)
+        matched_name = next((name for name in input_names if name.lower() in values_by_key), None)
 
-        for input_name in input_names:
-            if input_name.lower() in values_by_key:
-                selected[input_names[0]] = values_by_key[input_name.lower()]
-                break
+        if matched_name is not None:
+            selected[input_names[0]] = values_by_key[matched_name.lower()]
+            continue
+
+        js_key = _JS_FILE_KEYS.get(field_name)
+        if js_key is None or js_key.lower() not in values_by_key:
+            continue
+
+        value = values_by_key[js_key.lower()]
+        convert = _JS_FILE_VALUE_CONVERTERS.get(field_name)
+
+        if convert is not None:
+            try:
+                value = convert(value)
+            except ValueError as exc:
+                logger.warning('Ignoring the key `%s` of the configuration file, %s.', js_key, exc)
+                continue
+
+        selected[input_names[0]] = value
 
     return selected
 
@@ -344,3 +395,38 @@ def _get_input_names(field_name: str, field_info: FieldInfo) -> list[str]:
 
     names.append(field_name)
     return names
+
+
+def _convert_js_millis(value: Any) -> timedelta:
+    """Convert a number of milliseconds, which may be a string as in Crawlee for JavaScript, to a `timedelta`."""
+    # `float()` would read a boolean as 0 or 1.
+    number: Any = None if isinstance(value, bool) else value
+
+    try:
+        return timedelta(milliseconds=float(number))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f'{value!r} is not a number of milliseconds') from None
+
+
+def _convert_js_log_level(value: Any) -> str:
+    """Convert a log level of Crawlee for JavaScript, given by its name or number, to the nearest `LogLevel`."""
+    level = str(value).upper()
+
+    if level.isdecimal() and int(level) < len(_JS_LOG_LEVELS):
+        level = _JS_LOG_LEVELS[int(level)]
+
+    level = _JS_ONLY_LOG_LEVELS.get(level, level)
+
+    if level not in get_args(LogLevel):
+        raise ValueError(f'{value!r} is not a log level')
+
+    return level
+
+
+_JS_FILE_VALUE_CONVERTERS: dict[str, Callable[[Any], Any]] = {
+    'persist_state_interval': _convert_js_millis,
+    'internal_timeout': _convert_js_millis,
+    'system_info_interval': _convert_js_millis,
+    'log_level': _convert_js_log_level,
+}
+"""Converters of the values under the keys of `_JS_FILE_KEYS` whose format differs from what the field takes."""
