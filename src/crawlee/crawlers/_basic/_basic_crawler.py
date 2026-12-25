@@ -61,9 +61,9 @@ from crawlee.errors import (
     HttpClientStatusCodeError,
     HttpStatusCodeError,
     MissingRouteError,
+    MissingSessionError,
     NonRetryableError,
     PersistentRateLimitError,
-    RequestCollisionError,
     RequestHandlerError,
     RequestThrottledError,
     RetryRequestError,
@@ -954,8 +954,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         Raises:
             RuntimeError: If the crawler is already running, an object passed to it, such as a `SessionPool`, isn't
                 entered, or its statistics are already active.
-            CriticalError: If the request handler, a navigation hook, the error handler or the failed request handler
-                raised it, once the requests in progress finish.
+            CriticalError: If the request handler, a navigation hook, the error handler, the failed request handler or
+                the `get_session()` of the session pool raised it, once the requests in progress finish. If the session
+                pool raised it while `requests` were checked against robots.txt, it's raised before the crawl starts,
+                and none of `requests` are added.
             PersistentRateLimitError: If a domain throttled by a `ThrottlingRequestManager` has rate-limited every
                 request for longer than the manager's `max_domain_stall` and no other requests are left.
         """
@@ -1267,6 +1269,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         Raises:
             RuntimeError: If it has to fetch a robots.txt file while a session pool passed to the crawler isn't entered.
+            CriticalError: If the session pool raised it while a robots.txt file was fetched.
         """
         allowed_requests = []
         skipped = list[Request]()
@@ -1597,7 +1600,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             # The error handler can set `no_retry` to fail the request without another attempt.
             if not request.no_retry:
                 request.retry_count += 1
-                reduced_error = str(error).split('\n')[0]
+                # The message adds the period, so one that ends the error message would double.
+                reduced_error = str(error).split('\n')[0].removesuffix('.')
                 self.log.warning(
                     'Retrying request to %s due to: %s. %s',
                     context.request.url,
@@ -1787,7 +1791,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     @staticmethod
     async def _unavailable_send_request(*_args: Any, **_kwargs: Any) -> HttpResponse:
         # A request sent without the session's proxy could expose the host's IP address.
-        raise RuntimeError('Taking a session for the request failed, so `send_request` is unavailable.')
+        raise MissingSessionError('The request has no session, so `send_request` is unavailable.')
 
     def _prepare_extend_timeout_function(self, request: CrawlingRequest) -> ExtendTimeoutFunction:
         loop = asyncio.get_running_loop()
@@ -2026,29 +2030,26 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         self._logger.debug('Processing request', extra=request_log_extra(request))
 
-        # TODO: Revisit the session binding with the error handling sync.
-        # https://github.com/apify/crawlee-python/issues/1739
-        bound_session_unusable = False
+        session: ISession | None = None
         session_error: Exception | None = None
         try:
             if request.session_id:
                 session = await self._get_session_by_id(request.session_id)
-                if session is None:
-                    bound_session_unusable = True
-                    # The failed request handler gets the unusable session from the built-in pool, or a retired
-                    # stand-in.
-                    if isinstance(self._session_pool, SessionPool):
-                        session = self._session_pool._state.current_value.sessions.get(request.session_id)  # noqa: SLF001
-                    if session is None:
-                        session = Session(id=request.session_id, retired=True)
             else:
                 session = await self._get_session()
         except Exception as error:
             # A session pool that is no longer active can't serve any other request either.
             if not self._session_pool.active:
                 raise
-            # The request fails with the error, and its handlers get a retired stand-in without a proxy.
             session_error = error
+
+        if session is None:
+            if session_error is None:
+                session_error = MissingSessionError(
+                    "The current SessionPool instance couldn't find a valid session for the following id: "
+                    f'{request.session_id}.'
+                )
+            # The handlers of the request get a retired stand-in without a proxy.
             session = Session(id=request.session_id, retired=True)
         proxy_info = session.proxy_info
         transaction = StorageTransaction()
@@ -2082,19 +2083,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             request.state = RequestState.REQUEST_HANDLER
 
             try:
-                if bound_session_unusable:
-                    raise RequestCollisionError(
-                        f'The Session (id: {request.session_id}) bound to the Request is no longer usable'
-                    )
                 # The writes of a request that fails are dropped, and its error handlers write to the storages directly.
                 with transaction.activate():
                     await self._run_request_handler(context=context)
             except TimeoutError as e:
                 raise RequestHandlerError(e, context) from e
-
-        except RequestCollisionError as request_error:
-            request.no_retry = True
-            await self._handle_request_error(context, request_error)
 
         except RequestHandlerError as primary_error:
             if isinstance(primary_error.wrapped_exception, RequestThrottledError) and await self._report_rate_limit(
@@ -2419,6 +2412,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 robots_txt_file = await asyncio.wait_for(
                     self._find_txt_file_for_url(url), timeout=self._ROBOTS_TXT_TIMEOUT.total_seconds()
                 )
+            except CriticalError:
+                raise
             except Exception as exc:
                 reason = 'timed out' if isinstance(exc, TimeoutError) else f'failed with {exc!r}'
                 self._logger.warning(
@@ -2444,6 +2439,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 # Without saving, the session cookies are still sent, but the response cookies go to a copy.
                 cookies = None if self._save_response_cookies else SessionCookies(session.cookies)
                 return await RobotsTxtFile.find(url, self._robots_txt_http_client, session=session, cookies=cookies)
+            except CriticalError:
+                raise
             except Exception:
                 if attempt == self._ROBOTS_TXT_MAX_ATTEMPTS:
                     raise

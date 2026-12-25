@@ -405,11 +405,11 @@ class SessionPool:
         session = self._state.current_value.sessions.get(session_id)
 
         if not session:
-            logger.warning('Session with ID %s not found.', session_id)
+            logger.debug('Session with ID %s not found.', session_id)
             return None
 
         if not session.is_usable:
-            logger.warning('Session with ID %s is not usable.', session_id)
+            logger.debug('Session with ID %s is not usable.', session_id)
             return None
 
         return session

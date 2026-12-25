@@ -71,9 +71,9 @@ Drops session rotation. One session for the whole crawl, so cookies set on the f
     {RetrySingleSession}
 </RunnableCodeBlock>
 
-### Pin the request to its session
+### Pin the retry to its session
 
-Keeps rotation for the rest of the crawl. Instead of raising, create a new request for the same URL with its session bound through the `session_id` parameter of <ApiLink to="class/Request#from_url">`Request.from_url`</ApiLink>. Setting `always_enqueue=True` re-queues the URL despite deduplication.
+Keeps rotation for the rest of the crawl and the raise-to-retry flow. In the <ApiLink to="class/BasicCrawler#error_handler">`error_handler`</ApiLink>, bind the request to its current session by setting <ApiLink to="class/CrawlingRequest#session_id">`context.request.session_id`</ApiLink>, so the retry runs on the session that has the cookies. Unbind it after a <ApiLink to="class/SessionError">`SessionError`</ApiLink>, which retires the session, and when the session is no longer usable, since a retry bound to such a session fails with a <ApiLink to="class/MissingSessionError">`MissingSessionError`</ApiLink>.
 
 <RunnableCodeBlock className="language-python" language="python">
     {RetryPinnedSession}

@@ -19,10 +19,10 @@ __all__ = [
     'HttpClientStatusCodeError',
     'HttpStatusCodeError',
     'MissingRouteError',
+    'MissingSessionError',
     'NonRetryableError',
     'PersistentRateLimitError',
     'ProxyError',
-    'RequestCollisionError',
     'RequestHandlerError',
     'RequestThrottledError',
     'RetryRequestError',
@@ -60,6 +60,8 @@ class CriticalError(NonRetryableError):
 
     The crawler doesn't retry the request or call the error handlers for it. It lets the requests in progress finish,
     and then `run()` logs the final statistics and raises the error.
+
+    A session pool can raise it from `get_session()` too.
     """
 
 
@@ -189,8 +191,12 @@ class ContextPipelineInterruptedError(Exception):
 
 
 @docs_group('Errors')
-class RequestCollisionError(Exception):
-    """Raised when a request cannot be processed due to a conflict with required resources."""
+class MissingSessionError(Exception):
+    """Raised when the session pool has no usable session with the ID that a request is bound to.
+
+    The request is retried as after any other error. When the crawler has no session for a request, its error handlers
+    get a retired stand-in session without a proxy, and `context.send_request` raises this error there.
+    """
 
 
 @docs_group('Errors')
