@@ -272,7 +272,7 @@ async def test_tandem_429_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
     assert context.http_response.status_code == 200
     failed_request_handler.assert_not_called()
     assert context.request.retry_count == 0
-    assert throttler._domain_states['throttled.placeholder.com'].consecutive_429_count == 1
+    assert throttler._domain_states['throttled.placeholder.com'].rate_limit_epoch == 1
 
 
 async def test_429_reported_once(monkeypatch: pytest.MonkeyPatch) -> None:

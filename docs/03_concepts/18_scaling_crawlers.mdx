@@ -99,7 +99,7 @@ The system works best on long-running crawls. It learns the peak from finished t
 Known limitations:
 
 - Each step waits for its tasks to finish, so on slow pages the throughput system ramps up more slowly than the default one.
-- Every finished task counts as work, so a site that answers fast with errors such as HTTP 429 looks like it can take more. To soften this, crawl through a <ApiLink to="class/ThrottlingRequestManager">`ThrottlingRequestManager`</ApiLink> with the site's domain in its list. It holds back the domain's requests after a 429, so the fast errors don't keep coming. For details, see [Request throttling](./request-throttling).
+- Every finished task counts as work, so a site that answers fast with errors such as HTTP 429 looks like it can take more. To soften this, crawl through a <ApiLink to="class/ThrottlingRequestManager">`ThrottlingRequestManager`</ApiLink> with the site's domain in its list. It lowers the domain's concurrency after a 429, and pauses the domain if that isn't enough, so fewer fast errors come back. For details, see [Request throttling](./request-throttling).
 - A crawler that hits many hosts gets one search over all of them. It settles at the concurrency that suits the mix as a whole, which the slowest hosts tend to set. To give each site a peak of its own, crawl each with a crawler of its own on one system with `per_consumer` set.
 - Stay with the default system when the machine is the bottleneck. When you need a fixed rate, use `max_tasks_per_minute` with the default system, since the throughput system only settles at whatever rate the limit lets through.
 
