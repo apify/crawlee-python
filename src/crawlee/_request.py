@@ -6,6 +6,7 @@ from enum import IntEnum
 from typing import TYPE_CHECKING, Annotated, Any, TypedDict, cast
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, PlainValidator, TypeAdapter
+from pydantic_core import PydanticUseDefault
 from yarl import URL
 
 from crawlee._types import EnqueueStrategy, HttpHeaders, HttpMethod, HttpPayload, JsonSerializable
@@ -16,6 +17,20 @@ from crawlee._utils.urls import validate_http_url
 
 if TYPE_CHECKING:
     from typing_extensions import NotRequired, Required, Self
+
+
+def _use_default_if_none(value: Any) -> Any:
+    """Replace `None` with the field's default, since a stored request can hold `null` in a non-nullable field."""
+    if value is None:
+        raise PydanticUseDefault
+    return value
+
+
+def _drop_none_values(headers: Any) -> Any:
+    """Drop the headers with a `None` value, since a stored request can hold `null` there."""
+    if isinstance(headers, dict):
+        return {name: value for name, value in headers.items() if value is not None}
+    return headers
 
 
 class RequestState(IntEnum):
@@ -185,7 +200,12 @@ class Request(BaseModel):
     """The URL of the web page to crawl. Must be a valid HTTP or HTTPS URL, and may include query parameters
     and fragments."""
 
-    method: Annotated[HttpMethod, Field(frozen=True)] = 'GET'
+    method: Annotated[
+        HttpMethod,
+        BeforeValidator(lambda v: v.upper() if isinstance(v, str) else v),
+        BeforeValidator(_use_default_if_none),
+        Field(frozen=True),
+    ] = 'GET'
     """HTTP request method."""
 
     payload: Annotated[
@@ -209,7 +229,12 @@ class Request(BaseModel):
         """
 
     else:
-        headers: Annotated[HttpHeaders, Field(default_factory=HttpHeaders)]
+        headers: Annotated[
+            HttpHeaders,
+            BeforeValidator(_drop_none_values),
+            BeforeValidator(_use_default_if_none),
+            Field(default_factory=HttpHeaders),
+        ]
         """HTTP headers set on the request. Headers that the HTTP client or the browser adds on its own, such as a
         generated `User-Agent` or fingerprint headers, aren't included.
         """
@@ -219,6 +244,7 @@ class Request(BaseModel):
             MutableMapping[str, JsonSerializable],
             Field(alias='userData', default_factory=UserData),
             PlainValidator(user_data_adapter.validate_python),
+            BeforeValidator(_use_default_if_none),
             PlainSerializer(
                 lambda instance: user_data_adapter.dump_python(
                     instance,
@@ -233,10 +259,10 @@ class Request(BaseModel):
         request's scope, keeping them accessible on retries, failures etc.
         """
 
-    retry_count: Annotated[int, Field(alias='retryCount')] = 0
+    retry_count: Annotated[int, BeforeValidator(_use_default_if_none), Field(alias='retryCount')] = 0
     """Number of times the request has been retried."""
 
-    no_retry: Annotated[bool, Field(alias='noRetry')] = False
+    no_retry: Annotated[bool, BeforeValidator(_use_default_if_none), Field(alias='noRetry')] = False
     """If set to `True`, the request will not be retried in case of failure."""
 
     loaded_url: Annotated[str | None, BeforeValidator(validate_http_url), Field(alias='loadedUrl')] = None

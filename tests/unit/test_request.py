@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
+
 from crawlee import Request
 
 
@@ -40,3 +44,46 @@ def test_from_url_keeps_crawlee_data_when_supplied() -> None:
     }
     assert request.max_retries == 3
     assert request.enqueue_strategy == 'same-hostname'
+
+
+@pytest.mark.parametrize(
+    'field',
+    [
+        pytest.param('method', id='method'),
+        pytest.param('headers', id='headers'),
+        pytest.param('userData', id='user-data'),
+        pytest.param('retryCount', id='retry-count'),
+        pytest.param('noRetry', id='no-retry'),
+    ],
+)
+def test_null_field_reads_as_unset(field: str) -> None:
+    """Verify a stored request with a `null` field reads the same as one without the field."""
+    record = {'url': 'https://example.com', 'uniqueKey': 'https://example.com'}
+
+    assert Request.model_validate({**record, field: None}) == Request.model_validate(record)
+
+
+def test_null_header_value_is_dropped() -> None:
+    """Verify a stored request with a `null` header value is read without that header."""
+    record = {
+        'url': 'https://example.com',
+        'uniqueKey': 'https://example.com',
+        'headers': {'accept': None, 'x-custom': 'value'},
+    }
+
+    assert dict(Request.model_validate(record).headers) == {'x-custom': 'value'}
+
+
+def test_from_url_rejects_none_header_value() -> None:
+    """Verify `from_url` raises on a `None` header value, so a missing token doesn't go unnoticed."""
+    headers: Any = {'Authorization': None}
+
+    with pytest.raises(AttributeError):
+        Request.from_url('https://example.com', headers=headers)
+
+
+def test_lowercase_method_is_uppercased() -> None:
+    """Verify a stored request with a lowercase method is read with the method in uppercase."""
+    record = {'url': 'https://example.com', 'uniqueKey': 'https://example.com', 'method': 'post'}
+
+    assert Request.model_validate(record).method == 'POST'
