@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from xml.sax.xmlreader import AttributesImpl
 
     from crawlee import EnqueueStrategy
-    from crawlee.http_clients import HttpClient
+    from crawlee.http_clients import HttpClient, HttpResponse
     from crawlee.proxy_configuration import ProxyInfo
 
 logger = getLogger(__name__)
@@ -418,6 +418,40 @@ async def _process_raw_source(
         parser.close()
 
 
+async def _read_ahead(response: HttpResponse) -> AsyncGenerator[bytes, None]:
+    """Yield the raw chunks of a response body while a background task keeps reading it.
+
+    The chunks can be processed much slower than they arrive, because `SitemapRequestLoader` pauses while its buffer
+    is full. Reading ahead keeps these pauses from using up the request timeout and from leaving the connection idle.
+    The size of the chunks waiting to be processed is bounded by `MAX_SITEMAP_SIZE`.
+    """
+    queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+    async def read() -> None:
+        raw_bytes = 0
+        try:
+            async for chunk in response.read_stream():
+                queue.put_nowait(chunk)
+                raw_bytes += len(chunk)
+                # Such a body is truncated, so the rest of it isn't needed.
+                if raw_bytes > MAX_SITEMAP_SIZE:
+                    break
+                # Lets the chunk be processed first, in case the sitemap ends with it, even if the stream never waits.
+                await asyncio.sleep(0)
+        finally:
+            queue.put_nowait(None)
+
+    read_task = asyncio.create_task(read(), name='sitemap_read_ahead_task')
+    try:
+        while (chunk := await queue.get()) is not None:
+            yield chunk
+        # Raises the error that ended the reading, if there was one.
+        await read_task
+    finally:
+        read_task.cancel()
+        await asyncio.gather(read_task, return_exceptions=True)
+
+
 async def _fetch_and_process_sitemap(
     *,
     http_client: HttpClient,
@@ -460,6 +494,7 @@ async def _fetch_and_process_sitemap(
 
                 # Create appropriate parser
                 parser = _get_parser(content_type, sitemap_url)
+                raw_chunks = _read_ahead(response)
                 decompressor = None
                 content_bytes = 0
                 raw_bytes = 0
@@ -467,7 +502,7 @@ async def _fetch_and_process_sitemap(
                 try:
                     # Process chunks as they arrive
                     first_chunk = True
-                    async for raw_chunk in response.read_stream():
+                    async for raw_chunk in raw_chunks:
                         # Check if the first chunk is a valid gzip header
                         if first_chunk and raw_chunk.startswith(b'\x1f\x8b'):
                             decompressor = zlib.decompressobj(zlib.MAX_WBITS | 16)
@@ -535,6 +570,7 @@ async def _fetch_and_process_sitemap(
                                 yield result
                 finally:
                     parser.close()
+                    await raw_chunks.aclose()
             parsed_ok.append(True)
 
         except _RetryableSitemapStatusError as e:
