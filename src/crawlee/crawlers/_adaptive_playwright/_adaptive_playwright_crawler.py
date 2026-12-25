@@ -64,7 +64,7 @@ if TYPE_CHECKING:
     from typing import Unpack
 
     from crawlee import Request
-    from crawlee._types import SkippedReason, UseStateFunction
+    from crawlee._types import DeferredCleanupCallback, SkippedReason, UseStateFunction
     from crawlee.crawlers._abstract_http._abstract_http_crawler import HttpCrawlerOptions
     from crawlee.crawlers._basic._basic_crawler import _BasicCrawlerOptions
     from crawlee.http_clients import IHttpClient
@@ -556,18 +556,24 @@ class AdaptivePlaywrightCrawler(
         )
 
     @override
-    async def _run_request_handler(self, context: BasicCrawlingContext) -> None:
+    async def _run_request_handler(
+        self, context: BasicCrawlingContext, *, defer_cleanup: Callable[[DeferredCleanupCallback], None]
+    ) -> None:
         """Override BasicCrawler method that delegates request processing to sub crawlers.
 
         To decide which sub crawler should process the request it runs `rendering_type_predictor`.
         To check if results are valid it uses `result_checker`.
         To compare results of both sub crawlers it uses `result_comparator`.
+        It never uses `defer_cleanup`, since the pipelines of the sub crawlers run their cleanups themselves.
 
         Reference implementation: https://github.com/apify/crawlee/blob/master/packages/playwright-crawler/src/internals/adaptive-playwright-crawler.ts
         """
         runs: list[SubCrawlerRun] = []
         try:
             await self._run_sub_crawlers(context, runs)
+        except ContextPipelineInitializationError as error:
+            # The page or the response of the sub crawler is closed already, so the error handlers get a plain context.
+            raise ContextPipelineInitializationError(error.wrapped_exception, context) from error.wrapped_exception
         finally:
             # The writes of a run that isn't handed over to the request are dropped. The runs whose writes were handed
             # over are no longer open, so the rollback leaves them alone.

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -366,6 +367,105 @@ async def test_critical_cleanup_error_raised(
     assert record.getMessage() == message
     assert record.exc_info
     assert isinstance(record.exc_info[1], replaced_error)
+
+
+@pytest.mark.parametrize(
+    ('location', 'expected_error'),
+    [
+        pytest.param('consumer', RequestHandlerError, id='consumer'),
+        pytest.param('initialization', ContextPipelineInitializationError, id='middleware-initialization'),
+    ],
+)
+async def test_defer_cleanup_after_error(
+    location: str, expected_error: type[RequestHandlerError | ContextPipelineInitializationError]
+) -> None:
+    """An error is raised with the context of the failed step, and the cleanups run only in the deferred callback."""
+    crash = RuntimeError('Arbitrary crash for testing purposes')
+    cleanup = Mock()
+    defer_cleanup = Mock()
+    enhanced_context = Mock(spec=BasicCrawlingContext)
+
+    async def step_1(_context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield enhanced_context
+        cleanup()
+
+    async def step_2(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        if location == 'initialization':
+            raise crash
+        yield context
+
+    pipeline = ContextPipeline().compose(step_1).compose(step_2)
+    with pytest.raises(expected_error) as exc_info:
+        await pipeline(Mock(spec=BasicCrawlingContext), AsyncMock(side_effect=crash), defer_cleanup=defer_cleanup)
+
+    assert exc_info.value.wrapped_exception is crash
+    assert exc_info.value.crawling_context is enhanced_context
+    cleanup.assert_not_called()
+
+    [deferred_cleanup] = defer_cleanup.call_args.args
+    await deferred_cleanup()
+    cleanup.assert_called_once_with()
+
+
+@pytest.mark.parametrize('interrupted', [pytest.param(False, id='success'), pytest.param(True, id='interruption')])
+async def test_defer_cleanup_not_used(*, interrupted: bool) -> None:
+    """After a success or an interruption, the cleanups run before the pipeline returns and aren't deferred."""
+    cleanup = Mock()
+    defer_cleanup = Mock()
+
+    async def step_1(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        cleanup()
+
+    async def step_2(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        if interrupted:
+            raise ContextPipelineInterruptedError
+        yield context
+
+    pipeline = ContextPipeline().compose(step_1).compose(step_2)
+    with pytest.raises(ContextPipelineInterruptedError) if interrupted else nullcontext():
+        await pipeline(Mock(spec=BasicCrawlingContext), AsyncMock(), defer_cleanup=defer_cleanup)
+
+    cleanup.assert_called_once_with()
+    defer_cleanup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ('cleanup_error', 'expected_messages'),
+    [
+        pytest.param(
+            RuntimeError('Crash during middleware finalization'),
+            ['Failed to clean up a middleware for the request https://test.io/'],
+            id='logged',
+        ),
+        pytest.param(CriticalError('Out of credits'), [], id='critical-raised'),
+    ],
+)
+async def test_deferred_cleanup_error(
+    cleanup_error: Exception, expected_messages: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The deferred callback raises only a `CriticalError`, and doesn't log the error of the consumer again."""
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise cleanup_error
+
+    context = Mock(request=CrawlingRequest.from_url(url='https://test.io/'), log=logging.getLogger())
+    consumer = AsyncMock(side_effect=RuntimeError('Crash in the consumer'))
+    defer_cleanup = Mock()
+
+    with pytest.raises(RequestHandlerError):
+        await ContextPipeline().compose(step)(context, consumer, defer_cleanup=defer_cleanup)
+
+    [deferred_cleanup] = defer_cleanup.call_args.args
+    if isinstance(cleanup_error, CriticalError):
+        with pytest.raises(ContextPipelineFinalizationError) as exc_info:
+            await deferred_cleanup()
+        assert exc_info.value.wrapped_exception is cleanup_error
+    else:
+        await deferred_cleanup()
+
+    assert [record.getMessage() for record in caplog.records] == expected_messages
 
 
 @pytest.mark.parametrize(

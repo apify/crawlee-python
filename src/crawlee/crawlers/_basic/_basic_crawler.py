@@ -912,6 +912,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         The error handler is invoked after processing a request fails, such as with an error in the request handler or
         in storing its results, and before a retry attempt. To fail the request without a retry, set
         `context.request.no_retry` in the error handler.
+
+        The context is the one the failed step got, so an error in the navigation or in checking the response gives a
+        context without the members added later. Its page or HTTP response is still open. `AdaptivePlaywrightCrawler`
+        passes a plain `BasicCrawlingContext` after such an error.
         """
         self._error_handler = handler
         return handler
@@ -921,7 +925,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     ) -> FailedRequestHandler[TCrawlingContext]:
         """Register a function to handle requests that exceed the maximum retry limit.
 
-        The failed request handler is invoked when a request has failed all retry attempts.
+        The failed request handler is invoked when a request has failed all retry attempts. It gets the same context as
+        the error handler.
         """
         self._failed_request_handler = handler
         return handler
@@ -1589,7 +1594,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             self._logger.error('Aborting crawler run due to error (abort_on_error=True)', exc_info=error)
             self._run.fail()
 
-        await self._statistics.error_tracker.add(error=error, context=context)
+        # A snapshot that hangs leaves half of the time to the error handlers and to giving the request back.
+        await self._statistics.error_tracker.add(
+            error=error, context=context, snapshot_timeout=self._internal_timeout / 2
+        )
 
         if self._should_retry_request(context, error):
             await self._call_error_handler(context, error)
@@ -1960,28 +1968,21 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         # A failure before the copy exists, such as a `user_data` value that can't be copied, reclaims the fetched
         # request.
         request: Request = fetched_request
-        deferred_cleanup: list[Callable[[], Awaitable[None]]] = []
+        pipeline_cleanup: list[DeferredCleanupCallback] = []
+        deferred_cleanup: list[DeferredCleanupCallback] = []
+        processing_error: BaseException | None = None
 
         try:
             # Request managers match requests by `unique_key`, so they accept the copy back in `reclaim_request` and
             # `mark_request_as_handled`.
             request = CrawlingRequest.from_request(fetched_request)
-            await self.__process_request(request, deferred_cleanup)
+            await self.__process_request(request, pipeline_cleanup, deferred_cleanup)
         except BaseException as error:
-            # The error ends the run, unless another one has ended it already. Failing it first keeps the pool from
-            # starting new requests while the reclaim and the deferred cleanups, such as closing a page, still run. A
-            # task that is being cancelled doesn't end the run, so it doesn't fail it.
-            current_task = asyncio.current_task()
-            ends_run = not self._run.failed and current_task is not None and current_task.cancelling() == 0
-            if ends_run:
-                self._run.fail()
+            processing_error = error
 
-            # Only the error that fails the run first logs this line. It keeps to one line, since `run()` raises the
-            # error or the pool logs it, both with its traceback.
-            if ends_run and isinstance(error, CriticalError):
-                self._logger.error(  # noqa: TRY400
-                    'A critical error in %s ends the crawl once the requests in progress finish: %s', request.url, error
-                )
+            # Failing the run first keeps the pool from starting new requests while the reclaim and the cleanups, such
+            # as closing a page, still run.
+            self.__fail_run(request, error)
 
             # A request left in progress would hold up any later `run()` on the same request manager. A request marked
             # as handled isn't reclaimed, since some request managers, such as the Apify platform queue, would process
@@ -1993,15 +1994,63 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                         await asyncio.shield(reclaim)
             raise
         finally:
-            for cleanup in deferred_cleanup:
-                try:
-                    await cleanup()
-                except Exception:
-                    self._logger.exception('Error in deferred cleanup')
-                except CancelledError as e:
-                    if (stray_error := as_error_unless_cancelled(e)) is None:
-                        raise
-                    self._logger.exception('Error in deferred cleanup', exc_info=stray_error)
+            try:
+                for cleanup in pipeline_cleanup:
+                    await self.__clean_up_pipeline(request, cleanup, processing_error)
+            finally:
+                await self.__run_deferred_cleanup(deferred_cleanup)
+
+    def __fail_run(self, request: Request, error: BaseException) -> None:
+        """Fail the run for an error that ends it, unless another one has ended it already."""
+        # The pool skips a cancelled task, so a cancellation doesn't end the run.
+        is_cancellation = isinstance(error, CancelledError) and as_error_unless_cancelled(error) is None
+        if self._run.failed or is_cancellation:
+            return
+
+        self._run.fail()
+
+        # Only the error that fails the run first logs this line. It keeps to one line, since `run()` raises the error
+        # or the pool logs it, both with its traceback.
+        if isinstance(error, CriticalError):
+            self._logger.error(
+                'A critical error in %s ends the crawl once the requests in progress finish: %s', request.url, error
+            )
+
+    async def __clean_up_pipeline(
+        self, request: Request, cleanup: DeferredCleanupCallback, processing_error: BaseException | None
+    ) -> None:
+        """Run the middleware cleanups of a failed request after its error handling.
+
+        A cancellation and a cleanup error that ends the run are raised, but a `CriticalError` doesn't take the place of
+        `processing_error`, the error that the processing of the request ended with.
+        """
+        try:
+            await cleanup()
+        except ContextPipelineFinalizationError as e:
+            if processing_error is not None:
+                self._logger.warning('Failed to clean up a middleware for the request %s', request.url, exc_info=e)
+                return
+            error: BaseException = e.wrapped_exception
+        except BaseException as e:
+            error = e
+        else:
+            return
+
+        # The pipeline only logs the cleanup errors that don't end the run. This one is raised outside of the `except`
+        # block, which would set its `__context__` to the wrapper.
+        self.__fail_run(request, error)
+        raise error
+
+    async def __run_deferred_cleanup(self, deferred_cleanup: list[DeferredCleanupCallback]) -> None:
+        for cleanup in deferred_cleanup:
+            try:
+                await cleanup()
+            except Exception:
+                self._logger.exception('Error in deferred cleanup')
+            except CancelledError as e:
+                if (stray_error := as_error_unless_cancelled(e)) is None:
+                    raise
+                self._logger.exception('Error in deferred cleanup', exc_info=stray_error)
 
     async def __reclaim_request_after_failure(self, request: Request) -> None:
         try:
@@ -2012,7 +2061,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             self._logger.warning('Failed to reclaim the unfinished request %s', request.url, exc_info=True)
 
     async def __process_request(
-        self, request: CrawlingRequest, deferred_cleanup: list[Callable[[], Awaitable[None]]]
+        self,
+        request: CrawlingRequest,
+        pipeline_cleanup: list[DeferredCleanupCallback],
+        deferred_cleanup: list[DeferredCleanupCallback],
     ) -> None:
         if not (await self._is_allowed_based_on_robots_txt_file(request.url)):
             self._logger.warning(
@@ -2088,7 +2140,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                     )
                 # The writes of a request that fails are dropped, and its error handlers write to the storages directly.
                 with transaction.activate():
-                    await self._run_request_handler(context=context)
+                    await self._run_request_handler(context, defer_cleanup=pipeline_cleanup.append)
             except TimeoutError as e:
                 raise RequestHandlerError(e, context) from e
 
@@ -2128,7 +2180,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 'An exception occurred during the initialization of crawling context',
                 exc_info=initialization_error,
             )
-            await self._handle_request_error(context, initialization_error.wrapped_exception)
+            await self._handle_request_error(initialization_error.crawling_context, wrapped)
 
         except ContextPipelineFinalizationError as finalization_error:
             self._logger.debug(
@@ -2223,9 +2275,12 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         await self._reclaim_request(request, forefront=True)
         self._statistics.record_request_processing_deferral(request.unique_key)
 
-    async def _run_request_handler(self, context: BasicCrawlingContext) -> None:
+    async def _run_request_handler(
+        self, context: BasicCrawlingContext, *, defer_cleanup: Callable[[DeferredCleanupCallback], None]
+    ) -> None:
+        """Run the context pipeline and the router. After an error, the pipeline cleanups go to `defer_cleanup`."""
         context.request.state = RequestState.BEFORE_NAV
-        await self._context_pipeline(context, self._run_router)
+        await self._context_pipeline(context, self._run_router, defer_cleanup=defer_cleanup)
 
     async def _run_router(self, context: TCrawlingContext) -> None:
         request_handler_timeout = self._resolve_request_handler_timeout(context.request.label)
