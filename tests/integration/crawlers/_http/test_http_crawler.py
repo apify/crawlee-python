@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlencode
 
 import pytest
 
-from crawlee import ConcurrencySettings, CrawlingRequest, Request, RequestState
+from crawlee import ConcurrencySettings, CrawlingRequest, Request, RequestState, SkippedReason
 from crawlee.crawlers import HttpCrawler
 from crawlee.errors import PersistentRateLimitError
 from crawlee.request_loaders import ThrottlingRequestManager, _throttling_request_manager
@@ -921,3 +921,25 @@ async def test_ignore_tls_errors_not_applied_to_send_request(server_url: URL, ht
 
     handler_call.assert_called_once_with(status_code=200)
     assert stats.requests_failed == 0
+
+
+async def test_ignore_tls_errors_applies_to_robots_txt(http_client: BaseHttpClient, https_server_url: URL) -> None:
+    """Test that `ignore_tls_errors` lets the crawler read robots.txt behind a self-signed certificate."""
+    crawler = HttpCrawler(
+        http_client=http_client, ignore_tls_errors=True, respect_robots_txt_file=True, max_request_retries=0
+    )
+    visit = Mock()
+    skip = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: HttpCrawlingContext) -> None:
+        visit(context.request.url)
+
+    @crawler.on_skipped_request
+    async def skipped_hook(request: Request, reason: SkippedReason) -> None:
+        skip(request.url, reason)
+
+    await crawler.run([str(https_server_url / 'page_1'), str(https_server_url / 'base_page')])
+
+    visit.assert_called_once_with(str(https_server_url / 'base_page'))
+    skip.assert_called_once_with(str(https_server_url / 'page_1'), 'robots_txt')

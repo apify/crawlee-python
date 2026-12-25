@@ -313,6 +313,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     """Whether a robots.txt fetch saves the response cookies to the session. Crawlers with the `save_response_cookies`
     option set it to the value of the option."""
 
+    _ignore_tls_errors = False
+    """Whether a robots.txt fetch ignores TLS certificate errors. Crawlers with the `ignore_tls_errors` option set it to
+    the value of the option."""
+
     _request_handler_timeout_text = 'Request handler timed out after'
     __next_id = 0
     __ids_in_use: ClassVar[dict[str, _CrawlerIdentity]] = {}
@@ -2443,7 +2447,13 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 session = await self._session_pool.get_session()
                 # Without saving, the session cookies are still sent, but the response cookies go to a copy.
                 cookies = None if self._save_response_cookies else SessionCookies(session.cookies)
-                return await RobotsTxtFile.find(url, self._robots_txt_http_client, session=session, cookies=cookies)
+                return await RobotsTxtFile.find(
+                    url,
+                    self._robots_txt_http_client,
+                    session=session,
+                    cookies=cookies,
+                    ignore_tls_errors=self._ignore_tls_errors,
+                )
             except Exception:
                 if attempt == self._ROBOTS_TXT_MAX_ATTEMPTS:
                     raise

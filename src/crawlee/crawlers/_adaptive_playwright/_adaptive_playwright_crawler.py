@@ -222,8 +222,8 @@ class AdaptivePlaywrightCrawler(
             save_response_cookies: Whether to save the response cookies to the session, in both the static and the
                 browser sub crawler. The option applies to the robots.txt responses too.
             ignore_tls_errors: Whether to ignore TLS certificate errors of the pages, in both the static and the browser
-                sub crawler. The certificates are verified by default. The option doesn't apply to
-                `context.send_request`, and it can't be combined with a `browser_pool` in
+                sub crawler. The certificates are verified by default. The option applies to the robots.txt requests
+                too, but not to `context.send_request`. It can't be combined with a `browser_pool` in
                 `playwright_crawler_specific_kwargs`.
             statistics: A custom `Statistics` instance, allowing the use of non-default configuration. Its state model
                 is `AdaptivePlaywrightCrawlerStatisticState` or a subclass of it. The crawler enters it on every run, so
@@ -239,8 +239,9 @@ class AdaptivePlaywrightCrawler(
         self.result_comparator = result_comparator or create_default_comparator(result_checker)
         self.should_propagate_error = should_propagate_error or (lambda _error, _context: False)
 
-        # For the robots.txt files this crawler fetches itself. The sub crawlers get the option below.
+        # For the robots.txt files this crawler fetches itself. The sub crawlers get the options below.
         self._save_response_cookies = save_response_cookies
+        self._ignore_tls_errors = ignore_tls_errors
 
         # Lower the default concurrency for browser crawlers, unless the caller configured it themselves.
         if kwargs.get('concurrency_settings') is None and kwargs.get('concurrency_system') is None:

@@ -53,8 +53,8 @@ class HttpCrawlerOptions(
 
     ignore_tls_errors: NotRequired[bool]
     """Whether to ignore TLS certificate errors of the navigation requests. The certificates are verified by default.
-    TLS errors are also ignored for a request whose proxy sets `ignore_tls_errors`. The option doesn't apply to
-    `context.send_request`.
+    TLS errors are also ignored for a request whose proxy sets `ignore_tls_errors`. The option applies to the robots.txt
+    requests too, but not to `context.send_request`.
     """
 
 

@@ -206,3 +206,29 @@ async def test_response_keeps_url_and_every_set_cookie_header() -> None:
 
     assert response.url == 'https://example.com/final'
     assert response.headers_set_cookie == ['a=1', 'b=2']
+
+
+@pytest.mark.parametrize(
+    ('client_ignores', 'request_ignores', 'expected_option'),
+    [
+        pytest.param(False, False, None, id='context-setting'),
+        pytest.param(False, True, True, id='request-ignores'),
+        pytest.param(True, False, True, id='client-ignores'),
+    ],
+)
+async def test_send_request_ignores_tls_errors(
+    *, client_ignores: bool, request_ignores: bool, expected_option: bool | None
+) -> None:
+    """A request ignores TLS errors when it or the client asks for it, and follows the browser context otherwise."""
+    page = mock_page()
+    client = PlaywrightHttpClient(ignore_tls_errors=client_ignores)
+
+    with patch.object(
+        PlaywrightHttpResponse,
+        'from_playwright_response',
+        new=AsyncMock(return_value=mock_response(200, 'https://example.com/')),
+    ):
+        async with browser_page_context(page):
+            await client.send_request('https://example.com', ignore_tls_errors=request_ignores)
+
+    assert page.request.fetch.await_args.kwargs['ignore_https_errors'] is expected_option

@@ -175,12 +175,14 @@ class PlaywrightCrawler(
             save_response_cookies: Whether to save the cookies of the page and the robots.txt responses to the session.
             ignore_tls_errors: Whether the browser ignores TLS certificate errors of the pages. The certificates are
                 verified by default. TLS errors are also ignored for a page whose proxy sets `ignore_tls_errors`. The
-                option doesn't apply to `context.send_request`. This option should not be used if `browser_pool` is
-                provided.
+                option applies to the robots.txt requests too, and to `context.send_request`, unless the crawler has
+                another `http_client` than the default `PlaywrightHttpClient`. This option should not be used if
+                `browser_pool` is provided.
             kwargs: Additional keyword arguments to pass to the underlying `BasicCrawler`.
         """
         self._shared_navigation_timeouts: dict[int, SharedTimeout] = {}
         self._save_response_cookies = save_response_cookies
+        self._ignore_tls_errors = ignore_tls_errors
 
         if browser_pool and any(
             param not in [None, 'default']
@@ -201,7 +203,8 @@ class PlaywrightCrawler(
                 '`fingerprint_generator` arguments when `browser_pool` is provided.'
             )
 
-        if browser_pool and ignore_tls_errors:
+        # A pool the crawler owns was built by a subclass, which applied the option to it.
+        if browser_pool and ignore_tls_errors and browser_pool not in self._owned_collaborators:
             raise ValueError(
                 'You cannot provide the `ignore_tls_errors` argument when `browser_pool` is provided. Set '
                 '`ignore_https_errors` in the `browser_new_context_options` of its plugins instead.'
@@ -250,7 +253,11 @@ class PlaywrightCrawler(
         self._post_navigation_hooks: list[Callable[[TPostNavContext], Awaitable[None]]] = []
 
         # Before `super().__init__()`, which would otherwise build the default `ImpitHttpClient`.
-        kwargs['http_client'] = self._own_or_borrow(kwargs.get('http_client'), PlaywrightHttpClient)
+        # The client ignores TLS errors itself, since a browser context that Playwright attached to over CDP doesn't
+        # pass its TLS setting on to `context.send_request`.
+        kwargs['http_client'] = self._own_or_borrow(
+            kwargs.get('http_client'), lambda: PlaywrightHttpClient(ignore_tls_errors=ignore_tls_errors)
+        )
 
         # Lower the default concurrency for browser crawlers, unless the caller configured it themselves.
         if kwargs.get('concurrency_settings') is None and kwargs.get('concurrency_system') is None:
@@ -880,4 +887,6 @@ class PlaywrightCrawlerOptions(
     """Whether to save the cookies of the page and the robots.txt responses to the session."""
 
     ignore_tls_errors: NotRequired[bool]
-    """Whether the browser ignores TLS certificate errors of the pages. The certificates are verified by default."""
+    """Whether the browser ignores TLS certificate errors of the pages. The certificates are verified by default. The
+    option applies to the robots.txt requests too, and to `context.send_request`, unless the crawler has another
+    `http_client` than the default `PlaywrightHttpClient`."""

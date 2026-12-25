@@ -107,6 +107,7 @@ class StagehandCrawler(
         goto_options: GotoOptions | None = None,
         navigation_timeout: timedelta | None = None,
         save_response_cookies: bool = True,
+        ignore_tls_errors: bool = False,
         **kwargs: Unpack[BasicCrawlerOptions[StagehandCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
@@ -132,6 +133,11 @@ class StagehandCrawler(
             navigation_timeout: Timeout for the navigation phase (from opening the page to calling the request handler).
             Defaults to one minute.
             save_response_cookies: Whether to save the cookies of the page and the robots.txt responses to the session.
+            ignore_tls_errors: Whether the browser ignores TLS certificate errors of the pages, by setting
+                `ignore_https_errors` in Stagehand's `BrowserLaunchOptions`. The certificates are verified by default.
+                The option applies to the robots.txt requests too, and to `context.send_request`, unless the crawler
+                has another `http_client` than the default `PlaywrightHttpClient`. Cannot be specified if
+                `browser_pool` is provided.
             kwargs: Additional keyword arguments forwarded to `BasicCrawler`.
         """
         if browser_pool is not None:
@@ -155,6 +161,8 @@ class StagehandCrawler(
             launch_options = dict(browser_launch_options or {})
             if headless is not None:
                 launch_options['headless'] = headless
+            if ignore_tls_errors:
+                launch_options['ignore_https_errors'] = True
 
             return BrowserPool(
                 plugins=[
@@ -179,6 +187,7 @@ class StagehandCrawler(
             goto_options=goto_options,
             navigation_timeout=navigation_timeout,
             save_response_cookies=save_response_cookies,
+            ignore_tls_errors=ignore_tls_errors,
             **kwargs,
         )
 
