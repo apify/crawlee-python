@@ -8,7 +8,7 @@ from opentelemetry.instrumentation.utils import unwrap
 from opentelemetry.semconv.attributes.code_attributes import CODE_FUNCTION_NAME
 from opentelemetry.semconv.attributes.http_attributes import HTTP_REQUEST_METHOD
 from opentelemetry.semconv.attributes.url_attributes import URL_FULL
-from opentelemetry.trace import get_tracer
+from opentelemetry.trace import StatusCode, get_tracer
 from wrapt import wrap_function_wrapper
 
 from crawlee._utils.docs import docs_group
@@ -82,6 +82,7 @@ class CrawlerInstrumentor(BaseInstrumentor):
             ) -> Any:
                 context = args[0]
                 final_context_consumer = args[1]
+                on_error = kwargs.pop('on_error', None)
 
                 async def wrapped_final_consumer(*args: Any, **kwargs: Any) -> Any:
                     with self._tracer.start_as_current_span(
@@ -93,7 +94,16 @@ class CrawlerInstrumentor(BaseInstrumentor):
                 with self._tracer.start_as_current_span(
                     name='ContextPipeline',
                     attributes={URL_FULL: context.request.url, HTTP_REQUEST_METHOD: context.request.method},
-                ):
+                ) as span:
+
+                    async def wrapped_on_error(error: Exception) -> None:
+                        # The pipeline doesn't raise an error that `on_error` handles, so the span wouldn't record it.
+                        span.record_exception(error)
+                        span.set_status(StatusCode.ERROR, f'{type(error).__name__}: {error}')
+                        await on_error(error)
+
+                    if on_error is not None:
+                        kwargs['on_error'] = wrapped_on_error
                     return await wrapped(context, wrapped_final_consumer, **kwargs)
 
             async def _commit_request_handler_result_wrapper(

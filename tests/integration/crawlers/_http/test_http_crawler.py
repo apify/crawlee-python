@@ -18,6 +18,7 @@ from crawlee.request_loaders import ThrottlingRequestManager, _throttling_reques
 from crawlee.sessions import CookieParam, SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storages import RequestQueue
+from tests.integration.server import generate_file_content
 from tests.integration.server_endpoints import HELLO_WORLD
 
 if TYPE_CHECKING:
@@ -748,6 +749,18 @@ async def test_error_snapshot_through_statistics(server_url: URL) -> None:
     assert len(kvs_content) == 1
     assert content_key.endswith('.html')
     assert kvs_content[content_key] == HELLO_WORLD.decode('utf8')
+
+
+async def test_error_snapshot_of_error_status(server_url: URL, http_client: BaseHttpClient) -> None:
+    """The error snapshot of a response with an error status code holds its body."""
+    statistics = Statistics.with_default_state(save_error_snapshots=True)
+    crawler = HttpCrawler(http_client=http_client, statistics=statistics, max_request_retries=0)
+
+    await crawler.run([str((server_url / 'file').with_query(size=64, content_type='text/html', status=500))])
+
+    kvs = await crawler.get_key_value_store()
+    snapshots = [await kvs.get_value(key.key) async for key in kvs.iterate_keys() if 'ERROR_SNAPSHOT' in key.key]
+    assert snapshots == [generate_file_content(64).decode('utf-8', 'replace')]
 
 
 async def test_request_state(server_url: URL) -> None:

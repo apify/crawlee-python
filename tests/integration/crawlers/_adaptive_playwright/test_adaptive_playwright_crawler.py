@@ -15,6 +15,7 @@ from parsel import Selector
 from typing_extensions import override
 
 from crawlee import ConcurrencySettings, Request
+from crawlee._types import BasicCrawlingContext
 from crawlee._utils.robots import RobotsTxtFile
 from crawlee._utils.time import SharedTimeout
 from crawlee.crawlers import (
@@ -24,6 +25,7 @@ from crawlee.crawlers import (
     AdaptivePlaywrightPreNavCrawlingContext,
     BasicCrawler,
     PlaywrightCrawler,
+    PlaywrightCrawlingContext,
     RenderingType,
     RenderingTypePrediction,
     RenderingTypePredictor,
@@ -54,7 +56,7 @@ if TYPE_CHECKING:
 
     from yarl import URL
 
-    from crawlee._types import BasicCrawlingContext, SkippedReason
+    from crawlee._types import SkippedReason
     from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler import _StaticCrawlerAdditionalOptions
 
 
@@ -1777,6 +1779,33 @@ async def test_should_propagate_error_retries_without_browser_fallback(*, is_asy
     assert crawler.statistics.state.http_only_request_handler_runs == 1
     assert crawler.statistics.state.browser_request_handler_runs == 0
     assert crawler.statistics.state.requests_failed == 1
+
+
+@pytest.mark.parametrize(
+    ('path', 'expected_context'),
+    [
+        pytest.param('status/500', BasicCrawlingContext, id='error-status-code'),
+        pytest.param('hello-world', PlaywrightCrawlingContext, id='request-handler'),
+    ],
+)
+async def test_error_handler_context_by_failure(
+    server_url: URL, path: str, expected_context: type[BasicCrawlingContext]
+) -> None:
+    """The context of a sub crawler reaches the error handlers only after an error in the request handler."""
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['client only']), detection_probability_recommendation=cycle([0])
+        ),
+        max_request_retries=0,
+    )
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Intentional crash')))
+    failed_handler = AsyncMock()
+    crawler.failed_request_handler(failed_handler)
+
+    await crawler.run([str(server_url / path)])
+
+    failed_handler.assert_awaited_once()
+    assert type(failed_handler.call_args.args[0]) is expected_context
 
 
 async def test_should_propagate_error_propagates_handler_exception() -> None:
