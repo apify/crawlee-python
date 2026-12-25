@@ -671,6 +671,10 @@ async def main() -> None:
 
 `Dataset` passes the other list options, such as `fields` and `unwind`, to the storage backend on every page, as in v1. The built-in storage backends don't support them and log a warning, and the Apify platform applies them.
 
+### CSV exports write dicts and lists as JSON
+
+`Dataset.export_to` and `BasicCrawler.export_data` now write a dict or a list to its CSV cell as JSON, such as `{"amount":1500,"currency":"PKR"}`, the same as Crawlee JS. In v1, the cell held its `str()` form, such as `{'amount': 1500, 'currency': 'PKR'}`. If you read these cells with `ast.literal_eval`, use `json.loads` instead. JSON contains double quotes, so with `quoting=csv.QUOTE_NONE` or `doublequote=False`, pass an `escapechar` too, or the export raises `csv.Error`.
+
 ### Items pushed in a request handler
 
 `context.push_data` checks and copies the items when you call it, the same way as `Dataset.push_data`. Changes made to an item afterwards aren't stored when the crawler commits the results of the handler. In v1, the crawler kept the items themselves until the commit, so those changes were stored. An item that can't be serialized now raises from `push_data` in the handler, so only that request fails. In v1, an item that the storage backend couldn't store raised during the commit and ended the crawler run.
