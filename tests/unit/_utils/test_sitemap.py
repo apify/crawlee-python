@@ -995,6 +995,22 @@ async def test_raw_sitemap_index_processes_nested_sitemaps() -> None:
     assert {item.loc for item in items} == get_basic_results()
 
 
+async def test_sitemap_index_from_string_fetches_nested_sitemaps() -> None:
+    """Nested sitemaps of an index given as a string are fetched with the given HTTP client."""
+    nested_url = f'{DEFAULT_URL}child-sitemap.xml'
+    index = (
+        '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f'<sitemap><loc>{nested_url}</loc></sitemap>'
+        '</sitemapindex>'
+    )
+    client, fetched = _make_stream_client(lambda _url: get_basic_sitemap().encode())
+
+    sitemap = await Sitemap.from_xml_string(index, http_client=client)
+
+    assert set(sitemap.urls) == get_basic_results()
+    assert fetched == [nested_url]
+
+
 SITEMAP_PAGE_URLS = st.lists(
     st.builds(
         '{}{}'.format,

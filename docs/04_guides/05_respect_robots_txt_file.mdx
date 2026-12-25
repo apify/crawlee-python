@@ -9,6 +9,7 @@ import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 
 import RespectRobotsTxt from '!!raw-loader!roa-loader!./code_examples/respect_robots_txt_file/respect_robots_txt_file.py';
 import OnSkippedRequest from '!!raw-loader!roa-loader!./code_examples/respect_robots_txt_file/respect_robots_on_skipped_request.py';
+import ReadRobotsTxt from '!!raw-loader!roa-loader!./code_examples/respect_robots_txt_file/read_robots_txt_file.py';
 
 This guide shows how to configure your crawler to respect the rules established by websites for crawlers as described in the [robots.txt](https://www.robotstxt.org/robotstxt.html) file.
 
@@ -31,3 +32,13 @@ Let's update the code by adding the `on_skipped_request` handler:
 <RunnableCodeBlock className="language-python" language="python">
     {OnSkippedRequest}
 </RunnableCodeBlock>
+
+## Read the file without a crawler
+
+To work with a `robots.txt` file directly, use <ApiLink to="class/RobotsTxtFile">`RobotsTxtFile`</ApiLink> from `crawlee.utils`. It checks whether a URL is allowed, returns the crawl delay, and lists the page URLs from the sitemaps declared in the file:
+
+<RunnableCodeBlock className="language-python" language="python">
+    {ReadRobotsTxt}
+</RunnableCodeBlock>
+
+The rules of a `robots.txt` file apply only to its own origin, which is the scheme, host and port. For a URL of any other origin, including the `www.` or `http://` version of the same site, `is_allowed` returns `True`, because the file has no rules for it. That is not a permission from the other site. Before you request such a URL, load the `robots.txt` file of its origin and check the URL against that file.

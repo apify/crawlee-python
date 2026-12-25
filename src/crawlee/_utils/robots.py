@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from protego import Protego
 from yarl import URL
 
+from crawlee._utils.docs import docs_group
 from crawlee._utils.sitemap import Sitemap
 from crawlee._utils.urls import filter_url
 from crawlee._utils.web import is_status_code_client_error, is_status_code_server_error
@@ -23,37 +24,65 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 
+@docs_group('Other')
 class RobotsTxtFile:
+    """A parsed robots.txt file.
+
+    Create an instance with `find`, `load`, or `from_content`. It checks whether a URL may be crawled, returns the crawl
+    delay, and lists the sitemaps declared in the file.
+    """
+
     def __init__(
         self,
         url: str,
         robots: Protego,
+        *,
         http_client: IHttpClient | None = None,
         proxy_info: ProxyInfo | None = None,
     ) -> None:
+        """Initialize a new instance.
+
+        In most cases, use `find`, `load`, or `from_content` to create an instance.
+
+        Args:
+            url: The URL of the robots.txt file. The rules apply to URLs of the same origin.
+            robots: The parsed content of the robots.txt file.
+            http_client: The `IHttpClient` instance used to fetch the sitemaps listed in the file.
+            proxy_info: Optional `ProxyInfo` to be used when fetching the sitemaps.
+        """
         self._robots = robots
         self._original_url = URL(url).origin()
         self._http_client = http_client
         self._proxy_info = proxy_info
 
     @classmethod
-    async def from_content(cls, url: str, content: str) -> Self:
+    async def from_content(
+        cls,
+        url: str,
+        content: str,
+        *,
+        http_client: IHttpClient | None = None,
+        proxy_info: ProxyInfo | None = None,
+    ) -> Self:
         """Create a `RobotsTxtFile` instance from the given content.
 
         Args:
             url: The URL associated with the robots.txt file.
             content: The raw string content of the robots.txt file to be parsed.
+            http_client: The `IHttpClient` instance used to fetch the sitemaps listed in the file. Required for
+                `parse_sitemaps` and `parse_urls_from_sitemaps`.
+            proxy_info: Optional `ProxyInfo` to be used when fetching the sitemaps. If None, no proxy is used.
         """
         robots = Protego.parse(content)
-        return cls(url, robots)
+        return cls(url, robots, http_client=http_client, proxy_info=proxy_info)
 
     @classmethod
     async def load(
         cls,
         url: str,
         http_client: IHttpClient,
-        proxy_info: ProxyInfo | None = None,
         *,
+        proxy_info: ProxyInfo | None = None,
         session: ISession | None = None,
         cookies: SessionCookies | None = None,
     ) -> Self:
@@ -102,8 +131,8 @@ class RobotsTxtFile:
         cls,
         url: str,
         http_client: IHttpClient,
-        proxy_info: ProxyInfo | None = None,
         *,
+        proxy_info: ProxyInfo | None = None,
         session: ISession | None = None,
         cookies: SessionCookies | None = None,
     ) -> Self:
@@ -119,10 +148,14 @@ class RobotsTxtFile:
             cookies: The cookies the robots.txt request sends and stores instead of the cookies of `session`.
         """
         robots_url = URL(url).with_path('/robots.txt')
-        return await cls.load(str(robots_url), http_client, proxy_info, session=session, cookies=cookies)
+        return await cls.load(str(robots_url), http_client, proxy_info=proxy_info, session=session, cookies=cookies)
 
-    def is_allowed(self, url: str, user_agent: str = '*') -> bool:
+    def is_allowed(self, url: str, *, user_agent: str = '*') -> bool:
         """Check if the given URL is allowed for the given user agent.
+
+        The rules apply only to the origin (scheme, host and port) of the robots.txt file. For a URL of any other
+        origin, including the `www.` or `http://` version of the same site, the file has no rules and the result is
+        always `True`. To check such a URL, load the robots.txt file of its own origin.
 
         Args:
             url: The URL to check against the robots.txt rules.
@@ -154,7 +187,7 @@ class RobotsTxtFile:
             sitemaps.append(sitemap_url)
         return sitemaps
 
-    def get_crawl_delay(self, user_agent: str = '*') -> float | None:
+    def get_crawl_delay(self, *, user_agent: str = '*') -> float | None:
         """Get the crawl delay for the given user agent.
 
         Args:
@@ -174,11 +207,14 @@ class RobotsTxtFile:
             raise ValueError('HTTP client is required to parse sitemaps.')
 
         return await Sitemap.load(
-            sitemaps, self._http_client, self._proxy_info, parse_sitemap_options={'enqueue_strategy': enqueue_strategy}
+            sitemaps,
+            self._http_client,
+            proxy_info=self._proxy_info,
+            parse_sitemap_options={'enqueue_strategy': enqueue_strategy},
         )
 
     async def parse_urls_from_sitemaps(self, *, enqueue_strategy: EnqueueStrategy) -> list[str]:
-        """Parse the sitemaps in the robots.txt file and return a list URLs.
+        """Parse the sitemaps in the robots.txt file and return a list of URLs.
 
         Args:
             enqueue_strategy: Forwarded to `get_sitemaps`; see that method for details.

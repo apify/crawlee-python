@@ -76,7 +76,7 @@ async def test_parse_from_content() -> None:
     robots = await RobotsTxtFile.from_content('http://not-exists.com/robots.txt', content)
     assert robots.is_allowed('http://not-exists.com/something/page.html')
     assert robots.is_allowed('http://not-exists.com/deny_googlebot/page.html')
-    assert not robots.is_allowed('http://not-exists.com/deny_googlebot/page.html', 'Googlebot')
+    assert not robots.is_allowed('http://not-exists.com/deny_googlebot/page.html', user_agent='Googlebot')
     assert not robots.is_allowed('http://not-exists.com/deny_all/page.html')
 
 
@@ -197,7 +197,7 @@ async def test_loaded_robots_txt_matches_parsed_content(*, content: str, bom: bo
     loaded = await RobotsTxtFile.load('https://example.com/robots.txt', http_client)
     parsed = await RobotsTxtFile.from_content('https://example.com/robots.txt', content)
 
-    assert loaded.is_allowed(url, user_agent) == parsed.is_allowed(url, user_agent)
+    assert loaded.is_allowed(url, user_agent=user_agent) == parsed.is_allowed(url, user_agent=user_agent)
 
 
 @given(
@@ -215,8 +215,8 @@ async def test_default_port_does_not_change_decision(
     robots_host = f'example.com:{port}' if port_in_robots_url else 'example.com'
     robots = await RobotsTxtFile.from_content(f'{scheme}://{robots_host}/robots.txt', content)
 
-    assert robots.is_allowed(f'{scheme}://example.com{path}', user_agent) == robots.is_allowed(
-        f'{scheme}://example.com:{port}{path}', user_agent
+    assert robots.is_allowed(f'{scheme}://example.com{path}', user_agent=user_agent) == robots.is_allowed(
+        f'{scheme}://example.com:{port}{path}', user_agent=user_agent
     )
 
 
@@ -266,3 +266,18 @@ async def test_sitemaps_fetched_through_session_proxy() -> None:
 
     calls = [(call.args[0], call.kwargs['proxy_info']) for call in http_client.send_request.call_args_list]
     assert calls == [(robots_url, proxy_info), (sitemap_url, proxy_info)]
+
+
+async def test_from_content_fetches_sitemaps_with_http_client() -> None:
+    """Sitemaps listed in robots.txt content are fetched with the given HTTP client and proxy."""
+    sitemap_url = 'https://example.com/sitemap.xml'
+    http_client = Mock(send_request=AsyncMock(return_value=MagicMock(status_code=404)))
+    proxy_info = ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000)
+
+    robots = await RobotsTxtFile.from_content(
+        'https://example.com/robots.txt', f'Sitemap: {sitemap_url}', http_client=http_client, proxy_info=proxy_info
+    )
+    await robots.parse_sitemaps(enqueue_strategy='same-hostname')
+
+    calls = [(call.args[0], call.kwargs['proxy_info']) for call in http_client.send_request.call_args_list]
+    assert calls == [(sitemap_url, proxy_info)]
