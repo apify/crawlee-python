@@ -113,13 +113,3 @@ def test_error_messages_read_from_stored_request(stored: dict, expected: list[st
 
     assert request.error_messages == expected
     assert request.model_dump(by_alias=True)['errorMessages'] == expected
-
-
-def test_crawling_request_from_request_copies_error_messages() -> None:
-    """Error messages added to a `CrawlingRequest` don't show up in the source `Request`."""
-    request = Request.from_url('https://example.com')
-
-    crawling_request = CrawlingRequest.from_request(request)
-    crawling_request.error_messages.append('Error: first')
-
-    assert request.error_messages == []

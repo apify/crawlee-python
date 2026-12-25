@@ -6156,6 +6156,7 @@ async def test_handler_raised_throttled_error_is_deferred(monkeypatch: pytest.Mo
     failed_request_handler.assert_not_called()
     context = handler.call_args.args[0]
     assert context.request.retry_count == 0
+    assert context.request.error_messages == []
     assert stats.requests_succeeded == 1
     assert stats.requests_failed == 0
     assert context.session.error_score == 0
