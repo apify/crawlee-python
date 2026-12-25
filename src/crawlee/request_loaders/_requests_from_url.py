@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from copy import deepcopy
+import unicodedata
+from functools import cache
 from logging import getLogger
 from typing import TYPE_CHECKING
 
@@ -14,19 +15,26 @@ from crawlee.errors import HttpStatusCodeError
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
 
-    from crawlee._types import HttpHeaders, HttpMethod, HttpPayload, JsonSerializable
+    from crawlee._types import EnqueueStrategy, HttpHeaders, HttpMethod, HttpPayload, JsonSerializable
     from crawlee.http_clients._types import IHttpClient
     from crawlee.proxy_configuration import ProxyInfo
 
 logger = getLogger(__name__)
 
-_URL_NO_COMMAS_REGEX = re.compile(
-    r'https?://(www\.)?([^\W_][-\w@:%._+~#=]{0,254}[^\W_]|[^\W_])'
-    r'\.(xn--[a-z0-9-]{1,59}|[a-z]{2,63}|[^\W\d_]{2,63})(:\d{1,5})?'
-    r"(/[-\w@:%+.~#?&/=()'*]*|[?#][-\w@:%+.~#?&/=()'*]+)?",
-    re.IGNORECASE,
-)
-"""Match a URL up to the first comma, so that the URLs of a CSV file aren't merged."""
+
+@cache
+def _get_url_no_commas_regex() -> re.Pattern[str]:
+    """Get the pattern that matches a URL up to the first comma, so that the URLs of a CSV file aren't merged."""
+    # `\w` leaves out the combining marks, which many scripts, such as Devanagari, write their vowels with. They are all
+    # in the first two Unicode planes, except for some variation selectors.
+    marks = ''.join(char for char in map(chr, range(0x300, 0x20000)) if unicodedata.category(char).startswith('M'))
+    path = rf"[-\w{marks}@:%+.~#?&/=()'*]"
+    return re.compile(
+        rf'https?://(www\.)?([^\W_][-\w{marks}@:%._+~#=]{{0,254}}(?:[^\W_]|[{marks}])|[^\W_])'
+        rf'\.(xn--[a-z0-9-]{{1,59}}|[a-z]{{2,63}}|(?:[^\W\d_]|[{marks}]){{2,63}})(:\d{{1,5}})?'
+        rf'(/{path}*|[?#]{path}+)?',
+        re.IGNORECASE,
+    )
 
 
 @docs_group('Functions')
@@ -40,8 +48,14 @@ async def requests_from_url(
     headers: HttpHeaders | dict[str, str] | None = None,
     payload: HttpPayload | str | None = None,
     label: str | None = None,
-    user_data: Mapping[str, JsonSerializable] | None = None,
+    session_id: str | None = None,
+    keep_url_fragment: bool = False,
+    use_extended_unique_key: bool = False,
     always_enqueue: bool = False,
+    user_data: Mapping[str, JsonSerializable] | None = None,
+    no_retry: bool = False,
+    enqueue_strategy: EnqueueStrategy | None = None,
+    max_retries: int | None = None,
 ) -> AsyncGenerator[Request]:
     """Download a list of URLs, such as a text file or a Google Sheets CSV export, and yield a request for each URL.
 
@@ -67,9 +81,19 @@ async def requests_from_url(
         headers: The HTTP headers of the requests.
         payload: The body of the requests.
         label: The label of the requests.
+        session_id: The ID of the session that the requests are bound to.
+        keep_url_fragment: Include the URL fragment in the unique keys, so that URLs that differ only in the fragment
+            are separate requests.
+        use_extended_unique_key: Include the HTTP method, the session ID and the payload in the unique keys.
+        always_enqueue: Give each request a random unique key, so that a URL listed more than once is crawled each time.
+            Use this instead of the `keep_duplicate_urls` option of `RequestList`, which applies only to URL strings.
+            The keys differ in each run, so a `RequestList` with a `persist_state_key` also needs
+            a `persist_requests_key` to resume.
         user_data: The user data of the requests. Each request gets its own copy.
-        always_enqueue: Give each request a unique key of its own, so that a URL listed more than once is crawled each
-            time.
+        no_retry: Don't retry the requests when they fail.
+        enqueue_strategy: The enqueue strategy of the requests.
+        max_retries: The maximum number of retries of each request. Overrides the `max_request_retries` option of
+            the crawler.
 
     Raises:
         HttpStatusCodeError: If the response to the download isn't successful.
@@ -82,7 +106,7 @@ async def requests_from_url(
             raise HttpStatusCodeError(f'Failed to download the list of URLs from {url}', response.status_code)
         text = (await response.read()).decode('utf-8-sig', errors='replace')
 
-    pattern = _URL_NO_COMMAS_REGEX if regex is None else regex
+    pattern = _get_url_no_commas_regex() if regex is None else regex
     found = False
 
     for line in text.splitlines():
@@ -100,8 +124,14 @@ async def requests_from_url(
                 headers=headers,
                 payload=payload,
                 label=label,
-                user_data=deepcopy(user_data),
+                session_id=session_id,
+                keep_url_fragment=keep_url_fragment,
+                use_extended_unique_key=use_extended_unique_key,
                 always_enqueue=always_enqueue,
+                user_data=user_data,
+                no_retry=no_retry,
+                enqueue_strategy=enqueue_strategy,
+                max_retries=max_retries,
             )
 
     if not found:

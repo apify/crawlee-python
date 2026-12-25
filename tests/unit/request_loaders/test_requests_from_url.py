@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
+from crawlee import Request
 from crawlee.errors import HttpStatusCodeError
 from crawlee.http_clients._base import HttpResponse
+from crawlee.proxy_configuration import ProxyInfo
 from crawlee.request_loaders import RequestList, requests_from_url
 from crawlee.storages import RequestQueue
 from tests._utils import PlainHttpClient
@@ -49,7 +52,11 @@ def make_client(body: bytes, status_code: int = 200) -> PlainHttpClient:
             ['https://m.placeholder.com/1', 'https://placeholder.com?y=1', 'https://placeholder.xn--p1ai/2'],
             id='unusual-hosts',
         ),
-        pytest.param(b'\xef\xbb\xbfhttps://a.placeholder.com', ['https://a.placeholder.com'], id='byte-order-mark'),
+        pytest.param(
+            'https://hi.placeholder.com/wiki/हिन्दी,https://उदाहरण.भारत/page'.encode(),
+            ['https://hi.placeholder.com/wiki/हिन्दी', 'https://उदाहरण.भारत/page'],
+            id='combining-marks',
+        ),
         pytest.param(b'\xff https://a.placeholder.com', ['https://a.placeholder.com'], id='invalid-utf-8'),
     ],
 )
@@ -68,6 +75,46 @@ async def test_extracts_whole_matches_of_custom_regex() -> None:
     requests = [request async for request in requests_from_url(LIST_URL, client, regex=regex)]
 
     assert [request.url for request in requests] == ['https://placeholder.com/a/1', 'https://placeholder.com/a/3,4']
+
+
+async def test_byte_order_mark_is_not_part_of_the_first_line() -> None:
+    """A custom regex that is anchored to the start of the line matches the first line of a list with a BOM."""
+    client = make_client(b'\xef\xbb\xbfhttps://placeholder.com/1\nhttps://placeholder.com/2\n')
+
+    requests = [request async for request in requests_from_url(LIST_URL, client, regex=re.compile(r'^https.+'))]
+
+    assert [request.url for request in requests] == ['https://placeholder.com/1', 'https://placeholder.com/2']
+
+
+async def test_downloads_list_through_proxy() -> None:
+    """The proxy is used for the download."""
+    client = make_client(b'https://placeholder.com/1')
+    proxy_info = ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000)
+
+    _ = [request async for request in requests_from_url(LIST_URL, client, proxy_info=proxy_info)]
+
+    client.send.assert_awaited_once_with(LIST_URL, proxy_info=proxy_info)
+
+
+async def test_applies_unique_key_and_crawler_options() -> None:
+    """The options that change the unique key and those for the crawler apply to each request."""
+    client = make_client(b'https://placeholder.com/#/a\nhttps://placeholder.com/#/b\n')
+    options: dict[str, Any] = {
+        'session_id': 'session',
+        'keep_url_fragment': True,
+        'use_extended_unique_key': True,
+        'no_retry': True,
+        'enqueue_strategy': 'same-domain',
+        'max_retries': 3,
+    }
+
+    requests = [request async for request in requests_from_url(LIST_URL, client, **options)]
+
+    assert requests == [
+        Request.from_url('https://placeholder.com/#/a', **options),
+        Request.from_url('https://placeholder.com/#/b', **options),
+    ]
+    assert len({request.unique_key for request in requests}) == 2
 
 
 async def test_applies_request_options() -> None:

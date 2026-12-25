@@ -127,6 +127,8 @@ Here is a basic example of working with the <ApiLink to="class/RequestList">`Req
 
 To load the URLs from a remote list, such as a text file or a Google Sheets CSV export, pass `requests_from_url` from `crawlee.request_loaders` to the <ApiLink to="class/RequestList">`RequestList`</ApiLink>. It downloads the list with the given HTTP client and yields a request for each URL it finds. Use the `regex` parameter to extract only some of the URLs. The other parameters, such as `label` or `user_data`, set the options of the requests.
 
+To crawl a URL each time it's listed, set `always_enqueue=True`. The `keep_duplicate_urls` option of the <ApiLink to="class/RequestList">`RequestList`</ApiLink> has no effect here, since it applies only to URL strings. With `always_enqueue`, the unique keys are random, so a list that persists its state with `persist_state_key` also needs a `persist_requests_key`. Otherwise it raises a `RuntimeError` when it resumes.
+
 <RunnableCodeBlock className="language-python" language="python">
     {RlFromUrlExample}
 </RunnableCodeBlock>
