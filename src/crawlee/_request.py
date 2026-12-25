@@ -292,8 +292,8 @@ class Request(BaseModel):
             label: A custom label to differentiate between request types. This is stored in `user_data`, and it is
                 used for request routing (different requests go to different handlers).
             session_id: ID of a specific `Session` to which the request will be strictly bound.
-                If the session becomes unavailable when the request is processed, a `RequestCollisionError` will be
-                raised.
+                If the session becomes unavailable when the request is processed, a `MissingSessionError` is raised,
+                and the request is retried.
             unique_key: A unique key identifying the request. If not provided, it is automatically computed based on
                 the URL and other parameters. Requests with the same `unique_key` are treated as identical.
             keep_url_fragment: Determines whether the URL fragment (e.g., `#section`) should be included in
@@ -402,8 +402,16 @@ class CrawlingRequest(Request):
 
     @property
     def session_id(self) -> str | None:
-        """The ID of the bound session, if there is any."""
+        """The ID of the bound session, if there is any.
+
+        Set it in the error handler to retry the request with another session, or to `None` to unbind it. With
+        `use_extended_unique_key`, the `unique_key` keeps the ID that the request was created with.
+        """
         return self.crawlee_data.session_id
+
+    @session_id.setter
+    def session_id(self, new_session_id: str | None) -> None:
+        self.crawlee_data.session_id = new_session_id
 
     @property
     def crawlee_data(self) -> CrawleeRequestData:

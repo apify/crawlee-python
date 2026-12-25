@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from crawlee import ConcurrencySettings, Request
 from crawlee.crawlers import BasicCrawlingContext, HttpCrawler, HttpCrawlingContext
-from crawlee.errors import RequestCollisionError
+from crawlee.errors import MissingSessionError
 from crawlee.sessions import SessionPool
 
 
@@ -40,10 +40,17 @@ async def main() -> None:
         )
         await context.add_requests([next_request])
 
+    # Fail a request right away when the session of its profile is gone,
+    # since another session can't continue the work of that profile
+    @crawler.error_handler
+    async def fail_fast(context: BasicCrawlingContext, error: Exception) -> None:
+        if isinstance(error, MissingSessionError):
+            context.request.no_retry = True
+
     # Handle errors when the session bound to a request is no longer usable
     @crawler.failed_request_handler
     async def error_processing(context: BasicCrawlingContext, error: Exception) -> None:
-        if isinstance(error, RequestCollisionError):
+        if isinstance(error, MissingSessionError):
             context.log.error(
                 'Request %s failed, because the bound session is unavailable',
                 context.request.url,
