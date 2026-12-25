@@ -1655,3 +1655,30 @@ async def test_request_with_noascii_chars(rq: RequestQueue) -> None:
     assert request is not None
     assert request.url == 'https://crawlee.dev'
     assert request.user_data == init_request.user_data
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        pytest.param(b'\x89PNG\r\n\x1a\n\x00\xff', id='binary'),
+        pytest.param('name=caf\u00e9'.encode('latin-1'), id='latin-1-text'),
+        pytest.param('name=caf\u00e9'.encode(), id='utf-8-text'),
+    ],
+)
+async def test_request_payload_is_preserved(rq: RequestQueue, payload: bytes) -> None:
+    """Verify that a request is fetched, reclaimed and fetched again with the payload it was added with."""
+    await rq.add_request(Request.from_url('https://example.com', method='POST', payload=payload))
+
+    request = await rq.fetch_next_request()
+    assert request is not None
+    assert request.payload == payload
+
+    await rq.reclaim_request(request)
+    reclaimed_request = await rq.fetch_next_request()
+    assert reclaimed_request is not None
+    assert reclaimed_request.payload == payload
+
+    await rq.mark_request_as_handled(reclaimed_request)
+    handled_request = await rq.get_request(request.unique_key)
+    assert handled_request is not None
+    assert handled_request.payload == payload

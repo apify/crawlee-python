@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from crawlee import Request
 
 
@@ -40,3 +42,48 @@ def test_from_url_keeps_crawlee_data_when_supplied() -> None:
     }
     assert request.max_retries == 3
     assert request.enqueue_strategy == 'same-hostname'
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        pytest.param(None, id='none'),
+        pytest.param(b'', id='empty'),
+        pytest.param(b'{"key": "value"}', id='json'),
+        pytest.param('caf\u00e9'.encode(), id='utf-8-text'),
+        pytest.param('caf\u00e9'.encode('latin-1'), id='latin-1-text'),
+        pytest.param(bytes(range(256)), id='all-byte-values'),
+        pytest.param(b'__crawlee_base64__:gP8=', id='text-that-looks-encoded'),
+        pytest.param(b'__crawlee_base64__:not base64', id='text-with-prefix-only'),
+        pytest.param(b'__crawlee_base64__:\xff', id='binary-with-prefix'),
+    ],
+)
+def test_payload_survives_serialization(payload: bytes | None) -> None:
+    """Verify that a payload with any bytes is the same after the request is serialized and loaded back."""
+    request = Request.from_url('https://example.com', method='POST', payload=payload)
+
+    assert Request.model_validate(request.model_dump()).payload == payload
+    assert Request.model_validate_json(request.model_dump_json()).payload == payload
+
+
+def test_text_payload_is_serialized_as_plain_text() -> None:
+    """Verify that a UTF-8 payload is stored as readable text, the same as in the older versions."""
+    request = Request.from_url('https://example.com', method='POST', payload='name=caf\u00e9')
+
+    assert request.model_dump()['payload'] == 'name=caf\u00e9'
+
+
+@pytest.mark.parametrize(
+    'stored_payload',
+    [
+        pytest.param('name=value', id='text'),
+        pytest.param('__crawlee_base64__:not base64', id='prefix-without-base64'),
+        pytest.param('__crawlee_base64__:caf\u00e9', id='prefix-with-non-ascii-text'),
+    ],
+)
+def test_stored_text_payload_is_loaded_unchanged(stored_payload: str) -> None:
+    """Verify that a stored payload that isn't base64-encoded is loaded as text."""
+    request = Request.from_url('https://example.com', method='POST')
+    stored_request = {**request.model_dump(), 'payload': stored_payload}
+
+    assert Request.model_validate(stored_request).payload == stored_payload.encode()
