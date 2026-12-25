@@ -117,10 +117,11 @@ class ErrorTracker:
 
     def _get_error_message(self, error: Exception) -> str:
         if self.show_error_message:
-            if isinstance(error, OSError) and error.strerror:
-                # Without the file name, so that errors of different files stay in one group.
-                error_content = error.strerror
-            elif isinstance(error, UnicodeError):
+            if isinstance(error, OSError) and isinstance(error.errno, int) and error.strerror is not None:
+                # Like `str(error)`, without the file name, so that errors of different files stay in one group. The
+                # number is checked because `errno` and `strerror` are the first two arguments, whatever they hold.
+                error_content = f'[Errno {error.errno}] {error.strerror}'
+            elif isinstance(error, UnicodeDecodeError | UnicodeEncodeError | UnicodeTranslateError):
                 error_content = str(error)
             elif error.args:
                 error_content = error.args[0]
