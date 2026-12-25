@@ -1083,6 +1083,7 @@ async def test_cookie_header_shared_by_concurrent_requests(server_url: URL) -> N
     assert sent_cookies == [{'auth': 'secret'}]
 
 
+@pytest.mark.parametrize('redirected', [pytest.param(False, id='direct'), pytest.param(True, id='redirect')])
 @pytest.mark.parametrize(
     'session_cookie',
     [
@@ -1091,10 +1092,14 @@ async def test_cookie_header_shared_by_concurrent_requests(server_url: URL) -> N
     ],
 )
 async def test_cookie_header_wins_over_session_cookie_of_other_scope(
-    server_url: URL, session_cookie: CookieParam
+    server_url: URL, session_cookie: CookieParam, *, redirected: bool
 ) -> None:
     """Only the header cookie is sent when the session cookie of the same name has another domain or path."""
-    url = str(server_url.with_host('web.app.localhost') / 'cookies')
+    base_url = server_url.with_host('web.app.localhost')
+    url = str(base_url / 'cookies')
+    if redirected:
+        # The session cookie may not match the URL of the request, only the one that it redirects to.
+        url = str((base_url / 'redirect').with_query(url=url))
     raw_headers: list[str] = []
     session_cookies: list[dict[str, str]] = []
 

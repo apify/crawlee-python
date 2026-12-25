@@ -441,8 +441,8 @@ class PlaywrightCrawler(
         await self._update_cookies(context.page, session_cookies)
 
         # Set after the session cookies, so that a header cookie wins over a session cookie of the same name.
-        if header_cookies:
-            await self._set_header_cookies(context.page, header_cookies, context.request.url)
+        if request_host and header_cookies:
+            await self._set_header_cookies(context.page, header_cookies, context.request.url, request_host)
 
         if context.request.method != 'GET':
             # Call the notification only once
@@ -826,16 +826,16 @@ class PlaywrightCrawler(
         """
         self._post_navigation_hooks.append(hook)
 
-    async def _get_cookies(self, page: Page, url: str | None = None) -> list[PlaywrightCookieParam]:
-        """Get the cookies from the page, or only those that the browser sends to `url`."""
-        cookies = await page.context.cookies(url)
+    async def _get_cookies(self, page: Page) -> list[PlaywrightCookieParam]:
+        """Get the cookies from the page."""
+        cookies = await page.context.cookies()
         return [PlaywrightCookieParam(**cookie) for cookie in cookies]
 
     async def _update_cookies(self, page: Page, cookies: list[PlaywrightCookieParam]) -> None:
         """Update the cookies in the page context."""
         await page.context.add_cookies([{**cookie} for cookie in cookies])
 
-    async def _set_header_cookies(self, page: Page, cookies: dict[str, str], url: str) -> None:
+    async def _set_header_cookies(self, page: Page, cookies: dict[str, str], url: str, host: str) -> None:
         """Set the cookies from a `Cookie` request header in the browser, for the host of the request."""
         accepted_names = set[str]()
 
@@ -854,13 +854,18 @@ class PlaywrightCrawler(
                 )
 
         # A cookie of the same name with another domain or path is a separate cookie for the browser, which would send
-        # both, so it's removed. The session keeps its own copy.
+        # both, so it's removed. That includes the paths that only a redirect or the page itself requests later. The
+        # session keeps its own copy.
         shadowed_cookies = list[PlaywrightCookieParam]()
-        for cookie in await self._get_cookies(page, url):
+        for cookie in await self._get_cookies(page):
+            domain = cookie.get('domain', '')
+            applies_to_host = domain == host or (domain.startswith('.') and f'.{host}'.endswith(domain))
+            if cookie.get('name') not in accepted_names or not applies_to_host:
+                continue
             key = self._get_header_cookie_key(page, cookie)
             if key in self._header_cookies and cookie.get('path') == '/':
                 self._stored_header_cookies[key] = frozenset(cookie.items())
-            elif cookie.get('name') in accepted_names:
+            else:
                 shadowed_cookies.append(cookie)
         await self._expire_cookies(page, shadowed_cookies)
 
