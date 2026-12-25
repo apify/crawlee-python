@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import gzip
 import re
 from collections import deque
@@ -316,6 +317,36 @@ async def test_buffer_never_exceeds_max_buffer_size() -> None:
 
     assert fetched == urls
     assert await loader.get_handled_count() == len(urls)
+
+
+async def test_sitemap_is_read_while_buffer_is_full() -> None:
+    """The sitemap download doesn't wait for space in the buffer, so a slow crawl doesn't use up the fetch timeout."""
+    urls = [f'{DEFAULT_URL}page-{i}' for i in range(5)]
+    body = make_urlset(urls)
+    body_read = asyncio.Event()
+
+    @asynccontextmanager
+    async def stream(_url: str, **_kwargs: Any) -> AsyncGenerator[HttpResponse]:
+        async def read_stream() -> AsyncIterator[bytes]:
+            for start in range(0, len(body), 64):
+                yield body[start : start + 64]
+            body_read.set()
+
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 200
+        response.headers = {'content-type': 'application/xml; charset=utf-8'}
+        response.read_stream = read_stream
+        yield cast('HttpResponse', response)
+
+    client = AsyncMock(spec=HttpClient)
+    client.stream = stream
+    loader = SitemapRequestLoader([f'{DEFAULT_URL}sitemap.xml'], http_client=client, max_buffer_size=1)
+
+    # No request is fetched yet, so the loader keeps waiting with a single URL in the buffer.
+    await asyncio.wait_for(body_read.wait(), timeout=5)
+    assert await poll_until_condition(loader.get_total_count, lambda total: total >= 1) == 1
+
+    assert await drain(loader) == urls
 
 
 async def test_restored_loader_hands_out_in_progress_urls_first() -> None:
