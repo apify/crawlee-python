@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from base64 import b64decode, b64encode
 from collections.abc import Iterator, Mapping, MutableMapping
+from contextlib import suppress
 from datetime import datetime
 from enum import IntEnum
 from typing import TYPE_CHECKING, Annotated, Any, TypedDict, cast
@@ -16,6 +18,40 @@ from crawlee._utils.urls import validate_http_url
 
 if TYPE_CHECKING:
     from typing_extensions import NotRequired, Required, Self
+
+
+_BASE64_PAYLOAD_PREFIX = '__crawlee_base64__:'
+"""Prefix of a serialized payload that holds base64-encoded bytes instead of the text itself."""
+
+
+def _serialize_payload(payload: HttpPayload | None) -> str | None:
+    """Convert the payload to a string, because request storages and the Apify API keep it as one.
+
+    Bytes that aren't valid UTF-8 are base64-encoded and marked with a prefix. A text payload that starts with that
+    prefix is encoded too, so `_deserialize_payload` always returns the original bytes.
+    """
+    if payload is None:
+        return None
+
+    with suppress(UnicodeDecodeError):
+        text = payload.decode()
+        if not text.startswith(_BASE64_PAYLOAD_PREFIX):
+            return text
+
+    return _BASE64_PAYLOAD_PREFIX + b64encode(payload).decode()
+
+
+def _deserialize_payload(payload: Any) -> Any:
+    """Convert a string payload to bytes, reverting `_serialize_payload`. Other values are left to Pydantic."""
+    if not isinstance(payload, str):
+        return payload
+
+    if payload.startswith(_BASE64_PAYLOAD_PREFIX):
+        # Anything but valid base64 after the prefix wasn't written by `_serialize_payload`, so it's plain text.
+        with suppress(ValueError):
+            return b64decode(payload.removeprefix(_BASE64_PAYLOAD_PREFIX), validate=True)
+
+    return payload.encode()
 
 
 class RequestState(IntEnum):
@@ -190,8 +226,8 @@ class Request(BaseModel):
 
     payload: Annotated[
         HttpPayload | None,
-        BeforeValidator(lambda v: v.encode() if isinstance(v, str) else v),
-        PlainSerializer(lambda v: v.decode() if isinstance(v, bytes) else v),
+        BeforeValidator(_deserialize_payload),
+        PlainSerializer(_serialize_payload),
         Field(frozen=True),
     ] = None
     """HTTP request payload."""
