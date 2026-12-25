@@ -10,8 +10,7 @@ import pytest
 
 from crawlee import service_locator
 from crawlee.configuration import Configuration
-from crawlee.events import EventManager
-from crawlee.events._types import Event
+from crawlee.events import Event, EventManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend, SqlStorageBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
 from crawlee.storages._base import Storage
@@ -345,7 +344,9 @@ async def test_open_fs_rq_by_id_then_alias_keeps_single_persist_state_listener(t
         await rq_by_id._backend._state.teardown()
 
 
-async def test_failed_close_registration_leaves_no_fs_rq_listener(tmp_path: Path) -> None:
+async def test_failed_close_registration_leaves_no_fs_rq_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A file-system RQ whose close callback fails registration does not register a PERSIST_STATE listener."""
     config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
     storage_backend = FileSystemStorageBackend()
@@ -354,7 +355,57 @@ async def test_failed_close_registration_leaves_no_fs_rq_listener(tmp_path: Path
         service_locator.set_event_manager(event_manager)
 
         on_close = Mock(side_effect=RuntimeError('closed'))
-        with patch.object(storage_backend, 'on_close', on_close), pytest.raises(RuntimeError, match=r'closed'):
+        monkeypatch.setattr(storage_backend, 'on_close', on_close)
+        with pytest.raises(RuntimeError, match=r'closed'):
             await RequestQueue.open(storage_backend=storage_backend, configuration=config)
 
         assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+
+async def test_drop_before_and_after_use_clears_state_without_reregistering_listener(tmp_path: Path) -> None:
+    """Dropping a file-system RQ clears persisted state and prevents subsequent calls from re-registering listeners."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        await initial_rq.add_request('https://example.com/stale')
+        await initial_rq._backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+
+        # Drop before first use: next call must not load stale state or register a listener.
+        reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        await reopened.drop()
+        assert await reopened.fetch_next_request() is None
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+        # Drop after use: next call must not re-register a PERSIST_STATE listener.
+        service_locator.storage_instance_manager.clear_cache()
+        used_rq = await RequestQueue.open(name='used-rq', storage_backend=storage_backend, configuration=config)
+        await used_rq.add_request('https://example.com/live')
+        assert len(event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})) == 1
+        await used_rq.drop()
+        assert await used_rq._backend.is_finished() is True
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+
+async def test_purge_on_start_registers_no_listener_and_clears_stale_state(tmp_path: Path) -> None:
+    """Opening an unnamed RQ with default purge_on_start=True clears persisted state without registering a listener."""
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=initial_config)
+        await initial_rq.add_request('https://example.com/old')
+        await initial_rq._backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+
+        purged_config = Configuration(purge_on_start=True, storage_dir=str(tmp_path))
+        purged_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=purged_config)
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+        assert await purged_rq._backend.is_finished() is True
+        await purged_rq._backend._state.teardown()

@@ -124,11 +124,16 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         self._needs_discovery = needs_discovery
         """Whether existing request files still need to be discovered once `_state` is initialized."""
 
+        self._dropped = False
+        """Whether the queue has been dropped so subsequent calls do not reload state or re-register listeners."""
+
         self._timestamp_throttle = TimestampThrottle()
         """Spares the metadata file writes of timestamps alone that aren't due yet."""
 
     async def _ensure_state_initialized(self) -> RequestQueueState:
         """Initialize recoverable state lazily on first use so discarded backends register no listener."""
+        if self._dropped:
+            return self._state.current_value
         state = await self._state.initialize()
         if self._needs_discovery:
             await self._discover_existing_requests()
@@ -177,8 +182,8 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         """Open or create a file system request queue backend.
 
         This method attempts to open an existing request queue from the file system. If a queue with the specified
-        ID or name exists, it loads the metadata and state from the stored files. If no existing queue is found,
-        a new one is created.
+        ID or name exists, it loads the metadata from the stored files; the state is loaded lazily on first use.
+        If no existing queue is found, a new one is created.
 
         Args:
             id: The ID of the request queue to open. If provided, searches for existing queue by ID.
@@ -296,10 +301,12 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             if self.path_to_rq.exists():
                 await asyncio.to_thread(shutil.rmtree, self.path_to_rq)
 
-            # Clear recoverable state
+            # Clear recoverable state and prevent future calls from reloading old records or re-registering listeners.
+            self._dropped = True
             self._needs_discovery = False
             self._state.reset()
             await self._state.teardown()
+            await self._state.reset_store()
             self._request_cache.clear()
             self._request_cache_needs_refresh = True
 
@@ -314,13 +321,16 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             for file_path in request_files:
                 await asyncio.to_thread(file_path.unlink, missing_ok=True)
 
-            # Clear recoverable state
+            # Reset in-memory state immediately after deleting files so a failed store write cannot leave stale items.
             self._needs_discovery = False
-            await self._state.initialize()
             self._state.reset()
-            await self._state.persist_state()
             self._request_cache.clear()
             self._request_cache_needs_refresh = True
+
+            if self._state.is_initialized:
+                await self._state.persist_state()
+            else:
+                await self._state.reset_store()
 
             await self._update_metadata(
                 update_modified_at=True,
