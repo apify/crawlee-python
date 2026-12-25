@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
 from crawlee.statistics import Statistics
 from crawlee.statistics._error_snapshotter import ErrorSnapshotter
@@ -136,6 +137,98 @@ async def test_show_full_message(*, show_full_message: bool, expected_message: s
         await error_tracker.add(e)
 
     assert error_tracker.get_most_common_errors()[0][0] == expected_message
+
+
+@pytest.mark.parametrize(
+    ('error', 'expected_message'),
+    [
+        pytest.param(
+            ConnectionRefusedError(111, 'Connection refused'),
+            '[Errno 111] Connection refused',
+            id='os-error',
+        ),
+        pytest.param(OSError('Proxy closed'), 'Proxy closed', id='os-error-with-text-only'),
+        pytest.param(
+            ConnectionError(ValueError('Bad reply'), 'https://example.com'),
+            'Bad reply',
+            id='os-error-with-exception-first',
+        ),
+        pytest.param(
+            UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte'),
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
+            id='unicode-error',
+        ),
+        pytest.param(
+            UnicodeEncodeError('ascii', '\xe9', 0, 1, 'ordinal not in range(128)'),
+            "'ascii' codec can't encode character '\\xe9' in position 0: ordinal not in range(128)",
+            id='unicode-encode-error',
+        ),
+        pytest.param(
+            UnicodeTranslateError('\xe9', 0, 1, 'character maps to <undefined>'),
+            "can't translate character '\\xe9' in position 0: character maps to <undefined>",
+            id='unicode-translate-error',
+        ),
+    ],
+)
+async def test_error_message_shown(error: Exception, expected_message: str) -> None:
+    """The error group shows the text of OS and Unicode errors, not just an error number or an encoding."""
+    error_tracker = ErrorTracker(show_error_name=False, show_file_and_line_number=False)
+
+    await error_tracker.add(error)
+
+    assert error_tracker.get_most_common_errors()[0][0] == expected_message
+
+
+async def test_validation_error_message_shown() -> None:
+    """The error group shows the message of a Pydantic validation error, which has no arguments."""
+    error_tracker = ErrorTracker(show_error_name=False, show_file_and_line_number=False)
+
+    with pytest.raises(ValidationError) as exc_info:
+        TypeAdapter(int).validate_python('sold out')
+    await error_tracker.add(exc_info.value)
+
+    assert error_tracker.get_most_common_errors()[0][0] == '1 validation error for int'
+
+
+async def test_os_error_with_number_set_later() -> None:
+    """An OS error raised with a text only shows that text, also when an error number is set on it afterwards."""
+    error_tracker = ErrorTracker(show_error_name=False, show_file_and_line_number=False)
+    error = OSError('Proxy closed')
+    error.errno = 5
+
+    await error_tracker.add(error)
+
+    assert error_tracker.get_most_common_errors()[0][0] == 'Proxy closed'
+
+
+async def test_os_errors_of_different_files_share_group() -> None:
+    """The same error of files with different names is one group, however many words the names have."""
+    error_tracker = ErrorTracker(show_error_name=False, show_file_and_line_number=False)
+
+    for file_name in ('Blue shirt.json', 'Red wool socks for the winter, pack of three.json'):
+        await error_tracker.add(FileNotFoundError(2, 'No such file or directory', file_name))
+
+    assert error_tracker.get_most_common_errors() == [('[Errno 2] No such file or directory', 2)]
+
+
+@pytest.mark.parametrize(
+    ('error_type', 'first_argument', 'expected_message'),
+    [
+        pytest.param(ConnectionError, 'Upstream API is down', 'Upstream API is down', id='os-error-with-text'),
+        pytest.param(OSError, 404, '[Errno 404] ***', id='os-error-with-number'),
+        pytest.param(UnicodeError, 'Upstream API is down', 'Upstream API is down', id='unicode-error'),
+    ],
+)
+async def test_errors_with_different_urls_share_group(
+    error_type: type[Exception], first_argument: str | int, expected_message: str
+) -> None:
+    """The same error raised with different URLs as its second argument is one group."""
+    error_tracker = ErrorTracker(show_error_name=False, show_file_and_line_number=False)
+
+    for number in range(20):
+        await error_tracker.add(error_type(first_argument, f'https://example.com/{number}'))
+
+    assert error_tracker.get_most_common_errors() == [(expected_message, 20)]
 
 
 async def test_error_tracker_with_errors_chain() -> None:
