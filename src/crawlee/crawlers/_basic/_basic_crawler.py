@@ -1638,6 +1638,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         try:
             context.request.state = RequestState.ERROR_HANDLER
 
+            # Storages keep requests as UTF-8, which can't encode the lone surrogates an error message can contain.
+            error_message = self._get_message_from_error(error).encode('utf-8', 'backslashreplace').decode('utf-8')
+            request.error_messages.append(error_message)
+
             try:
                 await wait_for_extendable(
                     partial(self._handle_request_retries, context, error, mark_as_failed),

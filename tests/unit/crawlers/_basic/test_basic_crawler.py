@@ -432,6 +432,68 @@ async def test_retry_request_error_skips_limit(max_retries: int | None) -> None:
     assert stored_request.retry_count == 3
 
 
+async def test_error_messages_stored_for_each_failed_attempt() -> None:
+    """Every failed attempt adds its error to the stored request, before the error handlers run."""
+    queue = await RequestQueue.open()
+    crawler = BasicCrawler(request_manager=queue, max_request_retries=1)
+    request = Request.from_url('https://a.placeholder.com')
+    seen_counts = list[int]()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        raise RuntimeError(f'Failed attempt {context.request.retry_count}')
+
+    @crawler.error_handler
+    async def error_handler(context: BasicCrawlingContext, _error: Exception) -> None:
+        seen_counts.append(len(context.request.error_messages))
+
+    @crawler.failed_request_handler
+    async def failed_request_handler(context: BasicCrawlingContext, _error: Exception) -> None:
+        seen_counts.append(len(context.request.error_messages))
+
+    await crawler.run([request])
+
+    assert seen_counts == [1, 2]
+    stored_request = await queue.get_request(request.unique_key)
+    assert stored_request is not None
+    first_message, second_message = stored_request.error_messages
+    assert first_message.startswith('Traceback')
+    assert first_message.endswith('RuntimeError: Failed attempt 0')
+    assert second_message.endswith('RuntimeError: Failed attempt 1')
+
+
+async def test_error_messages_kept_after_successful_retry() -> None:
+    """A request that succeeds on a retry keeps the error of its failed attempt."""
+    queue = await RequestQueue.open()
+    crawler = BasicCrawler(request_manager=queue)
+    request = Request.from_url('https://a.placeholder.com')
+    crawler.router.default_handler(AsyncMock(side_effect=[RuntimeError('Failed once'), None]))
+
+    await crawler.run([request])
+
+    stored_request = await queue.get_request(request.unique_key)
+    assert stored_request is not None
+    assert stored_request.was_already_handled
+    assert len(stored_request.error_messages) == 1
+    assert stored_request.error_messages[0].endswith('RuntimeError: Failed once')
+
+
+async def test_error_message_with_lone_surrogate_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error message that can't be encoded as UTF-8 is escaped, so the request can still be stored."""
+    queue = await RequestQueue.open(storage_backend=FileSystemStorageBackend())
+    crawler = BasicCrawler(request_manager=queue, max_request_retries=0)
+    # A pytest-xdist worker crashes when it reports a captured log record with a lone surrogate.
+    monkeypatch.setattr(crawler.log, 'disabled', True)
+    request = Request.from_url('https://a.placeholder.com')
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Bad name: \udcff')))
+
+    await crawler.run([request])
+
+    stored_request = await queue.get_request(request.unique_key)
+    assert stored_request is not None
+    assert stored_request.error_messages[0].endswith(r'RuntimeError: Bad name: \udcff')
+
+
 async def test_calls_error_handler() -> None:
     # Data structure to better track the calls to the error handler.
     @dataclass(frozen=True)
@@ -6094,6 +6156,7 @@ async def test_handler_raised_throttled_error_is_deferred(monkeypatch: pytest.Mo
     failed_request_handler.assert_not_called()
     context = handler.call_args.args[0]
     assert context.request.retry_count == 0
+    assert context.request.error_messages == []
     assert stats.requests_succeeded == 1
     assert stats.requests_failed == 0
     assert context.session.error_score == 0

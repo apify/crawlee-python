@@ -163,8 +163,9 @@ class Request(BaseModel):
     """A request as request loaders and storages keep it.
 
     It holds the data for executing a web request (the URL, HTTP method, headers, payload and user data) and the
-    processing data a request queue keeps (the retry count, the loaded URL and when the request was handled). The user
-    data stores custom information that is kept through the request lifecycle, including its retries.
+    processing data a request queue keeps (the retry count, the errors of the failed attempts, the loaded URL and when
+    the request was handled). The user data stores custom information that is kept through the request lifecycle,
+    including its retries.
 
     The unique key (`unique_key`) is used for request deduplication. The crawler options of `Request.from_url`, such as
     `max_retries` and `session_id`, are stored in the user data, and only `CrawlingRequest` exposes them as properties.
@@ -249,6 +250,10 @@ class Request(BaseModel):
 
     retry_count: int = 0
     """Number of times the request has been retried."""
+
+    # Storages can return `null` for a field that another client left unset.
+    error_messages: Annotated[list[str], BeforeValidator(lambda v: [] if v is None else v)] = []
+    """Errors of the failed attempts to process the request, oldest first, each with its traceback."""
 
     no_retry: bool = False
     """If set to `True`, the request will not be retried in case of failure."""

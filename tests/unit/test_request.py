@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from crawlee import CrawlingRequest, Request
 
 
@@ -95,3 +97,19 @@ def test_deserialized_request_keeps_label_in_user_data() -> None:
     assert restored.user_data.get('label') == 'DETAIL'
     assert dict(restored.user_data) == {'source': 'test', 'label': 'DETAIL'}
     assert restored == request
+
+
+@pytest.mark.parametrize(
+    ('stored', 'expected'),
+    [
+        pytest.param({'errorMessages': ['Error: first', 'Error: second']}, ['Error: first', 'Error: second'], id='set'),
+        pytest.param({'errorMessages': None}, [], id='null'),
+        pytest.param({}, [], id='missing'),
+    ],
+)
+def test_error_messages_read_from_stored_request(stored: dict, expected: list[str]) -> None:
+    """The error messages of a request stored by Crawlee JS are kept, and unset ones are read as an empty list."""
+    request = Request.model_validate({'url': 'https://example.com', 'uniqueKey': 'key', **stored})
+
+    assert request.error_messages == expected
+    assert request.model_dump(by_alias=True)['errorMessages'] == expected
