@@ -1,0 +1,68 @@
+---
+id: javascript-rendering
+title: JavaScript rendering
+description: How to scrape pages that render their content with JavaScript, using a headless browser.
+---
+
+import ApiLink from '@site/src/components/ApiLink';
+import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
+
+import BeautifulSoupWithoutRendering from '!!raw-loader!roa-loader!./code_examples/javascript_rendering/beautifulsoup_without_rendering.py';
+import PlaywrightWithRendering from '!!raw-loader!roa-loader!./code_examples/javascript_rendering/playwright_with_rendering.py';
+import PlaywrightWaitForSelector from '!!raw-loader!roa-loader!./code_examples/javascript_rendering/playwright_wait_for_selector.py';
+
+JavaScript rendering is the process of executing JavaScript on a page to change its structure or content. It's also called client-side rendering, the opposite of server-side rendering. Some websites render on the client, some on the server, and many render some parts on the server and others on the client.
+
+The [JavaScript version of Quotes to Scrape](https://quotes.toscrape.com/js/) renders its quotes on the client, so let's use it to show how this works. The following code uses the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> to print the first quote on the page:
+
+<RunnableCodeBlock className="language-python" language="python">
+    {BeautifulSoupWithoutRendering}
+</RunnableCodeBlock>
+
+Run the code, and you'll see that the crawler doesn't find the quote:
+
+```log
+QUOTE: None
+```
+
+That's because the page uses JavaScript to render its quotes, and the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> can't execute it. It only parses the HTML the server sends, and the quotes never appear in that HTML.
+
+You can confirm this in your browser's developer tools. Open https://quotes.toscrape.com/js/, right-click anywhere on the page, select **View Page Source** and search for `class="quote"`. You won't find any results. If you right-click again, select **Inspect** and search for the same text in the **Elements** panel, you'll find ten of them.
+
+**View Page Source** shows the original HTML, before any JavaScript runs. That's what HTTP-based crawlers such as the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> and the <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> get. **Inspect** shows the current HTML, after the JavaScript ran. To get the quotes, you need a headless browser.
+
+## Headless browsers
+
+The <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> controls a browser with [Playwright](https://playwright.dev/python/), so the page's JavaScript runs before your request handler reads it:
+
+<RunnableCodeBlock className="language-python" language="python">
+    {PlaywrightWithRendering}
+</RunnableCodeBlock>
+
+When you run the code, you'll see the first quote printed to the console:
+
+```log
+QUOTE: “The world as we have created it is a process of our thinking. It cannot be changed without changing our thinking.”
+```
+
+## Waiting for elements to render
+
+A page can keep rendering after it loads, so an element may not exist yet when your request handler starts. Playwright's [locators](https://playwright.dev/python/docs/locators) handle this for you: an action such as `text_content()` waits until a matching element appears.
+
+Not every method waits, though. `all_text_contents()` returns whatever matches at the moment you call it, which may be nothing. Wait for the content first, for example with `wait_for_selector()`:
+
+<RunnableCodeBlock className="language-python" language="python">
+    {PlaywrightWaitForSelector}
+</RunnableCodeBlock>
+
+If the element doesn't appear before the timeout, the request fails and is retried like any other error.
+
+## Rendering only when needed
+
+Browsers are much slower and use more memory than plain HTTP requests. If only some pages of a website need JavaScript rendering, the <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink> can decide for each page whether to use a browser. See [Adaptive Playwright crawler](../concepts/adaptive-playwright-crawler) for details.
+
+:::tip
+
+This guide only touches the concept of JavaScript rendering and the use of headless browsers. To learn more, continue with the [Puppeteer & Playwright course](https://docs.apify.com/academy/puppeteer-playwright) in the Apify Academy.
+
+:::
