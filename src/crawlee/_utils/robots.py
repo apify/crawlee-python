@@ -11,7 +11,8 @@ from crawlee._utils.urls import filter_url
 from crawlee._utils.web import is_status_code_client_error, is_status_code_server_error
 
 if TYPE_CHECKING:
-    from typing import Self
+    from datetime import timedelta
+    from typing import Literal, Self
 
     from crawlee._types import EnqueueStrategy
     from crawlee.http_clients._types import IHttpClient
@@ -56,6 +57,7 @@ class RobotsTxtFile:
         *,
         session: ISession | None = None,
         cookies: SessionCookies | None = None,
+        timeout: timedelta | Literal['default'] | None = 'default',
     ) -> Self:
         """Load the robots.txt file for a given URL.
 
@@ -67,12 +69,16 @@ class RobotsTxtFile:
             session: The session whose cookies the robots.txt request sends and stores, and whose proxy the file and its
                 sitemaps are fetched through. The sitemaps are fetched without the cookies of the session.
             cookies: The cookies the robots.txt request sends and stores instead of the cookies of `session`.
+            timeout: Request timeout forwarded to `http_client.send_request`. Defaults to `'default'` (the client's
+                default timeout). Pass `None` for no timeout.
         """
         if proxy_info is None and session is not None:
             proxy_info = session.proxy_info
 
         try:
-            response = await http_client.send_request(url, session=session, cookies=cookies, proxy_info=proxy_info)
+            response = await http_client.send_request(
+                url, session=session, cookies=cookies, proxy_info=proxy_info, timeout=timeout
+            )
 
             async with response:
                 status_code = response.status_code
@@ -106,6 +112,7 @@ class RobotsTxtFile:
         *,
         session: ISession | None = None,
         cookies: SessionCookies | None = None,
+        timeout: timedelta | Literal['default'] | None = 'default',
     ) -> Self:
         """Determine the location of a robots.txt file for a URL and fetch it.
 
@@ -117,9 +124,12 @@ class RobotsTxtFile:
             session: The session whose cookies the robots.txt request sends and stores, and whose proxy the file and its
                 sitemaps are fetched through. The sitemaps are fetched without the cookies of the session.
             cookies: The cookies the robots.txt request sends and stores instead of the cookies of `session`.
+            timeout: Request timeout forwarded to `load`.
         """
         robots_url = URL(url).with_path('/robots.txt')
-        return await cls.load(str(robots_url), http_client, proxy_info, session=session, cookies=cookies)
+        return await cls.load(
+            str(robots_url), http_client, proxy_info, session=session, cookies=cookies, timeout=timeout
+        )
 
     def is_allowed(self, url: str, user_agent: str = '*') -> bool:
         """Check if the given URL is allowed for the given user agent.

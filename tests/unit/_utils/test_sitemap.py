@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import logging
 from datetime import UTC, datetime, timedelta
@@ -1094,3 +1095,239 @@ async def test_sitemap_from_arbitrary_bytes_yields_only_same_host_http_urls(
 
     for item in items:
         assert filter_url(target=item.loc, strategy='same-hostname', origin=sitemap_url) == (True, None)
+
+
+@pytest.mark.parametrize(
+    'sitemap_url',
+    [
+        pytest.param('http://example.com/sitemap_index.xml', id='sitemap-index-xml'),
+        pytest.param('http://example.com/nested/sitemap_index.xml.gz', id='nested-sitemap-index-xml-gz'),
+        pytest.param('http://example.com/sitemap_index.txt', id='sitemap-index-txt'),
+    ],
+)
+async def test_discover_sitemap_from_sitemap_index_input_url(sitemap_url: str) -> None:
+    """Input URLs ending in `sitemap_index.*` are recognized directly without probing common paths."""
+    http_client = _make_mock_client({'/sitemap.xml': (200, b''), '/sitemap.txt': (200, b'')})
+
+    urls = [url async for url in discover_valid_sitemaps([sitemap_url], http_client=http_client)]
+
+    assert urls == [sitemap_url]
+    # Only robots.txt was requested; common fallback paths must not be probed.
+    requested_urls = [call.args[0] for call in http_client.send_request.call_args_list]
+    assert requested_urls == ['http://example.com/robots.txt']
+
+
+async def test_discover_sitemap_probes_concurrently_and_accepts_redirects() -> None:
+    """Common sitemap paths are probed concurrently and any status < 400 (including 3xx) counts as found."""
+    statuses = {
+        '/robots.txt': 404,
+        '/sitemap.xml': 301,
+        '/sitemap.txt': 404,
+        '/sitemap_index.xml': 302,
+    }
+    in_flight = 0
+    all_started = asyncio.Event()
+    responses: list[MagicMock] = []
+
+    async def send_request(url: str, **_kwargs: Any) -> HttpResponse:
+        nonlocal in_flight
+        if not url.endswith('/robots.txt'):
+            in_flight += 1
+            if in_flight == 3:
+                all_started.set()
+            await asyncio.wait_for(all_started.wait(), timeout=2)
+        status = next((code for suffix, code in statuses.items() if url.endswith(suffix)), 404)
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = status
+        response.read = AsyncMock(return_value=b'')
+        if not url.endswith('/robots.txt'):
+            responses.append(response)
+        return response
+
+    http_client = AsyncMock(spec=IHttpClient)
+    http_client.send_request.side_effect = send_request
+
+    urls = [url async for url in discover_valid_sitemaps(['http://example.com/page'], http_client=http_client)]
+
+    assert urls == ['http://example.com/sitemap.xml', 'http://example.com/sitemap_index.xml']
+    assert len(responses) == len(COMMON_SITEMAP_PATHS)
+    for resp in responses:
+        resp.aclose.assert_awaited_once()
+
+
+async def test_discover_sitemap_returns_cross_host_robots_entries() -> None:
+    """Cross-host sitemaps from robots.txt are surfaced while non-HTTP schemes stay filtered."""
+    robots_content = (
+        b'User-agent: *\n'
+        b'Sitemap: https://cdn.other.org/sitemap.xml\n'
+        b'Sitemap: http://example.com/sitemap.xml\n'
+        b'Sitemap: ftp://example.com/ignored.xml\n'
+    )
+    http_client = _make_mock_client({'robots.txt': (200, robots_content)})
+
+    urls = [url async for url in discover_valid_sitemaps(['http://example.com/page'], http_client=http_client)]
+
+    assert set(urls) == {'https://cdn.other.org/sitemap.xml', 'http://example.com/sitemap.xml'}
+
+
+async def test_discover_sitemap_forwards_request_timeout_and_enforces_overall_timeout(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Discovery forwards `request_timeout` to robots.txt and stops cleanly when `timeout` elapses."""
+    robots_timeouts: list[timedelta | None] = []
+    slow_cancelled = asyncio.Event()
+
+    async def send_request(url: str, **kwargs: Any) -> HttpResponse:
+        if 'fast.example' in url and url.endswith('/robots.txt'):
+            robots_timeouts.append(kwargs.get('timeout'))
+            response = MagicMock(spec=HttpResponse)
+            response.status_code = 200
+            response.read = AsyncMock(return_value=b'Sitemap: http://fast.example/sitemap.xml\n')
+            return response
+        if 'slow.example' in url:
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                slow_cancelled.set()
+                raise
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 404
+        response.read = AsyncMock(return_value=b'')
+        return response
+
+    http_client = AsyncMock(spec=IHttpClient)
+    http_client.send_request.side_effect = send_request
+    req_timeout = timedelta(seconds=9)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee._utils.sitemap'):
+        urls = [
+            url
+            async for url in discover_valid_sitemaps(
+                ['http://fast.example/page', 'http://slow.example/page'],
+                http_client=http_client,
+                timeout=timedelta(milliseconds=80),
+                request_timeout=req_timeout,
+            )
+        ]
+
+    assert robots_timeouts == [req_timeout]
+    assert urls == ['http://fast.example/sitemap.xml']
+    assert slow_cancelled.is_set()
+    assert 'timed out' in caplog.text
+
+
+async def test_discover_sitemap_yields_completed_probe_when_sibling_hangs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """If `/sitemap.xml` responds before timeout while `/sitemap.txt` hangs, the hit is still yielded."""
+    hanging_cancelled = asyncio.Event()
+
+    async def send_request(url: str, **_kwargs: Any) -> HttpResponse:
+        if url.endswith('/sitemap.txt'):
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                hanging_cancelled.set()
+                raise
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 200 if url.endswith('/sitemap.xml') else 404
+        response.read = AsyncMock(return_value=b'')
+        return response
+
+    http_client = AsyncMock(spec=IHttpClient)
+    http_client.send_request.side_effect = send_request
+
+    with caplog.at_level(logging.WARNING, logger='crawlee._utils.sitemap'):
+        urls = [
+            url
+            async for url in discover_valid_sitemaps(
+                ['http://example.com/page'],
+                http_client=http_client,
+                timeout=timedelta(milliseconds=80),
+            )
+        ]
+
+    assert urls == ['http://example.com/sitemap.xml']
+    assert hanging_cancelled.is_set()
+    assert 'timed out' in caplog.text
+
+
+async def test_discover_sitemap_slow_consumer_is_not_cancelled() -> None:
+    """A consumer that awaits between items beyond `timeout` receives discovered URLs without CancelledError."""
+    robots_content = b'Sitemap: http://example.com/a.xml\nSitemap: http://example.com/b.xml\n'
+    http_client = _make_mock_client({'robots.txt': (200, robots_content)})
+
+    urls: list[str] = []
+    async for url in discover_valid_sitemaps(
+        ['http://example.com/page'],
+        http_client=http_client,
+        timeout=timedelta(milliseconds=50),
+    ):
+        urls.append(url)
+        await asyncio.sleep(0.15)
+
+    assert urls == ['http://example.com/a.xml', 'http://example.com/b.xml']
+
+
+async def test_discover_sitemap_robots_request_timeout_continues_discovery(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A per-request TimeoutError on robots.txt does not abort discovery or log overall timeout."""
+
+    async def send_request(url: str, **_kwargs: Any) -> HttpResponse:
+        if url.endswith('/robots.txt'):
+            raise TimeoutError('robots.txt request timed out')
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 200 if url.endswith('/sitemap.xml') else 404
+        response.read = AsyncMock(return_value=b'')
+        response.aclose = AsyncMock()
+        return response
+
+    http_client = AsyncMock(spec=IHttpClient)
+    http_client.send_request.side_effect = send_request
+
+    with caplog.at_level('WARNING', logger='crawlee._utils.sitemap'):
+        urls = [
+            url
+            async for url in discover_valid_sitemaps(
+                ['http://example.com/page'],
+                http_client=http_client,
+                timeout=timedelta(seconds=5),
+            )
+        ]
+
+    assert urls == ['http://example.com/sitemap.xml']
+    assert 'Sitemap discovery timed out' not in caplog.text
+
+
+async def test_discover_sitemap_cancels_cleanly_on_external_cancel() -> None:
+    """Cancelling the task consuming `discover_valid_sitemaps` cancels in-flight common-path probes promptly."""
+    probe_started = asyncio.Event()
+    probe_cancelled = asyncio.Event()
+
+    async def send_request(url: str, **_kwargs: Any) -> HttpResponse:
+        if url.endswith('/sitemap.xml'):
+            probe_started.set()
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                probe_cancelled.set()
+                raise
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 404
+        response.read = AsyncMock(return_value=b'')
+        response.aclose = AsyncMock()
+        return response
+
+    http_client = AsyncMock(spec=IHttpClient)
+    http_client.send_request.side_effect = send_request
+
+    async def consume() -> list[str]:
+        return [url async for url in discover_valid_sitemaps(['http://example.com/page'], http_client=http_client)]
+
+    task = asyncio.create_task(consume())
+    await probe_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert probe_cancelled.is_set()
