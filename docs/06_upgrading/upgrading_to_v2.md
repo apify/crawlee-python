@@ -236,7 +236,7 @@ A zero `close_timeout` of an event manager, or a zero `timeout` passed to `Event
 
 The `tiered_proxy_urls` option is removed, together with `ProxyInfo.proxy_tier`, `Request.last_proxy_tier` and the `proxy_tier` argument of `ProxyConfiguration.new_url` and `ProxyConfiguration.new_proxy_info`. Crawlee JS v4 removed proxy tiers too. An override of `new_proxy_info` in your subclass no longer gets `proxy_tier` and can't pass it to `super()`, so remove it from the override.
 
-A session now gets its proxy once, when it's created, as described in [Sessions carry their proxy](#sessions-carry-their-proxy). A blocked request is retried with another session, which can have another proxy, but nothing moves it from a cheap proxy to a more reliable one.
+A session now gets its proxy once, when it's created, as described in [Sessions carry their proxy](#sessions-carry-their-proxy). A blocked request is retried with another session, which can have another proxy. To move it from a cheap proxy to a more reliable one, bind it in the `error_handler` to a session with that proxy, as described in [Escalating to a more reliable proxy](../concepts/session-management#escalating-to-a-more-reliable-proxy).
 
 ## `Request.forefront` is removed
 
@@ -244,7 +244,7 @@ The `Request.forefront` property is removed. In v1, only proxy tiers set it, and
 
 ## Crawler properties move to `CrawlingRequest`
 
-`Request` is the request that request loaders and storages keep. Its crawler properties move to a new subclass, `CrawlingRequest`: `crawl_depth`, `state`, `max_retries`, `session_id`, `enqueue_strategy` and `crawlee_data`. In request handlers, hooks and error handlers, `context.request` is a `CrawlingRequest`, so code that reads these properties there needs no change.
+`Request` is the request that request loaders and storages keep. Its crawler properties move to a new subclass, `CrawlingRequest`: `crawl_depth`, `state`, `max_retries`, `session_id`, `enqueue_strategy` and `crawlee_data`. In request handlers, hooks and error handlers, `context.request` is a `CrawlingRequest`, so code that reads these properties there needs no change. Its `session_id` can now be set too, so that the `error_handler` can bind the request to another session.
 
 The change affects code that reads the properties from a `Request` it created itself or fetched from a request manager:
 
@@ -397,7 +397,7 @@ def result_comparator(
 
 An error in taking a session for a request or in storing the results of its request handler now fails only that request. The crawler retries the request up to `max_request_retries` times and then passes it to the `failed_request_handler`, the same as Crawlee JS. In v1, such an error ended the crawl. A failure of both attempts at marking the request as handled after the handler succeeded still ends the crawl. The request manager then can't record finished requests, and a retry would run the handler and push its items again. Crawlee JS retries the request after a failed mark. The results are the storage writes of the request handler. For what they cover, see [Storage writes of a failed request are dropped](#storage-writes-of-a-failed-request-are-dropped). Storing them now gets `internal_timeout` to finish, and a timeout retries the request like any other error.
 
-The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. When taking the session failed, its session is a retired one without a proxy, which isn't in the session pool, and `context.send_request` raises a `RuntimeError`. An error in storing the results doesn't mark the session as bad, since the session didn't cause it. Crawlee JS marks the session as bad for it. An error from a session pool that is no longer active, such as one exited during the run, still ends the crawl.
+The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. When taking the session failed, its session is a retired one without a proxy, which isn't in the session pool, and `context.send_request` raises a `MissingSessionError`. An error in storing the results doesn't mark the session as bad, since the session didn't cause it. Crawlee JS marks the session as bad for it. An error from a session pool that is no longer active, such as one exited during the run, still ends the crawl.
 
 The crawler now writes the key-value store records first and pushes the dataset items last. In v1, it wrote the records last. A retry after a failed commit runs the request handler again. Its records overwrite the ones already written. The dataset items go last, so they're pushed again only when pushing them failed after some of them were stored.
 
@@ -413,11 +413,19 @@ Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of
 
 ## `PersistentRateLimitError` is a `CriticalError`
 
-`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
+`PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler, the failed request handler or the `get_session()` of a session pool can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
 
 ## A request with no matching handler fails without a retry
 
 When no handler matches the label of a request and the router has no default handler, the router raises the new `MissingRouteError` instead of a `RuntimeError`. It's a `NonRetryableError`, so the request fails right away without calling the `error_handler`, and the crawl goes on. It counts as a good use of the session, the same as a handled request, since the router looks up the route after the navigation. In `AdaptivePlaywrightCrawler`, a `MissingRouteError` from the static run fails the request without the browser run and without calling `should_propagate_error`. In v1, the crawler retried the request up to `max_request_retries` times and marked the session of every attempt as bad. Crawlee JS ends the crawl instead.
+
+## A request whose bound session is missing is retried
+
+`RequestCollisionError` is renamed to `MissingSessionError`. The crawler raises it when the session pool has no usable session with the ID that a request is bound to by `session_id`. Its message is now `The current SessionPool instance couldn't find a valid session for the following id: <id>.` The request is retried up to `max_request_retries` times and then passed to the `failed_request_handler`. In v1, it failed right away without calling the `error_handler`. To fail it right away again, set `context.request.no_retry = True` in the `error_handler`.
+
+A `SessionError` retires the bound session for good, so every later attempt of the request fails with a `MissingSessionError` until you bind the request to another session. In v1, the attempt after the `SessionError` failed the request.
+
+The `error_handler` and the `failed_request_handler` get a `BasicCrawlingContext`. Code there that reads a field of your crawler's context, such as `http_response`, raises an `AttributeError`, which ends the crawl, so check the type of the context first, such as with `isinstance(context, HttpCrawlingContext)`. The session of the context is a retired one with the bound ID and no proxy, which isn't in the session pool, even while the pool still holds the unusable session. `context.send_request` raises a `MissingSessionError` there. To retry the request with another session, set `context.request.session_id` in the `error_handler`, or set it to `None` to let the crawler pick a session. For examples, see [Binding requests to specific sessions](../concepts/session-management#binding-requests-to-specific-sessions).
 
 ## `BasicCrawlingContext` requires `extend_timeout`
 
@@ -1016,7 +1024,7 @@ async def main() -> None:
 
 The `use_session_pool` option is removed from the crawlers. Every crawler processes its requests with sessions from its `SessionPool`, the same as Crawlee JS v4. To configure the pool, pass your own `SessionPool` as `session_pool`.
 
-`context.session` is no longer optional, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable still fails with a `RequestCollisionError`, now with the message `The Session (id: <id>) bound to the Request is no longer usable`. Its failed request handler gets that session while the pool still holds it, or a retired session with the bound id, instead of `None`.
+`context.session` is no longer optional, so you can drop the `if context.session` checks. A request bound by `session_id` to a session that's no longer usable gets a retired session with the bound ID in its error handlers. In v1, only its `failed_request_handler` ran, and it got `None`. A crawler with `use_session_pool=False` ignored `session_id` in v1. Now such a request fails its attempts with a `MissingSessionError` unless the pool holds a usable session with its ID. For details, see [A request whose bound session is missing is retried](#a-request-whose-bound-session-is-missing-is-retried).
 
 Without the session pool, a 401, 403 or 429 response failed the request without a retry. Now it retires the session, and the request is retried with another one, up to `max_request_retries` times. A `ThrottlingRequestManager` still defers a 429 from a domain it paces. To fail the request without a retry, as in v1, pass `retry_on_blocked=False`. This option also turns off the check of the response content for blocking. With `proxy_urls`, a session keeps its proxy, so the proxy changes when the session does, not on every request.
 
@@ -1101,7 +1109,7 @@ Session state, including the persisted session pool state, has a new `retired` f
 
 ### The session pool creates sessions on demand
 
-`SessionPool` no longer fills itself up to `max_pool_size` when you enter it. `get_session()` creates a new session while the pool has fewer than `max_pool_size` sessions, and picks a random one after that. `get_session()` with a session ID doesn't create sessions, so a request bound by `session_id` to a session that the pool hasn't created yet fails with a `RequestCollisionError`. To bind requests to sessions up front, add the sessions with `add_session()` before you run the crawler.
+`SessionPool` no longer fills itself up to `max_pool_size` when you enter it. `get_session()` creates a new session while the pool has fewer than `max_pool_size` sessions, and picks a random one after that. `get_session()` with a session ID doesn't create sessions, so a request bound by `session_id` to a session that the pool hasn't created yet fails with a `MissingSessionError`. To bind requests to sessions up front, add the sessions with `add_session()` before you run the crawler.
 
 ### Sessions carry their proxy
 
@@ -1152,7 +1160,7 @@ async def main() -> None:
         await crawler.run(['https://crawlee.dev/'])
 ```
 
-A request bound by `session_id` to a session that's no longer in the pool gets a retired session without a proxy in its failed request handler, and a `context.send_request` call there goes without a proxy. A request for which taking a session failed gets such a session in its `error_handler` and `failed_request_handler` too, but `context.send_request` raises a `RuntimeError` there.
+A request bound by `session_id` to a session that's no longer usable, or for which taking a session failed, gets a retired session without a proxy in its `error_handler` and `failed_request_handler`. A request sent without the session's proxy could expose your IP address, so `context.send_request` raises a `MissingSessionError` there.
 
 The crawler fetches robots.txt with a session from its session pool, through the proxy and with the cookies of the session. So a proxy from `create_session_settings` or `create_session_function` applies to it too. The cookies of the robots.txt response are saved to the session, unless you pass `save_response_cookies=False`. In v1, the crawler took the proxy from its own `proxy_configuration` and sent no cookies. With `respect_robots_txt_file`, enter a passed pool before `add_requests()` too. Otherwise, `add_requests()` raises a `RuntimeError` once it has to fetch a robots.txt file.
 
@@ -2163,6 +2171,10 @@ The WARNING `Encountered "<error>", rotating session and retrying...` is removed
 `SessionPool.add_session()` no longer logs the `Session with ID ... already exists in the pool.` warning. It raises a `ValueError` for a usable session with the same ID and replaces one that's no longer usable. For details, see [`add_session()` is async and takes session options](#add_session-is-async-and-takes-session-options).
 
 The `Retrying request to ...` WARNING is now logged after the `error_handler` runs, and only when the request is retried. In v1, it was logged before the error handler, so it also appeared when the handler then raised.
+
+The `Retrying request to <url> due to: <error>. <location>` WARNING drops the period that ends the error message, so it no longer shows two periods in a row.
+
+`SessionPool.get_session()` now logs `Session with ID <id> not found.` and `Session with ID <id> is not usable.` as DEBUG messages instead of WARNINGs. For a request bound to such a session, the `MissingSessionError` in the retry WARNING or in the final ERROR names the ID.
 
 The error of an `AdaptivePlaywrightCrawler` sub crawler that timed out now reads `rendering_type=static timed out after 60.0 seconds`, with a space before `seconds`.
 
