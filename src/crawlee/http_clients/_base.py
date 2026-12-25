@@ -201,7 +201,7 @@ class BaseHttpClient(ABC):
 
         Args:
             follow_redirects: Whether `send_request` follows redirects. Without following them, it returns the first
-                response as it is.
+                response as it is. The `follow_redirects` argument of `send_request` wins over it.
             headers: The headers to include in every request. The headers passed to `send_request` win over them.
         """
         self._follow_redirects = follow_redirects
@@ -227,6 +227,7 @@ class BaseHttpClient(ABC):
         proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',
         ignore_tls_errors: bool = False,
+        follow_redirects: bool | None = None,
     ) -> HttpResponse:
         """Send an HTTP request via the client, following up to 10 redirects unless `follow_redirects` is disabled.
 
@@ -251,6 +252,8 @@ class BaseHttpClient(ABC):
                 request runs until it's cancelled.
             ignore_tls_errors: Whether to ignore TLS certificate errors for this request. TLS errors are also ignored
                 when the client or the proxy of the request sets `ignore_tls_errors`.
+            follow_redirects: Whether to follow redirects. Without following them, the first response is returned as it
+                is. With `None`, the setting of the client applies.
 
         Raises:
             ProxyError: Raised if a proxy-related error occurs.
@@ -268,6 +271,9 @@ class BaseHttpClient(ABC):
 
         # The headers of the client go through the redirect rules below too, so its credentials never leave the origin.
         headers = self._combine_headers(HttpHeaders(headers or {}))
+
+        if follow_redirects is None:
+            follow_redirects = self._follow_redirects
 
         if cookies is None:
             cookies = session.cookies if session is not None else SessionCookies()
@@ -305,7 +311,7 @@ class BaseHttpClient(ABC):
                     cookies.extract_cookies_from_headers(response.url, set_cookie_headers)
 
                 location = response.headers.get('location')
-                if not self._follow_redirects or response.status_code not in _REDIRECT_STATUS_CODES or not location:
+                if not follow_redirects or response.status_code not in _REDIRECT_STATUS_CODES or not location:
                     return response
 
                 next_url = _with_ascii_host(current_url.join(URL(location, encoded=True)))

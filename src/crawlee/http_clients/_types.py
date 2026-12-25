@@ -36,13 +36,14 @@ class IHttpClient(ICollaborator, Protocol):
         proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',
         ignore_tls_errors: bool = False,
+        follow_redirects: bool | None = None,
     ) -> HttpResponse:
         """Send an HTTP request and return the response without reading its body.
 
-        The request follows redirects, and `url` of the response is the final URL, which the crawler takes as the loaded
-        URL. The request sends the cookies of `session`, or `cookies`, and stores the cookies the server sets in them.
-        The call, or a read of the returned response, can be cancelled, for example when a timeout of the crawler runs
-        out, so cancelling it must release the connection.
+        The request follows redirects unless `follow_redirects` disables it, and `url` of the response is the final URL,
+        which the crawler takes as the loaded URL. The request sends the cookies of `session`, or `cookies`, and stores
+        the cookies the server sets in them. The call, or a read of the returned response, can be cancelled, for example
+        when a timeout of the crawler runs out, so cancelling it must release the connection.
 
         Args:
             url: The URL to send the request to.
@@ -57,6 +58,8 @@ class IHttpClient(ICollaborator, Protocol):
                 cancelling it.
             ignore_tls_errors: Whether to ignore TLS certificate errors. Ignore them also when the proxy of the request
                 sets `ignore_tls_errors`.
+            follow_redirects: Whether to follow redirects. Without following them, return the first response as it is.
+                With `None`, the setting of the client applies.
 
         Returns:
             The HTTP response. The caller reads its body or calls `aclose` on it to release the connection.

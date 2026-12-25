@@ -730,6 +730,35 @@ async def test_follow_redirects(
     assert {item['name'] for item in session.cookies.get_cookies_as_dicts()} == {'a'}
 
 
+@pytest.mark.parametrize(
+    ('client_setting', 'argument', 'expected_status_code'),
+    [
+        pytest.param(True, False, 302, id='argument-disables'),
+        pytest.param(False, True, 200, id='argument-enables'),
+        pytest.param(True, None, 200, id='client-enables'),
+        pytest.param(False, None, 302, id='client-disables'),
+    ],
+)
+async def test_follow_redirects_argument(
+    server_url: URL,
+    http_client_class: type[BaseHttpClient],
+    *,
+    client_setting: bool,
+    argument: bool | None,
+    expected_status_code: int,
+) -> None:
+    """Test that the `follow_redirects` argument of `send_request` wins over the client setting unless it's `None`."""
+    target_url = str(server_url / 'status/200')
+    redirect_url = str((server_url / 'redirect').with_query(url=target_url))
+
+    async with (
+        http_client_class(follow_redirects=client_setting) as client,
+        await client.send_request(redirect_url, follow_redirects=argument) as response,
+    ):
+        assert response.status_code == expected_status_code
+        assert response.headers.get('location') == (target_url if expected_status_code == 302 else None)
+
+
 async def test_closing_unread_response_reuses_connection(http_client_class: type[BaseHttpClient]) -> None:
     """Test that a redirect hop and a response closed unread keep their connection when their body is small."""
     connection_opened = Mock()

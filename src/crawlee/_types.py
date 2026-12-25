@@ -441,6 +441,7 @@ class SendRequestFunction(Protocol):
         cookies: SessionCookies | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',
         ignore_tls_errors: bool = False,
+        follow_redirects: bool | None = None,
     ) -> Coroutine[None, None, HttpResponse]:
         """Call send request function.
 
@@ -456,6 +457,8 @@ class SendRequestFunction(Protocol):
                 With `'default'`, the default timeout of the HTTP client applies. `None` disables the timeout, so the
                 request runs until it's cancelled.
             ignore_tls_errors: Whether to ignore TLS certificate errors for this request.
+            follow_redirects: Whether to follow redirects. Without following them, the first response is returned as it
+                is. With `None`, the setting of the HTTP client applies.
 
         Returns:
             The HTTP response received from the server.
