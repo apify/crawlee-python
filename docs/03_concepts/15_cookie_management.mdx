@@ -47,7 +47,7 @@ To start every session with a known set of cookies, for example a consent flag o
 
 A browser stores every cookie under a domain. A session cookie without a `domain` is set in the browser for the host of the request, so the browser doesn't send it after a redirect to another host.
 
-Cookies from a `Cookie` request header are set in the browser together with the session's cookies, and win over a session cookie of the same name. They belong to that request only. They aren't merged onto the session, and are removed from the browser when the request finishes, unless the page changed them.
+Cookies from a `Cookie` request header are set in the browser together with the session's cookies, and win over a session cookie of the same name. They aren't merged onto the session, and are removed from the browser when the request finishes, unless the server or the page changed them.
 
 The first request receives a cookie in the browser. Crawlee merges it onto the session, so a later request on the same session sees it.
 
@@ -55,7 +55,7 @@ The first request receives a cookie in the browser. Crawlee merges it onto the s
     {PlaywrightCookies}
 </RunnableCodeBlock>
 
-By default all pages share one browser context, so cookies from different sessions can mix in it. To keep each session's cookies isolated, set <ApiLink to="class/PlaywrightCrawler#__init__">`use_incognito_pages`</ApiLink> to `True`, which gives each page its own context. Do the same when concurrent requests to one host carry different `Cookie` headers.
+By default all pages share one browser context, so cookies from different sessions can mix in it. To keep each session's cookies isolated, set <ApiLink to="class/PlaywrightCrawler#__init__">`use_incognito_pages`</ApiLink> to `True`, which gives each page its own context. Do the same when you set a `Cookie` header on some of the concurrent requests to one host. In a shared context, the other requests send the cookies from that header too, and lose their own session cookie of the same name.
 
 ## Keeping cookies across retries
 

@@ -1083,6 +1083,93 @@ async def test_cookie_header_shared_by_concurrent_requests(server_url: URL) -> N
     assert sent_cookies == [{'auth': 'secret'}]
 
 
+@pytest.mark.parametrize(
+    'session_cookie',
+    [
+        pytest.param(CookieParam(name='auth', value='session', domain='.app.localhost'), id='domain'),
+        pytest.param(CookieParam(name='auth', value='session', domain='web.app.localhost', path='/cookies'), id='path'),
+    ],
+)
+async def test_cookie_header_wins_over_session_cookie_of_other_scope(
+    server_url: URL, session_cookie: CookieParam
+) -> None:
+    """Only the header cookie is sent when the session cookie of the same name has another domain or path."""
+    url = str(server_url.with_host('web.app.localhost') / 'cookies')
+    raw_headers: list[str] = []
+    session_cookies: list[dict[str, str]] = []
+
+    async with SessionPool(max_pool_size=1, create_session_settings={'cookies': [session_cookie]}) as session_pool:
+        crawler = PlaywrightCrawler(session_pool=session_pool, max_request_retries=0)
+
+        @crawler.router.default_handler
+        async def request_handler(context: PlaywrightCrawlingContext) -> None:
+            raw_headers.append((await context.response.request.all_headers()).get('cookie', ''))
+            session_cookies.append({cookie['name']: cookie['value'] for cookie in context.session.cookies})
+
+        await crawler.run([Request.from_url(url, headers={'Cookie': 'auth=header'}, unique_key='1')])
+        await crawler.run([Request.from_url(url, unique_key='2')])
+
+    # The session keeps its own cookie, so the next request without the header sends it again.
+    assert raw_headers == ['auth=header', 'auth=session']
+    assert session_cookies == [{'auth': 'session'}, {'auth': 'session'}]
+
+
+async def test_cookie_header_survives_failure_of_concurrent_request(server_url: URL) -> None:
+    """A request that fails before its header cookies are set doesn't remove those of another request."""
+    crawler = PlaywrightCrawler(
+        concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2), max_request_retries=0
+    )
+    first_page_open = asyncio.Event()
+    second_page_closed = asyncio.Event()
+    sent_cookies: list[dict[str, str]] = []
+
+    @crawler.pre_navigation_hook
+    async def fail_second_request(context: PlaywrightPreNavCrawlingContext) -> None:
+        if context.request.unique_key == '2':
+            await asyncio.wait_for(first_page_open.wait(), timeout=30)
+            context.page.on('close', lambda _: second_page_closed.set())
+            # The browser rejects this cookie, since it isn't secure.
+            context.session.cookies.set('__Host-id', '1')
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        first_page_open.set()
+        await asyncio.wait_for(second_page_closed.wait(), timeout=30)
+        sent_cookies.append(await context.page.evaluate("async () => (await (await fetch('/cookies')).json()).cookies"))
+
+    statistics = await crawler.run(
+        [
+            Request.from_url(str(server_url / 'cookies'), headers={'Cookie': 'auth=secret'}, unique_key=unique_key)
+            for unique_key in ('1', '2')
+        ]
+    )
+
+    assert statistics.requests_failed == 1
+    assert sent_cookies == [{'auth': 'secret'}]
+
+
+async def test_cookie_header_set_again_with_other_attributes_is_kept(server_url: URL) -> None:
+    """A header cookie that the server sets again with new attributes is saved to the session."""
+    crawler = PlaywrightCrawler(max_request_retries=0)
+    session_cookies: list[CookieParam] = []
+    browser_cookies: list[dict[str, Any]] = []
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        if context.request.unique_key == '1':
+            session_cookies.extend(context.session.cookies.get_cookies_as_dicts())
+            await context.add_requests([Request.from_url(str(server_url), unique_key='2')])
+        else:
+            browser_cookies.extend(dict(cookie) for cookie in await context.page.context.cookies())
+
+    # The server sets `auth` with `HttpOnly`, and `theme` the same as the header does.
+    url = str((server_url / 'set_cookies').with_query({'auth': 'secret; HttpOnly', 'theme': 'dark'}))
+    await crawler.run([Request.from_url(url, headers={'Cookie': 'auth=secret; theme=dark'}, unique_key='1')])
+
+    assert [(cookie['name'], cookie.get('http_only')) for cookie in session_cookies] == [('auth', True)]
+    assert [(cookie['name'], cookie['httpOnly']) for cookie in browser_cookies] == [('auth', True)]
+
+
 async def test_custom_fingerprint_uses_generator_options(server_url: URL) -> None:
     min_width = 300
     max_width = 600

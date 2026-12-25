@@ -256,6 +256,8 @@ class PlaywrightCrawler(
         # Cookies set from the `Cookie` headers of the requests in progress, as `(context, name, value, domain)`, with
         # the number of requests using each. Pages can share a browser context, so requests can share a cookie too.
         self._header_cookies: Counter[tuple[BrowserContext, str, str, str]] = Counter()
+        # The same cookies with all their attributes, as the browser stored them.
+        self._stored_header_cookies: dict[tuple[BrowserContext, str, str, str], frozenset[tuple[str, Any]]] = {}
 
         super().__init__(**kwargs)
 
@@ -418,13 +420,15 @@ class PlaywrightCrawler(
         # during error handler execution.
         await context.page.__aenter__()
 
-        # Cleanups run in the order of registration, and closing the page can close its browser context too.
         request_host = URL(context.request.url).host_subcomponent
         header_cookies = _parse_cookie_header(context.request.headers.get('cookie', '')) if request_host else {}
         if request_host and header_cookies:
-            context.register_deferred_cleanup(
-                lambda: self._remove_header_cookies(context.page, header_cookies, request_host)
-            )
+            # The cookies are counted together with registering the cleanup, so that a failure before they are set can't
+            # release the cookies of another request. Cleanups run in the order of registration, and closing the page
+            # can close its browser context too, so this one is registered first.
+            keys = [(context.page.context, name, value, request_host) for name, value in header_cookies.items()]
+            self._header_cookies.update(keys)
+            context.register_deferred_cleanup(lambda: self._remove_header_cookies(context.page, keys))
         context.register_deferred_cleanup(lambda: context.page.__aexit__(None, None, None))
 
         session_cookies = context.session.cookies.get_cookies_as_playwright_format()
@@ -437,8 +441,8 @@ class PlaywrightCrawler(
         await self._update_cookies(context.page, session_cookies)
 
         # Set after the session cookies, so that a header cookie wins over a session cookie of the same name.
-        if request_host and header_cookies:
-            await self._set_header_cookies(context.page, header_cookies, request_host, context.request.url)
+        if header_cookies:
+            await self._set_header_cookies(context.page, header_cookies, context.request.url)
 
         if context.request.method != 'GET':
             # Call the notification only once
@@ -822,57 +826,87 @@ class PlaywrightCrawler(
         """
         self._post_navigation_hooks.append(hook)
 
-    async def _get_cookies(self, page: Page) -> list[PlaywrightCookieParam]:
-        """Get the cookies from the page."""
-        cookies = await page.context.cookies()
+    async def _get_cookies(self, page: Page, url: str | None = None) -> list[PlaywrightCookieParam]:
+        """Get the cookies from the page, or only those that the browser sends to `url`."""
+        cookies = await page.context.cookies(url)
         return [PlaywrightCookieParam(**cookie) for cookie in cookies]
 
     async def _update_cookies(self, page: Page, cookies: list[PlaywrightCookieParam]) -> None:
         """Update the cookies in the page context."""
         await page.context.add_cookies([{**cookie} for cookie in cookies])
 
-    async def _set_header_cookies(self, page: Page, cookies: dict[str, str], host: str, url: str) -> None:
+    async def _set_header_cookies(self, page: Page, cookies: dict[str, str], url: str) -> None:
         """Set the cookies from a `Cookie` request header in the browser, for the host of the request."""
-        self._header_cookies.update((page.context, name, value, host) for name, value in cookies.items())
+        accepted_names = set[str]()
 
         # The browser rejects a whole batch because of one invalid cookie, so each cookie is set on its own.
         for name, value in cookies.items():
             try:
                 await page.context.add_cookies([{'name': name, 'value': value, 'url': str(URL(url).origin())}])
+                accepted_names.add(name)
             except playwright.async_api.Error as exc:
                 self._logger_once.log(
-                    f'The browser rejected the cookie `{name}` from the `Cookie` request header: {exc.message}',
+                    'The browser rejected the cookie `%s` from the `Cookie` request header: %s',
+                    name,
+                    exc.message,
                     key=f'rejected-header-cookie-{name}',
                     level=logging.WARNING,
                 )
 
-    async def _remove_header_cookies(self, page: Page, cookies: dict[str, str], host: str) -> None:
+        # A cookie of the same name with another domain or path is a separate cookie for the browser, which would send
+        # both, so it's removed. The session keeps its own copy.
+        shadowed_cookies = list[PlaywrightCookieParam]()
+        for cookie in await self._get_cookies(page, url):
+            key = self._get_header_cookie_key(page, cookie)
+            if key in self._header_cookies and cookie.get('path') == '/':
+                self._stored_header_cookies[key] = frozenset(cookie.items())
+            elif cookie.get('name') in accepted_names:
+                shadowed_cookies.append(cookie)
+        await self._expire_cookies(page, shadowed_cookies)
+
+    async def _remove_header_cookies(self, page: Page, keys: list[tuple[BrowserContext, str, str, str]]) -> None:
         """Remove the unchanged cookies of a `Cookie` request header, unless another request still uses them."""
-        keys = [(page.context, name, value, host) for name, value in cookies.items()]
-        unchanged_cookies = list[PlaywrightCookieParam]()
+        unused_cookies = list[PlaywrightCookieParam]()
         try:
             browser_cookies = await self._get_cookies(page)
-            unchanged_cookies = [cookie for cookie in browser_cookies if self._is_header_cookie(page, cookie)]
+            unused_cookies = [
+                cookie
+                for cookie in browser_cookies
+                if self._is_header_cookie(page, cookie)
+                and (key := self._get_header_cookie_key(page, cookie)) in keys
+                and self._header_cookies[key] == 1
+            ]
         finally:
             self._header_cookies.subtract(keys)
-            unused_keys = {key for key in keys if self._header_cookies[key] <= 0}
-            for key in unused_keys:
-                del self._header_cookies[key]
+            for key in keys:
+                if self._header_cookies[key] <= 0:
+                    del self._header_cookies[key]
+                    self._stored_header_cookies.pop(key, None)
 
-        # An expired cookie replaces the stored one, which removes it. `BrowserContext.clear_cookies` is not used, since
-        # it removes all the cookies and adds the rest back, so other pages could send a request without their cookies.
-        expired_cookies = [
-            PlaywrightCookieParam(**{**cookie, 'expires': 1.0})
-            for cookie in unchanged_cookies
-            if (page.context, cookie.get('name'), cookie.get('value'), cookie.get('domain')) in unused_keys
-        ]
-        if expired_cookies:
-            await self._update_cookies(page, expired_cookies)
+        await self._expire_cookies(page, unused_cookies)
+
+    async def _expire_cookies(self, page: Page, cookies: list[PlaywrightCookieParam]) -> None:
+        """Remove the cookies from the browser.
+
+        An expired cookie replaces the stored one, which removes it. `BrowserContext.clear_cookies` is not used, since
+        it removes all the cookies and adds the rest back, so other pages could send a request without their cookies.
+        """
+        if cookies:
+            await self._update_cookies(
+                page, [PlaywrightCookieParam(**{**cookie, 'expires': 1.0}) for cookie in cookies]
+            )
+
+    def _get_header_cookie_key(self, page: Page, cookie: PlaywrightCookieParam) -> tuple[BrowserContext, str, str, str]:
+        return page.context, cookie.get('name', ''), cookie.get('value', ''), cookie.get('domain', '')
 
     def _is_header_cookie(self, page: Page, cookie: PlaywrightCookieParam) -> bool:
         """Check whether a browser cookie is an unchanged one from the `Cookie` header of a request in progress."""
-        key = (page.context, cookie.get('name', ''), cookie.get('value', ''), cookie.get('domain', ''))
-        return cookie.get('path') == '/' and key in self._header_cookies
+        key = self._get_header_cookie_key(page, cookie)
+        if key not in self._header_cookies or cookie.get('path') != '/':
+            return False
+        # The server can send the same value again with other attributes, which changes the cookie.
+        cookie_items = frozenset(cookie.items())
+        return self._stored_header_cookies.get(key, cookie_items) == cookie_items
 
 
 def _parse_cookie_header(header: str) -> dict[str, str]:
