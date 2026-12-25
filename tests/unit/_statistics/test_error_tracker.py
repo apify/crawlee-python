@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
 from crawlee.statistics import Statistics
 from crawlee.statistics._error_snapshotter import ErrorSnapshotter
@@ -136,6 +137,52 @@ async def test_show_full_message(*, show_full_message: bool, expected_message: s
         await error_tracker.add(e)
 
     assert error_tracker.get_most_common_errors()[0][0] == expected_message
+
+
+@pytest.mark.parametrize(
+    ('error', 'expected_message'),
+    [
+        pytest.param(
+            ConnectionRefusedError(111, 'Connection refused'),
+            'Connection refused',
+            id='os-error',
+        ),
+        pytest.param(OSError('Proxy closed'), 'Proxy closed', id='os-error-with-text-only'),
+        pytest.param(
+            UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte'),
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
+            id='unicode-error',
+        ),
+    ],
+)
+async def test_error_message_shown(error: Exception, expected_message: str) -> None:
+    """The error group shows the text of OS and Unicode errors, not an error number or an encoding."""
+    error_tracker = ErrorTracker(show_error_name=False, show_file_and_line_number=False)
+
+    await error_tracker.add(error)
+
+    assert error_tracker.get_most_common_errors()[0][0] == expected_message
+
+
+async def test_validation_error_message_shown() -> None:
+    """The error group shows the message of a Pydantic validation error, which has no arguments."""
+    error_tracker = ErrorTracker(show_error_name=False, show_file_and_line_number=False)
+
+    with pytest.raises(ValidationError) as exc_info:
+        TypeAdapter(int).validate_python('sold out')
+    await error_tracker.add(exc_info.value)
+
+    assert error_tracker.get_most_common_errors()[0][0] == '1 validation error for int'
+
+
+async def test_os_errors_of_different_files_share_group() -> None:
+    """The same error of files with different names is one group, however many words the names have."""
+    error_tracker = ErrorTracker(show_error_name=False, show_file_and_line_number=False)
+
+    for file_name in ('Blue shirt.json', 'Red wool socks for the winter, pack of three.json'):
+        await error_tracker.add(FileNotFoundError(2, 'No such file or directory', file_name))
+
+    assert error_tracker.get_most_common_errors() == [('No such file or directory', 2)]
 
 
 async def test_error_tracker_with_errors_chain() -> None:

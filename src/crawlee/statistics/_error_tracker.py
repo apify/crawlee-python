@@ -117,7 +117,15 @@ class ErrorTracker:
 
     def _get_error_message(self, error: Exception) -> str:
         if self.show_error_message:
-            error_content = error.args[0] if error.args else error.__context__
+            if isinstance(error, OSError) and error.strerror:
+                # Without the file name, so that errors of different files stay in one group.
+                error_content = error.strerror
+            elif isinstance(error, UnicodeError):
+                error_content = str(error)
+            elif error.args:
+                error_content = error.args[0]
+            else:
+                error_content = error.__context__ or str(error)
             error_content = str(error_content) if error_content else error.__class__.__name__
             if self.show_full_message:
                 return error_content
