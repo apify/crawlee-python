@@ -13,6 +13,7 @@ from crawlee._utils.urls import (
     convert_to_absolute_url,
     filter_url,
     is_url_absolute,
+    resolve_url,
     to_absolute_url_iterator,
     validate_http_url,
 )
@@ -57,6 +58,7 @@ def test_convert_to_absolute_url() -> None:
         pytest.param('http://tel:+911234567890', [], id='port-out-of-range'),
         pytest.param('http://[::1', [], id='unclosed-ipv6-bracket'),
         pytest.param('http://xn--a.com/', [], id='invalid-idna-host'),
+        pytest.param('https://a.\u2764\u00df/', [], id='host-yarl-cannot-decode'),
         pytest.param('http://[]@', [], id='empty-host-after-bracketed-userinfo'),
         pytest.param('//[]@', [], id='protocol-relative-empty-host-after-bracketed-userinfo'),
     ],
@@ -64,6 +66,57 @@ def test_convert_to_absolute_url() -> None:
 def test_to_absolute_url_iterator(url: str, expected: list[str]) -> None:
     """Relative URLs are resolved against the base URL, and URLs that cannot be used are skipped."""
     assert list(to_absolute_url_iterator('https://base.com/dir/', iter([url]))) == expected
+
+
+@pytest.mark.parametrize(
+    ('url', 'expected'),
+    [
+        pytest.param('HTTPS://Example.COM/Page', 'https://example.com/Page', id='scheme-and-host-casing'),
+        pytest.param('https://example.com', 'https://example.com/', id='missing-root-slash'),
+        pytest.param('https://example.com:443/page', 'https://example.com/page', id='default-port'),
+        pytest.param('https://example.com/a/../b', 'https://example.com/b', id='absolute-dot-segments'),
+        pytest.param('https://example.com/a b?q=c d', 'https://example.com/a%20b?q=c%20d', id='absolute-spaces'),
+        pytest.param('/a b?q=c d', 'https://base.com/a%20b?q=c%20d', id='relative-spaces'),
+        pytest.param('https://example.com/caf\u00e9', 'https://example.com/caf%C3%A9', id='absolute-non-ascii'),
+        pytest.param('https://b\u00fccher.de/', 'https://xn--bcher-kva.de/', id='non-ascii-host'),
+        pytest.param('/%7Ea|b?x[]=1', 'https://base.com/%7Ea|b?x[]=1', id='relative-as-written'),
+        pytest.param('https://example.com\\a\\b', 'https://example.com/a/b', id='absolute-backslashes'),
+        pytest.param('\\a\\b?q=c\\d', 'https://base.com/a/b?q=c\\d', id='relative-backslashes'),
+        pytest.param('\\a#b\\c', 'https://base.com/a#b\\c', id='backslash-in-fragment'),
+        pytest.param('\\\\example.com\\a', 'https://example.com/a', id='protocol-relative-backslashes'),
+    ],
+)
+def test_to_absolute_url_iterator_normalizes_urls(url: str, expected: str) -> None:
+    """Absolute and relative URLs are normalized the way browsers do it."""
+    assert list(to_absolute_url_iterator('https://base.com/dir/', iter([url]))) == [expected]
+
+
+@pytest.mark.parametrize(
+    ('base_url', 'url', 'expected'),
+    [
+        pytest.param('https://base.com/dir/', 'a//b', 'https://base.com/dir/a//b', id='double-slash-in-url'),
+        pytest.param(
+            'https://base.com/web/https://example.com/page',
+            '../other',
+            'https://base.com/web/https://other',
+            id='double-slash-in-base',
+        ),
+        pytest.param(
+            'https://base.com/%7Ea%2Fb%23/page',
+            'other',
+            'https://base.com/%7Ea%2Fb%23/other',
+            id='encoded-base-directory',
+        ),
+        pytest.param('https://base.com/a/..', 'page', 'https://base.com/page', id='dot-segments-in-base'),
+        pytest.param('https://base.com/a\\b\\c', 'page', 'https://base.com/a/b/page', id='backslashes-in-base'),
+        pytest.param('https://base.com/dir#top', '?page=2', 'https://base.com/dir?page=2', id='fragment-in-base'),
+        pytest.param('https://base.com/dir?page=2', '?', 'https://base.com/dir', id='lone-question-mark'),
+        pytest.param('https://base.com/dir?page=2', '#top', 'https://base.com/dir?page=2#top', id='fragment-only-url'),
+    ],
+)
+def test_resolve_url(base_url: str, url: str, expected: str) -> None:
+    """The URL joins the normalized base as written. `#top` keeps the query of the base, and a lone `?` drops it."""
+    assert resolve_url(base_url, url) == expected
 
 
 def test_convert_to_absolute_url_rejects_unparsable_url() -> None:

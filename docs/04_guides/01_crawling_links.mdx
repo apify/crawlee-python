@@ -72,7 +72,7 @@ If no options are given, by default the method will only add links that are unde
 
 ## Crawling specific links
 
-You'll often want to follow only links that match certain patterns. Pass the `include` or `exclude` parameters to <ApiLink to="class/EnqueueLinksFunction">`enqueue_links`</ApiLink> - both accept lists of globs or regular expressions - and only the matching links are added to the <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink>. This keeps the crawl focused on the relevant sections of a website and avoids scraping unnecessary content.
+You'll often want to follow only links that match certain patterns. Pass the `include` or `exclude` parameters to <ApiLink to="class/EnqueueLinksFunction">`enqueue_links`</ApiLink> - both accept lists of globs or regular expressions - and only the matching links are added to the <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink>. This keeps the crawl focused on the relevant sections of a website and avoids scraping unnecessary content. The patterns are matched against the absolute, normalized URL of each link. For example, a space in the path is `%20`, and the URL of the root page ends with a slash, as in `https://example.com/`.
 
 <Tabs groupId="main">
     <TabItem value="BeautifulSoupCrawler" label="BeautifulSoupCrawler">

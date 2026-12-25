@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
@@ -427,6 +428,9 @@ async def test_extract_links(server_url: URL, http_client: BaseHttpClient) -> No
         pytest.param('/sub/', '/sub/page', id='relative-base'),
         pytest.param('http://[bad', '/page', id='invalid-base'),
         pytest.param('mailto:a@b.c', '/page', id='non-hierarchical-base'),
+        pytest.param('//xn--a.com/', '/page', id='base-with-invalid-host'),
+        pytest.param('\\sub\\', '/sub/page', id='base-with-backslashes'),
+        pytest.param('/%7Esub[1]/', '/%7Esub[1]/page', id='base-kept-as-written'),
     ],
 )
 async def test_extract_links_base_href(
@@ -444,7 +448,24 @@ async def test_extract_links_base_href(
     page = f'<head><base href="{base.format(origin=server_url.origin())}"></head><body><a href="page">Page</a></body>'
     await crawler.run([str((server_url / 'echo_content').with_query(content=page))])
 
-    handler.assert_awaited_once_with([str(server_url.with_path(expected_path))])
+    handler.assert_awaited_once_with([str(server_url.with_path(expected_path, encoded=True))])
+
+
+async def test_extract_links_filters_normalized_urls(server_url: URL, http_client: BaseHttpClient) -> None:
+    """The URL patterns are matched against the normalized URL of a link, which is also the URL of the request."""
+    crawler = ParselCrawler(http_client=http_client)
+    handler = mock.AsyncMock()
+    expected_url = str(server_url / 'page')
+
+    @crawler.router.default_handler
+    async def request_handler(context: ParselCrawlingContext) -> None:
+        links = await context.extract_links(include=[re.compile(f'^{re.escape(expected_url)}$')])
+        await handler([request.url for request in links])
+
+    page = f'<body><a href="{server_url}dir/../page">Page</a></body>'
+    await crawler.run([str((server_url / 'echo_content').with_query(content=page))])
+
+    handler.assert_awaited_once_with([expected_url])
 
 
 async def test_extract_form_requests(server_url: URL, http_client: BaseHttpClient) -> None:

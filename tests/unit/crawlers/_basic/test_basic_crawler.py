@@ -2088,6 +2088,24 @@ async def test_add_requests_skips_urls_with_unsupported_scheme(caplog: pytest.Lo
     assert len(scheme_warnings) == 1
 
 
+async def test_add_requests_normalizes_relative_urls() -> None:
+    """`context.add_requests` normalizes a relative URL and skips a URL that cannot be parsed."""
+    crawler = BasicCrawler(max_request_retries=0)
+    visit = Mock()
+    urls = ['//xn--a.com/', '//[bad', 'https://a.placeholder.com:99999/', 'https://a b.placeholder.com/', '\\a b']
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        visit(context.request.url)
+        if context.request.url == 'https://a.placeholder.com/':
+            await context.add_requests(urls)
+
+    stats = await crawler.run(['https://a.placeholder.com/'])
+
+    assert visit.call_args_list == [call('https://a.placeholder.com/'), call('https://a.placeholder.com/a%20b')]
+    assert stats.requests_failed == 0
+
+
 async def test_final_statistics() -> None:
     crawler = BasicCrawler(max_request_retries=2)
 

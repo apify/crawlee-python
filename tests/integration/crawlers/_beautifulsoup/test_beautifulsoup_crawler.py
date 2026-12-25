@@ -288,6 +288,9 @@ async def test_extract_links(server_url: URL, http_client: BaseHttpClient) -> No
         pytest.param('/sub/', '/sub/page', id='relative-base'),
         pytest.param('http://[bad', '/page', id='invalid-base'),
         pytest.param('mailto:a@b.c', '/page', id='non-hierarchical-base'),
+        pytest.param('//xn--a.com/', '/page', id='base-with-invalid-host'),
+        pytest.param('\\sub\\', '/sub/page', id='base-with-backslashes'),
+        pytest.param('/%7Esub[1]/', '/%7Esub[1]/page', id='base-kept-as-written'),
     ],
 )
 async def test_extract_links_base_href(
@@ -305,7 +308,7 @@ async def test_extract_links_base_href(
     page = f'<head><base href="{base.format(origin=server_url.origin())}"></head><body><a href="page">Page</a></body>'
     await crawler.run([str((server_url / 'echo_content').with_query(content=page))])
 
-    handler.assert_awaited_once_with([str(server_url.with_path(expected_path))])
+    handler.assert_awaited_once_with([str(server_url.with_path(expected_path, encoded=True))])
 
 
 async def test_extract_form_requests(server_url: URL, http_client: BaseHttpClient) -> None:

@@ -1514,6 +1514,16 @@ The `curl-impersonate` extra requires `curl-cffi` 0.17.1 or newer. In v1, it acc
 
 The `include` and `exclude` arguments of `enqueue_links`, `extract_links` and `context.add_requests` now match URLs the same way as in Crawlee JS. `SitemapRequestLoader` follows the same matching rules for its `include` and `exclude`.
 
+### Extracted links are normalized
+
+`enqueue_links` and `extract_links` normalize each link the way browsers and Crawlee JS do. The scheme and host are lowercased, the default port and `..` segments are removed, and backslashes in the path become slashes. Spaces and non-ASCII characters are percent-encoded, and a non-ASCII host is converted to Punycode. For example, `HTTPS://Example.com:443/a/../my docs` becomes `https://example.com/my%20docs`. The `include` and `exclude` filters and the `transform_request_function` get the normalized URL, and `Request.url` contains it. In v1, an absolute link was kept as written.
+
+Update the patterns that match the old form. For example, `Glob('https://example.com/my docs/**')` becomes `Glob('https://example.com/my%20docs/**')`, and a pattern for the root page needs the trailing slash, as in `Glob('https://example.com/')`. For relative links, v1 encoded characters such as `[`, wrote a space in the query as `+`, and decoded characters such as `%7E`, or `%2F` in the query. In v2, `[`, `%7E` and `%2F` stay as written, and the space becomes `%20`.
+
+`context.add_requests` normalizes relative URLs the same way as links, and still keeps absolute URLs as written. It also skips a URL that can't be parsed, such as `https://example.com:99999/`, which ended the crawl with a `ValueError` in v1.
+
+`PlaywrightCrawler` now skips a link with an empty `href`, as the HTTP crawlers do. In v1, it resolved such a link to the URL of the page.
+
 ### Globs are case-insensitive
 
 A `Glob` matches URLs regardless of casing, so `Glob('https://example.com/products/**')` also matches `https://example.com/Products/ABC`. In v1, the matching was case-sensitive. `Glob.regexp` is compiled with `re.IGNORECASE` too. For case-sensitive matching, use a regular expression instead.
