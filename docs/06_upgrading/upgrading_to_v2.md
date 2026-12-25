@@ -240,7 +240,7 @@ A session now gets its proxy once, when it's created, as described in [Sessions 
 
 ## `Request.forefront` is removed
 
-The `Request.forefront` property is removed. In v1, only proxy tiers set it, and a request on which you set it yourself was retried at the front of the queue. The crawler now reclaims a failed request for a retry at the back of the queue, and a request deferred by a `RequestThrottledError` at the front. To enqueue a request at the front, pass `forefront=True` to `crawler.add_requests()`, or to `add_requests` or `reclaim_request` of the request manager.
+The `Request.forefront` property is removed. In v1, only proxy tiers set it, and a request on which you set it yourself was retried at the front of the queue. The crawler now reclaims a failed request for a retry at the back of the queue, and a request deferred by a `RequestThrottledError` at the front, unless a `ThrottlingRequestManager` is down to one request at a time for its domain. To enqueue a request at the front, pass `forefront=True` to `crawler.add_requests()`, or to `add_requests` or `reclaim_request` of the request manager.
 
 ## Crawler properties move to `CrawlingRequest`
 
@@ -1654,7 +1654,7 @@ The new `sitemap_timeout`, 30 seconds by default, bounds each attempt to fetch a
 
 `RequestManager` has a new abstract method, `record_pacing_signal`. The crawler reports HTTP 429 responses and robots.txt `Crawl-delay` directives through it, so a `ThrottlingRequestManager` now receives them wherever it sits, including inside a `RequestManagerTandem`. In v1, the crawler reached the throttler only when it was passed directly.
 
-`ThrottlingRequestManager.record_domain_delay` and `set_crawl_delay` are replaced by `record_pacing_signal`, which takes a `RateLimitedSignal` or a `MinIntervalSignal`. `is_throttled` and `record_success` are removed without a replacement. The manager resets the backoff on its own once a domain stops rate-limiting. A domain's crawl-delay now follows the longest `MinIntervalSignal` it gets. In v1, `set_crawl_delay` kept the first value and ignored later ones. The crawler caps a robots.txt `Crawl-delay` at one day. In v1, the throttler honored a longer one. For details, see [Pacing signals](../concepts/request-loaders#pacing-signals).
+`ThrottlingRequestManager.record_domain_delay` and `set_crawl_delay` are replaced by `record_pacing_signal`, which takes a `RateLimitedSignal` or a `MinIntervalSignal`. `is_throttled` and `record_success` are removed without a replacement. The manager resets the backoff on its own once a request to the domain is handled or the domain stops rate-limiting. A domain's crawl-delay now follows the longest `MinIntervalSignal` it gets. In v1, `set_crawl_delay` kept the first value and ignored later ones. The crawler caps a robots.txt `Crawl-delay` at one day. In v1, the throttler honored a longer one. For details, see [Pacing signals](../concepts/request-loaders#pacing-signals).
 
 **Before (v1):**
 
@@ -1710,9 +1710,13 @@ async def main() -> None:
 
 The crawler now reads a stall from the status, so it also sees a `ThrottlingRequestManager` wrapped in a `RequestManagerTandem`. Such a crawl now ends with `PersistentRateLimitError` once a domain stalls, as it already did with a `ThrottlingRequestManager` passed directly. In v1, the crawler didn't detect the stall.
 
-### `RequestThrottledError` starts a backoff
+### A 429 lowers the domain's concurrency
 
-A `RequestThrottledError` you raise yourself now starts the domain's backoff and defers the request, if the request manager paces its domain. In v1, the request was deferred only while a `ThrottlingRequestManager` passed directly to the crawler held its domain back, after a 429, a robots.txt `Crawl-delay` or a `record_domain_delay` call. Otherwise, the error was an ordinary one. A deferred request never fails, so raise the error only when the server has refused the request. In `AdaptivePlaywrightCrawler`, such an error from the static run defers the request the same way, instead of falling back to the browser.
+After an HTTP 429 response, `ThrottlingRequestManager` now caps how many requests to the domain can be in flight, at 70% of the current number, and raises the cap again as requests are handled. It pauses the domain only if the response has a `Retry-After` header, or if the domain refuses a request while no other one is in flight. In v1, every 429 outside an active backoff paused the whole domain, for the `Retry-After` delay or for a backoff that started at `base_delay` and doubled up to `max_delay`, and all requests went out at once when the pause ended. `base_delay` and `max_delay` keep their defaults, but `base_delay` now applies only when the domain has no other request in flight. For details, see [How it works](../concepts/request-throttling#how-it-works).
+
+### `RequestThrottledError` counts as a 429
+
+A `RequestThrottledError` you raise yourself now counts as a 429 from the domain and defers the request, if the request manager paces its domain. In v1, the request was deferred only while a `ThrottlingRequestManager` passed directly to the crawler held its domain back, after a 429, a robots.txt `Crawl-delay` or a `record_domain_delay` call. Otherwise, the error was an ordinary one. A deferred request never fails, so raise the error only when the server has refused the request. In `AdaptivePlaywrightCrawler`, such an error from the static run defers the request the same way, instead of falling back to the browser.
 
 In `AdaptivePlaywrightCrawler`, when the static sub crawler follows a redirect outside the request's `enqueue_strategy` (`ContextPipelineInterruptedError`), the request is now marked as handled without falling back to the browser sub crawler, matching Crawlee JS v4. In v1, it fell back to the browser. Use the new `should_propagate_error` option to opt specific static errors out of browser fallback as well.
 
@@ -2156,7 +2160,7 @@ The two DEBUG messages that `RequestQueue.is_finished` logged, `Background add r
 
 The warnings about an HTTP 429 that the request manager doesn't pace are reworded and logged once per domain. The warning `run()` logged at the start about `respect_robots_txt_file` without a `ThrottlingRequestManager` is replaced by a new one, logged once per domain whose robots.txt `Crawl-delay` the request manager doesn't pace. The warning about a `RequestThrottledError` handled as an ordinary error is reworded, and a new ERROR is logged when the request manager fails to record that rate limit. Another new ERROR is logged once per domain when the request manager fails to record a robots.txt `Crawl-delay`. A robots.txt `Crawl-delay` longer than one day is capped at one day, with a new WARNING logged once per domain.
 
-The `ThrottlingRequestManager` warning about capping a delay now calls it a "requested wait" delay instead of a "Retry-After header" delay. Its DEBUG messages about a 429 ignored during an active backoff and about resetting a domain's rate limit state are removed. Its DEBUG message about a domain's crawl-delay shows the delay with one decimal place, and it's logged again when a longer delay replaces a shorter one. A new DEBUG message is logged when a signal scoped to a hostname applies to the whole registrable domain.
+The `ThrottlingRequestManager` INFO message about a detected 429 now shows the domain's concurrency cap instead of the number of consecutive 429 responses, and a delay of 0.0 seconds if the domain isn't paused. After the domain's first 429, it's logged at the INFO level only when the domain is paused, and at the DEBUG level otherwise. Its warning about capping a delay now calls it a "requested wait" delay instead of a "Retry-After header" delay. Its DEBUG messages about a 429 ignored during an active backoff and about resetting a domain's rate limit state are removed. Its DEBUG message about a domain's crawl-delay shows the delay with one decimal place, and it's logged again when a longer delay replaces a shorter one. A new DEBUG message is logged when a signal scoped to a hostname applies to the whole registrable domain.
 
 The WARNING `Encountered "<error>", rotating session and retrying...` is removed. Session errors log the same `Retrying request to <url> due to: <error>. <location>` WARNING as other errors. For the other session error changes, see [`max_session_rotations` is removed](#max_session_rotations-is-removed).
 

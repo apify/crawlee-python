@@ -120,6 +120,7 @@ class RequestManager(RequestLoader, ABC):
             signal: The signal to record.
 
         Returns:
-            `True` if anything in the composition took responsibility for the signal. For a `RateLimitedSignal`, the URL
-                then isn't dispatched again until a positive delay has passed.
+            `True` if anything in the composition took responsibility for the signal. For a `RateLimitedSignal`, the
+                manager then slows down the requests to the URL's site, and pauses them for a positive delay if the site
+                keeps refusing.
         """

@@ -6074,7 +6074,7 @@ async def open_throttler() -> ThrottlingRequestManager[RequestQueue]:
 
 
 async def test_handler_raised_throttled_error_is_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A `RequestThrottledError` from the handler starts a backoff without costing a retry or session reputation."""
+    """A `RequestThrottledError` from the handler counts as a 429, without costing a retry or session reputation."""
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     failed_request_handler = AsyncMock()
     session_pool = SessionPool(max_pool_size=1)
@@ -6097,7 +6097,7 @@ async def test_handler_raised_throttled_error_is_deferred(monkeypatch: pytest.Mo
     assert stats.requests_succeeded == 1
     assert stats.requests_failed == 0
     assert context.session.error_score == 0
-    assert throttler._domain_states['throttled.placeholder.com'].consecutive_429_count == 1
+    assert throttler._domain_states['throttled.placeholder.com'].rate_limit_epoch == 1
 
 
 async def test_reraised_throttled_error_is_reported_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -6117,7 +6117,7 @@ async def test_reraised_throttled_error_is_reported_again(monkeypatch: pytest.Mo
 
 
 async def test_deferred_request_is_reclaimed_to_the_front(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A request deferred by a `RequestThrottledError` is reclaimed at the front of the queue."""
+    """The crawler asks the request manager to put a request deferred by a `RequestThrottledError` at the front."""
     throttler = await open_throttler_held_until_reclaim(monkeypatch)
     reclaim_mock = AsyncMock(wraps=throttler.reclaim_request)
     monkeypatch.setattr(throttler, 'reclaim_request', reclaim_mock)
@@ -6290,6 +6290,21 @@ async def test_capped_crawl_delay_paces_real_throttler(monkeypatch: pytest.Monke
     assert await throttler.fetch_next_request() is None
 
 
+async def test_robots_skip_keeps_429_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request the crawler skips because of robots.txt doesn't end the 429 run of its domain."""
+    throttler = await open_throttler()
+    throttler.record_pacing_signal(RateLimitedSignal(THROTTLED_URL))
+    # Added past the crawler, which would drop a disallowed request before it reaches the RQ.
+    await throttler.add_request(THROTTLED_URL)
+    crawler = BasicCrawler(request_manager=throttler)
+    monkeypatch.setattr(crawler, '_is_allowed_based_on_robots_txt_file', AsyncMock(return_value=False))
+
+    await crawler.run()
+
+    assert await throttler.get_handled_count() == 1
+    assert throttler._domain_states['throttled.placeholder.com'].consecutive_429_count == 1
+
+
 async def test_unpaced_crawl_delay_not_reported_as_capped(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -6337,17 +6352,57 @@ async def test_keep_alive_ignores_stall() -> None:
     assert stall_statuses[0].status == 'stalled'
 
 
-async def test_stall_waits_for_in_flight_work() -> None:
+async def test_rate_limited_domain_keeps_to_cap() -> None:
+    """After a 429, the crawler runs as many requests to the domain at once as its concurrency cap allows."""
+    crawler = BasicCrawler(
+        request_manager=await open_throttler(),
+        concurrency_settings=ConcurrencySettings(min_concurrency=10, desired_concurrency=10, max_concurrency=10),
+    )
+    all_sent = asyncio.Barrier(10)
+    cap_filled = asyncio.Event()
+    refused = set[str]()
+    running = set[str]()
+    running_counts = list[int]()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        url = context.request.url
+        if url not in refused:
+            refused.add(url)
+            await all_sent.wait()
+            raise RequestThrottledError
+
+        running.add(url)
+        running_counts.append(len(running))
+        if len(running) == 7:
+            cap_filled.set()
+        await cap_filled.wait()
+        # Time for the pool to start any request beyond the cap.
+        await asyncio.sleep(0.1)
+        running.remove(url)
+
+    await asyncio.wait_for(crawler.run([f'https://throttled.placeholder.com/{i}' for i in range(10)]), timeout=30)
+
+    assert max(running_counts) == 7
+
+
+async def test_stall_waits_for_in_flight_work(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stall isn't raised while a request is in flight, so the work it enqueues is still crawled."""
     throttler = await open_throttler()
-    # An overloaded system still runs `min_concurrency` tasks, so the throttled request keeps being dispatched while the
-    # slow one is in flight.
+    check_readiness = AsyncMock(wraps=throttler.check_readiness)
+    monkeypatch.setattr(throttler, 'check_readiness', check_readiness)
+    # An overloaded system still runs `min_concurrency` tasks, so the pool keeps checking the readiness while the slow
+    # request is in flight.
     crawler = BasicCrawler(
         request_manager=throttler,
         concurrency_settings=ConcurrencySettings(min_concurrency=2, desired_concurrency=2),
     )
     visited = list[str]()
     stall_statuses = list[RequestSourceStatus]()
+
+    async def refuse_and_check() -> RequestSourceStatus:
+        throttler.record_pacing_signal(RateLimitedSignal(THROTTLED_URL))
+        return await throttler.check_readiness()
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
@@ -6357,19 +6412,15 @@ async def test_stall_waits_for_in_flight_work() -> None:
         if context.request.url == THROTTLED_URL:
             raise RequestThrottledError
         # The slow request belongs to the stalled domain, since a request in progress elsewhere would keep the stall
-        # from being reported.
+        # from being reported. It takes the only slot the domain's concurrency cap leaves, so it reports the refusals.
         if context.request.url == 'https://throttled.placeholder.com/slow':
-            stall_statuses.append(await poll_until_condition(throttler.check_readiness, is_stalled, timeout=10))
+            stall_statuses.append(await poll_until_condition(refuse_and_check, is_stalled, timeout=10))
             # Two more pool checks, so at least one ran entirely while the stall was live and this request in flight.
             checks = check_readiness.await_count
             await poll_until_condition(lambda: check_readiness.await_count >= checks + 2, timeout=10)
             await context.add_requests(['https://free.placeholder.com/next'])
 
-    with (
-        patch.object(throttler, 'check_readiness', wraps=throttler.check_readiness) as check_readiness,
-        pytest.raises(PersistentRateLimitError),
-    ):
-        # The slow request goes first, since a deferred `THROTTLED_URL` returns to the front of the domain's queue.
+    with pytest.raises(PersistentRateLimitError):
         await crawler.run(['https://throttled.placeholder.com/slow', THROTTLED_URL])
 
     assert stall_statuses[0].status == 'stalled'

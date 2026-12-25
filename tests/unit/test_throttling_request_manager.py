@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
 
-from crawlee._request import Request
+from crawlee._request import CrawlingRequest, Request, RequestState
 from crawlee._service_locator import ServiceLocator, active_service_locator
 from crawlee._service_locator import service_locator as public_service_locator
 from crawlee._utils.http import parse_retry_after_header
@@ -145,6 +145,43 @@ async def _add_and_handle(manager: ThrottlingRequestManager[RequestQueue], url: 
     request = await manager.fetch_next_request()
     assert request is not None
     await manager.mark_request_as_handled(request)
+
+
+async def _dispatch(manager: ThrottlingRequestManager[RequestQueue], count: int) -> list[Request]:
+    """Add `count` requests to the throttled domain and fetch them all."""
+    await manager.add_requests([f'https://{THROTTLED_DOMAIN}/page{i}' for i in range(count)])
+    requests = await _fetch_all(manager)
+    assert len(requests) == count
+    return requests
+
+
+async def _fetch_all(manager: ThrottlingRequestManager[RequestQueue]) -> list[Request]:
+    """Fetch requests until none can be dispatched."""
+    requests = list[Request]()
+    while (request := await manager.fetch_next_request()) is not None:
+        requests.append(request)
+    return requests
+
+
+async def _cap_at_one(manager: ThrottlingRequestManager[RequestQueue], domain: str = THROTTLED_DOMAIN) -> None:
+    """Let `domain` refuse one of two requests in flight, so it gets one request at a time from now on, unpaused."""
+    await manager.add_requests([f'https://{domain}/before{i}' for i in range(2)])
+    requests = await _fetch_all(manager)
+    assert len(requests) == 2
+    manager.record_pacing_signal(RateLimitedSignal(requests[0].url))
+    for request in requests:
+        await manager.mark_request_as_handled(request)
+
+
+def _suspend_fetches(monkeypatch: pytest.MonkeyPatch, sub_manager: RequestQueue) -> None:
+    """Suspend each fetch from `sub_manager`, as a backend that does I/O can. The memory one never does."""
+    fetch = sub_manager.fetch_next_request
+
+    async def suspending_fetch() -> Request | None:
+        await asyncio.sleep(0)
+        return await fetch()
+
+    monkeypatch.setattr(sub_manager, 'fetch_next_request', AsyncMock(side_effect=suspending_fetch))
 
 
 @contextmanager
@@ -393,10 +430,36 @@ async def test_site_grouping_key(
 # ── Core Throttling Tests ─────────────────────────────────
 
 
-async def test_429_triggers_domain_delay(manager: ThrottlingRequestManager[RequestQueue]) -> None:
-    """After a rate-limited signal, the domain should be throttled and the call should report success."""
-    assert manager.record_pacing_signal(RateLimitedSignal(f'https://{THROTTLED_DOMAIN}/page1')) is True
-    assert manager._domain_states[THROTTLED_DOMAIN].throttled_until > datetime.now(UTC)
+async def test_429_of_lone_request_pauses_domain(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """A 429 pauses a domain with one request in flight even if its cap allows more."""
+    refused, *others = await _dispatch(manager, 10)
+    manager.record_pacing_signal(RateLimitedSignal(refused.url))
+    for request in [refused, *others]:
+        await manager.mark_request_as_handled(request)
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/lone')
+    [lone] = await _fetch_all(manager)
+
+    with _frozen_clock() as clock:
+        manager.record_pacing_signal(RateLimitedSignal(lone.url))
+        await manager.reclaim_request(lone)
+        assert await manager.check_readiness() == WaitingStatus(ready_at=CLOCK_START + manager._base_delay)
+
+        # The cap went down too, so the domain gets one request after the pause.
+        clock.now.return_value += manager._base_delay
+        await manager.add_request(f'https://{THROTTLED_DOMAIN}/more')
+        assert len(await _fetch_all(manager)) == 1
+
+
+async def test_429_caps_domain_without_pause(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """A 429 caps the domain at 70% of its requests in flight, and the next 429 lowers the cap from there."""
+    requests = await _dispatch(manager, 10)
+    for expected_count in (7, 4, 2, 1):
+        assert manager.record_pacing_signal(RateLimitedSignal(requests[0].url)) is True
+        for request in requests:
+            await manager.reclaim_request(request)
+
+        requests = await _fetch_all(manager)
+        assert len(requests) == expected_count
 
 
 async def test_rate_limit_refused_unconfigured(
@@ -432,17 +495,335 @@ async def test_exponential_backoff(manager: ThrottlingRequestManager[RequestQueu
         assert state.backoff_until == clock.now.return_value + manager._base_delay * 2
 
 
-async def test_burst_of_429s_counts_once(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+@pytest.mark.parametrize(
+    'path',
+    [
+        pytest.param('page{}', id='own-urls'),
+        pytest.param('graphql', id='shared-url'),
+    ],
+)
+async def test_burst_of_429s_counts_once(manager: ThrottlingRequestManager[RequestQueue], path: str) -> None:
     """Requests in flight when the limit was hit all return 429, but they are a single rate-limit event."""
+    urls = [f'https://{THROTTLED_DOMAIN}/{path.format(i)}' for i in range(20)]
+    await manager.add_requests([Request.from_url(url, unique_key=str(i)) for i, url in enumerate(urls)])
+    burst = [await manager.fetch_next_request() for _ in range(10)]
+
+    # Each refused request makes room for the next one as soon as the lowered cap allows it.
+    dispatched = list[Request]()
+    for request in burst:
+        assert request is not None
+        assert manager.record_pacing_signal(RateLimitedSignal(request.url)) is True
+        await manager.reclaim_request(request)
+        dispatched.extend(await _fetch_all(manager))
+
+    assert len(dispatched) == 7
+
+
+@pytest.mark.parametrize(
+    ('path', 'next_cap'),
+    [
+        pytest.param('page{}', 4, id='own-urls'),
+        # The first 429 of the next burst is taken for the slow request's, so the second one lowers the cap.
+        pytest.param('graphql', 3, id='shared-url'),
+    ],
+)
+async def test_slow_request_hides_no_later_429(
+    manager: ThrottlingRequestManager[RequestQueue], path: str, next_cap: int
+) -> None:
+    """The next burst lowers the cap even while a request sent before the previous decrease is still in flight."""
+    urls = [f'https://{THROTTLED_DOMAIN}/{path.format(i)}' for i in range(9)]
+    await manager.add_requests([Request.from_url(url, unique_key=str(i)) for i, url in enumerate(urls)])
+    _slow, *burst = await _fetch_all(manager)
+
+    # The slow request keeps one slot of each cap.
+    for expected_count in (6 - 1, next_cap - 1):
+        for request in burst:
+            manager.record_pacing_signal(RateLimitedSignal(request.url))
+            await manager.reclaim_request(request)
+        burst = await _fetch_all(manager)
+        assert len(burst) == expected_count
+
+
+async def test_only_first_cap_and_pauses_log_info(
+    manager: ThrottlingRequestManager[RequestQueue], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A 429 logs the cap and the delay, at INFO for the domain's first cap and for pauses, and at DEBUG otherwise."""
+    requests = await _dispatch(manager, 3)
+
+    with caplog.at_level(logging.DEBUG, logger=MANAGER_MODULE):
+        # Only the last 429 comes with a single request in flight.
+        for _ in range(3):
+            manager.record_pacing_signal(RateLimitedSignal(requests[0].url))
+            for request in requests:
+                await manager.reclaim_request(request)
+            requests = await _fetch_all(manager)
+
+    prefix = f'Rate limit (429) detected for domain "{THROTTLED_DOMAIN}"'
+    logged = [(record.levelno, record.message) for record in caplog.records if record.message.startswith(prefix)]
+    assert logged == [
+        (logging.INFO, f'{prefix} (concurrency cap: 2, delay: 0.0s)'),
+        (logging.DEBUG, f'{prefix} (concurrency cap: 1, delay: 0.0s)'),
+        (logging.INFO, f'{prefix} (concurrency cap: 1, delay: 2.0s)'),
+    ]
+
+
+@pytest.mark.parametrize(
+    'waits',
+    [
+        pytest.param([timedelta(seconds=30), None], id='first-429'),
+        pytest.param([None, timedelta(seconds=30)], id='late-429'),
+    ],
+)
+async def test_requested_wait_pauses_domain(
+    manager: ThrottlingRequestManager[RequestQueue], waits: list[timedelta | None]
+) -> None:
+    """A wait that any 429 of a burst asks for pauses the domain, and the cap holds once the wait ends."""
+    requests = await _dispatch(manager, 10)
+    burst_waits = [*waits, *[None] * 8]
+
+    with _frozen_clock() as clock:
+        for request, wait in zip(requests, burst_waits, strict=True):
+            manager.record_pacing_signal(RateLimitedSignal(request.url, wait=wait))
+            await manager.reclaim_request(request)
+        clock.now.return_value += timedelta(seconds=29)
+        assert await manager.fetch_next_request() is None
+
+        clock.now.return_value += timedelta(seconds=1)
+        assert len(await _fetch_all(manager)) == 7
+
+
+async def test_requested_wait_keeps_backoff_step(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """A pause the domain asked for doesn't count as a step of the exponential backoff."""
     url = f'https://{THROTTLED_DOMAIN}/page1'
     state = manager._domain_states[THROTTLED_DOMAIN]
 
     with _frozen_clock() as clock:
-        for _ in range(8):
-            assert manager.record_pacing_signal(RateLimitedSignal(url)) is True
+        manager.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=5)))
+        clock.now.return_value = state.backoff_until
+        manager.record_pacing_signal(RateLimitedSignal(url))
+
+        assert state.backoff_until == clock.now.return_value + manager._base_delay
+
+
+async def test_handled_requests_raise_cap(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """While the domain stays at its cap, about as many handled requests as the cap raise it by one."""
+    requests = await _dispatch(manager, 6)
+    manager.record_pacing_signal(RateLimitedSignal(requests[0].url))
+    for request in requests:
+        await manager.reclaim_request(request)
+
+    await manager.add_requests([f'https://{THROTTLED_DOMAIN}/more{i}' for i in range(10)])
+    requests = await _fetch_all(manager)
+    assert len(requests) == 4
+
+    # Each handled request adds `1 / cap`, so the fifth one takes the cap from 4.92 to 5.12.
+    dispatched_counts = list[int]()
+    for _ in range(5):
+        await manager.mark_request_as_handled(requests.pop())
+        dispatched = await _fetch_all(manager)
+        requests.extend(dispatched)
+        dispatched_counts.append(len(dispatched))
+    assert dispatched_counts == [1, 1, 1, 1, 2]
+
+
+async def test_requests_before_429_keep_cap(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """A request that filled the cap before a 429 lowered it doesn't raise it when it's handled."""
+    for request in await _dispatch(manager, 3):
+        manager.record_pacing_signal(RateLimitedSignal(request.url))
+        await manager.reclaim_request(request)
+    refused, other = await _fetch_all(manager)
+
+    manager.record_pacing_signal(RateLimitedSignal(refused.url))
+    await manager.mark_request_as_handled(other)
+    await manager.reclaim_request(refused)
+
+    await manager.add_requests([f'https://{THROTTLED_DOMAIN}/more{i}' for i in range(3)])
+    assert len(await _fetch_all(manager)) == 1
+
+
+@pytest.mark.parametrize(
+    ('held_count', 'expected_cap'),
+    [
+        pytest.param(4, 7, id='two-below-cap'),
+        pytest.param(5, 8, id='one-below-cap'),
+    ],
+)
+async def test_unfilled_cap_is_not_raised(
+    manager: ThrottlingRequestManager[RequestQueue], held_count: int, expected_cap: int
+) -> None:
+    """Handled requests raise the cap of 7 only if they brought the domain to it or one request below it."""
+    for request in await _dispatch(manager, 10):
+        manager.record_pacing_signal(RateLimitedSignal(request.url))
+        await manager.reclaim_request(request)
+    await manager.add_requests([f'https://{THROTTLED_DOMAIN}/more{i}' for i in range(20)])
+
+    held = [await manager.fetch_next_request() for _ in range(held_count)]
+    for _ in range(8):
+        handled = await manager.fetch_next_request()
+        assert handled is not None
+        await manager.mark_request_as_handled(handled)
+
+    assert len(held) + len(await _fetch_all(manager)) == expected_cap
+
+
+async def test_skipped_request_keeps_cap(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """A request skipped before it was sent frees its slot, but doesn't raise the cap or end the 429 run."""
+    state = manager._domain_states[THROTTLED_DOMAIN]
+    await _cap_at_one(manager)
+
+    with _frozen_clock() as clock:
+        [refused] = await _dispatch(manager, 1)
+        manager.record_pacing_signal(RateLimitedSignal(refused.url))
+        await manager.reclaim_request(refused)
+        clock.now.return_value = state.backoff_until
+
+        [request] = await _fetch_all(manager)
+        skipped = CrawlingRequest.from_request(request)
+        skipped.state = RequestState.SKIPPED
+        await manager.mark_request_as_handled(skipped)
 
         assert state.consecutive_429_count == 1
-        assert state.backoff_until == clock.now.return_value + manager._base_delay
+        assert state.rate_limited_since == CLOCK_START
+        await manager.add_requests([f'https://{THROTTLED_DOMAIN}/more{i}' for i in range(3)])
+        assert len(await _fetch_all(manager)) == 1
+
+
+async def test_repeated_reclaim_frees_one_slot(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """Reclaiming a request again, as the crawler does after a timeout, frees no slot of another request."""
+    refused, _, _ = await _dispatch(manager, 3)
+    manager.record_pacing_signal(RateLimitedSignal(refused.url))
+    await manager.reclaim_request(refused)
+    await manager.reclaim_request(refused)
+
+    # The other two requests still fill the cap.
+    assert await manager.fetch_next_request() is None
+
+
+@pytest.mark.parametrize(
+    ('in_flight', 'goes_first'),
+    [
+        pytest.param(2, False, id='one-slot'),
+        pytest.param(10, True, id='several-slots'),
+    ],
+)
+async def test_refused_request_yields_last_slot(
+    manager: ThrottlingRequestManager[RequestQueue], in_flight: int, *, goes_first: bool
+) -> None:
+    """A refused request goes to the front again, unless the domain gets one request at a time and others wait."""
+    refused, *others = await _dispatch(manager, in_flight)
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/waiting')
+    manager.record_pacing_signal(RateLimitedSignal(refused.url))
+    for request in others:
+        await manager.mark_request_as_handled(request)
+    await manager.reclaim_request(refused, forefront=True)
+
+    next_request = await manager.fetch_next_request()
+
+    assert next_request is not None
+    assert (next_request.url == refused.url) is goes_first
+
+
+async def test_capped_domain_reads_as_waiting(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """A domain at its cap waits without a known end, and is ready once a request is given back."""
+    await _cap_at_one(manager)
+    [request] = await _dispatch(manager, 1)
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/more')
+    assert await manager.check_readiness() == WaitingStatus()
+
+    await manager.mark_request_as_handled(request)
+
+    assert (await manager.check_readiness()).status == 'ready'
+
+
+@pytest.mark.parametrize(
+    'cooling_domain',
+    [
+        pytest.param(THROTTLED_DOMAIN, id='same-domain'),
+        pytest.param(SECOND_THROTTLED_DOMAIN, id='other-domain'),
+    ],
+)
+async def test_capped_domain_keeps_wake_up(
+    two_domain_manager: ThrottlingRequestManager[RequestQueue], cooling_domain: str
+) -> None:
+    """A domain at its cap doesn't hide when a cooldown ends, its own or another domain's."""
+    await _cap_at_one(two_domain_manager)
+    await _dispatch(two_domain_manager, 1)
+    cooling_url = f'https://{cooling_domain}/cooling'
+    await two_domain_manager.add_requests([f'https://{THROTTLED_DOMAIN}/more', cooling_url])
+
+    with _frozen_clock():
+        two_domain_manager.record_pacing_signal(RateLimitedSignal(cooling_url, wait=timedelta(seconds=10)))
+        status = await two_domain_manager.check_readiness()
+
+    assert status == WaitingStatus(ready_at=CLOCK_START + timedelta(seconds=10))
+
+
+async def test_shared_unique_key_takes_two_slots(
+    manager: ThrottlingRequestManager[RequestQueue], inner_queue: RequestQueue
+) -> None:
+    """Requests of a domain that share a unique key, one held by `inner`, each count as in flight."""
+    urls = [f'https://{THROTTLED_DOMAIN}/page{i}' for i in range(3)]
+    await inner_queue.add_request(Request.from_url(urls[0], unique_key='shared'))
+    await manager.add_requests([Request.from_url(urls[1], unique_key='shared'), urls[2]])
+    requests = await _fetch_all(manager)
+    assert {request.url for request in requests} == set(urls)
+
+    manager.record_pacing_signal(RateLimitedSignal(requests[0].url))
+    for request in requests:
+        await manager.mark_request_as_handled(request)
+
+    # The cap is 70% of three requests in flight.
+    await manager.add_requests([f'https://{THROTTLED_DOMAIN}/more{i}' for i in range(3)])
+    assert len(await _fetch_all(manager)) == 2
+
+
+async def test_purge_frees_abandoned_slots(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """Requests that were never given back before a purge don't count against the domain's next cap."""
+    await _dispatch(manager, 3)
+    await manager.purge()
+
+    await _cap_at_one(manager)
+    await manager.add_requests([f'https://{THROTTLED_DOMAIN}/more{i}' for i in range(3)])
+    assert len(await _fetch_all(manager)) == 1
+
+
+async def test_purge_during_fetch_keeps_cap(
+    manager: ThrottlingRequestManager[RequestQueue], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A purge while a fetch is suspended doesn't let the domain exceed its next cap."""
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
+    sub_manager = manager._sub_managers[THROTTLED_DOMAIN]
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def suspended_fetch() -> None:
+        entered.set()
+        await release.wait()
+
+    with monkeypatch.context() as m:
+        m.setattr(sub_manager, 'fetch_next_request', AsyncMock(side_effect=suspended_fetch))
+        fetch = asyncio.create_task(manager.fetch_next_request())
+        await entered.wait()
+        await manager.purge()
+        release.set()
+        assert await fetch is None
+
+    await _cap_at_one(manager)
+    await manager.add_requests([f'https://{THROTTLED_DOMAIN}/more{i}' for i in range(3)])
+    assert len(await _fetch_all(manager)) == 1
+
+
+async def test_capped_domain_moves_inner_requests(
+    manager: ThrottlingRequestManager[RequestQueue], inner_queue: RequestQueue
+) -> None:
+    """An inner request counts against its domain's cap, and the ones beyond the cap move into the sub-manager."""
+    await _cap_at_one(manager)
+    await inner_queue.add_requests([f'https://{THROTTLED_DOMAIN}/page{i}' for i in range(3)])
+
+    assert len(await _fetch_all(manager)) == 1
+
+    assert await inner_queue.get_handled_count() == 2
+    assert await manager._sub_managers[THROTTLED_DOMAIN].get_pending_count() == 2
 
 
 async def test_backoff_decays_when_quiet(manager: ThrottlingRequestManager[RequestQueue]) -> None:
@@ -562,17 +943,25 @@ async def test_capping_warning_names_the_backoff_on_zero_retry_after(
     assert all('exponential backoff' in r.message for r in warnings)
 
 
-async def test_handled_request_keeps_backoff(manager: ThrottlingRequestManager[RequestQueue]) -> None:
-    """Marking a request as handled must not reset the backoff, since failed requests are marked handled too."""
-    url = f'https://{THROTTLED_DOMAIN}/page1'
-    await manager.add_request(url)
-    manager.record_pacing_signal(RateLimitedSignal(url))
+async def test_handled_request_resets_backoff(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """After a handled request of the domain, the backoff starts over at `base_delay`."""
+    state = manager._domain_states[THROTTLED_DOMAIN]
+    delays = list[timedelta]()
+    await manager.add_request(f'https://{THROTTLED_DOMAIN}/page1')
 
-    request = await manager._sub_managers[THROTTLED_DOMAIN].fetch_next_request()
-    assert request is not None
-    await manager.mark_request_as_handled(request)
+    with _frozen_clock() as clock:
+        for is_handled in (False, False, True, False):
+            [request] = await _fetch_all(manager)
+            if is_handled:
+                await manager.mark_request_as_handled(request)
+                await manager.add_request(f'https://{THROTTLED_DOMAIN}/page2')
+                continue
+            manager.record_pacing_signal(RateLimitedSignal(request.url))
+            await manager.reclaim_request(request)
+            delays.append(state.backoff_until - clock.now.return_value)
+            clock.now.return_value = state.backoff_until
 
-    assert manager._domain_states[THROTTLED_DOMAIN].consecutive_429_count == 1
+    assert delays == [manager._base_delay, manager._base_delay * 2, manager._base_delay]
 
 
 # ── Crawl-Delay Integration Tests ─────────────────────────
@@ -750,7 +1139,7 @@ async def test_crawl_delay_throttles_after_dispatch(manager: ThrottlingRequestMa
     url = f'https://{THROTTLED_DOMAIN}/page1'
     manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=5), scope='hostname'))
 
-    manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+    manager._mark_domain_dispatched(THROTTLED_DOMAIN, Request.from_url(url))
 
     assert manager._domain_states[THROTTLED_DOMAIN].throttled_until > datetime.now(UTC)
 
@@ -763,7 +1152,7 @@ async def test_dispatch_does_not_shorten_active_backoff(manager: ThrottlingReque
 
     with _frozen_clock() as clock:
         manager.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=30)))
-        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN, Request.from_url(url))
 
         assert state.crawl_delay_until == clock.now.return_value + timedelta(seconds=1)
         assert state.throttled_until == clock.now.return_value + timedelta(seconds=30)
@@ -780,7 +1169,7 @@ async def test_backoff_escalates_under_a_long_crawl_delay(manager: ThrottlingReq
         for _ in range(5):
             # Dispatch as soon as both clocks allow it, then let the request come back 429.
             clock.now.return_value = max(clock.now.return_value, state.throttled_until)
-            manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+            manager._mark_domain_dispatched(THROTTLED_DOMAIN, Request.from_url(url))
             clock.now.return_value += latency
             manager.record_pacing_signal(RateLimitedSignal(url))
 
@@ -808,7 +1197,7 @@ async def test_raised_crawl_delay_keeps_backoff_run(
     latency = timedelta(milliseconds=200)
 
     with _frozen_clock() as clock:
-        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN, Request.from_url(url))
         clock.now.return_value += latency
         manager.record_pacing_signal(RateLimitedSignal(url))
         clock.now.return_value += raised_after
@@ -816,7 +1205,7 @@ async def test_raised_crawl_delay_keeps_backoff_run(
 
         # The retry goes out once the raised crawl-delay allows it and comes back 429 too.
         clock.now.return_value = max(clock.now.return_value, state.throttled_until)
-        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN, Request.from_url(url))
         clock.now.return_value += latency
         manager.record_pacing_signal(RateLimitedSignal(url))
 
@@ -866,7 +1255,7 @@ async def test_longer_crawl_delay_applies(
     manager.record_pacing_signal(MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=declared, scope='hostname'))
 
     with _frozen_clock():
-        manager._mark_domain_dispatched(THROTTLED_DOMAIN)
+        manager._mark_domain_dispatched(THROTTLED_DOMAIN, Request.from_url(f'https://{THROTTLED_DOMAIN}/'))
 
     assert manager._domain_states[THROTTLED_DOMAIN].crawl_delay_until == CLOCK_START + expected
 
@@ -952,51 +1341,60 @@ async def test_crawl_delay_reads_as_waiting(manager: ThrottlingRequestManager[Re
     assert await manager.check_readiness() == WaitingStatus(ready_at=ready_at)
 
 
-async def test_concurrent_fetches_paced(manager: ThrottlingRequestManager[RequestQueue]) -> None:
-    """Concurrent fetches dispatch one request to a domain per crawl-delay window."""
-    manager.record_pacing_signal(
-        MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
-    )
+@pytest.mark.parametrize(
+    'capped',
+    [
+        pytest.param(False, id='crawl-delay'),
+        pytest.param(True, id='concurrency-cap'),
+    ],
+)
+async def test_concurrent_fetches_paced(
+    manager: ThrottlingRequestManager[RequestQueue], monkeypatch: pytest.MonkeyPatch, *, capped: bool
+) -> None:
+    """Concurrent fetches dispatch one request to a domain per crawl-delay window, or up to its concurrency cap."""
+    if capped:
+        await _cap_at_one(manager)
+    else:
+        manager.record_pacing_signal(
+            MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
+        )
     await manager.add_requests([f'https://{THROTTLED_DOMAIN}/page{i}' for i in range(3)])
-    sub_manager = manager._sub_managers[THROTTLED_DOMAIN]
-    fetch = sub_manager.fetch_next_request
+    _suspend_fetches(monkeypatch, manager._sub_managers[THROTTLED_DOMAIN])
 
-    async def suspending_fetch() -> Request | None:
-        # A backend that does I/O can suspend inside a fetch, the memory one doesn't.
-        await asyncio.sleep(0)
-        return await fetch()
-
-    with patch.object(sub_manager, 'fetch_next_request', side_effect=suspending_fetch):
-        results = await asyncio.gather(*(manager.fetch_next_request() for _ in range(3)))
+    results = await asyncio.gather(*(manager.fetch_next_request() for _ in range(3)))
 
     assert sum(result is not None for result in results) == 1
 
 
+@pytest.mark.parametrize(
+    'capped',
+    [
+        pytest.param(False, id='crawl-delay'),
+        pytest.param(True, id='concurrency-cap'),
+    ],
+)
 async def test_concurrent_fetches_pace_a_later_domain(
-    two_domain_manager: ThrottlingRequestManager[RequestQueue],
+    two_domain_manager: ThrottlingRequestManager[RequestQueue], monkeypatch: pytest.MonkeyPatch, *, capped: bool
 ) -> None:
-    """A fetch suspended on an empty domain skips a later domain that another call has armed meanwhile."""
-    two_domain_manager.record_pacing_signal(
-        MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
-    )
-    two_domain_manager.record_pacing_signal(
-        MinIntervalSignal(f'https://{SECOND_THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
-    )
-    await two_domain_manager.add_requests([f'https://{SECOND_THROTTLED_DOMAIN}/page{i}' for i in range(4)])
-    empty_sub_manager = two_domain_manager._sub_managers[THROTTLED_DOMAIN]
-    fetch = empty_sub_manager.fetch_next_request
-
-    async def suspending_fetch() -> Request | None:
-        await asyncio.sleep(0)
-        return await fetch()
+    """A fetch suspended on an empty domain skips a later domain that another call has armed or filled meanwhile."""
+    urls = [f'https://{SECOND_THROTTLED_DOMAIN}/page{i}' for i in range(4)]
 
     with _frozen_clock() as clock:
-        # An earlier dispatch sorts the busy domain after the empty one, which has never been dispatched to.
-        assert await two_domain_manager.fetch_next_request() is not None
-        clock.now.return_value += timedelta(seconds=31)
+        if capped:
+            await _cap_at_one(two_domain_manager, SECOND_THROTTLED_DOMAIN)
+            await two_domain_manager.add_requests(urls)
+        else:
+            for domain in (THROTTLED_DOMAIN, SECOND_THROTTLED_DOMAIN):
+                two_domain_manager.record_pacing_signal(
+                    MinIntervalSignal(f'https://{domain}/', interval=timedelta(seconds=30), scope='hostname')
+                )
+            await two_domain_manager.add_requests(urls)
+            # An earlier dispatch sorts the busy domain after the empty one, which has never been dispatched to.
+            assert await two_domain_manager.fetch_next_request() is not None
+            clock.now.return_value += timedelta(seconds=31)
 
-        with patch.object(empty_sub_manager, 'fetch_next_request', side_effect=suspending_fetch):
-            results = await asyncio.gather(*(two_domain_manager.fetch_next_request() for _ in range(3)))
+        _suspend_fetches(monkeypatch, two_domain_manager._sub_managers[THROTTLED_DOMAIN])
+        results = await asyncio.gather(*(two_domain_manager.fetch_next_request() for _ in range(3)))
 
     assert sum(result is not None for result in results) == 1
 
@@ -1014,18 +1412,29 @@ async def test_empty_fetch_keeps_domain_turn(manager: ThrottlingRequestManager[R
     assert request.url == url
 
 
-async def test_failed_fetch_keeps_domain_turn(manager: ThrottlingRequestManager[RequestQueue]) -> None:
-    """A fetch that raises in the domain's RQ doesn't arm its crawl-delay."""
+@pytest.mark.parametrize(
+    'capped',
+    [
+        pytest.param(False, id='crawl-delay'),
+        pytest.param(True, id='concurrency-cap'),
+    ],
+)
+async def test_failed_fetch_keeps_domain_turn(
+    manager: ThrottlingRequestManager[RequestQueue], monkeypatch: pytest.MonkeyPatch, *, capped: bool
+) -> None:
+    """A fetch that raises in the domain's RQ neither arms its crawl-delay nor takes a slot of its concurrency cap."""
     url = f'https://{THROTTLED_DOMAIN}/page1'
-    manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=30), scope='hostname'))
+    if capped:
+        await _cap_at_one(manager)
+    else:
+        manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=30), scope='hostname'))
     await manager.add_request(url)
     sub_manager = manager._sub_managers[THROTTLED_DOMAIN]
 
-    with (
-        patch.object(sub_manager, 'fetch_next_request', side_effect=RuntimeError('storage failure')),
-        pytest.raises(RuntimeError, match='storage failure'),
-    ):
-        await manager.fetch_next_request()
+    with monkeypatch.context() as m:
+        m.setattr(sub_manager, 'fetch_next_request', AsyncMock(side_effect=RuntimeError('storage failure')))
+        with pytest.raises(RuntimeError, match='storage failure'):
+            await manager.fetch_next_request()
 
     request = await manager.fetch_next_request()
 
@@ -1958,6 +2367,7 @@ async def test_purge_clears_requests_and_resets_throttle_state(
     assert (await manager.check_readiness()).status == 'finished'
     # Transient backoff state is reset.
     assert state.consecutive_429_count == 0
+    assert state.concurrency_cap is None
     assert state.throttled_until <= datetime.now(UTC)
 
 
@@ -2224,6 +2634,7 @@ async def test_drop_resets_backoff_keeps_delay(manager: ThrottlingRequestManager
     await manager.drop()
 
     assert state.consecutive_429_count == 0
+    assert state.concurrency_cap is None
     assert state.throttled_until <= datetime.now(UTC)
     assert state.crawl_delay == timedelta(seconds=5)
 
@@ -2546,7 +2957,8 @@ def make_stalled(manager: ThrottlingRequestManager[Any], clock: MagicMock, url: 
     """Rate-limit `url` twice, a full stall window apart, so its domain counts as stalled."""
     manager.record_pacing_signal(RateLimitedSignal(url))
     clock.now.return_value += manager._max_domain_stall + timedelta(seconds=1)
-    manager.record_pacing_signal(RateLimitedSignal(url))
+    # The wait starts another cooldown even while the request of the first 429 is still in flight.
+    manager.record_pacing_signal(RateLimitedSignal(url, wait=manager._base_delay))
 
 
 async def test_stall_reported_after_window(manager: ThrottlingRequestManager[RequestQueue]) -> None:
@@ -2578,7 +2990,7 @@ async def test_suppressed_429_extends_stall(manager: ThrottlingRequestManager[Re
         clock.now.return_value += timedelta(seconds=30)
         manager.record_pacing_signal(RateLimitedSignal(url))
 
-    assert state.consecutive_429_count == 1
+    assert state.backoff_until == CLOCK_START + timedelta(seconds=60)
     assert state.rate_limited_since == CLOCK_START
     assert state.last_rate_limited_at == CLOCK_START + timedelta(seconds=30)
 
