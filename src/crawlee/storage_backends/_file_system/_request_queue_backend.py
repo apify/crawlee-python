@@ -95,6 +95,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         path_to_rq: Path,
         lock: asyncio.Lock,
         recoverable_state: RecoverableState[RequestQueueState],
+        needs_discovery: bool = False,
     ) -> None:
         """Initialize a new instance.
 
@@ -120,8 +121,24 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         self._state = recoverable_state
         """Recoverable state to maintain request ordering, in-progress status, and handled status."""
 
+        self._needs_discovery = needs_discovery
+        """Whether existing request files still need to be discovered once `_state` is initialized."""
+
+        self._dropped = False
+        """Whether the queue has been dropped so subsequent calls do not reload state or re-register listeners."""
+
         self._timestamp_throttle = TimestampThrottle()
         """Spares the metadata file writes of timestamps alone that aren't due yet."""
+
+    async def _ensure_state_initialized(self) -> RequestQueueState:
+        """Initialize recoverable state lazily on first use so discarded backends register no listener."""
+        if self._dropped:
+            return self._state.current_value
+        state = await self._state.initialize()
+        if self._needs_discovery:
+            await self._discover_existing_requests()
+            self._needs_discovery = False
+        return state
 
     @override
     async def get_metadata(self) -> RequestQueueMetadata:
@@ -165,8 +182,8 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         """Open or create a file system request queue backend.
 
         This method attempts to open an existing request queue from the file system. If a queue with the specified
-        ID or name exists, it loads the metadata and state from the stored files. If no existing queue is found,
-        a new one is created.
+        ID or name exists, it loads the metadata from the stored files; the state is loaded lazily on first use.
+        If no existing queue is found, a new one is created.
 
         Args:
             id: The ID of the request queue to open. If provided, searches for existing queue by ID.
@@ -214,9 +231,8 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                                 recoverable_state=await cls._create_recoverable_state(
                                     id=id, configuration=configuration
                                 ),
+                                needs_discovery=True,
                             )
-                            await backend._state.initialize()
-                            await backend._discover_existing_requests()
                             await backend._update_metadata(update_accessed_at=True)
                             found = True
                             break
@@ -250,10 +266,9 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                     path_to_rq=path_to_rq,
                     lock=asyncio.Lock(),
                     recoverable_state=await cls._create_recoverable_state(id=metadata.id, configuration=configuration),
+                    needs_discovery=True,
                 )
 
-                await backend._state.initialize()
-                await backend._discover_existing_requests()
                 await backend._update_metadata(update_accessed_at=True)
 
             # Otherwise, create a new request queue backend.
@@ -275,7 +290,6 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                     lock=asyncio.Lock(),
                     recoverable_state=await cls._create_recoverable_state(id=metadata.id, configuration=configuration),
                 )
-                await backend._state.initialize()
                 await backend._update_metadata()
 
         return backend
@@ -287,9 +301,12 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             if self.path_to_rq.exists():
                 await asyncio.to_thread(shutil.rmtree, self.path_to_rq)
 
-            # Clear recoverable state
+            # Clear recoverable state and prevent future calls from reloading old records or re-registering listeners.
+            self._dropped = True
+            self._needs_discovery = False
             self._state.reset()
             await self._state.teardown()
+            await self._state.reset_store()
             self._request_cache.clear()
             self._request_cache_needs_refresh = True
 
@@ -304,11 +321,16 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             for file_path in request_files:
                 await asyncio.to_thread(file_path.unlink, missing_ok=True)
 
-            # Clear recoverable state
+            # Reset in-memory state immediately after deleting files so a failed store write cannot leave stale items.
+            self._needs_discovery = False
             self._state.reset()
-            await self._state.persist_state()
             self._request_cache.clear()
             self._request_cache_needs_refresh = True
+
+            if self._state.is_initialized:
+                await self._state.persist_state()
+            else:
+                await self._state.reset_store()
 
             await self._update_metadata(
                 update_modified_at=True,
@@ -334,7 +356,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             new_total_request_count = self._metadata.total_request_count
             new_pending_request_count = self._metadata.pending_request_count
             processed_requests = list[ProcessedRequest]()
-            state = self._state.current_value
+            state = await self._ensure_state_initialized()
 
             def is_in_queue(unique_key: str) -> bool:
                 return unique_key in state.forefront_requests or unique_key in state.regular_requests
@@ -468,7 +490,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                 await self._refresh_cache()
 
             next_request: Request | None = None
-            state = self._state.current_value
+            state = await self._ensure_state_initialized()
 
             # Fetch from the front of the deque (forefront requests are at the beginning).
             while self._request_cache and next_request is None:
@@ -493,7 +515,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
     async def mark_request_as_handled(self, request: Request) -> ProcessedRequest | None:
         async with self._lock:
             self._is_empty_cache = None
-            state = self._state.current_value
+            state = await self._ensure_state_initialized()
 
             # Check if the request is in progress.
             if request.unique_key not in state.in_progress_requests:
@@ -545,7 +567,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
     ) -> ProcessedRequest | None:
         async with self._lock:
             self._is_empty_cache = None
-            state = self._state.current_value
+            state = await self._ensure_state_initialized()
 
             # Check if the request is in progress.
             if request.unique_key not in state.in_progress_requests:
@@ -607,7 +629,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             if self._is_empty_cache is not None:
                 return self._is_empty_cache
 
-            state = self._state.current_value
+            state = await self._ensure_state_initialized()
 
             # If we have a cached requests, check them first (fast path).
             if self._request_cache:
@@ -647,7 +669,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                 return False
 
             # If there are any in-progress requests, the queue is not finished.
-            return not self._state.current_value.in_progress_requests
+            return not (await self._ensure_state_initialized()).in_progress_requests
 
     def _get_request_path(self, unique_key: str) -> Path:
         """Get the path to a specific request file.
@@ -735,7 +757,7 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
         read, so files of already handled or in-progress requests are not touched at all.
         """
         self._request_cache.clear()
-        state = self._state.current_value
+        state = await self._ensure_state_initialized()
 
         def is_pending(unique_key: str) -> bool:
             return unique_key not in state.handled_requests and unique_key not in state.in_progress_requests
