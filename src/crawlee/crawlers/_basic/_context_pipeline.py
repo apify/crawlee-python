@@ -113,20 +113,26 @@ class ContextPipeline(Generic[TCrawlingContext]):
         self,
         crawling_context: BasicCrawlingContext,
         final_context_consumer: Callable[[TCrawlingContext], Awaitable[None]],
+        *,
+        on_error: Callable[[RequestHandlerError | ContextPipelineInitializationError], Awaitable[None]] | None = None,
     ) -> None:
         """Run a crawling context through the middleware chain and pipe it into a consumer function.
 
-        Exceptions from the consumer function are wrapped together with the final crawling context. A cleanup error
-        doesn't stop the remaining cleanups. The first one is raised when no other exception propagates, while the first
-        `CriticalError` from a cleanup takes the place of the first cleanup error or of an error of the consumer or a
-        middleware. A cancellation or another `BaseException`, a broken middleware protocol and an earlier
-        `CriticalError` keep their place. Every error that a cleanup error takes the place of, and every cleanup error
-        that isn't raised, is logged.
+        Exceptions from the consumer function are wrapped together with the final crawling context, and those from a
+        middleware together with the context it got. `on_error` handles such an error before the cleanups, while the
+        context is still open, and the error isn't raised then.
+
+        A cleanup error doesn't stop the remaining cleanups. The first one is raised when no other exception propagates
+        and `on_error` hasn't handled any, while the first `CriticalError` from a cleanup takes the place of the first
+        cleanup error or of an error of the consumer or a middleware. A cancellation or another `BaseException`, a
+        broken middleware protocol, an earlier `CriticalError` and an error of `on_error` keep their place. Every error
+        that a cleanup error takes the place of, and every cleanup error that isn't raised, is logged.
         """
         chain = list(self._middleware_chain())
         cleanup_stack: list[_Middleware[Any]] = []
         final_consumer_exception: Exception | None = None
         pipeline_error: BaseException | None = None
+        error_handled = False
 
         try:
             for member in reversed(chain):
@@ -158,6 +164,16 @@ class ContextPipeline(Generic[TCrawlingContext]):
                     raise
                 final_consumer_exception = error
                 raise RequestHandlerError(error, crawling_context) from error
+        except (RequestHandlerError, ContextPipelineInitializationError) as e:
+            pipeline_error = e
+            if on_error is None:
+                raise
+            try:
+                await on_error(e)
+            except BaseException as handling_error:
+                pipeline_error = handling_error
+                raise
+            error_handled = True
         except BaseException as e:
             pipeline_error = e
             raise
@@ -183,7 +199,7 @@ class ContextPipeline(Generic[TCrawlingContext]):
                     raise
 
             if cleanup_error is not None:
-                if pipeline_error is not None:
+                if pipeline_error is not None and not error_handled:
                     crawling_context.log.warning(
                         'A critical error in a middleware cleanup replaces the error of the request %s',
                         crawling_context.request.url,

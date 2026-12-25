@@ -226,6 +226,7 @@ class PlaywrightCrawler(
             ContextPipeline()
             .compose(self._manage_shared_navigation_timeout)
             .compose(self._open_page)
+            .compose(self._execute_pre_navigation_hooks)
             .compose(self._navigate)
             .compose(self._execute_post_navigation_hooks)
             .compose(self._handle_status_code_response)
@@ -377,17 +378,30 @@ class PlaywrightCrawler(
 
         pre_navigation_context = self._build_pre_nav_context(context, page=crawlee_page.page)
 
-        request_id = id(pre_navigation_context.request)
+        # Sets the current page in a context variable, which `PlaywrightHttpClient` reads to send requests. Its cleanup
+        # is deferred, so that `context.send_request` also works in the error handlers.
+        page_context = browser_page_context(crawlee_page.page)
+        await page_context.__aenter__()
+        context.register_deferred_cleanup(lambda: page_context.__aexit__(None, None, None))
 
-        # Only use the page context manager here — it sets the current page in a context variable,
-        # making it accessible to PlaywrightHttpClient in subsequent pipeline steps.
-        async with browser_page_context(crawlee_page.page):
+        yield pre_navigation_context
+
+    async def _execute_pre_navigation_hooks(self, context: TPreNavContext) -> AsyncGenerator[TPreNavContext, None]:
+        request_id = id(context.request)
+
+        # Enter the page context manager, but defer its cleanup (page.close()) so the page stays open during error
+        # handler execution.
+        await context.page.__aenter__()
+
+        try:
             for hook in self._pre_navigation_hooks:
                 async with self._shared_navigation_timeouts[request_id]:
-                    await hook(pre_navigation_context)
+                    await hook(context)
+        finally:
+            # Registered after the hooks, so that the deferred cleanups they register run while the page is still open.
+            context.register_deferred_cleanup(lambda: context.page.__aexit__(None, None, None))
 
-            # Yield should be inside the browser_page_context.
-            yield pre_navigation_context
+        yield context
 
     async def _navigate(
         self,
@@ -409,12 +423,6 @@ class PlaywrightCrawler(
             The enhanced crawling context with the Playwright-specific features (page, response, enqueue_links,
                 infinite_scroll and block_requests).
         """
-        # Enter the page context manager, but defer its cleanup (page.close()) so the page stays open
-        # during error handler execution.
-        await context.page.__aenter__()
-
-        context.register_deferred_cleanup(lambda: context.page.__aexit__(None, None, None))
-
         session_cookies = context.session.cookies.get_cookies_as_playwright_format()
         # A cookie without a domain applies to any domain, but a browser stores every cookie under one, so such a cookie
         # is set for the host of the request.

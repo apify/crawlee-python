@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from crawlee._types import BasicCrawlingContext, PageSnapshot
+from crawlee._types import BasicCrawlingContext
 from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
@@ -28,20 +28,3 @@ class PlaywrightPreNavCrawlingContext(BasicCrawlingContext):
 
     goto_options: GotoOptions
     """Additional options to pass to Playwright's `Page.goto()` method. The `timeout` option is not supported."""
-
-    async def get_snapshot(self) -> PageSnapshot:
-        """Get snapshot of crawled page."""
-        html = None
-        screenshot = None
-
-        try:
-            html = await self.page.content()
-        except Exception:
-            self.log.exception('Failed to get html snapshot for %s.', self.request.url)
-
-        try:
-            screenshot = await self.page.screenshot(full_page=True, type='jpeg')
-        except Exception:
-            self.log.exception('Failed to get page screenshot for %s.', self.request.url)
-
-        return PageSnapshot(html=html, screenshot=screenshot)

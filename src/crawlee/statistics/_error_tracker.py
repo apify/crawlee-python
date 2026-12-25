@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import traceback
 from collections import Counter, defaultdict
+from datetime import timedelta
+from functools import partial
 from itertools import zip_longest
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from crawlee._utils.wait import as_error_unless_cancelled, wait_for
 from crawlee.statistics._error_snapshotter import ErrorSnapshotter
 
 if TYPE_CHECKING:
@@ -23,6 +27,9 @@ logger = getLogger(__name__)
 
 class ErrorTracker:
     """Track errors and aggregates their counts by similarity."""
+
+    # Longer than the 30 seconds after which Playwright gives up on a screenshot, so that the HTML is still saved.
+    _SNAPSHOT_TIMEOUT = timedelta(minutes=1)
 
     def __init__(
         self,
@@ -48,12 +55,14 @@ class ErrorTracker:
         error: Exception,
         *,
         context: BasicCrawlingContext | None = None,
+        snapshot_timeout: timedelta | None = None,
     ) -> None:
         """Add an error in the statistics.
 
         Args:
             error: Error to be added to statistics.
             context: Context used to collect error snapshot.
+            snapshot_timeout: How long the snapshot may take, when that's less than a minute.
         """
         error_group_name = error.__class__.__name__ if self.show_error_name else None
         error_group_message = self._get_error_message(error)
@@ -87,23 +96,41 @@ class ErrorTracker:
             == 1
             and context is not None
         ):
+            timeout = self._SNAPSHOT_TIMEOUT
+            if snapshot_timeout is not None:
+                timeout = min(timeout, snapshot_timeout)
+
             # Save snapshot only on the first occurrence of the error and only if context and kvs was passed as well.
             await self._capture_error_snapshot(
                 error_message=new_error_group_message or error_group_message,
                 file_and_line=error_group_file_and_line,
                 context=context,
+                timeout=timeout,
             )
 
     async def _capture_error_snapshot(
-        self, error_message: str, file_and_line: str, context: BasicCrawlingContext
+        self, error_message: str, file_and_line: str, context: BasicCrawlingContext, timeout: timedelta
     ) -> None:
         if self.error_snapshotter:
             try:
-                await self.error_snapshotter.capture_snapshot(
-                    error_message=error_message, file_and_line=file_and_line, context=context
+                await wait_for(
+                    partial(
+                        self.error_snapshotter.capture_snapshot,
+                        error_message=error_message,
+                        file_and_line=file_and_line,
+                        context=context,
+                    ),
+                    timeout=timeout,
+                    timeout_message=f'Capturing the snapshot timed out after {timeout.total_seconds()} seconds',
                 )
             except Exception:
                 logger.exception('Error when trying to collect error snapshot for exception: %s', error_message)
+            except asyncio.CancelledError as e:
+                if (stray_error := as_error_unless_cancelled(e)) is None:
+                    raise
+                logger.exception(
+                    'Error when trying to collect error snapshot for exception: %s', error_message, exc_info=stray_error
+                )
 
     def _get_file_and_line(self, error: Exception) -> str:
         if self.show_file_and_line_number:

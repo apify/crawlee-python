@@ -556,12 +556,18 @@ class AdaptivePlaywrightCrawler(
         )
 
     @override
-    async def _run_request_handler(self, context: BasicCrawlingContext) -> None:
+    async def _run_request_handler(
+        self,
+        context: BasicCrawlingContext,
+        *,
+        on_error: Callable[[RequestHandlerError | ContextPipelineInitializationError], Awaitable[None]],
+    ) -> None:
         """Override BasicCrawler method that delegates request processing to sub crawlers.
 
         To decide which sub crawler should process the request it runs `rendering_type_predictor`.
         To check if results are valid it uses `result_checker`.
         To compare results of both sub crawlers it uses `result_comparator`.
+        It never calls `on_error`, since the contexts of the sub crawlers are cleaned up before it raises their errors.
 
         Reference implementation: https://github.com/apify/crawlee/blob/master/packages/playwright-crawler/src/internals/adaptive-playwright-crawler.ts
         """

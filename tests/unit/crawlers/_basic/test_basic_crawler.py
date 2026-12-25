@@ -1165,6 +1165,51 @@ async def test_cleanup_error_retries_request() -> None:
     mark_bad_mock.assert_not_called()
 
 
+async def test_error_handling_timeout_not_handled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A timeout in marking a request as failed ends the crawl and isn't handled as an error of the request handler."""
+    crawler = BasicCrawler(
+        configuration=Configuration(internal_timeout=timedelta(seconds=1)),
+        configure_logging=False,
+        max_request_retries=0,
+        request_handler=AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')),
+    )
+    request_manager = await crawler.get_request_manager()
+
+    async def hang(_request: Request) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(request_manager, 'mark_request_as_handled', AsyncMock(side_effect=hang))
+
+    with pytest.raises(TimeoutError, match='Handling request failure timed out'):
+        await crawler.run(['https://a.placeholder.com'])
+
+    assert crawler.statistics.error_tracker.total == 1
+
+
+async def test_critical_cleanup_after_handled_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `CriticalError` from a cleanup ends the crawl without reclaiming a request that waits for its retry again."""
+    critical_error = CriticalError('Out of credits')
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise critical_error
+
+    crawler = BasicCrawler(configure_logging=False, _context_pipeline=ContextPipeline().compose(step))
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    error_handler = AsyncMock()
+    crawler.error_handler(error_handler)
+    request_manager = await crawler.get_request_manager()
+    reclaim_mock = AsyncMock(side_effect=request_manager.reclaim_request)
+    monkeypatch.setattr(request_manager, 'reclaim_request', reclaim_mock)
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(['https://a.placeholder.com'])
+
+    assert exc_info.value is critical_error
+    error_handler.assert_awaited_once()
+    reclaim_mock.assert_awaited_once()
+
+
 async def test_commit_timeout_retries_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1569,18 +1614,26 @@ async def test_cancelled_task_keeps_run_going() -> None:
     ],
 )
 async def test_failed_run_starts_no_new_request(max_request_retries: int, crashing_hook: str) -> None:
-    """An error that ends the run starts no new request while the deferred cleanup of the failed one still runs."""
-    crawler = BasicCrawler(
-        configure_logging=False,
-        max_request_retries=max_request_retries,
-        concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2),
-    )
+    """An error that ends the run starts no new request while the cleanups of the failed one still run."""
     started_urls = list[str]()
 
     async def close_page() -> None:
         await asyncio.sleep(0.5)
 
     cleanup = AsyncMock(side_effect=close_page)
+    middleware_cleanup = AsyncMock(side_effect=close_page)
+
+    async def middleware(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        if context.request.url == 'https://a.placeholder.com':
+            await middleware_cleanup()
+
+    crawler = BasicCrawler(
+        configure_logging=False,
+        max_request_retries=max_request_retries,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2),
+        _context_pipeline=ContextPipeline().compose(middleware),
+    )
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
@@ -1597,6 +1650,7 @@ async def test_failed_run_starts_no_new_request(max_request_retries: int, crashi
     with pytest.raises(UserDefinedErrorHandlerError):
         await crawler.run([f'https://{name}.placeholder.com' for name in 'abcdef'])
 
+    middleware_cleanup.assert_awaited_once()
     cleanup.assert_awaited_once()
     assert set(started_urls) <= {'https://a.placeholder.com', 'https://b.placeholder.com'}
 

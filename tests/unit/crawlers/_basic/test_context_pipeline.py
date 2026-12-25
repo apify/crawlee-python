@@ -4,7 +4,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock, Mock, call
 
 import pytest
 
@@ -366,6 +366,93 @@ async def test_critical_cleanup_error_raised(
     assert record.getMessage() == message
     assert record.exc_info
     assert isinstance(record.exc_info[1], replaced_error)
+
+
+@pytest.mark.parametrize(
+    ('location', 'expected_error'),
+    [
+        pytest.param('consumer', RequestHandlerError, id='consumer'),
+        pytest.param('initialization', ContextPipelineInitializationError, id='middleware-initialization'),
+    ],
+)
+async def test_on_error_runs_before_cleanups(
+    location: str, expected_error: type[RequestHandlerError | ContextPipelineInitializationError]
+) -> None:
+    """`on_error` gets the error with the context of the failed step before the cleanups, and the error isn't raised."""
+    crash = RuntimeError('Arbitrary crash for testing purposes')
+    calls = Mock(on_error=AsyncMock())
+    enhanced_context = Mock(spec=BasicCrawlingContext)
+
+    async def step_1(_context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield enhanced_context
+        calls.cleanup()
+
+    async def step_2(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        if location == 'initialization':
+            raise crash
+        yield context
+
+    pipeline = ContextPipeline().compose(step_1).compose(step_2)
+    await pipeline(Mock(spec=BasicCrawlingContext), AsyncMock(side_effect=crash), on_error=calls.on_error)
+
+    assert calls.mock_calls == [call.on_error(ANY), call.cleanup()]
+    [error] = calls.on_error.await_args.args
+    assert type(error) is expected_error
+    assert error.wrapped_exception is crash
+    assert error.crawling_context is enhanced_context
+
+
+async def test_on_error_failure_propagates(caplog: pytest.LogCaptureFixture) -> None:
+    """An error raised by `on_error` propagates, and even a `CriticalError` from a cleanup is only logged after it."""
+    handling_error = ValueError('Crash in the error handling')
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise CriticalError('Out of credits')
+
+    context = Mock(request=CrawlingRequest.from_url(url='https://test.io/'), log=logging.getLogger())
+    consumer = AsyncMock(side_effect=RuntimeError('Crash in the consumer'))
+
+    with pytest.raises(ValueError, match='Crash in the error handling') as exc_info:
+        await ContextPipeline().compose(step)(context, consumer, on_error=AsyncMock(side_effect=handling_error))
+
+    assert exc_info.value is handling_error
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages == ['Failed to clean up a middleware for the request https://test.io/']
+
+
+async def test_cleanup_error_after_handled_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A cleanup error is only logged after `on_error` has handled an error."""
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise RuntimeError('Crash during middleware finalization')
+
+    context = Mock(request=CrawlingRequest.from_url(url='https://test.io/'), log=logging.getLogger())
+    consumer = AsyncMock(side_effect=RuntimeError('Crash in the consumer'))
+
+    await ContextPipeline().compose(step)(context, consumer, on_error=AsyncMock())
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages == ['Failed to clean up a middleware for the request https://test.io/']
+
+
+async def test_critical_cleanup_after_handled_raised(caplog: pytest.LogCaptureFixture) -> None:
+    """A `CriticalError` from a cleanup is raised after `on_error` has handled an error, which isn't logged again."""
+    critical_error = CriticalError('Out of credits')
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise critical_error
+
+    context = Mock(request=CrawlingRequest.from_url(url='https://test.io/'), log=logging.getLogger())
+    consumer = AsyncMock(side_effect=RuntimeError('Crash in the consumer'))
+
+    with pytest.raises(ContextPipelineFinalizationError) as exc_info:
+        await ContextPipeline().compose(step)(context, consumer, on_error=AsyncMock())
+
+    assert exc_info.value.wrapped_exception is critical_error
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize(
