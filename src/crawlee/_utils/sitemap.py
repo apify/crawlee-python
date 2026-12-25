@@ -785,8 +785,9 @@ async def _discover_for_hostname(
         return True
 
     # Try getting sitemaps from robots.txt first
+    robots_timeout = asyncio.timeout_at(deadline)
     try:
-        async with asyncio.timeout_at(deadline):
+        async with robots_timeout:
             robots = await RobotsTxtFile.find(
                 url=hostname_urls[0],
                 http_client=http_client,
@@ -794,7 +795,10 @@ async def _discover_for_hostname(
                 timeout=request_timeout,
             )
     except TimeoutError:
-        raise
+        # Only abort discovery for this host when the overall deadline fired; a per-request timeout on
+        # robots.txt should still let discovery fall back to explicit URLs and common sitemap paths.
+        if robots_timeout.expired():
+            raise
     except Exception:  # noqa: S110
         # `RobotsTxtFile.load` already logged the error, and discovery goes on with the other sources.
         pass

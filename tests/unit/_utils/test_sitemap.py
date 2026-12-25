@@ -1269,13 +1269,44 @@ async def test_discover_sitemap_slow_consumer_is_not_cancelled() -> None:
     assert urls == ['http://example.com/a.xml', 'http://example.com/b.xml']
 
 
+async def test_discover_sitemap_robots_request_timeout_continues_discovery(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A per-request TimeoutError on robots.txt does not abort discovery or log overall timeout."""
+
+    async def send_request(url: str, **_kwargs: Any) -> HttpResponse:
+        if url.endswith('/robots.txt'):
+            raise TimeoutError('robots.txt request timed out')
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 200 if url.endswith('/sitemap.xml') else 404
+        response.read = AsyncMock(return_value=b'')
+        response.aclose = AsyncMock()
+        return response
+
+    http_client = AsyncMock(spec=IHttpClient)
+    http_client.send_request.side_effect = send_request
+
+    with caplog.at_level('WARNING', logger='crawlee._utils.sitemap'):
+        urls = [
+            url
+            async for url in discover_valid_sitemaps(
+                ['http://example.com/page'],
+                http_client=http_client,
+                timeout=timedelta(seconds=5),
+            )
+        ]
+
+    assert urls == ['http://example.com/sitemap.xml']
+    assert 'Sitemap discovery timed out' not in caplog.text
+
+
 async def test_discover_sitemap_cancels_cleanly_on_external_cancel() -> None:
-    """Cancelling the task consuming `discover_valid_sitemaps` cancels in-flight probes promptly."""
+    """Cancelling the task consuming `discover_valid_sitemaps` cancels in-flight common-path probes promptly."""
     probe_started = asyncio.Event()
     probe_cancelled = asyncio.Event()
 
     async def send_request(url: str, **_kwargs: Any) -> HttpResponse:
-        if url.endswith('/robots.txt'):
+        if url.endswith('/sitemap.xml'):
             probe_started.set()
             try:
                 await asyncio.sleep(5)
@@ -1285,6 +1316,7 @@ async def test_discover_sitemap_cancels_cleanly_on_external_cancel() -> None:
         response = MagicMock(spec=HttpResponse)
         response.status_code = 404
         response.read = AsyncMock(return_value=b'')
+        response.aclose = AsyncMock()
         return response
 
     http_client = AsyncMock(spec=IHttpClient)
