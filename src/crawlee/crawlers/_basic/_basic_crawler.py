@@ -2177,10 +2177,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     async def _report_rate_limit(self, request: CrawlingRequest, error: RequestThrottledError) -> bool:
         """Report a rate limit for the request's URL and check whether the request manager took responsibility for it.
 
-        Only then is a `RequestThrottledError` deferred, since otherwise the request would be dispatched again at once.
-        Logs a one-time warning when the manager refuses, since the error is then handled as an ordinary error.
+        Only then is a `RequestThrottledError` deferred, since otherwise nothing would slow its retries down. Logs a
+        one-time warning when the manager refuses, since the error is then handled as an ordinary error.
         """
-        # A second report of the same refusal could arrive after its backoff has ended and count as a new refusal.
+        # A second report of the same refusal could count as a new one and slow the domain down again.
         if error._reported:  # noqa: SLF001
             return True
 
@@ -2269,7 +2269,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         request_url: str,
         retry_after_header: str | None = None,
     ) -> bool:
-        """Record a 429 Too Many Requests response so the request's domain gets a backoff.
+        """Record a 429 Too Many Requests response so the request's domain is throttled.
 
         Rate limiting is independent of session blocking, so this runs for every response regardless of
         `retry_on_blocked`.
@@ -2296,8 +2296,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         self._logger_once.log(
             '"%s" responded with HTTP 429 (Too Many Requests), but the crawler\'s request manager does not pace that '
             'domain, so the response is handled like any other, with no per-domain delay. Pass a '
-            '`ThrottlingRequestManager` covering "%s" as `request_manager` to honor `Retry-After` and apply '
-            'exponential backoff instead.',
+            '`ThrottlingRequestManager` covering "%s" as `request_manager` to honor `Retry-After` and lower the '
+            "domain's concurrency instead.",
             domain,
             domain,
             key=f'rate_limit_not_paced:{domain}',

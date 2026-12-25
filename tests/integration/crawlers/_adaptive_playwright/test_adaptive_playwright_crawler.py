@@ -1414,7 +1414,7 @@ async def test_throttled_static_429_is_deferred(monkeypatch: pytest.MonkeyPatch)
     assert http_client.send_request.await_count == 2
     assert len(handled) == 1
     assert handled[0].request.retry_count == 0
-    assert throttler._domain_states['throttled.placeholder.com'].consecutive_429_count == 1
+    assert throttler._domain_states['throttled.placeholder.com'].rate_limit_epoch == 1
     record_pacing_signal.assert_called_once()
 
 
@@ -1459,7 +1459,7 @@ async def test_static_handler_raised_throttled_error_is_deferred(monkeypatch: py
 
     browser_navigations.assert_not_called()
     assert handler_calls.call_count == 2
-    assert throttler._domain_states['throttled.placeholder.com'].consecutive_429_count == 1
+    assert throttler._domain_states['throttled.placeholder.com'].rate_limit_epoch == 1
     record_pacing_signal.assert_called_once()
 
 

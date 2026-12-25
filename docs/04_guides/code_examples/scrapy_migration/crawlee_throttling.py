@@ -10,7 +10,7 @@ async def main() -> None:
     request_queue = await RequestQueue.open()
 
     # highlight-start
-    # `ThrottlingRequestManager` wraps the queue and adds per-domain backoff.
+    # `ThrottlingRequestManager` wraps the queue and adds per-domain throttling.
     # It reacts to HTTP 429 responses and `robots.txt` crawl-delay directives, which
     # makes it the closest built-in analog to Scrapy's `AutoThrottle`. The crawler
     # feeds it those signals, so you only list the domains to watch.
