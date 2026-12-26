@@ -205,12 +205,13 @@ class FileSystemRequestQueueClient(RequestQueueClient):
                         if metadata.id == id:
                             client = cls(
                                 metadata=metadata,
-                                path_to_rq=rq_base_path / rq_dir,
+                                path_to_rq=rq_dir,
                                 lock=asyncio.Lock(),
                                 recoverable_state=await cls._create_recoverable_state(
                                     id=id, configuration=configuration
                                 ),
                             )
+                            await client._move_legacy_requests()
                             await client._state.initialize()
                             await client._discover_existing_requests()
                             await client._update_metadata(update_accessed_at=True)
@@ -326,8 +327,6 @@ class FileSystemRequestQueueClient(RequestQueueClient):
     ) -> AddRequestsResponse:
         async with self._lock:
             self._is_empty_cache = None
-            new_total_request_count = self._metadata.total_request_count
-            new_pending_request_count = self._metadata.pending_request_count
             processed_requests = list[ProcessedRequest]()
             unprocessed_requests = list[UnprocessedRequest]()
             state = self._state.current_value
@@ -370,6 +369,12 @@ class FileSystemRequestQueueClient(RequestQueueClient):
                 # If the request is not already in the RQ, this is a new request.
                 if not is_in_queue(request.unique_key):
                     request_path = self._get_request_path(request.unique_key)
+
+                    # Save the clean request without extra fields. The state gets the request only after its file is
+                    # written, so that a request whose write fails stays out of the queue and can be added again.
+                    request_data = await json_dumps(request.model_dump())
+                    await atomic_write(request_path, request_data)
+
                     # Add sequence number to ensure FIFO ordering using state.
                     if forefront:
                         sequence_number = state.forefront_sequence_counter
@@ -379,10 +384,6 @@ class FileSystemRequestQueueClient(RequestQueueClient):
                         sequence_number = state.sequence_counter
                         state.sequence_counter += 1
                         state.regular_requests[request.unique_key] = sequence_number
-
-                    # Save the clean request without extra fields
-                    request_data = await json_dumps(request.model_dump())
-                    await atomic_write(request_path, request_data)
 
                     # A new forefront request belongs to the very front of the queue, so it can go straight
                     # to the cache without a full refresh, unless the cache is at capacity or a refresh is
@@ -395,9 +396,9 @@ class FileSystemRequestQueueClient(RequestQueueClient):
                         else:
                             self._request_cache_needs_refresh = True
 
-                    # Update the metadata counts.
-                    new_total_request_count += 1
-                    new_pending_request_count += 1
+                    # Update the metadata counts here, so that they stay right when a later write of the batch fails.
+                    self._metadata.total_request_count += 1
+                    self._metadata.pending_request_count += 1
 
                     processed_requests.append(
                         ProcessedRequest(
@@ -438,12 +439,7 @@ class FileSystemRequestQueueClient(RequestQueueClient):
                         )
                     )
 
-            await self._update_metadata(
-                update_modified_at=True,
-                update_accessed_at=True,
-                new_total_request_count=new_total_request_count,
-                new_pending_request_count=new_pending_request_count,
-            )
+            await self._update_metadata(update_modified_at=True, update_accessed_at=True)
 
             # Invalidate is_empty cache.
             self._is_empty_cache = None
@@ -740,11 +736,25 @@ class FileSystemRequestQueueClient(RequestQueueClient):
             request = await self._parse_request_file(self._get_request_path(unique_key))
             if request is None:
                 logger.warning(f'Request file for "{unique_key}" is missing or invalid, skipping.')
+                self._drop_request(unique_key)
                 continue
 
             self._request_cache.append(request)
 
         self._request_cache_needs_refresh = False
+
+    def _drop_request(self, unique_key: str) -> None:
+        """Drop a pending request without a valid file from the state and the counts.
+
+        Such a request can't be fetched, so in the state it would keep the queue from finishing and block adding the
+        request again.
+        """
+        state = self._state.current_value
+        state.forefront_requests.pop(unique_key, None)
+        state.regular_requests.pop(unique_key, None)
+        self._metadata.pending_request_count -= 1
+        self._metadata.total_request_count -= 1
+        self._is_empty_cache = None
 
     @classmethod
     async def _get_request_files(cls, path_to_rq: Path) -> list[Path]:
@@ -791,18 +801,49 @@ class FileSystemRequestQueueClient(RequestQueueClient):
         # Validate the content against the Request model.
         try:
             return Request.model_validate(parsed)
-        except ValidationError as exc:
+        except (ValidationError, AttributeError) as exc:
+            # Headers that aren't a mapping of strings raise an `AttributeError`.
             logger.warning(f'Failed to validate request file {file_path}: {exc!s}')
             return None
+
+    async def _move_legacy_requests(self) -> None:
+        """Move the requests of an RQ opened by ID from the path where earlier versions store them.
+
+        With a relative storage directory, earlier versions keep the requests of such an RQ in a doubled path and read
+        only this path, so its copy of a request replaces the one in the RQ directory, unless that one is handled.
+        """
+        legacy_path = self.path_to_rq.parent / self.path_to_rq
+        if legacy_path == self.path_to_rq:
+            return
+
+        # The path can belong to another RQ, such as a dropped one with the same name.
+        try:
+            legacy_metadata = await asyncio.to_thread((legacy_path / METADATA_FILENAME).read_text, encoding='utf-8')
+            legacy_id = json.loads(legacy_metadata)['id']
+        except (FileNotFoundError, ValueError, KeyError):
+            return
+        if legacy_id != self._metadata.id:
+            return
+
+        for legacy_file in await self._get_request_files(legacy_path):
+            request_path = self.path_to_rq / legacy_file.name
+            if await asyncio.to_thread(request_path.exists):
+                request = await self._parse_request_file(request_path)
+                if request is not None and request.handled_at is not None:
+                    continue
+
+            await asyncio.to_thread(legacy_file.replace, request_path)
 
     async def _discover_existing_requests(self) -> None:
         """Discover and load existing requests into the state when opening an existing request queue.
 
         On recovery after a crash, any requests that were previously in-progress are reclaimed as pending,
-        since there is no active processing after a restart.
+        since there is no active processing after a restart. Pending requests without a valid file are dropped.
+        The metadata counts are set from the resulting state.
         """
         request_files = await self._get_request_files(self.path_to_rq)
         state = self._state.current_value
+        loaded_keys = set[str]()
 
         if state.in_progress_requests:
             logger.info(
@@ -815,6 +856,8 @@ class FileSystemRequestQueueClient(RequestQueueClient):
             if request is None:
                 continue
 
+            loaded_keys.add(request.unique_key)
+
             # Already handled requests are tracked only for deduplication, not as pending work.
             if request.handled_at is not None:
                 state.handled_requests.add(request.unique_key)
@@ -825,6 +868,22 @@ class FileSystemRequestQueueClient(RequestQueueClient):
             ):
                 state.regular_requests[request.unique_key] = state.sequence_counter
                 state.sequence_counter += 1
+
+        # Drop the pending requests without a valid file. Each one is read by its path, because a file system error
+        # during the listing can leave files out of it.
+        pending_keys = state.regular_requests.keys() | state.forefront_requests.keys()
+        for unique_key in pending_keys - loaded_keys:
+            request = await self._parse_request_file(self._get_request_path(unique_key))
+            if request is None:
+                logger.warning(f'Request file for "{unique_key}" is missing or invalid, skipping.')
+                self._drop_request(unique_key)
+
+        # The stored counts can differ from the state, for example after a failed write. A state saved before a crash,
+        # or by a version before 1.8.3, can have handled requests among the pending ones.
+        pending_keys = (state.regular_requests.keys() | state.forefront_requests.keys()) - state.handled_requests
+        self._metadata.handled_request_count = len(state.handled_requests)
+        self._metadata.pending_request_count = len(pending_keys)
+        self._metadata.total_request_count = len(state.handled_requests) + len(pending_keys)
 
     @staticmethod
     def _get_file_base_name_from_unique_key(unique_key: str) -> str:

@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import DEFAULT, AsyncMock, patch
 
 import pytest
 
 from crawlee import Request, service_locator
 from crawlee._consts import METADATA_FILENAME
+from crawlee._utils.file import atomic_write
 from crawlee.configuration import Configuration
 from crawlee.storage_clients import FileSystemStorageClient, MemoryStorageClient
+from crawlee.storage_clients._file_system import _request_queue_client
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -501,6 +504,11 @@ async def test_reclaim_request_without_request_file(
         pytest.param(None, 'Request file "{path}" not found.', id='missing-file'),
         pytest.param('{', 'Failed to parse request file {path}', id='invalid-json'),
         pytest.param('{}', 'Failed to validate request file {path}', id='invalid-schema'),
+        pytest.param(
+            '{"url": "https://example.com/broken", "uniqueKey": "broken", "headers": {"x-page": 1}}',
+            'Failed to validate request file {path}',
+            id='non-string-header',
+        ),
     ],
 )
 async def test_broken_request_file_is_skipped(
@@ -509,7 +517,7 @@ async def test_broken_request_file_is_skipped(
     request_file_content: str | None,
     expected_warning: str,
 ) -> None:
-    """A missing or invalid request file is logged and skipped by `fetch_next_request` and `get_request`."""
+    """A missing or invalid request file is logged and skipped, and doesn't keep the queue from finishing."""
     broken_request = Request.from_url('https://example.com/broken')
     valid_request = Request.from_url('https://example.com/valid')
     await rq_client.add_batch_of_requests([broken_request, valid_request])
@@ -524,6 +532,8 @@ async def test_broken_request_file_is_skipped(
     assert fetched_request is not None
     assert fetched_request.unique_key == valid_request.unique_key
     assert await rq_client.get_request(broken_request.unique_key) is None
+    await rq_client.mark_request_as_handled(fetched_request)
+    assert await rq_client.is_finished() is True
 
     assert expected_warning.format(path=request_path) in caplog.text
     assert f'Request file for "{broken_request.unique_key}" is missing or invalid, skipping.' in caplog.text
@@ -548,3 +558,191 @@ async def test_reopen_skips_broken_request_files(
     assert 'Failed to parse request file' in caplog.text
 
     await reopened_client.drop()
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(OSError('No space left on device'), id='write-error'),
+        pytest.param(asyncio.CancelledError(), id='cancelled'),
+    ],
+)
+@pytest.mark.parametrize('forefront', [pytest.param(False, id='regular'), pytest.param(True, id='forefront')])
+async def test_failed_add_keeps_request_out(
+    rq_client: FileSystemRequestQueueClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+    *,
+    forefront: bool,
+) -> None:
+    """A request whose file isn't written isn't counted and can be added again."""
+    written_request = Request.from_url('https://example.com/written')
+    failed_request = Request.from_url('https://example.com/failed')
+
+    with monkeypatch.context() as patched:
+        failing_write = AsyncMock(wraps=atomic_write, side_effect=[DEFAULT, error])
+        patched.setattr(_request_queue_client, 'atomic_write', failing_write)
+        with pytest.raises(type(error)):
+            await rq_client.add_batch_of_requests([written_request, failed_request], forefront=forefront)
+
+    metadata = await rq_client.get_metadata()
+    assert metadata.total_request_count == 1
+    assert metadata.pending_request_count == 1
+
+    response = await rq_client.add_batch_of_requests([failed_request], forefront=forefront)
+    assert response.processed_requests[0].was_already_present is False
+
+    fetched_keys = set()
+    while (request := await rq_client.fetch_next_request()) is not None:
+        fetched_keys.add(request.unique_key)
+    assert fetched_keys == {written_request.unique_key, failed_request.unique_key}
+
+
+@pytest.mark.parametrize('forefront', [pytest.param(False, id='regular'), pytest.param(True, id='forefront')])
+async def test_fetch_drops_request_without_file(rq_client: FileSystemRequestQueueClient, *, forefront: bool) -> None:
+    """A pending request without a file isn't counted, doesn't keep the queue from finishing and can be added again."""
+    request = Request.from_url('https://example.com')
+    await rq_client.add_batch_of_requests([request], forefront=forefront)
+    rq_client._get_request_path(request.unique_key).unlink()
+
+    # This check caches the `is_empty` result, which the drop has to invalidate.
+    assert await rq_client.is_finished() is False
+    assert await rq_client.fetch_next_request() is None
+    assert await rq_client.is_finished() is True
+    metadata = await rq_client.get_metadata()
+    assert metadata.pending_request_count == 0
+    assert metadata.total_request_count == 0
+
+    response = await rq_client.add_batch_of_requests([request], forefront=forefront)
+    assert response.processed_requests[0].was_already_present is False
+    fetched_request = await rq_client.fetch_next_request()
+    assert fetched_request is not None
+    assert fetched_request.unique_key == request.unique_key
+
+
+@pytest.mark.parametrize(
+    ('forefront', 'expected_order'),
+    [
+        pytest.param(False, ['0', '2', '1'], id='regular'),
+        pytest.param(True, ['1', '2', '0'], id='forefront'),
+    ],
+)
+async def test_reopen_drops_request_without_file(
+    configuration: Configuration, caplog: pytest.LogCaptureFixture, expected_order: list[str], *, forefront: bool
+) -> None:
+    """Reopening an RQ logs and drops only the pending request without a file, so it can be added before a fetch."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='missing-file', configuration=configuration)
+    requests = [Request.from_url(f'https://example.com/{i}', unique_key=str(i)) for i in range(3)]
+    await client.add_batch_of_requests(requests, forefront=forefront)
+    await client._state.persist_state()
+    client._get_request_path('1').unlink()
+
+    reopened_client = await storage_client.create_rq_client(name='missing-file', configuration=configuration)
+    assert 'Request file for "1" is missing or invalid, skipping.' in caplog.text
+    metadata = await reopened_client.get_metadata()
+    assert metadata.pending_request_count == 2
+    assert metadata.total_request_count == 2
+
+    response = await reopened_client.add_batch_of_requests([requests[1]], forefront=forefront)
+    assert response.processed_requests[0].was_already_present is False
+
+    fetched_keys = []
+    while (request := await reopened_client.fetch_next_request()) is not None:
+        fetched_keys.append(request.unique_key)
+    assert fetched_keys == expected_order
+
+
+async def test_reopen_keeps_unlisted_request(configuration: Configuration, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reopening an RQ keeps a pending request whose file is left out of the directory listing."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='unlisted-file', configuration=configuration)
+    request = Request.from_url('https://example.com')
+    await client.add_batch_of_requests([request])
+    await client._state.persist_state()
+
+    monkeypatch.setattr(type(client), '_get_request_files', AsyncMock(return_value=[]))
+    reopened_client = await storage_client.create_rq_client(name='unlisted-file', configuration=configuration)
+
+    fetched_request = await reopened_client.fetch_next_request()
+    assert fetched_request is not None
+    assert fetched_request.unique_key == request.unique_key
+
+
+async def test_open_by_id_with_relative_storage_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opening an RQ by ID finds its requests when the storage directory is a relative path."""
+    monkeypatch.chdir(tmp_path)
+    configuration = Configuration(storage_dir='./storage')
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='relative', configuration=configuration)
+    request = Request.from_url('https://example.com')
+    await client.add_batch_of_requests([request])
+
+    rq_id = (await client.get_metadata()).id
+    reopened_client = await storage_client.create_rq_client(id=rq_id, configuration=configuration)
+
+    fetched_request = await reopened_client.fetch_next_request()
+    assert fetched_request is not None
+    assert fetched_request.unique_key == request.unique_key
+
+
+@pytest.mark.parametrize(
+    ('open_by', 'legacy_id', 'expected_counts'),
+    [
+        pytest.param('id', None, (1, 2, 3), id='by-id'),
+        pytest.param('id', 'other-rq', (1, 1, 2), id='by-id-other-rq'),
+        pytest.param('name', None, (1, 1, 2), id='by-name'),
+    ],
+)
+async def test_open_with_requests_in_legacy_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    open_by: str,
+    legacy_id: str | None,
+    expected_counts: tuple[int, int, int],
+) -> None:
+    """Only opening an RQ by ID takes over its requests from the legacy path, and a handled copy always wins."""
+    monkeypatch.chdir(tmp_path)
+    configuration = Configuration(storage_dir='./storage')
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='relative', configuration=configuration)
+    rq_id = (await client.get_metadata()).id
+    legacy_path = client.path_to_rq.parent / client.path_to_rq
+    legacy_path.mkdir(parents=True)
+    (legacy_path / METADATA_FILENAME).write_text(json.dumps({'id': legacy_id or rq_id}), encoding='utf-8')
+
+    # Each file is a request key, its directory and whether the request is handled there.
+    for unique_key, directory, is_handled in [
+        ('crawled-by-id', client.path_to_rq, False),
+        ('crawled-by-id', legacy_path, True),
+        ('crawled-by-name', client.path_to_rq, True),
+        ('crawled-by-name', legacy_path, False),
+        ('legacy', legacy_path, False),
+    ]:
+        request = Request.from_url('https://example.com', unique_key=unique_key)
+        request.handled_at = datetime.now(timezone.utc) if is_handled else None
+        file_name = client._get_request_path(unique_key).name
+        (directory / file_name).write_text(request.model_dump_json(), encoding='utf-8')
+
+    open_kwargs = {'id': rq_id} if open_by == 'id' else {'name': 'relative'}
+    reopened_client = await storage_client.create_rq_client(**open_kwargs, configuration=configuration)
+
+    metadata = await reopened_client.get_metadata()
+    counts = (metadata.pending_request_count, metadata.handled_request_count, metadata.total_request_count)
+    assert counts == expected_counts
+
+
+async def test_reopen_after_crash_counts_handled_request_once(configuration: Configuration) -> None:
+    """A request handled after the last state save isn't counted as pending when the RQ is reopened."""
+    storage_client = FileSystemStorageClient()
+    client = await storage_client.create_rq_client(name='crashed', configuration=configuration)
+    await client.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(2)])
+    await client._state.persist_state()
+    request = await client.fetch_next_request()
+    assert request is not None
+    await client.mark_request_as_handled(request)
+
+    reopened_client = await storage_client.create_rq_client(name='crashed', configuration=configuration)
+    metadata = await reopened_client.get_metadata()
+    assert metadata.pending_request_count == 1
+    assert metadata.total_request_count == 2
