@@ -74,6 +74,7 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
         BasicCrawler._BasicCrawler__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         BasicCrawler._BasicCrawler__ids_in_use.clear()  # ty:ignore[missing-attribute] # Mangled attribute
         BasicCrawler._BasicCrawler__live_crawlers.clear()  # ty:ignore[missing-attribute] # Mangled attribute
+        BasicCrawler._BasicCrawler__started_crawlers.clear()  # ty:ignore[missing-attribute] # Mangled attribute
         _ordered_names._claimed_names.clear()
         _ordered_names._logger_once._seen.clear()
         SessionPool._SessionPool__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
