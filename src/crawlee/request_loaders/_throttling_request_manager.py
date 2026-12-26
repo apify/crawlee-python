@@ -45,8 +45,8 @@ TRequestManager = TypeVar('TRequestManager', bound=RequestManager)
 TRequestManager_co = TypeVar('TRequestManager_co', bound=RequestManager, covariant=True)
 """Covariant counterpart of `TRequestManager`, for protocols that only ever return a request manager."""
 
-_NEVER_THROTTLED = datetime.min.replace(tzinfo=UTC)
-"""Sentinel timestamp meaning one of a domain's throttle clocks has never been armed."""
+_NEVER_THROTTLED = float('-inf')
+"""Sentinel monotonic timestamp meaning one of a domain's throttle clocks has never been armed."""
 
 _MAX_BACKOFF_EXPONENT = 20
 """Highest exponent the 429 backoff doubles to. `max_delay` caps the delay far below this, while an unbounded exponent
@@ -480,11 +480,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         for domain in self._fetchable_domains():
             state = self._domain_states[domain]
             # Another call may have armed the domain while an earlier fetch of this call was suspended.
-            if datetime.now(UTC) < state.throttled_until:
+            if time.monotonic() < state.throttled_until:
                 continue
             # Armed before the fetch suspends, so a concurrent call can't dispatch to the domain in the same window.
             previous_crawl_delay_until = state.crawl_delay_until
-            state.apply_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
+            state.apply_crawl_delay(time.monotonic(), self._min_crawl_delay)
             armed_crawl_delay_until = state.crawl_delay_until
             request: Request | None = None
             try:
@@ -494,7 +494,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 # crawl-delay raised during the fetch still holds from the last dispatch.
                 if request is None and state.crawl_delay_until == armed_crawl_delay_until:
                     state.crawl_delay_until = previous_crawl_delay_until
-                    state.extend_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
+                    state.extend_crawl_delay(time.monotonic(), self._min_crawl_delay)
             if request is not None:
                 # Completions are routed by the request's domain, so a request in the store of another domain could
                 # never be marked as handled.
@@ -603,7 +603,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     async def _probe_readiness(self, inner: TRequestManager, *, skipped: set[str]) -> RequestSourceStatus:
         """Combine the readiness of `inner` and the sub-managers outside `skipped` into the status to report."""
-        now = datetime.now(UTC)
+        now = time.monotonic()
         dispatchable: list[str] = []
         cooling: list[str] = []
         candidates: list[str] = []
@@ -632,7 +632,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         cooling_statuses = await asyncio.gather(*(self._probe_domain(domain) for domain in cooling))
 
-        ready_at = min(
+        earliest_cooldown_end = min(
             (
                 self._domain_states[domain].throttled_until
                 for domain, readiness in zip(cooling, cooling_statuses, strict=True)
@@ -642,8 +642,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         )
 
         # A domain waiting out a cooldown with work left will still make progress, so the crawl isn't stuck yet.
-        if ready_at is not None:
-            return join_request_source_statuses(probed, WaitingStatus(ready_at=ready_at))
+        # Cooldown deadlines are monotonic; `ready_at` is a wall-clock instant, so convert the remaining wait.
+        if earliest_cooldown_end is not None:
+            return join_request_source_statuses(probed, WaitingStatus(ready_at=datetime.now(UTC) + timedelta(seconds=earliest_cooldown_end - time.monotonic())))
 
         candidate_statuses = await asyncio.gather(*(self._probe_domain(domain) for domain in candidates))
         stalled = [
@@ -659,7 +660,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         if stalled:
             summary = ', '.join(
-                f'"{domain}" ({(now - since).total_seconds():.0f}s)'
+                f'"{domain}" ({(now - since):.0f}s)'
                 for domain in stalled
                 if (since := self._domain_states[domain].rate_limited_since) is not None
             )
@@ -741,7 +742,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         if state is None:
             return False
 
-        now = datetime.now(UTC)
+        now = time.monotonic()
 
         state.last_rate_limited_at = now
         if state.rate_limited_since is None:
@@ -802,7 +803,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         if state.crawl_delay is None or interval > state.crawl_delay:
             state.crawl_delay = interval
-            state.extend_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
+            state.extend_crawl_delay(time.monotonic(), self._min_crawl_delay)
             logger.debug('Set crawl-delay for domain "%s" to %.1fs', state.domain, interval.total_seconds())
 
         return True
@@ -1034,7 +1035,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 return None
 
             state = self._get_domain_state(request.url)
-            if state is None or datetime.now(UTC) >= state.throttled_until:
+            if state is None or time.monotonic() >= state.throttled_until:
                 return request
 
             await self._migrate_to_sub_manager(request, inner)
@@ -1081,7 +1082,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     def _fetchable_domains(self) -> list[str]:
         """Return the domains with a sub-manager that are neither exhausted nor in a cooldown, longest-overdue first."""
-        now = datetime.now(UTC)
+        now = time.monotonic()
         available = [
             domain
             for domain, state in self._domain_states.items()
@@ -1109,7 +1110,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         """Record a dispatch to the domain and arm its crawl-delay or `min_crawl_delay`, whichever is longer."""
         state = self._domain_states.get(domain)
         if state is not None:
-            now = datetime.now(UTC)
+            now = time.monotonic()
             state.last_dispatched_at = now
             state.apply_crawl_delay(now, self._min_crawl_delay)
 
@@ -1160,15 +1161,15 @@ class _DomainState:
     domain: str
     """The domain being tracked."""
 
-    backoff_until: datetime = _NEVER_THROTTLED
+    backoff_until: float = _NEVER_THROTTLED
     """Earliest time the next request is allowed by the 429 backoff. Kept apart from `crawl_delay_until`, which is
     armed on every dispatch and would otherwise pass for an active backoff.
     """
 
-    crawl_delay_until: datetime = _NEVER_THROTTLED
+    crawl_delay_until: float = _NEVER_THROTTLED
     """Earliest time the next request is allowed by the domain's crawl-delay."""
 
-    backoff_decays_at: datetime = _NEVER_THROTTLED
+    backoff_decays_at: float = _NEVER_THROTTLED
     """Time after which an incoming 429 is treated as a fresh burst rather than a continuation of the current one."""
 
     backoff_delay: timedelta = timedelta(0)
@@ -1180,55 +1181,55 @@ class _DomainState:
     crawl_delay: timedelta | None = None
     """Minimum interval between requests the domain declared, such as a robots.txt crawl-delay."""
 
-    last_dispatched_at: datetime | None = None
+    last_dispatched_at: float | None = None
     """Time of the most recent request dispatched to the domain, from which a raised crawl-delay is held."""
 
-    rate_limited_since: datetime | None = None
+    rate_limited_since: float | None = None
     """Time of the first 429 since the domain last completed a request."""
 
-    last_rate_limited_at: datetime | None = None
+    last_rate_limited_at: float | None = None
     """Time of the most recent 429 from the domain."""
 
     @property
-    def throttled_until(self) -> datetime:
+    def throttled_until(self) -> float:
         """Earliest time the next request to this domain is allowed by either of its two independent clocks."""
         return max(self.backoff_until, self.crawl_delay_until)
 
-    def apply_backoff(self, now: datetime, delay: timedelta) -> None:
+    def apply_backoff(self, now: float, delay: timedelta) -> None:
         """Block the domain for `delay`.
 
         If no 429 arrives for another `delay` after the domain becomes dispatchable again, the exponent resets.
         """
-        self.backoff_until = now + delay
+        self.backoff_until = now + delay.total_seconds()
         self.backoff_delay = delay
         # The quiet period runs from the moment the domain becomes dispatchable again, not from `backoff_until`. A
         # crawl-delay longer than `delay` sets the retry cadence, and measuring from `backoff_until` would expire the
         # window before the domain is even retried, making every 429 look like a fresh burst.
-        self.backoff_decays_at = self.throttled_until + delay
+        self.backoff_decays_at = self.throttled_until + delay.total_seconds()
 
-    def is_stall_candidate(self, now: datetime, window: timedelta) -> bool:
+    def is_stall_candidate(self, now: float, window: timedelta) -> bool:
         """Check whether the domain still rate-limits us and has rate-limited every request for longer than `window`."""
         since = self.rate_limited_since
         last = self.last_rate_limited_at
-        return since is not None and last is not None and now - last <= window and now - since > window
+        return since is not None and last is not None and now - last <= window.total_seconds() and now - since > window.total_seconds()
 
-    def apply_crawl_delay(self, now: datetime, min_crawl_delay: timedelta) -> None:
+    def apply_crawl_delay(self, now: float, min_crawl_delay: timedelta) -> None:
         """Block the domain for its crawl-delay or `min_crawl_delay`, whichever is longer."""
         delay = max(self.crawl_delay or timedelta(0), min_crawl_delay)
         if delay > timedelta(0):
-            self.crawl_delay_until = now + delay
+            self.crawl_delay_until = now + delay.total_seconds()
 
-    def extend_crawl_delay(self, now: datetime, min_crawl_delay: timedelta) -> None:
+    def extend_crawl_delay(self, now: float, min_crawl_delay: timedelta) -> None:
         """Block the domain for its crawl-delay or `min_crawl_delay` from the last dispatch, if that ends later.
 
         A 429 run that hasn't decayed yet then lasts for another backoff delay after that hold ends.
         """
         delay = max(self.crawl_delay or timedelta(0), min_crawl_delay)
         if self.last_dispatched_at is not None and delay > timedelta(0):
-            held_until = self.last_dispatched_at + delay
+            held_until = self.last_dispatched_at + delay.total_seconds()
             self.crawl_delay_until = max(self.crawl_delay_until, held_until)
             if now < self.backoff_decays_at:
-                self.backoff_decays_at = max(self.backoff_decays_at, held_until + self.backoff_delay)
+                self.backoff_decays_at = max(self.backoff_decays_at, held_until + self.backoff_delay.total_seconds())
 
     def reset_throttling(self) -> None:
         """Clear the transient throttle state."""
