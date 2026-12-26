@@ -68,12 +68,13 @@ class SharedTimeout:
         if self._active_timeout is None or self._activation_timestamp is None:
             raise RuntimeError('Logic error')
 
-        await self._active_timeout.__aexit__(exc_type, exc_value, exc_traceback)
-        elapsed = time.monotonic() - self._activation_timestamp
-        self._remaining_timeout = self._remaining_timeout - timedelta(seconds=elapsed)
-
-        self._active_timeout = None
-        self._activation_timestamp = None
+        try:
+            await self._active_timeout.__aexit__(exc_type, exc_value, exc_traceback)
+        finally:
+            elapsed = time.monotonic() - self._activation_timestamp
+            self._remaining_timeout -= timedelta(seconds=elapsed)
+            self._active_timeout = None
+            self._activation_timestamp = None
 
 
 def format_duration(duration: timedelta | None) -> str:

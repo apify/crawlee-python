@@ -30,6 +30,11 @@ async def test_shared_timeout_expires() -> None:
         async with shared_timeout:
             await asyncio.sleep(10)
 
+    # The first context has exited. The next use must still see the exhausted budget.
+    with pytest.raises(asyncio.TimeoutError):
+        async with shared_timeout:
+            await asyncio.sleep(10)
+
 
 async def test_shared_timeout_cannot_be_nested() -> None:
     timeout_duration = timedelta(seconds=1)
