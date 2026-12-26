@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import gc
 import json
 import logging
 import os
@@ -10,6 +11,7 @@ import re
 import signal
 import sys
 import time
+import weakref
 from asyncio import Future
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -2769,6 +2771,147 @@ async def test_context_use_state_crawlers_own_state() -> None:
     kvs = await KeyValueStore.open()
     assert await kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_0') == {'urls': ['https://a.com']}
     assert await kvs.get_value(f'{BasicCrawler._CRAWLEE_STATE_KEY}_1') == {'urls': ['https://b.com']}
+
+
+@pytest.fixture
+def restart(monkeypatch: pytest.MonkeyPatch, prepare_test_env: Callable[[], None]) -> Callable[[], None]:
+    """Return a function that forgets what this process created, but keeps the stored records."""
+    monkeypatch.setenv('CRAWLEE_PURGE_ON_START', 'false')
+    prepare_test_env()
+    return prepare_test_env
+
+
+def crawler_with_route(label: str) -> BasicCrawler:
+    crawler = BasicCrawler()
+    crawler.router.handler(label)(AsyncMock())
+    return crawler
+
+
+async def test_use_state_refuses_state_of_another_crawler_after_restart(restart: Callable[[], None]) -> None:
+    """A crawler that gets the creation index of another one doesn't load the state of that one."""
+    listing = crawler_with_route('LIST')
+    detail = crawler_with_route('DETAIL')
+    (await listing.use_state())['page'] = 5
+    await detail.use_state()
+    await (await listing.get_key_value_store()).persist_autosaved_values()
+
+    restart()
+    detail = crawler_with_route('DETAIL')
+
+    with pytest.raises(CriticalError, match=r'"CRAWLEE_STATE_0" belongs to the .* routes \[LIST\], not to'):
+        await detail.use_state()
+
+    kvs = await detail.get_key_value_store()
+    assert await kvs.get_value('CRAWLEE_STATE_0') == {'page': 5}
+
+
+async def test_use_state_refuses_new_state_to_crawler_that_had_one_before_restart(restart: Callable[[], None]) -> None:
+    """A crawler whose creation index changed doesn't start with an empty state."""
+    BasicCrawler()
+    await crawler_with_route('LIST').use_state()
+
+    restart()
+
+    with pytest.raises(CriticalError, match=r'would use a new "CRAWLEE_STATE_0" instead of its own "CRAWLEE_STATE_1"'):
+        await crawler_with_route('LIST').use_state()
+
+
+async def test_use_state_loads_state_of_same_crawlers_after_restart(restart: Callable[[], None]) -> None:
+    """Crawlers created in the same order find their states again, whichever of them asks first."""
+    for label in ('LIST', 'DETAIL'):
+        crawler = crawler_with_route(label)
+        (await crawler.use_state())['label'] = label
+    await (await crawler.get_key_value_store()).persist_autosaved_values()
+
+    restart()
+    listing, detail = crawler_with_route('LIST'), crawler_with_route('DETAIL')
+
+    assert await detail.use_state() == {'label': 'DETAIL'}
+    assert await listing.use_state() == {'label': 'LIST'}
+
+
+async def test_use_state_with_explicit_ids_ignores_creation_order(restart: Callable[[], None]) -> None:
+    first, second = BasicCrawler(id='first'), BasicCrawler(id='second')
+    (await first.use_state())['id'] = 'first'
+    (await second.use_state())['id'] = 'second'
+    kvs = await first.get_key_value_store()
+    await kvs.persist_autosaved_values()
+    assert await kvs.get_value('CRAWLEE_PERSISTENCE_OWNERS') is None
+
+    restart()
+
+    assert await BasicCrawler(id='second').use_state() == {'id': 'second'}
+
+
+async def test_use_state_warns_about_crawlers_it_cannot_tell_apart(caplog: pytest.LogCaptureFixture) -> None:
+    """Identical crawlers only get a warning, once."""
+
+    def count_warnings() -> int:
+        return sum('cannot tell them apart' in record.getMessage() for record in caplog.records)
+
+    first, second, third = [BasicCrawler() for _ in range(3)]
+    await first.use_state()
+    await first.use_state()
+    assert count_warnings() == 0
+
+    await second.use_state()
+    await third.use_state()
+    assert count_warnings() == 1
+
+
+async def test_use_state_accepts_new_state_when_unclaimed_one_can_belong_to_twin(
+    restart: Callable[[], None], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A new state isn't refused while an identical crawler may still ask for the one from before the restart."""
+    (await BasicCrawler().use_state())['id'] = 'first'
+    await (await KeyValueStore.open()).persist_autosaved_values()
+
+    restart()
+    first, second = BasicCrawler(), BasicCrawler()
+
+    assert await second.use_state() == {}
+    assert await first.use_state() == {'id': 'first'}
+    assert 'cannot tell them apart' in caplog.text
+
+
+def test_use_state_accepts_new_state_after_finished_twin_was_collected(restart: Callable[[], None]) -> None:
+    """A crawler that had nothing left to do after a restart still counts as the owner of its state."""
+
+    async def use_state() -> dict[str, Any]:
+        return dict(await BasicCrawler().use_state())
+
+    async def run_finished_crawler() -> weakref.ref[BasicCrawler]:
+        crawler = BasicCrawler()
+        await crawler.run()
+        return weakref.ref(crawler)
+
+    asyncio.run(use_state())
+
+    restart()
+    # In an event loop of its own, since timers left in the loop of a run keep the crawler alive for a while.
+    crawler_ref = asyncio.run(run_finished_crawler())
+    gc.collect()
+    assert crawler_ref() is None
+
+    assert asyncio.run(use_state()) == {}
+
+
+async def test_use_state_of_another_crawler_ends_the_run(restart: Callable[[], None]) -> None:
+    """The run ends with an error that explains what to do, and leaves the requests in the queue for the next one."""
+    await crawler_with_route('LIST').use_state()
+
+    restart()
+    crawler = BasicCrawler(max_request_retries=0)
+
+    @crawler.router.handler('DETAIL')
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.use_state()
+
+    with pytest.raises(CriticalError, match='Give each crawler a unique `id`'):
+        await crawler.run([Request.from_url('https://a.placeholder.com', label='DETAIL')])
+
+    assert crawler.statistics.state.requests_failed == 0
+    assert await (await crawler.get_request_manager()).get_pending_count() == 1
 
 
 @pytest.mark.parametrize(
