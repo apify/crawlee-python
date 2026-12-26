@@ -199,17 +199,31 @@ def test_ignore_tls_errors_default_verifies() -> None:
 
 
 @pytest.mark.parametrize(
-    ('browser_new_context_options', 'expected_warnings'),
+    ('plugin_options', 'expected_warnings'),
     [
-        pytest.param(None, 1, id='pages-verify'),
-        pytest.param({'ignore_https_errors': True}, 0, id='pages-ignore'),
+        pytest.param({}, 1, id='pages-verify'),
+        pytest.param({'browser_new_context_options': {'ignore_https_errors': True}}, 0, id='context-options-ignore'),
+        pytest.param({'browser_launch_options': {'ignore_https_errors': True}}, 0, id='launch-options-ignore'),
+        pytest.param(
+            {'browser_launch_options': {'ignore_https_errors': True}, 'use_incognito_pages': True},
+            1,
+            id='launch-options-with-incognito-pages',
+        ),
+        pytest.param(
+            {
+                'browser_launch_options': {'ignore_https_errors': True},
+                'browser_new_context_options': {'ignore_https_errors': False},
+            },
+            1,
+            id='context-options-verify-over-launch-options',
+        ),
     ],
 )
 def test_ignore_tls_errors_with_browser_pool(
-    caplog: pytest.LogCaptureFixture, browser_new_context_options: dict[str, Any] | None, expected_warnings: int
+    caplog: pytest.LogCaptureFixture, plugin_options: dict[str, Any], expected_warnings: int
 ) -> None:
     """Test that `ignore_tls_errors` reaches the HTTP client with a browser pool, whose pages keep their own setting."""
-    plugin = PlaywrightBrowserPlugin(browser_new_context_options=browser_new_context_options)
+    plugin = PlaywrightBrowserPlugin(**plugin_options)
 
     with caplog.at_level(logging.WARNING, logger='crawlee'):
         crawler = PlaywrightCrawler(browser_pool=BrowserPool(plugins=[plugin]), ignore_tls_errors=True)
@@ -218,3 +232,17 @@ def test_ignore_tls_errors_with_browser_pool(
     assert crawler._http_client._ignore_tls_errors is True
     warnings = [record for record in caplog.records if '`ignore_tls_errors` option does not apply' in record.message]
     assert len(warnings) == expected_warnings
+
+
+def test_ignore_tls_errors_warns_when_one_plugin_verifies(caplog: pytest.LogCaptureFixture) -> None:
+    """Test that the warning is logged once for a browser pool in which only some plugins ignore HTTPS errors."""
+    plugins = [
+        PlaywrightBrowserPlugin(browser_new_context_options={'ignore_https_errors': True}),
+        PlaywrightBrowserPlugin(),
+    ]
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        PlaywrightCrawler(browser_pool=BrowserPool(plugins=plugins), ignore_tls_errors=True)
+
+    warnings = [record for record in caplog.records if '`ignore_tls_errors` option does not apply' in record.message]
+    assert len(warnings) == 1

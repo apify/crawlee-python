@@ -32,7 +32,10 @@ from crawlee.crawlers import (
 )
 from crawlee.crawlers._beautifulsoup._beautifulsoup_parser import BeautifulSoupParser
 from crawlee.crawlers._parsel._parsel_parser import ParselParser
-from crawlee.crawlers._playwright._playwright_crawler import _PlaywrightCrawlerAdditionalOptions
+from crawlee.crawlers._playwright._playwright_crawler import (
+    _pages_ignore_tls_errors,
+    _PlaywrightCrawlerAdditionalOptions,
+)
 from crawlee.errors import (
     ContextPipelineInitializationError,
     ContextPipelineInterruptedError,
@@ -225,7 +228,7 @@ class AdaptivePlaywrightCrawler(
                 sub crawler. The certificates are verified by default. The option applies to the robots.txt requests
                 too, but not to `context.send_request`. The pages of a `browser_pool` in
                 `playwright_crawler_specific_kwargs` follow `ignore_https_errors` in the `browser_new_context_options`
-                of the pool's plugins.
+                of the pool's plugins, or in their `browser_launch_options` when they don't use incognito pages.
             statistics: A custom `Statistics` instance, allowing the use of non-default configuration. Its state model
                 is `AdaptivePlaywrightCrawlerStatisticState` or a subclass of it. The crawler enters it on every run, so
                 don't enter it yourself.
@@ -343,6 +346,14 @@ class AdaptivePlaywrightCrawler(
             for sub_crawler in sub_crawlers:
                 sub_crawler._release_id()  # noqa: SLF001
             raise
+
+        # The browser sub crawler logs only errors, so its warning about the pages of a `browser_pool` isn't shown.
+        if ignore_tls_errors and not _pages_ignore_tls_errors(playwright_crawler._browser_pool):  # noqa: SLF001
+            self._logger.warning(
+                'The `ignore_tls_errors` option does not apply to the pages of the `browser_pool` in '
+                '`playwright_crawler_specific_kwargs`. To ignore their TLS errors, set `ignore_https_errors` in the '
+                '`browser_new_context_options` of its plugins.'
+            )
 
         # Register pre navigation hooks on sub crawlers
         self._pre_navigation_hooks = list[Callable[[AdaptivePlaywrightPreNavCrawlingContext], Awaitable[None]]]()

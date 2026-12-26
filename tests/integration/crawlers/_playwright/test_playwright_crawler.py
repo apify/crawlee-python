@@ -2031,6 +2031,40 @@ async def test_ignore_tls_errors_not_applied_to_send_request_of_other_client(
     assert stats.requests_failed == 0
 
 
+@pytest.mark.parametrize(
+    ('plugin_options', 'expected_handled'),
+    [
+        pytest.param({}, False, id='pages-verify'),
+        pytest.param({'browser_new_context_options': {'ignore_https_errors': True}}, True, id='context-options'),
+        pytest.param({'browser_launch_options': {'ignore_https_errors': True}}, True, id='launch-options'),
+    ],
+)
+async def test_ignore_tls_errors_with_browser_pool(
+    *,
+    https_server_url: URL,
+    caplog: pytest.LogCaptureFixture,
+    plugin_options: dict[str, Any],
+    expected_handled: bool,
+) -> None:
+    """Test that the pages of a browser pool follow its own options, and the crawler warns only when they verify."""
+    handler_call = Mock()
+
+    async with BrowserPool(plugins=[PlaywrightBrowserPlugin(**plugin_options)]) as browser_pool:
+        with caplog.at_level(logging.WARNING, logger='crawlee'):
+            crawler = PlaywrightCrawler(browser_pool=browser_pool, ignore_tls_errors=True, max_request_retries=0)
+
+        @crawler.router.default_handler
+        async def request_handler(context: PlaywrightCrawlingContext) -> None:
+            handler_call(status=context.response.status)
+
+        stats = await crawler.run([str(https_server_url)])
+
+    assert handler_call.call_args_list == ([mock.call(status=200)] if expected_handled else [])
+    assert stats.requests_failed == int(not expected_handled)
+    warnings = [record for record in caplog.records if '`ignore_tls_errors` option does not apply' in record.message]
+    assert len(warnings) == int(not expected_handled)
+
+
 async def test_ignore_tls_errors_applies_to_robots_txt(https_server_url: URL) -> None:
     """Test that `ignore_tls_errors` lets the crawler read robots.txt behind a self-signed certificate."""
     crawler = PlaywrightCrawler(ignore_tls_errors=True, respect_robots_txt_file=True, max_request_retries=0)
