@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
 from datetime import timedelta
 from logging import getLogger
@@ -61,6 +62,9 @@ class RequestManagerTandem(RequestManager):
     In this scenario, the contents of the "loader" get transferred into the "manager", allowing processing the requests
     from both sources and also enqueueing new requests (not possible with plain `RequestManager`).
     """
+
+    _MAX_SKIP_DURATION = timedelta(seconds=10)
+    """How long one fetch keeps skipping loader requests that the manager has already handled."""
 
     def __init__(self, request_loader: RequestLoader, request_manager: RequestManager) -> None:
         self._read_only_loader = request_loader
@@ -149,6 +153,7 @@ class RequestManagerTandem(RequestManager):
         if not request:
             return await self._read_write_manager.fetch_next_request()
 
+        skip_deadline = time.monotonic() + self._MAX_SKIP_DURATION.total_seconds()
         with self._transfers:
             while request:
                 try:
@@ -162,6 +167,11 @@ class RequestManagerTandem(RequestManager):
                     raise
 
                 if processed is None or not processed.was_already_handled:
+                    break
+
+                # A resumed crawl can start with any number of handled requests, and the caller may limit the time of a
+                # fetch, so the next fetches skip the rest.
+                if time.monotonic() >= skip_deadline:
                     break
 
                 # The manager doesn't return a request it has already handled, so the loader's next one takes its place.
