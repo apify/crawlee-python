@@ -6,6 +6,16 @@ description: Breaking changes and migration guide for upgrading from Crawlee for
 
 This page summarizes the breaking changes between Crawlee for Python v1 and v2.
 
+## Upgrade with an AI coding tool
+
+The Crawlee CLI prints a migration prompt for an AI coding agent. Run it in your project directory and pass the output to your agent:
+
+```bash
+uvx 'crawlee[cli]' upgrade
+```
+
+The CLI reads the Crawlee version from your `pyproject.toml` or requirements file and links this guide for each major version to upgrade through. Use `--from` and `--to` to choose the versions yourself.
+
 ## Python version support
 
 We drop support for Python 3.10, which reached its end of life in October 2026. The minimum supported version is now Python 3.11.
