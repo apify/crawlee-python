@@ -50,8 +50,8 @@ def test_from_url_keeps_crawlee_data_when_supplied() -> None:
         pytest.param(None, id='none'),
         pytest.param(b'', id='empty'),
         pytest.param(b'{"key": "value"}', id='json'),
-        pytest.param('caf\u00e9'.encode(), id='utf-8-text'),
-        pytest.param('caf\u00e9'.encode('latin-1'), id='latin-1-text'),
+        pytest.param('\u00e9clair'.encode(), id='utf-8-text'),
+        pytest.param('\u00e9clair'.encode('latin-1'), id='latin-1-text'),
         pytest.param(bytes(range(256)), id='all-byte-values'),
         pytest.param(b'__crawlee_base64__:gP8=', id='text-that-looks-encoded'),
         pytest.param(b'__crawlee_base64__:not base64', id='text-with-prefix-only'),
@@ -68,9 +68,9 @@ def test_payload_survives_serialization(payload: bytes | None) -> None:
 
 def test_text_payload_is_serialized_as_plain_text() -> None:
     """Verify that a UTF-8 payload is stored as readable text, the same as in the older versions."""
-    request = Request.from_url('https://example.com', method='POST', payload='name=caf\u00e9')
+    request = Request.from_url('https://example.com', method='POST', payload='name=\u00e9clair')
 
-    assert request.model_dump()['payload'] == 'name=caf\u00e9'
+    assert request.model_dump()['payload'] == 'name=\u00e9clair'
 
 
 @pytest.mark.parametrize(
@@ -93,7 +93,7 @@ def test_string_payload_from_model_copy_survives_serialization(payload: str) -> 
     [
         pytest.param('name=value', id='text'),
         pytest.param('__crawlee_base64__:some text', id='prefix-without-base64'),
-        pytest.param('__crawlee_base64__:caf\u00e9', id='prefix-with-non-ascii-text'),
+        pytest.param('__crawlee_base64__:\u00e9clair', id='prefix-with-non-ascii-text'),
     ],
 )
 def test_stored_text_payload_is_loaded_unchanged(stored_payload: str) -> None:

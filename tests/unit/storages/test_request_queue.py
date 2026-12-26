@@ -1661,8 +1661,8 @@ async def test_request_with_noascii_chars(rq: RequestQueue) -> None:
     'payload',
     [
         pytest.param(b'\x89PNG\r\n\x1a\n\x00\xff', id='binary'),
-        pytest.param('name=caf\u00e9'.encode('latin-1'), id='latin-1-text'),
-        pytest.param('name=caf\u00e9'.encode(), id='utf-8-text'),
+        pytest.param('name=\u00e9clair'.encode('latin-1'), id='latin-1-text'),
+        pytest.param('name=\u00e9clair'.encode(), id='utf-8-text'),
     ],
 )
 async def test_request_payload_is_preserved(rq: RequestQueue, payload: bytes) -> None:
