@@ -257,7 +257,7 @@ async def test_domain_matching_is_case_insensitive(
     clock = MagicMock(monotonic=Mock(return_value=MONOTONIC_START))
     monkeypatch.setattr(f'{MANAGER_MODULE}.time', clock)
     manager.record_pacing_signal(RateLimitedSignal('https://Example.Com/page2'))
-    assert manager._domain_states['example.com'].throttled_until > time.monotonic()
+    assert manager._domain_states['example.com'].throttled_until > MONOTONIC_START
 
 
 @pytest.mark.parametrize(
@@ -526,7 +526,7 @@ async def test_retry_after_exceeding_max_delay_logs_warning(
     url = f'https://{THROTTLED_DOMAIN}/page1'
 
     with caplog.at_level('WARNING', logger='crawlee.request_loaders._throttling_request_manager'):
-        manager.record_pacing_signal(RateLimitedSignal(url, wait=manager._max_delay + 240))
+        manager.record_pacing_signal(RateLimitedSignal(url, wait=manager._max_delay + timedelta(seconds=240)))
 
     state = manager._domain_states[THROTTLED_DOMAIN]
     actual_delay = state.throttled_until - datetime.now(UTC)
@@ -786,7 +786,7 @@ async def test_backoff_escalates_under_a_long_crawl_delay(manager: ThrottlingReq
             # Dispatch as soon as both clocks allow it, then let the request come back 429.
             clock.monotonic.return_value = max(clock.monotonic.return_value, state.throttled_until)
             manager._mark_domain_dispatched(THROTTLED_DOMAIN)
-            clock.monotonic.return_value += latency
+            clock.monotonic.return_value += latency.total_seconds()
             manager.record_pacing_signal(RateLimitedSignal(url))
 
         assert state.consecutive_429_count == 5
@@ -814,15 +814,15 @@ async def test_raised_crawl_delay_keeps_backoff_run(
 
     with _frozen_clock() as clock:
         manager._mark_domain_dispatched(THROTTLED_DOMAIN)
-        clock.monotonic.return_value += latency
+        clock.monotonic.return_value += latency.total_seconds()
         manager.record_pacing_signal(RateLimitedSignal(url))
-        clock.monotonic.return_value += raised_after
+        clock.monotonic.return_value += raised_after.total_seconds()
         manager.record_pacing_signal(MinIntervalSignal(url, interval=timedelta(seconds=10), scope='hostname'))
 
         # The retry goes out once the raised crawl-delay allows it and comes back 429 too.
         clock.monotonic.return_value = max(clock.monotonic.return_value, state.throttled_until)
         manager._mark_domain_dispatched(THROTTLED_DOMAIN)
-        clock.monotonic.return_value += latency
+        clock.monotonic.return_value += latency.total_seconds()
         manager.record_pacing_signal(RateLimitedSignal(url))
 
         assert state.consecutive_429_count == expected_count
@@ -1351,6 +1351,8 @@ async def test_migration_unmarks_exhausted_domain(
 ) -> None:
     """A request moved from inner to a domain whose RQ reported `finished` is fetched once the cooldown ends."""
     url = f'https://{THROTTLED_DOMAIN}/page2'
+    clock = MagicMock(monotonic=Mock(return_value=MONOTONIC_START))
+    monkeypatch.setattr(f'{MANAGER_MODULE}.time', clock)
     manager.record_pacing_signal(
         MinIntervalSignal(f'https://{THROTTLED_DOMAIN}/', interval=timedelta(seconds=30), scope='hostname')
     )
@@ -2561,7 +2563,7 @@ async def test_stall_reported_after_window(manager: ThrottlingRequestManager[Req
 
     with _frozen_clock() as clock:
         manager.record_pacing_signal(RateLimitedSignal(url))
-        readiness = await manager.check_readiness()
+        ready_at = CLOCK_START + timedelta(seconds=manager._domain_states[THROTTLED_DOMAIN].throttled_until - clock.monotonic.return_value)
         assert await manager.check_readiness() == WaitingStatus(ready_at=ready_at)
 
         clock.monotonic.return_value += manager._max_domain_stall.total_seconds() + 1
@@ -2596,7 +2598,7 @@ async def test_first_429_after_idle_not_stalled(manager: ThrottlingRequestManage
     with _frozen_clock() as clock:
         clock.monotonic.return_value += manager._max_domain_stall.total_seconds() * 2
         manager.record_pacing_signal(RateLimitedSignal(url))
-        readiness = await manager.check_readiness()
+        ready_at = CLOCK_START + timedelta(seconds=manager._domain_states[THROTTLED_DOMAIN].throttled_until - clock.monotonic.return_value)
         assert await manager.check_readiness() == WaitingStatus(ready_at=ready_at)
 
 
@@ -2639,7 +2641,7 @@ async def test_handled_request_clears_stall(
 
         await manager.mark_request_as_handled(request)
         assert not state.is_stall_candidate(clock.monotonic.return_value, manager._max_domain_stall)
-        readiness = await manager.check_readiness()
+        ready_at = CLOCK_START + timedelta(seconds=manager._domain_states[THROTTLED_DOMAIN].throttled_until - clock.monotonic.return_value)
         assert await manager.check_readiness() == WaitingStatus(ready_at=ready_at)
 
 
