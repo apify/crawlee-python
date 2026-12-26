@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NotRequired
 
+from redis.exceptions import RedisError
 from typing_extensions import override
 
 from crawlee import Request
@@ -160,6 +161,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self._reclaim_request_script: AsyncScript | None = None
         self._extend_lock_script: AsyncScript | None = None
         self._relock_script: AsyncScript | None = None
+        self._release_script: AsyncScript | None = None
         self._convert_list_queue_script: AsyncScript | None = None
 
         self._next_reclaim_stale: datetime | None = None
@@ -579,6 +581,29 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         )
         return extended == 1
 
+    async def _release_pending_fetch_cache(self) -> None:
+        """Put the prefetched requests that this client has not handed out back to the front of the queue.
+
+        If the release fails, the requests stay locked until their lock expires.
+        """
+        if self._release_script is None:
+            raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
+
+        if not self._pending_fetch_cache:
+            return
+
+        unique_keys = [cached_request.request.unique_key for cached_request in self._pending_fetch_cache]
+        self._pending_fetch_cache.clear()
+
+        try:
+            await self._release_script(
+                keys=[self._in_progress_key, self._queue_key],
+                args=[self.client_key, *unique_keys],
+                client=self.redis,
+            )
+        except RedisError as e:
+            logger.debug('Failed to release prefetched requests with error: %s', e)
+
     async def _load_scripts(self) -> None:
         """Ensure Lua scripts are loaded in Redis."""
         self._fetch_script = await self._create_script('atomic_fetch_request.lua')
@@ -587,6 +612,7 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         self._reclaim_request_script = await self._create_script('atomic_reclaim_request.lua')
         self._extend_lock_script = await self._create_script('extend_request_lock.lua')
         self._relock_script = await self._create_script('relock_request.lua')
+        self._release_script = await self._create_script('release_requests.lua')
         self._add_requests_script = await self._create_script('atomic_add_requests.lua')
         self._convert_list_queue_script = await self._create_script('convert_list_queue.lua')
 
