@@ -24,14 +24,19 @@ _BASE64_PAYLOAD_PREFIX = '__crawlee_base64__:'
 """Prefix of a serialized payload that holds base64-encoded bytes instead of the text itself."""
 
 
-def _serialize_payload(payload: HttpPayload | None) -> str | None:
+def _serialize_payload(payload: Any) -> Any:
     """Convert the payload to a string, because request storages and the Apify API keep it as one.
 
     Bytes that aren't valid UTF-8 are base64-encoded and marked with a prefix. A text payload that starts with that
-    prefix is encoded too, so `_deserialize_payload` always returns the original bytes.
+    prefix is encoded too, so `_deserialize_payload` always returns the original bytes. Values that are neither bytes
+    nor a string are left to Pydantic.
     """
-    if payload is None:
-        return None
+    # `model_copy(update=...)` doesn't validate the payload, so it can be a string here.
+    if isinstance(payload, str):
+        payload = payload.encode()
+
+    if not isinstance(payload, bytes):
+        return payload
 
     with suppress(UnicodeDecodeError):
         text = payload.decode()

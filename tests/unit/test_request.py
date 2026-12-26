@@ -74,10 +74,25 @@ def test_text_payload_is_serialized_as_plain_text() -> None:
 
 
 @pytest.mark.parametrize(
+    'payload',
+    [
+        pytest.param('\u00e9clair', id='text'),
+        pytest.param('__crawlee_base64__:gP8=', id='text-that-looks-encoded'),
+    ],
+)
+def test_string_payload_from_model_copy_survives_serialization(payload: str) -> None:
+    """Verify that a string payload set with `model_copy`, which skips validation, can be serialized."""
+    request = Request.from_url('https://example.com', method='POST').model_copy(update={'payload': payload})
+
+    assert Request.model_validate(request.model_dump()).payload == payload.encode()
+    assert Request.model_validate_json(request.model_dump_json()).payload == payload.encode()
+
+
+@pytest.mark.parametrize(
     'stored_payload',
     [
         pytest.param('name=value', id='text'),
-        pytest.param('__crawlee_base64__:not base64', id='prefix-without-base64'),
+        pytest.param('__crawlee_base64__:some text', id='prefix-without-base64'),
         pytest.param('__crawlee_base64__:caf\u00e9', id='prefix-with-non-ascii-text'),
     ],
 )
