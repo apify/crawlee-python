@@ -27,7 +27,7 @@ here was claimed before a restart."""
 _locks: WeakKeyDictionary[KeyValueStore, asyncio.Lock] = WeakKeyDictionary()
 
 
-async def claim_ordered_name(kvs: KeyValueStore, name: str, *, record: str, owner: str, has_live_twin: bool) -> None:
+async def claim_ordered_name(kvs: KeyValueStore, name: str, *, record: str, owner: str, has_twin: bool) -> None:
     """Record the owner of a key-value store record named by creation order, and check that it hasn't changed.
 
     Crawlers without an `id` name their records by creation order. A restarted script that creates them in a different
@@ -38,7 +38,7 @@ async def claim_ordered_name(kvs: KeyValueStore, name: str, *, record: str, owne
         name: The key of the record.
         record: What the record holds, for the error message.
         owner: Description of the owner, which stays the same after a restart.
-        has_live_twin: Whether another object in this process has the same description.
+        has_twin: Whether this process has, or had, another object with the same description.
 
     Raises:
         CriticalError: If the name belongs to another owner, or if the owner has another name from before a restart
@@ -58,8 +58,9 @@ async def claim_ordered_name(kvs: KeyValueStore, name: str, *, record: str, owne
             conflict = None
             if recorded is not None and recorded != owned_record:
                 conflict = f'"{name}" belongs to the {recorded}, not to the {owned_record}'
-            elif recorded is None and previous is not None and not has_live_twin:
-                # With a live twin, the twin may simply not have claimed the previous name yet.
+            elif recorded is None and previous is not None and not has_twin:
+                # With a twin, the previous name may belong to the twin, which hasn't claimed it, e.g. because it had
+                # nothing left to do after the restart.
                 conflict = f'the {owned_record} would use a new "{name}" instead of its own "{previous}"'
 
             if conflict is not None:
