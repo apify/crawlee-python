@@ -375,36 +375,29 @@ def test_configuration_file_converts_javascript_log_level(config_dir: Path, js_l
 
 
 @pytest.mark.parametrize(
-    ('js_key', 'js_value', 'field_name'),
+    ('js_key', 'js_value'),
     [
-        pytest.param('logLevel', 'LOUD', 'log_level', id='unknown-log-level'),
-        pytest.param('logLevel', 7, 'log_level', id='log-level-number-out-of-range'),
-        pytest.param('internalTimeoutMillis', 'soon', 'internal_timeout', id='timeout-not-a-number'),
-        pytest.param('persistStateIntervalMillis', True, 'persist_state_interval', id='interval-boolean'),
+        pytest.param('logLevel', 'LOUD', id='unknown-log-level'),
+        pytest.param('logLevel', 7, id='log-level-number-out-of-range'),
+        pytest.param('internalTimeoutMillis', 'soon', id='timeout-not-a-number'),
+        pytest.param('persistStateIntervalMillis', True, id='interval-boolean'),
     ],
 )
-def test_unconvertible_javascript_value_is_ignored_with_warning(
-    config_dir: Path, caplog: pytest.LogCaptureFixture, js_key: str, js_value: Any, field_name: str
-) -> None:
-    """A value under a JavaScript key that has no Python equivalent is ignored and a warning names the key."""
-    _write_configuration_file(config_dir, {js_key: js_value, 'storageDir': './js_storage'})
+def test_unconvertible_javascript_value_raises(config_dir: Path, js_key: str, js_value: Any) -> None:
+    """A value under a JavaScript key that has no Python equivalent fails validation with an error naming the key."""
+    _write_configuration_file(config_dir, {js_key: js_value})
 
-    with caplog.at_level(logging.WARNING, logger='crawlee.configuration'):
-        config = Configuration()
-
-    assert getattr(config, field_name) == Configuration.model_fields[field_name].default
-    assert config.storage_dir == './js_storage'
-    assert any(js_key in record.getMessage() for record in caplog.records)
+    with pytest.raises(ValidationError, match=js_key):
+        Configuration()
 
 
 def test_configuration_file_prefers_python_key_to_javascript_key(config_dir: Path) -> None:
     """When the file has both keys of a setting, the Python one wins, so a shared file can differ for Python."""
-    _write_configuration_file(config_dir, {'internalTimeoutMillis': 30000, 'internal_timeout': 10, 'logLevel': 'OFF'})
+    _write_configuration_file(config_dir, {'internalTimeoutMillis': 30000, 'internal_timeout': 10})
 
     config = Configuration()
 
     assert config.internal_timeout == timedelta(seconds=10)
-    assert config.log_level == 'CRITICAL'
 
 
 def test_environment_variable_overrides_javascript_key(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:

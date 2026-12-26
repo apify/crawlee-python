@@ -72,9 +72,9 @@ Keys that don't name a setting are ignored, so the file can also hold settings o
 The values under these keys mean what they mean in JavaScript:
 
 - The three `Millis` keys take milliseconds. That differs from a number under `internal_timeout`, which means seconds.
-- `logLevel` takes a level name or its JavaScript number, from `0` for `OFF` to `6` for `PERF`. The levels that Python doesn't have become the nearest level that logs at least as much: `OFF` becomes `CRITICAL`, `SOFT_FAIL` becomes `WARNING`, and `PERF` becomes `DEBUG`.
+- `logLevel` takes a level name or its JavaScript number, from `0` for `OFF` to `6` for `PERF`. The levels that Python doesn't have become the nearest Python level: `OFF` becomes `CRITICAL`, `SOFT_FAIL` becomes `WARNING`, and `PERF` becomes `DEBUG`, the most verbose one.
 
-A value under one of these four keys that can't be converted, such as an unknown log level, is ignored with a warning. When the file has both the JavaScript key and a Python name of the same setting, the Python name wins, so the two versions can use different values. The other JavaScript settings, such as `persistStorage`, are ignored.
+An invalid value under a JavaScript key, such as an unknown log level, raises a `ValidationError`, the same as under a Python name. When the file has both the JavaScript key and a Python name of the same setting, the Python name wins, so the two versions can use different values. The other JavaScript settings, such as `persistStorage`, are ignored.
 
 The file has to be plain JSON. Crawlee for JavaScript also accepts JSON5 syntax, such as comments and trailing commas, which makes the whole file unreadable for `Configuration`.
 

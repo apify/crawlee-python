@@ -6,7 +6,7 @@ from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, get_args
 
-from pydantic import AliasChoices, BeforeValidator, Field
+from pydantic import AliasChoices, BeforeValidator, Field, ValidationError
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
 
 from crawlee._types import LogLevel
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from typing import Self
 
     from pydantic.fields import FieldInfo
+    from pydantic_core import InitErrorDetails
 
 __all__ = ['Configuration']
 
@@ -347,8 +348,10 @@ def _select_field_values(settings_cls: type[BaseSettings], data: dict[str, Any])
     the field name, and the JavaScript key comes last. The returned keys are the first alias of each field, or its name
     if it has no alias, so they match regardless of `populate_by_name`.
 
-    A value under a JavaScript key is converted to what the field expects. If it can't be converted, the key is
-    ignored with a warning.
+    A value under a JavaScript key is converted to what the field expects.
+
+    Raises:
+        ValidationError: If a value under a JavaScript key can't be converted.
     """
     values_by_key = {key.lower(): value for key, value in data.items()}
     selected = dict[str, Any]()
@@ -372,8 +375,13 @@ def _select_field_values(settings_cls: type[BaseSettings], data: dict[str, Any])
             try:
                 value = convert(value)
             except ValueError as exc:
-                logger.warning('Ignoring the key `%s` of the configuration file, %s.', js_key, exc)
-                continue
+                error: InitErrorDetails = {
+                    'type': 'value_error',
+                    'loc': (js_key,),
+                    'input': value,
+                    'ctx': {'error': exc},
+                }
+                raise ValidationError.from_exception_data(settings_cls.__name__, [error]) from None
 
         selected[input_names[0]] = value
 
