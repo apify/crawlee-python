@@ -423,6 +423,40 @@ When no handler matches the label of a request and the router has no default han
 
 `BasicCrawlingContext` has a new required field, `extend_timeout`. If you build a crawling context yourself, such as in a test, pass it as well.
 
+## PydanticAI distillers keep more of the page
+
+`PydanticAiCleanHtmlDistiller` and `PydanticAiSkeletonDistiller` now show the model content that v1 left out or changed, so a page can cost more tokens:
+
+- The `noscript` elements are kept in the page body. Some pages have the real URL of a lazy-loaded image only there. In v1, they were removed with their content.
+- The `iframe`, `object`, `embed`, `applet` and `marquee` elements are kept. In v1, `applet` was removed, and only the content of the others was left, so a selector generated from it might not match the page.
+- The `source` elements are kept, and with them the `img` of a `picture`. The HTML parser nests the `img` inside the `source` before it, so in v1 the image was removed too.
+- The `link` elements with an `itemprop` or `property` attribute are kept in the page body. Some pages have values such as `availability` only there. In v1, all `link` elements were removed.
+- URLs that contain `data:` or `about:`, such as `/search?q=about:item`, and `javascript:` URLs are kept. In v1, they were replaced with an empty string. Inline `data:` URIs, such as base64 images, are still dropped.
+- Text attributes that start with `Data:`, such as `title="Data: 5 GB"`, are kept. In v1, they were taken for a `data:` URI and removed.
+- The `meta` elements with an `itemprop` attribute are kept in the `head` element too. In v1, only those in the page body were kept.
+- Page content in the `head` element is kept. The HTML parser puts it there when a page omits the `</head>` and `<body>` tags and the content starts with a tag such as `<main>`. In v1, it was removed.
+- The rest of a page is kept after an element nested more than 256 and up to 2,048 levels deep, or after a text over 10 MB. In v1, the HTML parser silently dropped it.
+- JSON scripts with a parameter in the type, such as `application/ld+json; charset=utf-8`, are kept. In v1, they were removed like other scripts.
+- `PydanticAiSkeletonDistiller` keeps the `template` elements in the page body, since selectors match inside them too.
+- `PydanticAiSkeletonDistiller` keeps every cell of a table row, and a repeated sibling that holds an element the ones before it don't have. In v1, only the first `keep_siblings` of them stayed, so the fourth column of a page or a table was missing. When the skeleton doesn't fit into `max_size` otherwise, they can still be collapsed.
+- `PydanticAiCleanHtmlDistiller` keeps `href`, `src` and absolute URLs in full, and its `max_attr_len` applies only to other values. In v1, a URL over 300 characters was cut, and the extracted field got the cut URL.
+- Whitespace at the end of `href` and `src` is dropped. In v1, it became a part of the URL, such as `/item%0A`. A `%20` at the end of a URL is dropped too.
+- `PydanticAiCleanHtmlDistiller` keeps the whitespace in `pre` and `textarea`.
+
+The first five changes also apply to `get_basic_http_cleaner()`. It also keeps `data:` URIs, attributes such as `onclick`, and other `link` elements except stylesheets, all of which the distillers drop themselves. To remove the elements from the first four changes as in v1, pass your own cleaner to the distiller:
+
+```python
+from crawlee.crawlers import PydanticAiCleanHtmlDistiller, get_basic_http_cleaner
+
+cleaner = get_basic_http_cleaner(
+    annoying_tags=True,
+    embedded=True,
+    kill_tags=['audio', 'canvas', 'noscript', 'source', 'svg', 'template', 'video'],
+    links=True,
+)
+distiller = PydanticAiCleanHtmlDistiller(cleaner=cleaner)
+```
+
 ## `context.html_to_text()` breaks lines at more elements and skips more content
 
 The `context.html_to_text()` helper of `BeautifulSoupCrawler` and `ParselCrawler` now follows the rules of `htmlToText` in Crawlee JS, so it can return different text for the same page:

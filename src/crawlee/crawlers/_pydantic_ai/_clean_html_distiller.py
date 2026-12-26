@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from logging import getLogger
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import lxml.html
 from typing_extensions import override
@@ -42,6 +43,28 @@ _SEMANTIC_ATTRS = frozenset(
     }
 )
 
+# Tags that belong to `<head>`. Any other child starts the page content, which the HTML parser puts there when a page
+# omits `</head>` and `<body>` and the content starts with a tag such as `<main>`.
+_HEAD_TAGS = frozenset({'base', 'link', 'meta', 'noscript', 'script', 'style', 'template', 'title'})
+
+# Attributes that always hold a URL.
+_URL_ATTRS = frozenset({'href', 'src'})
+
+# Whitespace after a URL, as lxml writes it when it serializes a page.
+_ESCAPED_WHITESPACE = ('%09', '%0A', '%0D', '%20')
+
+# Matches a value that is a single absolute URL, such as `data-src` or `content` of an `og:image` meta tag.
+_ABSOLUTE_URL_RE = re.compile(r'(?:https?:)?//\S+', re.IGNORECASE)
+
+# Matches the beginning of a `data:` URI up to its payload, but not a text such as `Data: 5 GB, calls: 100`.
+_DATA_URI_RE = re.compile(r'\s*data:(?:[\w.+-]+/[\w.+-]+)?(?:;[^,]*)?,', re.IGNORECASE)
+
+# Tags whose line breaks and indentation are part of the content.
+_PREFORMATTED_TAGS = ('pre', 'textarea')
+
+# Characters that can't be encoded, or that lxml refuses to write back to the tree.
+_INVALID_XML_CHARS_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+
 logger = getLogger(__name__)
 
 
@@ -68,6 +91,9 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
     ```
     """
 
+    _keep_full_urls: ClassVar[bool] = True
+    """Whether URLs are exempt from `max_attr_len`."""
+
     def __init__(
         self,
         *,
@@ -85,9 +111,11 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
         Args:
             cleaner: A custom `lxml_html_clean.Cleaner`.
             max_classes: How many class tokens to keep per element.
-            max_attr_len: Cap on attribute value length, in characters.
+            max_attr_len: Cap on attribute value length, in characters. It doesn't apply to `href`, `src` and absolute
+                URLs.
             max_json_len: Cap on JSON payload length, or `None` to keep in full.
-            keep_head: Whether to keep a reduced `<head>` containing `<title>`, semantic `<meta>` and JSON scripts.
+            keep_head: Whether to keep a reduced `<head>` containing `<title>`, semantic `<meta>` and JSON scripts. Page
+                content that the HTML parser puts into `<head>` is kept either way.
             max_size: Hard cap on the distilled document, in characters. When breached, the tail is dropped and
                 replaced with the truncation marker.
             pretty: Whether to pretty-print the serialized HTML.
@@ -112,9 +140,7 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
         if not html or not html.strip():
             return ''
 
-        tree = self._parse_and_clean(html)
-        self._reduce(tree)
-        distilled_html = self._serialize(tree)
+        distilled_html = self._distill_in_full(html)
 
         result = self._enforce_max_size(distilled_html, html)
 
@@ -122,21 +148,59 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
 
         return result
 
+    def _distill_in_full(self, html: str) -> str:
+        """Run the distillation passes without enforcing `max_size`.
+
+        Args:
+            html: The raw HTML markup.
+        """
+        tree = self._parse_and_clean(html)
+        self._reduce(tree)
+        return self._serialize(tree)
+
     def _parse_and_clean(self, html: str) -> HtmlElement:
         """Parse raw HTML and run the cleaning stage in place.
 
         Args:
             html: The raw HTML markup.
         """
-        tree = lxml.html.fromstring(html)
+        html = _INVALID_XML_CHARS_RE.sub(' ', html)
+
+        # Without `huge_tree`, the parser silently drops the rest of a deeply nested or very large page. The input is
+        # bytes, since lxml refuses a string with an XML declaration that names an encoding.
+        parser = lxml.html.HTMLParser(encoding='utf-8', huge_tree=True)
+        tree = lxml.html.fromstring(html.encode(), parser=parser)
+
+        self._drop_placeholder_attributes(tree)
 
         self._protect_json_scripts(tree)
 
+        images = list(tree.iter('image'))
+
         self._cleaner(tree)
+
+        # The cleaner renames `<image>` to `<img>`, which is serialized without the content nested inside it.
+        for image in images:
+            image.tag = 'image'
 
         self._unprotect_json_scripts(tree)
 
         return tree
+
+    def _drop_placeholder_attributes(self, tree: HtmlElement) -> None:
+        """Drop attributes whose name starts with `{`, such as an unrendered `{{attrs}}`.
+
+        Args:
+            tree: The parsed lxml tree.
+        """
+        for elem in tree.iter():
+            if not isinstance(elem.tag, str) or not any(name.startswith('{') for name in elem.attrib):
+                continue
+
+            # lxml reads `{` as the start of a namespace, so such an attribute can't be deleted by its name.
+            kept_attributes = {name: value for name, value in elem.attrib.items() if not name.startswith('{')}
+            elem.attrib.clear()
+            elem.attrib.update(kept_attributes)
 
     def _reduce(self, tree: HtmlElement) -> None:
         """Apply reduction passes to the cleaned tree in place.
@@ -145,12 +209,13 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
             tree: The cleaned lxml tree.
         """
         self._reduce_head(tree)
+        self._reduce_links(tree)
         self._filter_attributes(tree)
         self._truncate_json_scripts(tree)
         self._normalize_text(tree)
 
     def _reduce_head(self, tree: HtmlElement) -> None:
-        """Reduce `<head>` to its useful children, or drop it entirely.
+        """Reduce `<head>` to its useful children, or drop it, but keep the page content inside it.
 
         Args:
             tree: The lxml tree.
@@ -159,19 +224,32 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
         if head is None:
             return
 
-        if not self._keep_head:
-            head.getparent().remove(head)
-            return
-
         for child in head:
-            keep_child = (
+            # The page content starts here, so everything after it belongs to the page too.
+            if isinstance(child.tag, str) and child.tag not in _HEAD_TAGS:
+                break
+
+            is_useful_metadata = (
                 child.tag == 'title'
                 or self._is_json_script(child)
-                # meta with `name` or `property` carries structured data, everything else is noise.
-                or (child.tag == 'meta' and (child.get('name') or child.get('property')))
+                # meta with `name`, `property` or `itemprop` carries structured data, everything else is noise.
+                or (child.tag == 'meta' and (child.get('name') or child.get('property') or child.get('itemprop')))
             )
-            if not keep_child:
+            if not (self._keep_head and is_useful_metadata):
                 head.remove(child)
+
+        if not self._keep_head and len(head) == 0:
+            head.getparent().remove(head)
+
+    def _reduce_links(self, tree: HtmlElement) -> None:
+        """Drop `<link>` elements without structured data, such as preloads.
+
+        Args:
+            tree: The lxml tree.
+        """
+        for link in list(tree.iter('link')):
+            if not (link.get('itemprop') or link.get('property')):
+                link.drop_tree()
 
     def _filter_attributes(self, tree: HtmlElement) -> None:
         """Drop attributes outside the semantic allowlist, truncate long values.
@@ -188,9 +266,13 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
                     value = elem.attrib[name]
 
                     # Inline `data:` URIs (base64 images and the like) are pure noise for an LLM.
-                    if value.lstrip().lower().startswith('data:'):
+                    if self._is_data_uri(name, value):
                         del elem.attrib[name]
                         continue
+
+                    if name in _URL_ATTRS and value != self._strip_url(value):
+                        value = self._strip_url(value)
+                        elem.attrib[name] = value
 
                     if name == 'class':
                         kept_classes = ' '.join(value.split()[: self._max_classes])
@@ -198,10 +280,28 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
                             elem.attrib[name] = kept_classes
                         else:
                             del elem.attrib[name]
-                    elif len(value) > self._max_attr_len:
+                    elif len(value) > self._max_attr_len and not (self._keep_full_urls and self._is_url(name, value)):
                         elem.attrib[name] = f'{value[: self._max_attr_len]}{_TRUNCATION_MARKER}'
                 else:
                     del elem.attrib[name]
+
+    def _is_data_uri(self, name: str, value: str) -> bool:
+        """Check if the attribute holds an inline `data:` URI, which can be malformed in `href` and `src`."""
+        if name in _URL_ATTRS:
+            return value.lstrip().lower().startswith('data:')
+        return _DATA_URI_RE.match(value) is not None
+
+    def _strip_url(self, value: str) -> str:
+        """Drop the whitespace around a URL, also when it's escaped after the URL."""
+        url = value.strip()
+        end = len(url)
+        while url.endswith(_ESCAPED_WHITESPACE, 0, end):
+            end -= 3
+        return url[:end]
+
+    def _is_url(self, name: str, value: str) -> bool:
+        """Check if the attribute holds a single URL."""
+        return name in _URL_ATTRS or _ABSOLUTE_URL_RE.fullmatch(value) is not None
 
     def _truncate_json_scripts(self, tree: HtmlElement) -> None:
         """Cap JSON script payloads to `max_json_len` characters, when set.
@@ -213,21 +313,25 @@ class PydanticAiCleanHtmlDistiller(BasePydanticAiHtmlDistiller):
             return
         for elem in tree.iter('script'):
             if self._is_json_script(elem) and elem.text and len(elem.text) > self._max_json_len:
-                # Truncated JSON is invalid JSON, but the LLM only needs to see the key structure to anchor
-                # selectors or read top-level fields.
+                # Truncated JSON is invalid JSON, but its beginning is enough for the LLM to anchor selectors or read
+                # top-level fields.
                 elem.text = elem.text[: self._max_json_len] + _TRUNCATION_MARKER
 
     def _normalize_text(self, tree: HtmlElement) -> None:
-        """Collapse whitespace runs in text and tail content.
+        """Collapse whitespace runs in text and tail content, except inside preformatted tags.
 
         Args:
             tree: The lxml tree.
         """
+        preformatted = {child for elem in tree.iter(*_PREFORMATTED_TAGS) for child in elem.iterdescendants()}
+
         for elem in tree.iter():
-            if not isinstance(elem.tag, str):
+            if elem in preformatted:
                 continue
 
-            if elem.text and not self._is_json_script(elem):
+            # A comment that a custom cleaner keeps stays as it is, but the text after it belongs to the page.
+            is_element = isinstance(elem.tag, str)
+            if is_element and elem.text and elem.tag not in _PREFORMATTED_TAGS and not self._is_json_script(elem):
                 elem.text = _WHITESPACE_RE.sub(' ', elem.text)
             if elem.tail:
                 elem.tail = _WHITESPACE_RE.sub(' ', elem.tail)

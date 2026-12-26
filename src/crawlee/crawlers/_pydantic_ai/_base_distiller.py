@@ -60,7 +60,8 @@ class BasePydanticAiHtmlDistiller(ABC):
 
     def _is_json_script(self, element: HtmlElement) -> bool:
         """Check if the element is a `<script>` carrying a JSON payload."""
-        if element.tag not in ('script', _JSON_SCRIPT_PROTECT_TAG):
+        if element.tag != 'script':
             return False
-        type_attr = (element.get('type') or '').lower()
-        return type_attr == 'application/json' or type_attr.endswith('+json')
+        # The type can have parameters, such as `application/ld+json; charset=utf-8`.
+        media_type = (element.get('type') or '').split(';')[0].strip().lower()
+        return media_type == 'application/json' or media_type.endswith('+json')
