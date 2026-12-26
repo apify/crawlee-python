@@ -10,6 +10,7 @@ import sys
 import threading
 import traceback
 from asyncio import CancelledError
+from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
@@ -326,6 +327,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     __live_crawlers: ClassVar[WeakSet[BasicCrawler[Any, Any]]] = WeakSet()
     """Crawlers that still exist in this process."""
 
+    __started_crawlers: ClassVar[Counter[str]] = Counter()
+    """How many crawlers without an explicit ID have run in this process, by description. A crawler that ran can be
+    garbage collected without having used the state that it owns."""
+
     _SAFE_MIGRATION_WAIT = timedelta(seconds=20)
     """How long a migration, an abort or Ctrl+C waits for the requests in progress."""
 
@@ -603,6 +608,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         # State flags
         self._keep_alive = keep_alive
         self._state_claimed = False
+        self._started_as: str | None = None
         self._stop_before_run = False
         self._logger_once = LoggerOnce(self._logger)
 
@@ -993,6 +999,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 'them yourself. Crawlers can share statistics only when they run one after another.'
             )
 
+        if self._started_as is None and not self.__identity.has_explicit_id:
+            self._started_as = self.__describe()
+            BasicCrawler.__started_crawlers[self._started_as] += 1
+
         self._last_run = self._create_run()
 
         try:
@@ -1318,17 +1328,24 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         if not self.__identity.has_explicit_id and not self._state_claimed:
             description = self.__describe()
-            live_descriptions = [BasicCrawler.__describe(crawler) for crawler in BasicCrawler.__live_crawlers]
             await claim_ordered_name(
                 kvs,
                 state_key,
                 record='`use_state` state',
                 owner=description,
-                has_live_twin=live_descriptions.count(description) > 1,
+                has_twin=self.__has_twin(description),
             )
             self._state_claimed = True
 
         return await kvs.get_auto_saved_value(state_key, default_value)
+
+    def __has_twin(self, description: str) -> bool:
+        """Whether this process has, or has already run, another crawler with the same description."""
+        started = BasicCrawler.__started_crawlers[description] - (self._started_as == description)
+        return started > 0 or any(
+            crawler is not self and BasicCrawler.__describe(crawler) == description
+            for crawler in BasicCrawler.__live_crawlers
+        )
 
     def __describe(self) -> str:
         """Describe the crawler in a way that stays the same after a restart, whatever its creation order."""
