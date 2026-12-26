@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import gc
 import json
 import logging
 import os
@@ -10,6 +11,7 @@ import re
 import signal
 import sys
 import time
+import weakref
 from asyncio import Future
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -2841,10 +2843,8 @@ async def test_use_state_with_explicit_ids_ignores_creation_order(restart: Calla
     assert await BasicCrawler(id='second').use_state() == {'id': 'second'}
 
 
-async def test_use_state_warns_about_crawlers_it_cannot_tell_apart(
-    restart: Callable[[], None], caplog: pytest.LogCaptureFixture
-) -> None:
-    """Identical crawlers only get a warning, once, also when a restart lets the second one ask first."""
+async def test_use_state_warns_about_crawlers_it_cannot_tell_apart(caplog: pytest.LogCaptureFixture) -> None:
+    """Identical crawlers only get a warning, once."""
 
     def count_warnings() -> int:
         return sum('cannot tell them apart' in record.getMessage() for record in caplog.records)
@@ -2858,13 +2858,42 @@ async def test_use_state_warns_about_crawlers_it_cannot_tell_apart(
     await third.use_state()
     assert count_warnings() == 1
 
+
+async def test_use_state_accepts_new_state_when_unclaimed_one_can_belong_to_twin(
+    restart: Callable[[], None], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A new state isn't refused while an identical crawler may still ask for the one from before the restart."""
+    (await BasicCrawler().use_state())['id'] = 'first'
+    await (await KeyValueStore.open()).persist_autosaved_values()
+
     restart()
-    caplog.clear()
     first, second = BasicCrawler(), BasicCrawler()
 
-    await second.use_state()
-    await first.use_state()
-    assert count_warnings() == 1
+    assert await second.use_state() == {}
+    assert await first.use_state() == {'id': 'first'}
+    assert 'cannot tell them apart' in caplog.text
+
+
+def test_use_state_accepts_new_state_after_finished_twin_was_collected(restart: Callable[[], None]) -> None:
+    """A crawler that had nothing left to do after a restart still counts as the owner of its state."""
+
+    async def use_state() -> dict[str, Any]:
+        return dict(await BasicCrawler().use_state())
+
+    async def run_finished_crawler() -> weakref.ref[BasicCrawler]:
+        crawler = BasicCrawler()
+        await crawler.run()
+        return weakref.ref(crawler)
+
+    asyncio.run(use_state())
+
+    restart()
+    # In an event loop of its own, since timers left in the loop of a run keep the crawler alive for a while.
+    crawler_ref = asyncio.run(run_finished_crawler())
+    gc.collect()
+    assert crawler_ref() is None
+
+    assert asyncio.run(use_state()) == {}
 
 
 async def test_use_state_of_another_crawler_ends_the_run(restart: Callable[[], None]) -> None:
