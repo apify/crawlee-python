@@ -12,7 +12,7 @@ from crawlee.http_clients import BaseHttpClient
 from crawlee.sessions._cookies import PlaywrightCookieParam, SessionCookies
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Mapping
 
     from playwright.async_api import Page
 
@@ -48,6 +48,25 @@ class PlaywrightHttpClient(BaseHttpClient):
 
     Note: This class is pre-designated for use in `PlaywrightCrawler` only
     """
+
+    def __init__(
+        self,
+        *,
+        follow_redirects: bool = True,
+        headers: Mapping[str, str] | None = None,
+        ignore_tls_errors: bool = False,
+    ) -> None:
+        """Initialize a new instance.
+
+        Args:
+            follow_redirects: Whether `send_request` follows redirects. Without following them, it returns the first
+                response as it is.
+            headers: The headers to include in every request. The headers passed to `send_request` win over them.
+            ignore_tls_errors: Whether to ignore TLS certificate errors for every request. Without it, the TLS setting
+                of the browser context applies to a request that doesn't ignore them itself.
+        """
+        super().__init__(follow_redirects=follow_redirects, headers=headers)
+        self._ignore_tls_errors = ignore_tls_errors
 
     @override
     async def send_request(
@@ -132,7 +151,7 @@ class PlaywrightHttpClient(BaseHttpClient):
             data=payload,
             timeout=fetch_timeout,
             # Without the flag, the TLS setting of the browser context applies.
-            ignore_https_errors=True if ignore_tls_errors else None,
+            ignore_https_errors=True if ignore_tls_errors or self._ignore_tls_errors else None,
             # Redirects are followed hop by hop by `send_request`.
             max_redirects=0,
         )

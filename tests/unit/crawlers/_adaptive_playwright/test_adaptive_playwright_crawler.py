@@ -3,14 +3,14 @@ from __future__ import annotations
 import logging
 import sys
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import create_autospec, patch
 
 import pytest
 
 from crawlee import service_locator
 from crawlee.autoscaling import ConcurrencySystem
-from crawlee.browsers import BrowserPool
+from crawlee.browsers import BrowserPool, PlaywrightBrowserPlugin
 from crawlee.crawlers import AdaptivePlaywrightCrawler, AdaptivePlaywrightCrawlerStatisticState, BasicCrawler
 from crawlee.crawlers._adaptive_playwright._adaptive_playwright_crawler import _NonPersistentStatistics
 from crawlee.crawlers._adaptive_playwright._rendering_type_predictor import DefaultRenderingTypePredictor
@@ -165,6 +165,45 @@ def test_sub_crawlers_log_errors_under_crawler_logger() -> None:
 
     assert logging.getLogger(f'{logger.name}.static').level == logging.ERROR
     assert logging.getLogger(f'{logger.name}.playwright').level == logging.ERROR
+
+
+@pytest.mark.parametrize(
+    ('plugin_options', 'expected_warnings'),
+    [
+        pytest.param({}, 1, id='pages-verify'),
+        pytest.param({'browser_new_context_options': {'ignore_https_errors': True}}, 0, id='context-options-ignore'),
+        pytest.param({'browser_launch_options': {'ignore_https_errors': True}}, 0, id='launch-options-ignore'),
+        pytest.param(
+            {'browser_launch_options': {'ignore_https_errors': True}, 'use_incognito_pages': True},
+            1,
+            id='launch-options-with-incognito-pages',
+        ),
+    ],
+)
+def test_ignore_tls_errors_with_browser_pool_warns_under_crawler_logger(
+    caplog: pytest.LogCaptureFixture, plugin_options: dict[str, Any], expected_warnings: int
+) -> None:
+    """The adaptive crawler warns once, under its own logger, when the pages of a browser pool keep verifying TLS."""
+    logger = logging.getLogger('tests.adaptive_ignore_tls_errors')
+    browser_pool = BrowserPool(plugins=[PlaywrightBrowserPlugin(**plugin_options)])
+
+    with caplog.at_level(logging.WARNING):
+        AdaptivePlaywrightCrawler.with_parsel_static_parser(
+            logger=logger,
+            ignore_tls_errors=True,
+            playwright_crawler_specific_kwargs={'browser_pool': browser_pool},
+        )
+
+    warnings = [record for record in caplog.records if '`ignore_tls_errors` option does not apply' in record.message]
+    assert [record.name for record in warnings] == [logger.name] * expected_warnings
+
+
+def test_ignore_tls_errors_without_browser_pool_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
+    """The default browser pool of the Playwright sub crawler ignores TLS errors, so there is nothing to warn about."""
+    with caplog.at_level(logging.WARNING):
+        AdaptivePlaywrightCrawler.with_parsel_static_parser(ignore_tls_errors=True)
+
+    assert not [record for record in caplog.records if '`ignore_tls_errors` option does not apply' in record.message]
 
 
 def test_proxy_configuration_reaches_session_pool() -> None:

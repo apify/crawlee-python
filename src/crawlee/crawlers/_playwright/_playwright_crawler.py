@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         ExtractLinksFunction,
         JsonSerializable,
     )
+    from crawlee.browsers._browser_plugin import BrowserPlugin
     from crawlee.browsers._types import BrowserType
 
 
@@ -136,6 +137,7 @@ class PlaywrightCrawler(
         browser_per_proxy: bool | None = None,
         navigation_timeout: timedelta | None = None,
         save_response_cookies: bool = True,
+        ignore_tls_errors: bool = False,
         **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, TStatisticsState]],
     ) -> None:
         """Initialize a new instance.
@@ -172,10 +174,18 @@ class PlaywrightCrawler(
             goto_options: Additional options to pass to Playwright's `Page.goto()` method. The `timeout` option is
                 not supported, use `navigation_timeout` instead.
             save_response_cookies: Whether to save the cookies of the page and the robots.txt responses to the session.
+            ignore_tls_errors: Whether the browser ignores TLS certificate errors of the pages. The certificates are
+                verified by default. TLS errors are also ignored for a page whose proxy sets `ignore_tls_errors`. The
+                option applies to the robots.txt requests too, and to `context.send_request`, unless the crawler has
+                another `http_client` than the default `PlaywrightHttpClient`. With a `browser_pool`, the option covers
+                only these requests of the crawler, and the pages follow `ignore_https_errors` in the
+                `browser_new_context_options` of the pool's plugins, or in their `browser_launch_options` when they
+                don't use incognito pages.
             kwargs: Additional keyword arguments to pass to the underlying `BasicCrawler`.
         """
         self._shared_navigation_timeouts: dict[int, SharedTimeout] = {}
         self._save_response_cookies = save_response_cookies
+        self._ignore_tls_errors = ignore_tls_errors
 
         if browser_pool and any(
             param not in [None, 'default']
@@ -195,6 +205,9 @@ class PlaywrightCrawler(
                 '`browser_new_context_options`, `use_incognito_pages`, `browser_per_proxy`, `user_data_dir` or '
                 '`fingerprint_generator` arguments when `browser_pool` is provided.'
             )
+
+        if ignore_tls_errors:
+            browser_new_context_options = {**(browser_new_context_options or {}), 'ignore_https_errors': True}
 
         # Before `super().__init__()`, so that a failure here doesn't take up a crawler id.
         generator: FingerprintGenerator | None = None
@@ -236,7 +249,11 @@ class PlaywrightCrawler(
         self._post_navigation_hooks: list[Callable[[TPostNavContext], Awaitable[None]]] = []
 
         # Before `super().__init__()`, which would otherwise build the default `ImpitHttpClient`.
-        kwargs['http_client'] = self._own_or_borrow(kwargs.get('http_client'), PlaywrightHttpClient)
+        # The client ignores TLS errors itself, since a browser context that Playwright attached to over CDP doesn't
+        # pass its TLS setting on to `context.send_request`.
+        kwargs['http_client'] = self._own_or_borrow(
+            kwargs.get('http_client'), lambda: PlaywrightHttpClient(ignore_tls_errors=ignore_tls_errors)
+        )
 
         # Lower the default concurrency for browser crawlers, unless the caller configured it themselves.
         if kwargs.get('concurrency_settings') is None and kwargs.get('concurrency_system') is None:
@@ -258,6 +275,14 @@ class PlaywrightCrawler(
         if isinstance(self._http_client, PlaywrightHttpClient):
             self._robots_txt_http_client = self._own_or_borrow(
                 None, lambda: ImpitHttpClient(client_cache_size=self._session_pool.max_pool_size)
+            )
+
+        # The plugins of a pool passed to the crawler keep their own options.
+        if ignore_tls_errors and not _pages_ignore_tls_errors(self._browser_pool):
+            self._logger.warning(
+                'The `ignore_tls_errors` option does not apply to the pages of the `browser_pool` passed to the '
+                'crawler. To ignore their TLS errors, set `ignore_https_errors` in the '
+                '`browser_new_context_options` of its plugins.'
             )
 
     async def _manage_shared_navigation_timeout(
@@ -813,6 +838,23 @@ class PlaywrightCrawler(
         await page.context.add_cookies([{**cookie} for cookie in cookies])
 
 
+def _pages_ignore_tls_errors(browser_pool: BrowserPool) -> bool:
+    """Return whether the pages of all plugins of the browser pool ignore TLS certificate errors."""
+    return all(_plugin_pages_ignore_tls_errors(plugin) for plugin in browser_pool.plugins)
+
+
+def _plugin_pages_ignore_tls_errors(plugin: BrowserPlugin) -> bool:
+    """Return whether the options of the plugin make the pages of its browsers ignore TLS certificate errors."""
+    context_options = plugin.browser_new_context_options
+    if 'ignore_https_errors' in context_options:
+        return bool(context_options['ignore_https_errors'])
+
+    # Without incognito pages, the browser has one persistent context, which is created with the launch options too.
+    # A plugin that doesn't say which pages it uses counts as one with incognito pages.
+    uses_incognito_pages = getattr(plugin, '_use_incognito_pages', True)
+    return not uses_incognito_pages and bool(plugin.browser_launch_options.get('ignore_https_errors'))
+
+
 class _PlaywrightCrawlerAdditionalOptions(TypedDict):
     """Additional arguments for the `PlaywrightCrawler` constructor.
 
@@ -860,6 +902,12 @@ class PlaywrightCrawlerOptions(
     """
 
     # Kept out of `_PlaywrightCrawlerAdditionalOptions`, since `AdaptivePlaywrightCrawler` passes those to its browser
-    # sub-crawler only. It takes `save_response_cookies` as its own argument and passes it to both sub-crawlers.
+    # sub-crawler only. It takes `save_response_cookies` and `ignore_tls_errors` as its own arguments and passes them to
+    # both sub-crawlers.
     save_response_cookies: NotRequired[bool]
     """Whether to save the cookies of the page and the robots.txt responses to the session."""
+
+    ignore_tls_errors: NotRequired[bool]
+    """Whether the browser ignores TLS certificate errors of the pages. The certificates are verified by default. The
+    option applies to the robots.txt requests too, and to `context.send_request`, unless the crawler has another
+    `http_client` than the default `PlaywrightHttpClient`."""

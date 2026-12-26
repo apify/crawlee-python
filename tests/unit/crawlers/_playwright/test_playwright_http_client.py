@@ -206,3 +206,19 @@ async def test_response_keeps_url_and_every_set_cookie_header() -> None:
 
     assert response.url == 'https://example.com/final'
     assert response.headers_set_cookie == ['a=1', 'b=2']
+
+
+async def test_client_ignore_tls_errors_reaches_browser_request() -> None:
+    """Test that a client with `ignore_tls_errors` ignores TLS errors of a request that doesn't ask for it."""
+    page = mock_page()
+    client = PlaywrightHttpClient(ignore_tls_errors=True)
+
+    with patch.object(
+        PlaywrightHttpResponse,
+        'from_playwright_response',
+        new=AsyncMock(return_value=mock_response(200, 'https://example.com/')),
+    ):
+        async with browser_page_context(page):
+            await client.send_request('https://example.com')
+
+    assert page.request.fetch.await_args.kwargs['ignore_https_errors'] is True

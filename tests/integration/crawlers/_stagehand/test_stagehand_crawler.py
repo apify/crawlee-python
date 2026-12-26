@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from playwright.async_api import Page, async_playwright
@@ -37,8 +37,8 @@ def stagehand_session_mock() -> MagicMock:
 
 
 @pytest.fixture
-async def patched_crawler(stagehand_session_mock: MagicMock) -> AsyncGenerator[StagehandCrawler, None]:
-    """StagehandCrawler with real Playwright but Stagehand session mocked."""
+async def patched_stagehand_client(stagehand_session_mock: MagicMock) -> AsyncGenerator[MagicMock, None]:
+    """Mocked Stagehand client, whose session is served by a real Playwright browser."""
     stagehand_client = MagicMock(spec=AsyncStagehand)
     stagehand_client.sessions.start = AsyncMock(return_value=stagehand_session_mock)
     stagehand_client.__aenter__ = AsyncMock(return_value=stagehand_client)
@@ -58,7 +58,13 @@ async def patched_crawler(stagehand_session_mock: MagicMock) -> AsyncGenerator[S
             patch(f'{_PLUGIN_MODULE}.async_playwright', return_value=mock_playwright_cm),
             patch.object(playwright.chromium, 'connect_over_cdp', AsyncMock(return_value=browser)),
         ):
-            yield StagehandCrawler()
+            yield stagehand_client
+
+
+@pytest.fixture
+def patched_crawler(patched_stagehand_client: MagicMock) -> StagehandCrawler:  # noqa: ARG001
+    """StagehandCrawler with real Playwright but Stagehand session mocked."""
+    return StagehandCrawler()
 
 
 async def test_context_type(patched_crawler: StagehandCrawler, server_url: URL) -> None:
@@ -136,3 +142,21 @@ async def test_stagehand_page_ai_methods_delegate_to_session(
         assert isinstance(method_mock.call_args.kwargs['page'], Page)
 
         assert argument in method_mock.call_args.kwargs
+
+
+async def test_ignore_tls_errors(patched_stagehand_client: MagicMock, server_url: URL, https_server_url: URL) -> None:
+    """`ignore_tls_errors` reaches the Stagehand launch options and `context.send_request`."""
+    crawler = StagehandCrawler(ignore_tls_errors=True, max_request_retries=0)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: StagehandCrawlingContext) -> None:
+        response = await context.send_request(str(https_server_url))
+        handler_call(status_code=response.status_code)
+
+    stats = await crawler.run([str(server_url)])
+
+    assert stats.requests_failed == 0
+    handler_call.assert_called_once_with(status_code=200)
+    session_start_params = patched_stagehand_client.sessions.start.await_args.kwargs
+    assert session_start_params['browser']['launch_options']['ignore_https_errors'] is True

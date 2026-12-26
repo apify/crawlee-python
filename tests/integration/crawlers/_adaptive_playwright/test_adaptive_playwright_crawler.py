@@ -1950,3 +1950,36 @@ async def test_static_missing_route_skips_browser_and_callback() -> None:
     failed_request_handler.assert_awaited_once()
     _, error = failed_request_handler.await_args_list[0].args
     assert isinstance(error, MissingRouteError)
+
+
+@pytest.mark.parametrize(
+    ('rendering_type', 'ignore_tls_errors', 'expected_handled'),
+    [
+        pytest.param('static', False, False, id='static-verified'),
+        pytest.param('static', True, True, id='static-ignored'),
+        pytest.param('client only', False, False, id='browser-verified'),
+        pytest.param('client only', True, True, id='browser-ignored'),
+    ],
+)
+async def test_ignore_tls_errors(
+    *, rendering_type: RenderingType, ignore_tls_errors: bool, expected_handled: bool, https_server_url: URL
+) -> None:
+    """Test that `ignore_tls_errors` lets both sub crawlers load a page with a self-signed certificate."""
+    predictor = _SimpleRenderingTypePredictor(
+        rendering_types=cycle([rendering_type]), detection_probability_recommendation=cycle([0])
+    )
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        rendering_type_predictor=predictor,
+        ignore_tls_errors=ignore_tls_errors,
+        max_request_retries=0,
+    )
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        handler_call(url=context.request.loaded_url)
+
+    stats = await crawler.run([str(https_server_url)])
+
+    assert handler_call.call_args_list == ([call(url=str(https_server_url))] if expected_handled else [])
+    assert stats.requests_failed == int(not expected_handled)
