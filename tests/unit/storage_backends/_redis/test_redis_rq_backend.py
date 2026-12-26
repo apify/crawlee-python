@@ -16,9 +16,10 @@ from crawlee import Request
 from crawlee.storage_backends import RedisStorageBackend
 from crawlee.storage_backends._redis import _backend_mixin
 from crawlee.storage_backends._redis._utils import await_redis_response
+from crawlee.storages import RequestQueue
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
     from fakeredis import FakeAsyncRedis
     from redis.commands.core import AsyncScript
@@ -43,6 +44,11 @@ def _lose_first_reply(script: AsyncScript | None) -> AsyncMock:
 
     lossy_script.side_effect = run_script
     return lossy_script
+
+
+async def _never_reply(**_: Any) -> None:
+    """Stand in for a Lua script whose reply never comes."""
+    await asyncio.Event().wait()
 
 
 MODULE = 'crawlee.storage_backends._redis._request_queue_backend'
@@ -1258,6 +1264,149 @@ async def test_extend_rejects_non_positive_delta(rq_backend: RedisRequestQueueBa
         await rq_backend.extend_request_processing_time(Request.from_url('https://example.com/1'), delta)
 
 
+@pytest.mark.parametrize(
+    'request_count',
+    [
+        pytest.param(5, id='whole-queue-prefetched'),
+        pytest.param(12, id='more-requests-queued'),
+    ],
+)
+async def test_close_releases_prefetched_requests(
+    redis_client: FakeAsyncRedis,
+    suppress_user_warning: None,  # noqa: ARG001
+    request_count: int,
+) -> None:
+    """Test that closing the storage backend puts the prefetched requests back to the front of the queue in order."""
+    requests = [Request.from_url(f'https://example.com/{i}') for i in range(request_count)]
+
+    async with RedisStorageBackend(redis=redis_client) as storage_backend:
+        rq_backend = await storage_backend.create_rq_backend(name='test-request-queue')
+        await rq_backend.add_batch_of_requests(requests)
+        request = await rq_backend.fetch_next_request()
+        assert request is not None
+        await rq_backend.mark_request_as_handled(request)
+
+    fetched_urls = []
+
+    async with RedisStorageBackend(redis=redis_client) as storage_backend:
+        rq_backend = await storage_backend.create_rq_backend(name='test-request-queue')
+        while (request := await rq_backend.fetch_next_request()) is not None:
+            fetched_urls.append(request.url)
+            await rq_backend.mark_request_as_handled(request)
+
+        assert await rq_backend.is_finished() is True
+
+    assert fetched_urls == [request.url for request in requests[1:]]
+
+
+async def test_close_releases_unreferenced_queue(
+    redis_client: FakeAsyncRedis,
+    suppress_user_warning: None,  # noqa: ARG001
+) -> None:
+    """Test that closing the storage backend releases the requests of a queue that only the storage cache holds."""
+    async with RedisStorageBackend(redis=redis_client) as storage_backend:
+        request_queue = await RequestQueue.open(name='test-request-queue', storage_backend=storage_backend)
+        # The background task of `add_requests` would hold the queue too.
+        await request_queue.add_request('https://example.com/1')
+        await request_queue.add_request('https://example.com/2')
+        assert await request_queue.fetch_next_request() is not None
+        del request_queue
+
+    async with RedisStorageBackend(redis=redis_client) as storage_backend:
+        rq_backend = await storage_backend.create_rq_backend(name='test-request-queue')
+        request = await rq_backend.fetch_next_request()
+
+    assert request is not None
+    assert request.url == 'https://example.com/2'
+
+
+async def test_close_keeps_requests_with_lost_lock(
+    redis_client: FakeAsyncRedis,
+    suppress_user_warning: None,  # noqa: ARG001
+) -> None:
+    """Test that closing the storage backend releases only the prefetched requests whose lock it still holds."""
+    handed_out, held_1, requeued, taken, held_2 = [Request.from_url(f'https://example.com/{i}') for i in range(5)]
+    other_blocked_until = int((datetime.now(UTC) + timedelta(minutes=3)).timestamp() * 1000)
+    other_lock = json.dumps({'client_id': 'another-client', 'blocked_until_timestamp': other_blocked_until})
+
+    async with RedisStorageBackend(redis=redis_client) as storage_backend:
+        rq_backend = await storage_backend.create_rq_backend(name='test-request-queue')
+        await rq_backend.add_batch_of_requests([handed_out, held_1, requeued, taken, held_2])
+        assert await rq_backend.fetch_next_request() is not None
+        handed_out_lock = await await_redis_response(
+            redis_client.hget(rq_backend._in_progress_key, handed_out.unique_key)
+        )
+
+        # The locks of two prefetched requests expired: another client took one, the other one is back in the queue. Its
+        # score is negative, as after forefront adds.
+        await await_redis_response(redis_client.hset(rq_backend._in_progress_key, taken.unique_key, other_lock))
+        await await_redis_response(redis_client.hdel(rq_backend._in_progress_key, requeued.unique_key))
+        await await_redis_response(redis_client.zadd(rq_backend._queue_key, {requeued.unique_key: -5}))
+
+    queue = await await_redis_response(redis_client.zrange(rq_backend._queue_key, 0, -1))
+    in_progress = await await_redis_response(redis_client.hgetall(rq_backend._in_progress_key))
+    assert queue == [request.unique_key.encode() for request in (held_1, held_2, requeued)]
+    assert in_progress == {
+        handed_out.unique_key.encode(): handed_out_lock,
+        taken.unique_key.encode(): other_lock.encode(),
+    }
+
+
+async def test_fetch_during_close_skips_released(
+    redis_client: FakeAsyncRedis,
+    suppress_user_warning: None,  # noqa: ARG001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that a fetch made while `close` releases the prefetched requests doesn't hand out any of them."""
+    fetched_during_release = []
+
+    async with RedisStorageBackend(redis=redis_client) as storage_backend:
+        rq_backend = await storage_backend.create_rq_backend(name='test-request-queue')
+        await rq_backend.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(2)])
+        assert await rq_backend.fetch_next_request() is not None
+
+        release_script = rq_backend._release_script
+        assert release_script is not None
+
+        async def fetch_then_release(*args: Any, **kwargs: Any) -> Any:
+            fetched_during_release.append(await rq_backend.fetch_next_request())
+            return await release_script(*args, **kwargs)
+
+        monkeypatch.setattr(rq_backend, '_release_script', AsyncMock(side_effect=fetch_then_release))
+
+    assert fetched_during_release == [None]
+
+
+@pytest.mark.parametrize(
+    ('release_effect', 'expected_releases'),
+    [
+        pytest.param(RedisConnectionError('connection lost'), 2, id='connection-lost'),
+        pytest.param(_never_reply, 1, id='no-reply'),
+    ],
+)
+async def test_close_survives_failed_release(
+    redis_client: FakeAsyncRedis,
+    suppress_user_warning: None,  # noqa: ARG001
+    monkeypatch: pytest.MonkeyPatch,
+    release_effect: Exception | Callable[..., Awaitable[None]],
+    expected_releases: int,
+) -> None:
+    """Test that closing goes on to the next queue after a failed release and gives up when Redis doesn't reply."""
+    release_script = AsyncMock(side_effect=release_effect)
+    monkeypatch.setattr(RedisStorageBackend, '_RELEASE_TIMEOUT', timedelta(milliseconds=100))
+    storage_backend = RedisStorageBackend(redis=redis_client)
+    rq_backends = [await storage_backend.create_rq_backend(name=f'test-request-queue-{i}') for i in range(2)]
+
+    for rq_backend in rq_backends:
+        await rq_backend.add_batch_of_requests([Request.from_url(f'https://example.com/{i}') for i in range(2)])
+        assert await rq_backend.fetch_next_request() is not None
+        monkeypatch.setattr(rq_backend, '_release_script', release_script)
+
+    await asyncio.wait_for(storage_backend.close(), timeout=5)
+
+    assert release_script.await_count == expected_releases
+
+
 async def test_closed_backend_skips_scripts(
     redis_client: FakeAsyncRedis,
     suppress_user_warning: None,  # noqa: ARG001
@@ -1289,8 +1438,11 @@ async def test_closed_backend_skips_fetch_cache(
         rq_backend = await storage_backend.create_rq_backend(name='test_request_queue')
         await rq_backend.add_batch_of_requests(requests)
         await rq_backend.fetch_next_request()
+        prefetched = list(rq_backend._pending_fetch_cache)
 
-    assert len(rq_backend._pending_fetch_cache) == 1
+    assert len(prefetched) == 1
+    # A fetch that is still running when the backend closes can cache its batch after the release.
+    rq_backend._pending_fetch_cache.extend(prefetched)
 
     with pytest.raises(RuntimeError, match=r'RedisStorageBackend is closed'):
         await rq_backend.fetch_next_request()

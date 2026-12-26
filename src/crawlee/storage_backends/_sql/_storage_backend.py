@@ -240,10 +240,14 @@ class SqlStorageBackend(StorageBackend):
             await asyncio.wait([self._close_task])
 
     async def _close(self) -> None:
+        # Taken before the close callbacks, which remove the storages from the cache and with them the last references
+        # to backends that nothing else uses.
+        rq_backends = list(self._rq_backends)
+
         try:
             await super().close()
 
-            for rq_backend in list(self._rq_backends):
+            for rq_backend in rq_backends:
                 await rq_backend._release_pending_fetch_cache()  # noqa: SLF001
         finally:
             self._closed = True

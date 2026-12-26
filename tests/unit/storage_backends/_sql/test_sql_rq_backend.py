@@ -20,6 +20,7 @@ from crawlee.storage_backends import SqlStorageBackend
 from crawlee.storage_backends._sql import _backend_mixin
 from crawlee.storage_backends._sql._db_models import RequestDb, RequestQueueMetadataBufferDb, RequestQueueMetadataDb
 from crawlee.storage_backends.models import RequestQueueMetadata
+from crawlee.storages import RequestQueue
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -789,6 +790,25 @@ async def test_close_releases_prefetched_requests(configuration: Configuration) 
             await rq_backend.mark_request_as_handled(request)
 
     assert fetched_urls == [request.url for request in requests[1:]]
+
+
+async def test_close_releases_unreferenced_queue(configuration: Configuration) -> None:
+    """Test that closing the storage backend releases the requests of a queue that only the storage cache holds."""
+    async with SqlStorageBackend() as storage_backend:
+        request_queue = await RequestQueue.open(
+            name='test-request-queue', storage_backend=storage_backend, configuration=configuration
+        )
+        await request_queue.add_request('https://example.com/1')
+        await request_queue.add_request('https://example.com/2')
+        assert await request_queue.fetch_next_request() is not None
+        del request_queue
+
+    async with SqlStorageBackend() as storage_backend:
+        rq_backend = await storage_backend.create_rq_backend(name='test-request-queue', configuration=configuration)
+        request = await rq_backend.fetch_next_request()
+
+    assert request is not None
+    assert request.url == 'https://example.com/2'
 
 
 async def test_close_keeps_requests_locked_by_another_client(

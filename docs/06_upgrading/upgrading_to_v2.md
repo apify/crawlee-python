@@ -447,8 +447,8 @@ In v1, all `SqlStorageClient` instances in a process shared the storages opened 
 
 Use both backends as async context managers, or call their `close()` when you're done. Storages opened through a closed backend stop working. On exit or `close()`:
 
-- `RedisStorageBackend` closes the Redis client it created from the connection string. In v1, nothing closed that client. A client you pass in stays open, so close it yourself.
-- `SqlStorageBackend` disposes the engine it created from the connection string or for the default SQLite database. In v1, it also disposed an engine you passed in. Now it leaves that engine open, so dispose it yourself. In v1, storages opened through a closed SQL storage client silently opened a new connection pool that nobody closed.
+- `RedisStorageBackend` closes the Redis client it created from the connection string. In v1, nothing closed that client. A client you pass in stays open, so close it yourself. The backend also unlocks the requests it fetched in advance but didn't hand out, which stayed locked for up to 5 minutes in v1.
+- `SqlStorageBackend` disposes the engine it created from the connection string or for the default SQLite database. In v1, it also disposed an engine you passed in. Now it leaves that engine open, so dispose it yourself. In v1, storages opened through a closed SQL storage client silently opened a new connection pool that nobody closed. As in v1, the backend also unlocks the requests it fetched in advance but didn't hand out.
 
 For example, with Redis:
 

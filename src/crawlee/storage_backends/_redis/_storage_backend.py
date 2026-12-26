@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import warnings
+from datetime import timedelta
+from logging import getLogger
 from typing import TYPE_CHECKING, Literal
+from weakref import WeakSet
 
 from redis.asyncio import Redis
 from typing_extensions import override
@@ -19,6 +22,9 @@ if TYPE_CHECKING:
     from collections.abc import Hashable
     from types import TracebackType
     from typing import Self
+
+
+logger = getLogger(__name__)
 
 
 @docs_group('Storage backends')
@@ -45,6 +51,9 @@ class RedisStorageBackend(StorageBackend):
     """
 
     closes_storages = True
+
+    _RELEASE_TIMEOUT = timedelta(seconds=5)
+    """How long `close` tries to release the prefetched requests of all RQs."""
 
     def __init__(
         self,
@@ -85,6 +94,7 @@ class RedisStorageBackend(StorageBackend):
         self._close_task: asyncio.Task[None] | None = None
         self._queue_dedup_strategy = queue_dedup_strategy
         self._queue_bloom_error_rate = queue_bloom_error_rate
+        self._rq_backends: WeakSet[RedisRequestQueueBackend] = WeakSet()
 
         # Call the notification only once
         warnings.warn(
@@ -126,9 +136,11 @@ class RedisStorageBackend(StorageBackend):
     async def close(self) -> None:
         """Close the Redis client, unless it was passed in.
 
-        Key-value stores opened with the storage backend save their autosaved values first. Further calls wait for the
-        first one, and cancelling a call doesn't stop the closing. The storage backend and the storages can't be used
-        afterwards.
+        Key-value stores opened with the storage backend save their autosaved values first. Then requests that the RQ
+        backends prefetched but did not hand out go back to the front of their queues, so that other clients can fetch
+        them right away. If the release fails or takes longer than 5 seconds, the requests stay locked until their locks
+        expire. Further calls wait for the first one, and cancelling a call doesn't stop the closing. The storage
+        backend and the storages can't be used afterwards.
         """
         if self._close_task is None:
             self._close_task = asyncio.create_task(self._close())
@@ -138,8 +150,19 @@ class RedisStorageBackend(StorageBackend):
             await asyncio.wait([self._close_task])
 
     async def _close(self) -> None:
+        # Taken before the close callbacks, which remove the storages from the cache and with them the last references
+        # to backends that nothing else uses.
+        rq_backends = list(self._rq_backends)
+
         try:
             await super().close()
+
+            try:
+                async with asyncio.timeout(self._RELEASE_TIMEOUT.total_seconds()):
+                    for rq_backend in rq_backends:
+                        await rq_backend._release_pending_fetch_cache()  # noqa: SLF001
+            except TimeoutError:
+                logger.debug('Releasing prefetched requests timed out')
         finally:
             self._closed = True
 
@@ -215,6 +238,7 @@ class RedisStorageBackend(StorageBackend):
             dedup_strategy=self._queue_dedup_strategy,
             bloom_error_rate=self._queue_bloom_error_rate,
         )
+        self._rq_backends.add(backend)
 
         await self._purge_if_needed(backend, configuration)
         return backend
