@@ -41,7 +41,7 @@ _CLEAN_HTML_PROMPT_NOTES = (
 # Default prompt-notes for `PydanticAiSkeletonDistiller`.
 _SKELETON_PROMPT_NOTES = (
     'The document is a skeleton of an HTML page. Scripts and styling are removed; tags, nesting, and '
-    'data-bearing attributes are preserved; JSON payloads are truncated to their key structure. Text is '
+    'data-bearing attributes are preserved; long JSON payloads are cut to their beginning. Text is '
     'truncated to short samples, so rely on structure and attributes rather than on exact text content. Runs '
     'of repeated siblings are collapsed with an HTML comment marker; selectors must match every such sibling '
     f'on the full page. Values ending with `{_TRUNCATION_MARKER}` are truncated.'
