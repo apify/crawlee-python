@@ -9,11 +9,12 @@ import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 
 import BeautifulSoupWithoutRendering from '!!raw-loader!roa-loader!./code_examples/javascript_rendering/beautifulsoup_without_rendering.py';
 import PlaywrightWithRendering from '!!raw-loader!roa-loader!./code_examples/javascript_rendering/playwright_with_rendering.py';
+import PlaywrightWithoutWaiting from '!!raw-loader!roa-loader!./code_examples/javascript_rendering/playwright_without_waiting.py';
 import PlaywrightWaitForSelector from '!!raw-loader!roa-loader!./code_examples/javascript_rendering/playwright_wait_for_selector.py';
 
 JavaScript rendering is the process of executing JavaScript on a page to change its structure or content. It's also called client-side rendering, the opposite of server-side rendering. Some websites render on the client, some on the server, and many render some parts on the server and others on the client.
 
-The [JavaScript version of Quotes to Scrape](https://quotes.toscrape.com/js/) renders its quotes on the client, so let's use it to show how this works. The following code uses the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> to print the first quote on the page:
+The [infinite scroll version of Quotes to Scrape](https://quotes.toscrape.com/scroll) loads its quotes from an API after the page opens and renders them on the client, so let's use it to show how this works. The following code uses the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> to print the first quote on the page:
 
 <RunnableCodeBlock className="language-python" language="python">
     {BeautifulSoupWithoutRendering}
@@ -25,9 +26,9 @@ Run the code, and you'll see that the crawler doesn't find the quote:
 QUOTE: None
 ```
 
-That's because the page uses JavaScript to render its quotes, and the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> can't execute it. It only parses the HTML the server sends, and the quotes never appear in that HTML.
+That's because the page uses JavaScript to fetch and render its quotes, and the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> can't execute it. It only parses the HTML the server sends, and the quotes never appear in that HTML.
 
-You can confirm this in your browser's developer tools. Open https://quotes.toscrape.com/js/, right-click anywhere on the page, select **View Page Source** and search for `class="quote"`. You won't find any results. If you right-click again, select **Inspect** and search for the same text in the **Elements** panel, you'll find ten of them.
+You can confirm this in your browser's developer tools. Open https://quotes.toscrape.com/scroll, right-click anywhere on the page, select **View Page Source** and search for `class="quote"`. You won't find any results. If you right-click again, select **Inspect** and search for the same text in the **Elements** panel, you'll find ten of them.
 
 **View Page Source** shows the original HTML, before any JavaScript runs. That's what HTTP-based crawlers such as the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink> and the <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> get. **Inspect** shows the current HTML, after the JavaScript ran. To get the quotes, you need a headless browser.
 
@@ -47,15 +48,25 @@ QUOTE: “The world as we have created it is a process of our thinking. It canno
 
 ## Waiting for elements to render
 
-A page can keep rendering after it loads, so an element may not exist yet when your request handler starts. Playwright's [locators](https://playwright.dev/python/docs/locators) handle this for you: an action such as `text_content()` waits until a matching element appears.
+A page can keep rendering after it loads, so an element may not exist yet when your request handler starts. Playwright's [locators](https://playwright.dev/python/docs/locators) handle this for you: an action such as `text_content()` in the previous example waits until a matching element appears.
 
-Not every method waits, though. `all_text_contents()` returns whatever matches at the moment you call it, which may be nothing. Wait for the content first, for example with `wait_for_selector()`:
+Not every method waits, though. `all_text_contents()` returns whatever matches at the moment you call it. The [delayed version of Quotes to Scrape](https://quotes.toscrape.com/js-delayed/) renders its quotes 10 seconds after the page loads, so the following code finds none of them:
+
+<RunnableCodeBlock className="language-python" language="python">
+    {PlaywrightWithoutWaiting}
+</RunnableCodeBlock>
+
+```log
+Found 0 quotes
+```
+
+Wait for the content first, for example with `wait_for_selector()`:
 
 <RunnableCodeBlock className="language-python" language="python">
     {PlaywrightWaitForSelector}
 </RunnableCodeBlock>
 
-If the element doesn't appear before the timeout, the request fails and is retried like any other error.
+Now the handler finds all ten quotes. If the element doesn't appear before the timeout, which is 30 seconds by default, the request fails and is retried like any other error.
 
 ## Rendering only when needed
 

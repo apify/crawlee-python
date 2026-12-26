@@ -12,7 +12,7 @@ async def main() -> None:
         quote = context.soup.select_one('.quote .text')
         context.log.info('QUOTE: %s', quote.text if quote else None)
 
-    await crawler.run(['https://quotes.toscrape.com/js/'])
+    await crawler.run(['https://quotes.toscrape.com/scroll'])
 
 
 if __name__ == '__main__':

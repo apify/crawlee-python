@@ -45,19 +45,14 @@ FROM apify/actor-python:3.13
 
 The Playwright images are also tagged with the version of the preinstalled `playwright` package. For example, `apify/actor-python-playwright-chrome:3.13-1.66.1` comes with Python 3.13 and Playwright 1.66.1, with the browsers that Playwright 1.66.1 expects.
 
-Each Playwright version only works with the browser builds it was released with. If your project installs a different version of `playwright` than the one in the image, it can't find a matching browser.
+How much the version of your project's `playwright` package matters depends on the image:
 
-### Pre-release tags
-
-Pre-release versions of the images are tagged with a `beta` suffix:
-
-```dockerfile
-FROM apify/actor-python-playwright-chrome:3.13-beta
-```
+- The single-browser images, such as `actor-python-playwright-chrome`, set the `APIFY_DEFAULT_BROWSER_PATH` environment variable, and Crawlee launches the browser from that path. The browser starts with another `playwright` version too, but Playwright is only tested with the browser builds it was released with.
+- [`actor-python-playwright`](#actor-python-playwright) doesn't set it, so Playwright looks for the builds of its own version, and a different version can't find a browser to launch.
 
 ## Best practices
 
-For production crawlers, pin both the Python version and the Playwright version in the image tag, and install the same Playwright version in your project:
+For production crawlers, pin both the Python version and the Playwright version in the image tag, and pin the same Playwright version in your project:
 
 ```dockerfile
 FROM apify/actor-python-playwright-chrome:3.13-1.66.1
@@ -70,11 +65,9 @@ playwright==1.66.1
 
 :::warning Why version matching matters
 
-If the image is pinned to `3.13-1.66.1` but your dependencies install a different Playwright version, Playwright looks for browser builds that aren't in the image, and launching the browser fails.
+If the image is pinned to `3.13-1.66.1` but your dependencies install a different Playwright version, the Playwright API your code calls and the browser in the image come from different releases. With `actor-python-playwright`, launching the browser fails.
 
 :::
-
-If a dependency resolver may still pick another version, reinstall the pinned version after installing your dependencies, as the Dockerfile below does.
 
 ## Finding available tags
 
@@ -152,9 +145,10 @@ FROM apify/actor-python-playwright-chrome:3.13-1.66.1
 # Install the dependencies first, so Docker reuses this layer
 # when only the source code changes.
 COPY requirements.txt ./
-RUN pip install -r requirements.txt \
-    # Keep the Playwright version that matches the browsers in the image.
-    && pip install --no-deps --force-reinstall "playwright==1.66.1"
+RUN pip install -r requirements.txt
+
+# The container runs as root, where Chromium can't start with its sandbox.
+ENV CRAWLEE_DISABLE_BROWSER_SANDBOX=true
 
 # Copy the source code.
 COPY . ./
@@ -163,4 +157,8 @@ COPY . ./
 CMD ["python", "-m", "my_crawler"]
 ```
 
-The images use `/usr/src/app` as the working directory. For a crawler without a browser, use `apify/actor-python:3.13` and leave out the Playwright line.
+Here, `requirements.txt` is the one from [Best practices](#best-practices), which pins `playwright` to the version in the image tag. The images use `/usr/src/app` as the working directory.
+
+The images run your command as `root`, and Chromium refuses to start as `root` with its sandbox enabled, which Crawlee does by default. The `CRAWLEE_DISABLE_BROWSER_SANDBOX` variable turns the sandbox off, leaving the container as the isolation boundary.
+
+For a crawler without a browser, use `apify/actor-python:3.13`, leave out the `ENV` line and drop `playwright` from `requirements.txt`.

@@ -12,7 +12,7 @@ async def main() -> None:
         quote = await context.page.locator('.quote .text').first.text_content()
         context.log.info('QUOTE: %s', quote)
 
-    await crawler.run(['https://quotes.toscrape.com/js/'])
+    await crawler.run(['https://quotes.toscrape.com/scroll'])
 
 
 if __name__ == '__main__':
