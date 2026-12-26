@@ -1374,7 +1374,7 @@ In v1, `ImpitHttpClient` and `CurlImpersonateHttpClient` disabled the timeout wh
 
 ### `send_request` follows at most 10 redirects
 
-`send_request` follows up to 10 redirects and raises `RuntimeError` when a server redirects more often. The limit isn't configurable. In v1, each client raised an error of its library instead, such as `TooManyRedirects`, after 20 redirects with `ImpitHttpClient`, `HttpxHttpClient` and `context.send_request` of `PlaywrightCrawler`, and after 30 with `CurlImpersonateHttpClient`. Every client now takes `follow_redirects`. With `follow_redirects=False`, `send_request` returns the first response as it is. The redirect options of the underlying libraries are ignored with a warning. For the list, see [Some client arguments are ignored](#some-client-arguments-are-ignored).
+`send_request` follows up to 10 redirects and raises `RuntimeError` when a server redirects more often. The limit isn't configurable. In v1, each client raised an error of its library instead, such as `TooManyRedirects`, after 20 redirects with `ImpitHttpClient`, `HttpxHttpClient` and `context.send_request` of `PlaywrightCrawler`, and after 30 with `CurlImpersonateHttpClient`. Every client now takes `follow_redirects`. With `follow_redirects=False`, `send_request` returns the first response as it is. To override the setting for a single call, pass `follow_redirects` to `send_request` of the client or to `context.send_request`. The redirect options of the underlying libraries are ignored with a warning. For the list, see [Some client arguments are ignored](#some-client-arguments-are-ignored).
 
 ### Client headers follow the redirect rules
 

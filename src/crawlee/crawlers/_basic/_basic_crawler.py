@@ -1766,6 +1766,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             cookies: SessionCookies | None = None,
             timeout: timedelta | Literal['default'] | None = 'default',
             ignore_tls_errors: bool = False,
+            follow_redirects: bool | None = None,
         ) -> HttpResponse:
             response = await self._http_client.send_request(
                 url=url,
@@ -1777,6 +1778,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 proxy_info=proxy_info,
                 timeout=timeout,
                 ignore_tls_errors=ignore_tls_errors,
+                follow_redirects=follow_redirects,
             )
             # A response whose body the handler never read would hold its connection open.
             register_deferred_cleanup(response.aclose)

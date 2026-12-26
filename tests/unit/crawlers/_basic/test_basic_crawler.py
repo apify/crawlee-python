@@ -1734,6 +1734,7 @@ async def test_send_request_forwards_arguments_to_http_client() -> None:
             cookies=cookies,
             timeout=timeout,
             ignore_tls_errors=True,
+            follow_redirects=False,
         )
 
     await crawler.run(['https://a.placeholder.com'])
@@ -1750,6 +1751,7 @@ async def test_send_request_forwards_arguments_to_http_client() -> None:
         proxy_info=None,
         timeout=timeout,
         ignore_tls_errors=True,
+        follow_redirects=False,
     )
 
 

@@ -62,6 +62,7 @@ class PlaywrightHttpClient(BaseHttpClient):
         proxy_info: ProxyInfo | None = None,
         timeout: timedelta | Literal['default'] | None = 'default',
         ignore_tls_errors: bool = False,
+        follow_redirects: bool | None = None,
     ) -> HttpResponse:
         # TODO: Use `session` to restore all the fingerprint headers according to the `BrowserContext`, after resolved
         # https://github.com/apify/crawlee-python/issues/1055
@@ -90,6 +91,7 @@ class PlaywrightHttpClient(BaseHttpClient):
                 proxy_info=proxy_info,
                 timeout=timeout,
                 ignore_tls_errors=ignore_tls_errors,
+                follow_redirects=follow_redirects,
             )
         finally:
             _caller_cookies_var.reset(token)
