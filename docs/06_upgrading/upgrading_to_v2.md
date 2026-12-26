@@ -1642,6 +1642,26 @@ In v1, `RequestQueue.purge()` worked around a storage backend that didn't suppor
 
 `SitemapRequestLoader.fetch_next_request` skips a URL while its request is still in progress, for example when another sitemap lists it too. In v1, it returned a request for the URL again, and `get_total_count` counted the URL twice.
 
+### `SitemapRequestLoader` can return `None` while loading sitemaps
+
+When a `SitemapRequestLoader.fetch_next_request` call skips every URL buffered at that moment, for example because `transform_request_function` returns `'skip'` for them, it returns `None` even if the sitemaps are still being loaded. In v1, it waited for the next URL. If you read the loader without a crawler and stop at the first `None`, check that `check_readiness` reports `finished` before you stop.
+
+### Errors in `transform_request_function` of `SitemapRequestLoader`
+
+When `transform_request_function` raises, or returns options that `Request` rejects, `SitemapRequestLoader.fetch_next_request` raises the error and keeps the URL. The next call, also after a restart that restores the state, tries the same URL again. In v1, the URL was lost.
+
+With a crawler, `run()` raises the error, and every new run stops at the same URL until you fix the function. In v1, the crawler logged a warning, left out the URL and went on with the next one, and `run()` raised the error only when three URLs in a row failed. To leave out a URL, return `'skip'` for it.
+
+A URL that the function turns into an invalid one is skipped with a warning. In v1, `fetch_next_request` raised an error for it.
+
+### Invalid URLs in a sitemap are skipped
+
+`SitemapRequestLoader` skips a sitemap URL with an invalid host, such as `http://999.1.1.1/`, and logs a warning. In v1, with `enqueue_strategy='all'`, `fetch_next_request` raised an error for it.
+
+### `SitemapRequestLoader` rejects a `max_buffer_size` below 1
+
+`SitemapRequestLoader` raises a `ValueError` for a `max_buffer_size` below 1. In v1, such a loader stopped loading after the first URL, and the crawl never finished.
+
 ### Sitemap fetch retries and timeout
 
 `SitemapRequestLoader` now fetches a sitemap that keeps failing up to 4 times instead of 3. Its new `sitemap_retries` option, 3 by default, counts the retries after the first attempt, as in Crawlee JS. To keep 3 attempts, pass `sitemap_retries=2`.
@@ -2109,6 +2129,8 @@ The DEBUG message that a `RecoverableState` without a key-value store factory lo
 When a run finishes, the crawler logs a new INFO message `Finished! Total <n> requests: <succeeded> succeeded, <failed> failed.` For details, see [`STATUS_MESSAGE` replaces `CRAWLER_STATUS`](#status_message-replaces-crawler_status).
 
 When the requests in progress outlast the 20 seconds that Ctrl+C gives them, the crawler logs a new WARNING `Cancelling the requests that did not finish within <n> seconds after CTRL+C.` For details, see [A timeout or cancellation around `run()` raises](#a-timeout-or-cancellation-around-run-raises).
+
+When `context.add_requests`, `enqueue_links` or `extract_links` skips a URL with an invalid host, such as `http://999.1.1.1/`, the crawler logs the new DEBUG message `Skipping enqueue url '<url>': cannot be parsed (<reason>)`. In v1, such a URL in `context.add_requests`, or in the `requests` argument of `enqueue_links` with `strategy='all'`, ended the crawl with an error. For extracted links, `enqueue_links` and `extract_links` logged the DEBUG message `Skipping URL "<url>" due to invalid format: ...` when the enqueue strategy accepted the URL, and nothing otherwise.
 
 When a crawl processes no requests because its request manager holds only handled ones, the crawler logs a new warning. It starts with `This crawl processed no requests` and explains how to crawl the requests again.
 

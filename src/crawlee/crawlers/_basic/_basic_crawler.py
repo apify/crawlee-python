@@ -1532,10 +1532,12 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 target_url = request
             parsed_target_url = URL(target_url)
 
-            ok, reason = filter_url(target=parsed_target_url, strategy=strategy, origin=parsed_origin_url)
+            # The URL is checked as written, since yarl changes some URLs, such as one that ends with a space.
+            ok, reason = filter_url(target=target_url, strategy=strategy, origin=parsed_origin_url)
             if not ok:
                 # Strategy mismatches are expected (most extracted links are external) so stay silent.
                 # Scheme rejections and missing hostnames signal a misconfiguration upstream, so warn.
+                # A malformed URL is usually a mistake on the page, so it's logged at the DEBUG level.
                 if reason == UNSUPPORTED_SCHEME_MESSAGE:
                     if not scheme_warned:
                         self.log.warning('Skipping enqueue url %r: %s', target_url, reason)
@@ -1543,6 +1545,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 elif not parsed_target_url.raw_host and not host_warned:
                     self.log.warning('Skipping enqueue url: Missing hostname in target_url = %s.', target_url)
                     host_warned = True
+                elif reason and reason.startswith('cannot be parsed'):
+                    self.log.debug('Skipping enqueue url %r: %s', target_url, reason)
                 continue
 
             if check_url_patterns(target_url, kwargs.get('include'), kwargs.get('exclude')):

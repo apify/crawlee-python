@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, create_autospec, patch
 
 import pytest
+from pydantic import ValidationError
 
 from crawlee import ConcurrencySettings, CrawlingRequest, Glob, service_locator
 from crawlee._log_config import CrawleeLogFormatter
@@ -2043,6 +2044,19 @@ def test_enqueue_links_filter_skips_url_with_invalid_idna_host() -> None:
     assert list(filtered) == ['http://example.com/a', 'http://example.com/b']
 
 
+def test_enqueue_links_filter_checks_url_as_written() -> None:
+    """The enqueue links filter accepts or rejects a URL with a space next to the host the same way as `Request`."""
+    crawler = BasicCrawler()
+    accepted_url = 'http://b\u00fccher '
+    rejected_url = 'http://example.com ?'
+
+    filtered = crawler._enqueue_links_filter_iterator(iter([accepted_url, rejected_url]), 'http://example.com/')
+
+    assert [Request.from_url(url).url for url in filtered] == [accepted_url]
+    with pytest.raises(ValidationError):
+        Request.from_url(rejected_url)
+
+
 def test_enqueue_links_filter_warns_once_per_call(caplog: pytest.LogCaptureFixture) -> None:
     """The enqueue links filter logs each kind of rejected URL once per call and stays silent on strategy mismatches."""
     crawler = BasicCrawler(configure_logging=False)
@@ -2066,6 +2080,25 @@ def test_enqueue_links_filter_warns_once_per_call(caplog: pytest.LogCaptureFixtu
     assert len(messages) == 4
     assert sum('unsupported URL scheme' in message for message in messages) == 2
     assert sum('Missing hostname in target_url' in message for message in messages) == 2
+
+
+async def test_add_requests_skips_url_with_invalid_host(caplog: pytest.LogCaptureFixture) -> None:
+    """`context.add_requests` skips a URL that `Request` rejects with a DEBUG line and enqueues the other URLs."""
+    crawler = BasicCrawler(max_request_retries=0)
+    visit = Mock()
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        visit(context.request.url)
+        if context.request.url == 'https://a.placeholder.com/':
+            await context.add_requests(['http://999.1.1.1/', 'https://a.placeholder.com/next'])
+
+    with caplog.at_level(logging.DEBUG, logger='crawlee'):
+        await crawler.run(['https://a.placeholder.com/'])
+
+    assert visit.call_args_list == [call('https://a.placeholder.com/'), call('https://a.placeholder.com/next')]
+    skip_records = [record for record in caplog.records if 'http://999.1.1.1/' in record.getMessage()]
+    assert [record.levelname for record in skip_records] == ['DEBUG']
 
 
 async def test_add_requests_skips_urls_with_unsupported_scheme(caplog: pytest.LogCaptureFixture) -> None:

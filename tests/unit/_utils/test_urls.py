@@ -187,6 +187,8 @@ def test_filter_url_same_domain(origin: str, target: str, *, expected: bool) -> 
         pytest.param('http://[::1', id='unclosed-ipv6-bracket'),
         pytest.param('http://xn--a.com/', id='invalid-idna-host'),
         pytest.param('http://[]@', id='empty-host-after-bracketed-userinfo'),
+        pytest.param('http://999.1.1.1/', id='ipv4-octet-out-of-range'),
+        pytest.param('http://exa mple.com/', id='space-in-host'),
     ],
 )
 def test_filter_url_rejects_unparsable_target(strategy: EnqueueStrategy, target: str) -> None:
@@ -244,12 +246,13 @@ def test_to_absolute_url_iterator_yields_stable_absolute_urls(url: str, base_url
 
 @given(target=URL_LIKE_TEXT, strategy=st.sampled_from(ENQUEUE_STRATEGIES))
 def test_filter_url_gives_reason_only_for_rejected_target(target: str, strategy: EnqueueStrategy) -> None:
-    """`filter_url` accepts only http(s) URLs and returns a reason exactly when it rejects the target."""
+    """`filter_url` accepts only URLs that `Request` accepts and returns a reason exactly when it rejects one."""
     ok, reason = filter_url(target=target, strategy=strategy, origin='https://example.com/')
 
     assert (reason is None) is ok
     if ok:
         assert URL(target).scheme in {'http', 'https'}
+        assert validate_http_url(target) == target
 
 
 @given(target=SMALL_HTTP_URL, origin=SMALL_HTTP_URL)
