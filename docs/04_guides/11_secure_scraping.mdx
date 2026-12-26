@@ -83,6 +83,15 @@ Crawlers route requests through [proxies](../concepts/proxy-management) to rotat
 
 The built-in HTTP clients verify TLS certificates by default. Keeping that on and keeping traffic on HTTPS stops a proxy from reading or rewriting payloads, though it still sees the destination host through SNI and `CONNECT`. Prefer proxy providers you trust. Don't send credentials or secrets through a proxy you don't control. Don't disable certificate verification just to make an untrusted proxy work.
 
+To crawl a site whose certificate you can't fix, such as a staging server with a self-signed certificate, create the crawler with <ApiLink to="class/HttpCrawlerOptions#ignore_tls_errors">`ignore_tls_errors=True`</ApiLink>. The HTTP crawlers, such as <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> and <ApiLink to="class/FileDownloadCrawler">`FileDownloadCrawler`</ApiLink>, take it, and so do <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>, <ApiLink to="class/StagehandCrawler">`StagehandCrawler`</ApiLink> and <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>. It applies to the navigation requests of the crawler and to the robots.txt requests it sends with `respect_robots_txt_file=True`.
+
+A browser crawler with a `browser_pool` of your own applies the option only to the requests it sends itself, which are the robots.txt requests and `context.send_request`. The pages of such a pool ignore TLS errors when its plugins set `ignore_https_errors` in their `browser_new_context_options`. <ApiLink to="class/StagehandCrawler">`StagehandCrawler`</ApiLink> rejects the option with `env='BROWSERBASE'`, because Stagehand applies the browser launch options only to a local browser.
+
+Whether the option covers `context.send_request` depends on the crawler:
+
+- In the HTTP crawlers and in `AdaptivePlaywrightCrawler`, `context.send_request` keeps verifying certificates unless the call passes `ignore_tls_errors=True` itself.
+- In `PlaywrightCrawler` and `StagehandCrawler`, `context.send_request` goes through the browser by default, so it ignores TLS errors too. With another `http_client` passed to the crawler, it verifies certificates as in the HTTP crawlers.
+
 ## Browser-based scraping
 
 A real browser driven by <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> executes the page's JavaScript, loads its subresources, and runs a large, complex native codebase. That's a far bigger attack surface than an HTTP client. A malicious page can attempt browser exploits, abuse a misconfigured automation setup, or just consume large amounts of CPU and memory. Treat any environment that runs browsers as one that runs untrusted code.

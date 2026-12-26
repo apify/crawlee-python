@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import ipaddress
 import socket
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from filelock import FileLock
 from proxy import Proxy
 from stagehand import __version__ as stagehand_version
@@ -25,6 +31,7 @@ from tests.integration.server import TestServer, app, no_robots_app, serve_in_th
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from pathlib import Path
 
     from yarl import URL
 
@@ -152,6 +159,59 @@ def site_http_server(unused_tcp_port_factory: Callable[[], int]) -> Iterator[Tes
 def site_url(site_http_server: TestServer) -> URL:
     """Provide the base URL of the test server that serves a small linked site."""
     return site_http_server.url
+
+
+def _write_self_signed_certificate(directory: Path) -> tuple[Path, Path]:
+    """Write a self-signed certificate for `127.0.0.1` and `localhost` and its key, and return their paths."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName('localhost'), x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+
+    cert_file = directory / 'cert.pem'
+    key_file = directory / 'key.pem'
+    cert_file.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return cert_file, key_file
+
+
+@pytest.fixture(scope='session')
+def https_server(
+    tmp_path_factory: pytest.TempPathFactory, unused_tcp_port_factory: Callable[[], int]
+) -> Iterator[TestServer]:
+    """Create and start an HTTPS test server with a self-signed certificate, which clients reject by default."""
+    cert_file, key_file = _write_self_signed_certificate(tmp_path_factory.mktemp('tls'))
+    config = Config(
+        app=app,
+        lifespan='off',
+        loop='asyncio',
+        port=unused_tcp_port_factory(),
+        ssl_certfile=str(cert_file),
+        ssl_keyfile=str(key_file),
+    )
+    server = TestServer(config=config)
+    yield from serve_in_thread(server)
+
+
+@pytest.fixture(scope='session')
+def https_server_url(https_server: TestServer) -> URL:
+    """Provide the base URL of the HTTPS test server with a self-signed certificate."""
+    return https_server.url
 
 
 @pytest.fixture(scope='session')

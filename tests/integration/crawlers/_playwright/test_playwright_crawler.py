@@ -1969,3 +1969,83 @@ async def test_throttled_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> Non
     assert handled[0].request.retry_count == 0
     session = cast('Session', handled[0].session)
     assert session.error_score == 0
+
+
+@pytest.mark.parametrize(
+    ('ignore_tls_errors', 'expected_handled'),
+    [
+        pytest.param(False, False, id='verified'),
+        pytest.param(True, True, id='ignored'),
+    ],
+)
+async def test_ignore_tls_errors(*, https_server_url: URL, ignore_tls_errors: bool, expected_handled: bool) -> None:
+    """Test that a self-signed certificate fails the navigation, unless the crawler has `ignore_tls_errors`."""
+    crawler = PlaywrightCrawler(ignore_tls_errors=ignore_tls_errors, max_request_retries=0)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        handler_call(status=context.response.status)
+
+    stats = await crawler.run([str(https_server_url)])
+
+    assert handler_call.call_args_list == ([mock.call(status=200)] if expected_handled else [])
+    assert stats.requests_failed == int(not expected_handled)
+
+
+async def test_ignore_tls_errors_applies_to_send_request(server_url: URL, https_server_url: URL) -> None:
+    """Test that `context.send_request` ignores TLS errors too when the crawler has `ignore_tls_errors`."""
+    crawler = PlaywrightCrawler(ignore_tls_errors=True, max_request_retries=0)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        response = await context.send_request(str(https_server_url))
+        handler_call(status_code=response.status_code)
+
+    stats = await crawler.run([str(server_url)])
+
+    handler_call.assert_called_once_with(status_code=200)
+    assert stats.requests_failed == 0
+
+
+async def test_ignore_tls_errors_not_applied_to_send_request_of_other_client(
+    server_url: URL, https_server_url: URL
+) -> None:
+    """Test that `context.send_request` of another HTTP client still verifies the certificate."""
+    http_client = ImpitHttpClient()
+    crawler = PlaywrightCrawler(ignore_tls_errors=True, http_client=http_client, max_request_retries=0)
+    handler_call = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        with pytest.raises(Exception):  # noqa: B017, PT011  # Each HTTP client raises its own TLS error.
+            await context.send_request(str(https_server_url))
+        response = await context.send_request(str(https_server_url), ignore_tls_errors=True)
+        handler_call(status_code=response.status_code)
+
+    async with http_client:
+        stats = await crawler.run([str(server_url)])
+
+    handler_call.assert_called_once_with(status_code=200)
+    assert stats.requests_failed == 0
+
+
+async def test_ignore_tls_errors_applies_to_robots_txt(https_server_url: URL) -> None:
+    """Test that `ignore_tls_errors` lets the crawler read robots.txt behind a self-signed certificate."""
+    crawler = PlaywrightCrawler(ignore_tls_errors=True, respect_robots_txt_file=True, max_request_retries=0)
+    visit = Mock()
+    skip = Mock()
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        visit(context.request.url)
+
+    @crawler.on_skipped_request
+    async def skipped_hook(request: Request, reason: SkippedReason) -> None:
+        skip(request.url, reason)
+
+    await crawler.run([str(https_server_url / 'page_1'), str(https_server_url / 'base_page')])
+
+    visit.assert_called_once_with(str(https_server_url / 'base_page'))
+    skip.assert_called_once_with(str(https_server_url / 'page_1'), 'robots_txt')

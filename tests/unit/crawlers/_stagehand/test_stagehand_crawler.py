@@ -17,6 +17,7 @@ from crawlee.configuration import Configuration
 from crawlee.crawlers import (
     StagehandCrawler,
 )
+from crawlee.crawlers._playwright._playwright_http_client import PlaywrightHttpClient
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -68,6 +69,63 @@ def test_default_pool_uses_crawler_config(create_crawler: Callable[[], Stagehand
 
     [plugin] = crawler._browser_pool.plugins
     assert plugin.browser_launch_options['headless'] is False
+
+
+@pytest.mark.parametrize(
+    ('crawler_options', 'expected_ignore_https_errors'),
+    [
+        pytest.param({}, None, id='default'),
+        pytest.param({'ignore_tls_errors': True}, True, id='ignored'),
+        pytest.param(
+            {'ignore_tls_errors': True, 'browser_launch_options': {'ignore_https_errors': False}},
+            True,
+            id='ignored-over-launch-options',
+        ),
+    ],
+)
+def test_ignore_tls_errors_sets_launch_option(
+    crawler_options: dict[str, Any], *, expected_ignore_https_errors: bool | None
+) -> None:
+    """`ignore_tls_errors` sets `ignore_https_errors` in the launch options that start the Stagehand session."""
+    crawler = StagehandCrawler(**crawler_options)
+
+    [plugin] = crawler._browser_pool.plugins
+    assert plugin.browser_launch_options.get('ignore_https_errors') is expected_ignore_https_errors
+
+
+def test_ignore_tls_errors_with_browser_pool() -> None:
+    """`ignore_tls_errors` reaches the HTTP client with a browser pool, whose launch options stay as they are."""
+    plugin = StagehandBrowserPlugin()
+
+    crawler = StagehandCrawler(browser_pool=BrowserPool(plugins=[plugin]), ignore_tls_errors=True)
+
+    assert isinstance(crawler._http_client, PlaywrightHttpClient)
+    assert crawler._http_client._ignore_tls_errors is True
+    assert 'ignore_https_errors' not in plugin.browser_launch_options
+
+
+@pytest.mark.parametrize(
+    'create_crawler_options',
+    [
+        pytest.param(lambda: {'stagehand_options': StagehandOptions(env='BROWSERBASE')}, id='stagehand-options'),
+        pytest.param(
+            lambda: {
+                'browser_pool': BrowserPool(
+                    plugins=[StagehandBrowserPlugin(stagehand_options=StagehandOptions(env='BROWSERBASE'))]
+                )
+            },
+            id='browser-pool',
+        ),
+    ],
+)
+def test_ignore_tls_errors_with_browserbase_raises(create_crawler_options: Callable[[], dict[str, Any]]) -> None:
+    """`ignore_tls_errors` is rejected with Browserbase, where the launch options that carry it don't apply."""
+    crawler_options = create_crawler_options()
+
+    with pytest.raises(ValueError, match='ignore_tls_errors'):
+        StagehandCrawler(ignore_tls_errors=True, **crawler_options)
+
+    StagehandCrawler(**crawler_options)
 
 
 async def test_run_needs_entered_browser_pool() -> None:

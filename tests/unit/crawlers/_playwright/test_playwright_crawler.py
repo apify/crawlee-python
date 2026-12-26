@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -11,12 +12,13 @@ from crawlee import (
     service_locator,
 )
 from crawlee.autoscaling import ConcurrencySystem
-from crawlee.browsers import BrowserPool
+from crawlee.browsers import BrowserPool, PlaywrightBrowserPlugin
 from crawlee.configuration import Configuration
 from crawlee.crawlers import (
     BasicCrawler,
     PlaywrightCrawler,
 )
+from crawlee.crawlers._playwright._playwright_http_client import PlaywrightHttpClient
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.sessions import SessionPool
@@ -165,3 +167,54 @@ def test_explicit_id_is_free_when_browser_pool_fails(monkeypatch: pytest.MonkeyP
             PlaywrightCrawler(id='pw')
 
     BasicCrawler(id='pw')
+
+
+@pytest.mark.parametrize(
+    ('browser_new_context_options', 'expected_options'),
+    [
+        pytest.param(None, {'ignore_https_errors': True}, id='without-options'),
+        pytest.param(
+            {'locale': 'cs-CZ', 'ignore_https_errors': False},
+            {'locale': 'cs-CZ', 'ignore_https_errors': True},
+            id='with-options',
+        ),
+    ],
+)
+def test_ignore_tls_errors_sets_context_option(
+    browser_new_context_options: dict[str, Any] | None, expected_options: dict[str, Any]
+) -> None:
+    """Test that `ignore_tls_errors` makes the default browser pool ignore HTTPS errors, keeping the other options."""
+    crawler = PlaywrightCrawler(ignore_tls_errors=True, browser_new_context_options=browser_new_context_options)
+
+    [plugin] = crawler._browser_pool.plugins
+    assert {key: plugin.browser_new_context_options[key] for key in expected_options} == expected_options
+
+
+def test_ignore_tls_errors_default_verifies() -> None:
+    """Test that the default browser pool doesn't ignore HTTPS errors without `ignore_tls_errors`."""
+    crawler = PlaywrightCrawler()
+
+    [plugin] = crawler._browser_pool.plugins
+    assert 'ignore_https_errors' not in plugin.browser_new_context_options
+
+
+@pytest.mark.parametrize(
+    ('browser_new_context_options', 'expected_warnings'),
+    [
+        pytest.param(None, 1, id='pages-verify'),
+        pytest.param({'ignore_https_errors': True}, 0, id='pages-ignore'),
+    ],
+)
+def test_ignore_tls_errors_with_browser_pool(
+    caplog: pytest.LogCaptureFixture, browser_new_context_options: dict[str, Any] | None, expected_warnings: int
+) -> None:
+    """Test that `ignore_tls_errors` reaches the HTTP client with a browser pool, whose pages keep their own setting."""
+    plugin = PlaywrightBrowserPlugin(browser_new_context_options=browser_new_context_options)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        crawler = PlaywrightCrawler(browser_pool=BrowserPool(plugins=[plugin]), ignore_tls_errors=True)
+
+    assert isinstance(crawler._http_client, PlaywrightHttpClient)
+    assert crawler._http_client._ignore_tls_errors is True
+    warnings = [record for record in caplog.records if '`ignore_tls_errors` option does not apply' in record.message]
+    assert len(warnings) == expected_warnings

@@ -191,6 +191,7 @@ class AdaptivePlaywrightCrawler(
         should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
+        ignore_tls_errors: bool = False,
         statistics: Statistics[TStatisticsState] | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
     ) -> None:
@@ -220,6 +221,11 @@ class AdaptivePlaywrightCrawler(
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
             save_response_cookies: Whether to save the response cookies to the session, in both the static and the
                 browser sub crawler. The option applies to the robots.txt responses too.
+            ignore_tls_errors: Whether to ignore TLS certificate errors of the pages, in both the static and the browser
+                sub crawler. The certificates are verified by default. The option applies to the robots.txt requests
+                too, but not to `context.send_request`. The pages of a `browser_pool` in
+                `playwright_crawler_specific_kwargs` follow `ignore_https_errors` in the `browser_new_context_options`
+                of the pool's plugins.
             statistics: A custom `Statistics` instance, allowing the use of non-default configuration. Its state model
                 is `AdaptivePlaywrightCrawlerStatisticState` or a subclass of it. The crawler enters it on every run, so
                 don't enter it yourself.
@@ -234,8 +240,9 @@ class AdaptivePlaywrightCrawler(
         self.result_comparator = result_comparator or create_default_comparator(result_checker)
         self.should_propagate_error = should_propagate_error or (lambda _error, _context: False)
 
-        # For the robots.txt files this crawler fetches itself. The sub crawlers get the option below.
+        # For the robots.txt files this crawler fetches itself. The sub crawlers get the options below.
         self._save_response_cookies = save_response_cookies
+        self._ignore_tls_errors = ignore_tls_errors
 
         # Lower the default concurrency for browser crawlers, unless the caller configured it themselves.
         if kwargs.get('concurrency_settings') is None and kwargs.get('concurrency_system') is None:
@@ -302,6 +309,7 @@ class AdaptivePlaywrightCrawler(
             **kwargs,
             'logger': static_logger,
             'save_response_cookies': save_response_cookies,
+            'ignore_tls_errors': ignore_tls_errors,
             'statistics': self._own_or_borrow(None, _NonPersistentStatistics),
             **static_crawler_specific_kwargs,
         }
@@ -324,6 +332,7 @@ class AdaptivePlaywrightCrawler(
             sub_crawlers.append(static_crawler)
             playwright_crawler = PlaywrightCrawler(
                 save_response_cookies=save_response_cookies,
+                ignore_tls_errors=ignore_tls_errors,
                 statistics=self._own_or_borrow(None, _NonPersistentStatistics),
                 **playwright_crawler_specific_kwargs,
                 **basic_crawler_kwargs_for_pw_crawler,
@@ -418,6 +427,7 @@ class AdaptivePlaywrightCrawler(
         parser_type: BeautifulSoupParserType = 'lxml',
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
+        ignore_tls_errors: bool = False,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
         static_crawler_specific_kwargs: _StaticCrawlerAdditionalOptions | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
@@ -436,6 +446,7 @@ class AdaptivePlaywrightCrawler(
             static_crawler_specific_kwargs=static_crawler_specific_kwargs,
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             save_response_cookies=save_response_cookies,
+            ignore_tls_errors=ignore_tls_errors,
             statistics=statistics,
             **kwargs,
         )
@@ -451,6 +462,7 @@ class AdaptivePlaywrightCrawler(
         should_propagate_error: Callable[[Exception, BasicCrawlingContext], Awaitable[bool] | bool] | None = None,
         playwright_crawler_specific_kwargs: _PlaywrightCrawlerAdditionalOptions | None = None,
         save_response_cookies: bool = True,
+        ignore_tls_errors: bool = False,
         statistics: Statistics[TFactoryStatisticsState] | None = None,
         static_crawler_specific_kwargs: _StaticCrawlerAdditionalOptions | None = None,
         **kwargs: Unpack[_BasicCrawlerOptions],
@@ -467,6 +479,7 @@ class AdaptivePlaywrightCrawler(
             static_crawler_specific_kwargs=static_crawler_specific_kwargs,
             playwright_crawler_specific_kwargs=playwright_crawler_specific_kwargs,
             save_response_cookies=save_response_cookies,
+            ignore_tls_errors=ignore_tls_errors,
             statistics=statistics,
             **kwargs,
         )
