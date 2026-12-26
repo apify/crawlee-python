@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -19,6 +20,24 @@ async def test_infinite_scroll_sync_callback() -> None:
 
     assert page.mouse.wheel.await_count == stop.call_count == 2
     page.remove_listener.assert_called_once_with('request', page.on.call_args.args[1])
+
+
+async def test_infinite_scroll_slow_callback() -> None:
+    """A slow callback that returns False allows the next scroll even when the network is idle."""
+    page = Mock(spec=Page)
+    page.evaluate.return_value = 1000
+    page.mouse.wheel = AsyncMock()
+    page.wait_for_timeout = AsyncMock()
+
+    async def stop() -> bool:
+        if page.mouse.wheel.await_count == 1:
+            await asyncio.sleep(4)
+            return False
+        return True
+
+    await infinite_scroll(page, stop_scroll_callback=stop)
+
+    assert page.mouse.wheel.await_count == 2
 
 
 async def test_infinite_scroll_callback_error() -> None:

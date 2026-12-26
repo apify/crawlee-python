@@ -129,6 +129,7 @@ async def infinite_scroll(
     """Load additional items until the page settles or the callback returns `True`."""
     scrolled_distance = 0
     finished = False
+    callback_running = False
 
     match_count = 0
     match_count_threshold = 4
@@ -156,16 +157,16 @@ async def infinite_scroll(
         nonlocal old_request_count, new_request_count, match_count, finished
 
         while True:
-            if old_request_count == new_request_count:
+            # A callback may spend several seconds processing items before the next scroll.
+            if callback_running or old_request_count != new_request_count:
+                match_count = 0
+                old_request_count = new_request_count
+            else:
                 match_count += 1
 
                 if match_count >= match_count_threshold:
                     finished = True
                     return
-            else:
-                match_count = 0
-                old_request_count = new_request_count
-
             await asyncio.sleep(1)
 
     check_task = asyncio.create_task(check_finished(), name='infinite_scroll_check_finished_task')
@@ -177,7 +178,9 @@ async def infinite_scroll(
             if stop_scroll_callback is not None:
                 should_stop = stop_scroll_callback()
                 if inspect.isawaitable(should_stop):
+                    callback_running = True
                     should_stop = await should_stop
+                    callback_running = False
                 if should_stop:
                     break
     finally:

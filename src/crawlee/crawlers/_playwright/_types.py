@@ -47,8 +47,9 @@ class InfiniteScrollFunction(Protocol):
         """Scroll to load more content.
 
         Args:
-            stop_scroll_callback: A synchronous or asynchronous function called after each scroll and the wait
-                for new content. Return `True` to stop before the next scroll or `False` to continue.
+            stop_scroll_callback: A synchronous or asynchronous function called after each scroll and a fixed
+                250 ms pause. New content may still be loading. Return `True` to stop before the next scroll or
+                `False` to continue.
         """
 
 
