@@ -1,0 +1,164 @@
+---
+id: running-in-docker
+title: Running in Docker
+description: Apify base Docker images for running Crawlee crawlers, with and without browsers.
+---
+
+import ApiLink from '@site/src/components/ApiLink';
+
+Running headless browsers in Docker takes a lot of setup: the browsers, their system libraries, fonts and a virtual display. Apify publishes base images with all of that already done, and uses them every day on the [Apify platform](../deployment/apify-platform). You can use them for any Crawlee project.
+
+The images are built from the [apify-actor-docker](https://github.com/apify/apify-actor-docker) repository and published on [Docker Hub](https://hub.docker.com/u/apify).
+
+## Overview
+
+Browsers are big, so there are several images, each with only what it needs:
+
+- [`apify/actor-python`](#actor-python)
+- [`apify/actor-python-playwright`](#actor-python-playwright)
+- [`apify/actor-python-playwright-chrome`](#actor-python-playwright-chrome)
+- [`apify/actor-python-playwright-firefox`](#actor-python-playwright-firefox)
+- [`apify/actor-python-playwright-webkit`](#actor-python-playwright-webkit)
+- [`apify/actor-python-playwright-camoufox`](#actor-python-playwright-camoufox)
+
+All of them are based on the official `python:<version>-slim` Debian images. They don't preinstall `crawlee` or `apify`, so list them with your other dependencies in your `requirements.txt` or `pyproject.toml` and install them in your `Dockerfile`. The Playwright images preinstall the `playwright` package and the browsers that match it.
+
+## Versioning
+
+Each image is tagged with the Python version, and the Playwright images also with the Playwright version. If you use the image name without a tag, you get the latest available versions.
+
+:::tip
+
+Use at least the Python version tag in production Dockerfiles, so that a new Python release doesn't change your image unexpectedly.
+
+:::
+
+### Python version
+
+Pick a Python version that Crawlee supports, 3.11 or newer, as the tag:
+
+```dockerfile
+FROM apify/actor-python:3.13
+```
+
+### Playwright version
+
+The Playwright images are also tagged with the version of the preinstalled `playwright` package. For example, `apify/actor-python-playwright-chrome:3.13-1.66.1` comes with Python 3.13 and Playwright 1.66.1, with the browsers that Playwright 1.66.1 expects.
+
+How much the version of your project's `playwright` package matters depends on the image:
+
+- The single-browser images, such as `actor-python-playwright-chrome`, set the `APIFY_DEFAULT_BROWSER_PATH` environment variable, and Crawlee launches the browser from that path. The browser starts with another `playwright` version too, but Playwright is only tested with the browser builds it was released with.
+- [`actor-python-playwright`](#actor-python-playwright) doesn't set it, so Playwright looks for the builds of its own version, and a different version can't find a browser to launch.
+
+## Best practices
+
+For production crawlers, pin both the Python version and the Playwright version in the image tag, and pin the same Playwright version in your project:
+
+```dockerfile
+FROM apify/actor-python-playwright-chrome:3.13-1.66.1
+```
+
+```text title="requirements.txt"
+crawlee[playwright]
+playwright==1.66.1
+```
+
+:::warning Why version matching matters
+
+If the image is pinned to `3.13-1.66.1` but your dependencies install a different Playwright version, the Playwright API your code calls and the browser in the image come from different releases. With `actor-python-playwright`, launching the browser fails.
+
+:::
+
+## Finding available tags
+
+To see all available tags, visit the image on Docker Hub, for example [apify/actor-python-playwright-chrome](https://hub.docker.com/r/apify/actor-python-playwright-chrome/tags). You can also list them from the command line:
+
+```bash
+curl -s "https://registry.hub.docker.com/v2/repositories/apify/actor-python-playwright-chrome/tags?page_size=50" | jq '.results[].name'
+```
+
+### Image size
+
+Browsers are huge. If you only need one browser, use the image with only that browser instead of `apify/actor-python-playwright`. Installing more browsers or a second automation library into an image makes it much larger, and slower to download and build.
+
+## Apify Docker images
+
+### actor-python
+
+The smallest image. It has no browsers, so it's the one for HTTP-based crawlers such as the <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink>, the <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> and the <ApiLink to="class/HttpCrawler">`HttpCrawler`</ApiLink>. The <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> and other browser-based features don't work with it.
+
+```dockerfile
+FROM apify/actor-python:3.13
+```
+
+### actor-python-playwright
+
+A large image that can run every Playwright browser: Chromium, Chrome, Firefox and WebKit. It's the one to use if you need several browsers, but in most cases, one of the images below is a better fit.
+
+```dockerfile
+FROM apify/actor-python-playwright:3.13
+```
+
+### actor-python-playwright-chrome
+
+Playwright with Chromium and Google Chrome. Use it with the <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> and the <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink> on Chromium, as well as with HTTP-based crawlers.
+
+If you need other browsers, use the [`actor-python-playwright`](#actor-python-playwright) image instead.
+
+The image runs your command under Xvfb, so you can run the browser both headless and headful.
+
+```dockerfile
+FROM apify/actor-python-playwright-chrome:3.13
+```
+
+### actor-python-playwright-firefox
+
+Same as [`actor-python-playwright-chrome`](#actor-python-playwright-chrome), but with Firefox. Set `browser_type='firefox'` on the crawler to use it.
+
+```dockerfile
+FROM apify/actor-python-playwright-firefox:3.13
+```
+
+### actor-python-playwright-webkit
+
+Same as [`actor-python-playwright-chrome`](#actor-python-playwright-chrome), but with WebKit. Set `browser_type='webkit'` on the crawler to use it.
+
+```dockerfile
+FROM apify/actor-python-playwright-webkit:3.13
+```
+
+### actor-python-playwright-camoufox
+
+Same as [`actor-python-playwright-firefox`](#actor-python-playwright-firefox), but with [Camoufox](https://camoufox.com/), a Firefox build hardened against bot detection, instead of Firefox. The image also preinstalls the `camoufox` package. Camoufox supports a limited range of Playwright versions, so this image's Playwright version can be older than in the other images. See [Avoid getting blocked](./avoid-blocking) for how to use Camoufox with Crawlee.
+
+```dockerfile
+FROM apify/actor-python-playwright-camoufox:3.13
+```
+
+## Example Dockerfile
+
+The [Crawlee CLI](../introduction/setting-up) adds a Dockerfile for the selected crawler and package manager to every new project. If you write your own, here's an example for a project that uses the <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> and a `requirements.txt` file:
+
+```dockerfile title="Dockerfile"
+FROM apify/actor-python-playwright-chrome:3.13-1.66.1
+
+# Install the dependencies first, so Docker reuses this layer
+# when only the source code changes.
+COPY requirements.txt ./
+RUN pip install -r requirements.txt
+
+# The container runs as root, where Chromium can't start with its sandbox.
+ENV CRAWLEE_DISABLE_BROWSER_SANDBOX=true
+
+# Copy the source code.
+COPY . ./
+
+# Run the crawler.
+CMD ["python", "-m", "my_crawler"]
+```
+
+Here, `requirements.txt` is the one from [Best practices](#best-practices), which pins `playwright` to the version in the image tag. The images use `/usr/src/app` as the working directory.
+
+The images run your command as `root`, and Chromium refuses to start as `root` with its sandbox enabled, which Crawlee does by default. The `CRAWLEE_DISABLE_BROWSER_SANDBOX` variable turns the sandbox off, leaving the container as the isolation boundary.
+
+For a crawler without a browser, use `apify/actor-python:3.13`, leave out the `ENV` line and drop `playwright` from `requirements.txt`.
