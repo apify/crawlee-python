@@ -17,6 +17,7 @@ from crawlee.configuration import Configuration
 from crawlee.crawlers import (
     StagehandCrawler,
 )
+from crawlee.crawlers._playwright._playwright_http_client import PlaywrightHttpClient
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -92,12 +93,39 @@ def test_ignore_tls_errors_sets_launch_option(
     assert plugin.browser_launch_options.get('ignore_https_errors') is expected_ignore_https_errors
 
 
-def test_ignore_tls_errors_with_browser_pool_raises() -> None:
-    """`ignore_tls_errors` can't be combined with a browser pool, whose launch options are already set."""
-    pool = BrowserPool(plugins=[StagehandBrowserPlugin()])
+def test_ignore_tls_errors_with_browser_pool() -> None:
+    """`ignore_tls_errors` reaches the HTTP client with a browser pool, whose launch options stay as they are."""
+    plugin = StagehandBrowserPlugin()
+
+    crawler = StagehandCrawler(browser_pool=BrowserPool(plugins=[plugin]), ignore_tls_errors=True)
+
+    assert isinstance(crawler._http_client, PlaywrightHttpClient)
+    assert crawler._http_client._ignore_tls_errors is True
+    assert 'ignore_https_errors' not in plugin.browser_launch_options
+
+
+@pytest.mark.parametrize(
+    'create_crawler_options',
+    [
+        pytest.param(lambda: {'stagehand_options': StagehandOptions(env='BROWSERBASE')}, id='stagehand-options'),
+        pytest.param(
+            lambda: {
+                'browser_pool': BrowserPool(
+                    plugins=[StagehandBrowserPlugin(stagehand_options=StagehandOptions(env='BROWSERBASE'))]
+                )
+            },
+            id='browser-pool',
+        ),
+    ],
+)
+def test_ignore_tls_errors_with_browserbase_raises(create_crawler_options: Callable[[], dict[str, Any]]) -> None:
+    """`ignore_tls_errors` is rejected with Browserbase, where the launch options that carry it don't apply."""
+    crawler_options = create_crawler_options()
 
     with pytest.raises(ValueError, match='ignore_tls_errors'):
-        StagehandCrawler(browser_pool=pool, ignore_tls_errors=True)
+        StagehandCrawler(ignore_tls_errors=True, **crawler_options)
+
+    StagehandCrawler(**crawler_options)
 
 
 async def test_run_needs_entered_browser_pool() -> None:

@@ -85,6 +85,8 @@ The built-in HTTP clients verify TLS certificates by default. Keeping that on an
 
 To crawl a site whose certificate you can't fix, such as a staging server with a self-signed certificate, create the crawler with <ApiLink to="class/HttpCrawlerOptions#ignore_tls_errors">`ignore_tls_errors=True`</ApiLink>. The HTTP crawlers, such as <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> and <ApiLink to="class/FileDownloadCrawler">`FileDownloadCrawler`</ApiLink>, take it, and so do <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>, <ApiLink to="class/StagehandCrawler">`StagehandCrawler`</ApiLink> and <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>. It applies to the navigation requests of the crawler and to the robots.txt requests it sends with `respect_robots_txt_file=True`.
 
+A browser crawler with a `browser_pool` of your own applies the option only to the requests it sends itself, which are the robots.txt requests and `context.send_request`. The pages of such a pool ignore TLS errors when its plugins set `ignore_https_errors` in their `browser_new_context_options`. <ApiLink to="class/StagehandCrawler">`StagehandCrawler`</ApiLink> rejects the option with `env='BROWSERBASE'`, because Stagehand applies the browser launch options only to a local browser.
+
 Whether the option covers `context.send_request` depends on the crawler:
 
 - In the HTTP crawlers and in `AdaptivePlaywrightCrawler`, `context.send_request` keeps verifying certificates unless the call passes `ignore_tls_errors=True` itself.

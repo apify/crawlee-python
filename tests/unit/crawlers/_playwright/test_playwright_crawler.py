@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -11,12 +12,13 @@ from crawlee import (
     service_locator,
 )
 from crawlee.autoscaling import ConcurrencySystem
-from crawlee.browsers import BrowserPool
+from crawlee.browsers import BrowserPool, PlaywrightBrowserPlugin
 from crawlee.configuration import Configuration
 from crawlee.crawlers import (
     BasicCrawler,
     PlaywrightCrawler,
 )
+from crawlee.crawlers._playwright._playwright_http_client import PlaywrightHttpClient
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.sessions import SessionPool
@@ -196,7 +198,23 @@ def test_ignore_tls_errors_default_verifies() -> None:
     assert 'ignore_https_errors' not in plugin.browser_new_context_options
 
 
-def test_ignore_tls_errors_with_browser_pool_raises() -> None:
-    """Test that `ignore_tls_errors` can't be combined with a browser pool, whose context options are already set."""
-    with pytest.raises(ValueError, match='ignore_tls_errors'):
-        PlaywrightCrawler(browser_pool=BrowserPool(), ignore_tls_errors=True)
+@pytest.mark.parametrize(
+    ('browser_new_context_options', 'expected_warnings'),
+    [
+        pytest.param(None, 1, id='pages-verify'),
+        pytest.param({'ignore_https_errors': True}, 0, id='pages-ignore'),
+    ],
+)
+def test_ignore_tls_errors_with_browser_pool(
+    caplog: pytest.LogCaptureFixture, browser_new_context_options: dict[str, Any] | None, expected_warnings: int
+) -> None:
+    """Test that `ignore_tls_errors` reaches the HTTP client with a browser pool, whose pages keep their own setting."""
+    plugin = PlaywrightBrowserPlugin(browser_new_context_options=browser_new_context_options)
+
+    with caplog.at_level(logging.WARNING, logger='crawlee'):
+        crawler = PlaywrightCrawler(browser_pool=BrowserPool(plugins=[plugin]), ignore_tls_errors=True)
+
+    assert isinstance(crawler._http_client, PlaywrightHttpClient)
+    assert crawler._http_client._ignore_tls_errors is True
+    warnings = [record for record in caplog.records if '`ignore_tls_errors` option does not apply' in record.message]
+    assert len(warnings) == expected_warnings

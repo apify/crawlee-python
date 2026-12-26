@@ -176,8 +176,9 @@ class PlaywrightCrawler(
             ignore_tls_errors: Whether the browser ignores TLS certificate errors of the pages. The certificates are
                 verified by default. TLS errors are also ignored for a page whose proxy sets `ignore_tls_errors`. The
                 option applies to the robots.txt requests too, and to `context.send_request`, unless the crawler has
-                another `http_client` than the default `PlaywrightHttpClient`. This option should not be used if
-                `browser_pool` is provided.
+                another `http_client` than the default `PlaywrightHttpClient`. With a `browser_pool`, the option covers
+                only these requests of the crawler, and the pages follow `ignore_https_errors` in the
+                `browser_new_context_options` of the pool's plugins.
             kwargs: Additional keyword arguments to pass to the underlying `BasicCrawler`.
         """
         self._shared_navigation_timeouts: dict[int, SharedTimeout] = {}
@@ -201,13 +202,6 @@ class PlaywrightCrawler(
                 'You cannot provide `headless`, `browser_type`, `browser_launch_options`, '
                 '`browser_new_context_options`, `use_incognito_pages`, `browser_per_proxy`, `user_data_dir` or '
                 '`fingerprint_generator` arguments when `browser_pool` is provided.'
-            )
-
-        # A pool the crawler owns was built by a subclass, which applied the option to it.
-        if browser_pool and ignore_tls_errors and browser_pool not in self._owned_collaborators:
-            raise ValueError(
-                'You cannot provide the `ignore_tls_errors` argument when `browser_pool` is provided. Set '
-                '`ignore_https_errors` in the `browser_new_context_options` of its plugins instead.'
             )
 
         if ignore_tls_errors:
@@ -280,6 +274,18 @@ class PlaywrightCrawler(
             self._robots_txt_http_client = self._own_or_borrow(
                 None, lambda: ImpitHttpClient(client_cache_size=self._session_pool.max_pool_size)
             )
+
+        # The plugins of a pool passed to the crawler keep their own context options.
+        if ignore_tls_errors:
+            pages_ignore_tls_errors = all(
+                plugin.browser_new_context_options.get('ignore_https_errors') for plugin in self._browser_pool.plugins
+            )
+            if not pages_ignore_tls_errors:
+                self._logger.warning(
+                    'The `ignore_tls_errors` option does not apply to the pages of the `browser_pool` passed to the '
+                    'crawler. To ignore their TLS errors, set `ignore_https_errors` in the '
+                    '`browser_new_context_options` of its plugins.'
+                )
 
     async def _manage_shared_navigation_timeout(
         self, context: BasicCrawlingContext

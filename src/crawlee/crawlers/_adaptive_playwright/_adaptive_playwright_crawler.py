@@ -223,8 +223,9 @@ class AdaptivePlaywrightCrawler(
                 browser sub crawler. The option applies to the robots.txt responses too.
             ignore_tls_errors: Whether to ignore TLS certificate errors of the pages, in both the static and the browser
                 sub crawler. The certificates are verified by default. The option applies to the robots.txt requests
-                too, but not to `context.send_request`. It can't be combined with a `browser_pool` in
-                `playwright_crawler_specific_kwargs`.
+                too, but not to `context.send_request`. The pages of a `browser_pool` in
+                `playwright_crawler_specific_kwargs` follow `ignore_https_errors` in the `browser_new_context_options`
+                of the pool's plugins.
             statistics: A custom `Statistics` instance, allowing the use of non-default configuration. Its state model
                 is `AdaptivePlaywrightCrawlerStatisticState` or a subclass of it. The crawler enters it on every run, so
                 don't enter it yourself.

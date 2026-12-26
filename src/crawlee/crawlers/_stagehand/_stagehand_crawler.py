@@ -136,8 +136,10 @@ class StagehandCrawler(
             ignore_tls_errors: Whether the browser ignores TLS certificate errors of the pages, by setting
                 `ignore_https_errors` in Stagehand's `BrowserLaunchOptions`. The certificates are verified by default.
                 The option applies to the robots.txt requests too, and to `context.send_request`, unless the crawler
-                has another `http_client` than the default `PlaywrightHttpClient`. Cannot be specified if
-                `browser_pool` is provided.
+                has another `http_client` than the default `PlaywrightHttpClient`. With a `browser_pool`, the option
+                covers only these requests of the crawler, and the pages follow `ignore_https_errors` in the launch
+                options of the pool's plugins. Cannot be specified with `env='BROWSERBASE'`, where Stagehand doesn't
+                apply the launch options.
             kwargs: Additional keyword arguments forwarded to `BasicCrawler`.
         """
         if browser_pool is not None:
@@ -181,6 +183,14 @@ class StagehandCrawler(
             self._service_locator.set_init_configuration(configuration)
 
         browser_pool = self._own_or_borrow(browser_pool, build_browser_pool)
+
+        if ignore_tls_errors:
+            for plugin in browser_pool.plugins:
+                if isinstance(plugin, StagehandBrowserPlugin) and plugin.stagehand_options.env != 'LOCAL':
+                    raise ValueError(
+                        "Cannot specify `ignore_tls_errors` with `env='BROWSERBASE'` in the Stagehand options. The "
+                        'browser launch options, which carry `ignore_https_errors`, apply only to a local browser.'
+                    )
 
         super().__init__(
             browser_pool=browser_pool,

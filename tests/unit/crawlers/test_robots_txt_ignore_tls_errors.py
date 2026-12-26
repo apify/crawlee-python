@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from crawlee.browsers import BrowserPool, StagehandBrowserPlugin
 from crawlee.crawlers import AdaptivePlaywrightCrawler, BasicCrawler, HttpCrawler, PlaywrightCrawler, StagehandCrawler
 from crawlee.http_clients import HttpResponse, ImpitHttpClient
 from crawlee.sessions import SessionPool
@@ -21,8 +22,20 @@ if TYPE_CHECKING:
         pytest.param(HttpCrawler, {'ignore_tls_errors': True}, True, id='http-ignored'),
         pytest.param(PlaywrightCrawler, {}, False, id='playwright'),
         pytest.param(PlaywrightCrawler, {'ignore_tls_errors': True}, True, id='playwright-ignored'),
+        pytest.param(
+            lambda **options: PlaywrightCrawler(browser_pool=BrowserPool(), **options),
+            {'ignore_tls_errors': True},
+            True,
+            id='playwright-pool-ignored',
+        ),
         pytest.param(StagehandCrawler, {}, False, id='stagehand'),
         pytest.param(StagehandCrawler, {'ignore_tls_errors': True}, True, id='stagehand-ignored'),
+        pytest.param(
+            lambda **options: StagehandCrawler(browser_pool=BrowserPool(plugins=[StagehandBrowserPlugin()]), **options),
+            {'ignore_tls_errors': True},
+            True,
+            id='stagehand-pool-ignored',
+        ),
         pytest.param(AdaptivePlaywrightCrawler.with_parsel_static_parser, {}, False, id='adaptive'),
         pytest.param(
             AdaptivePlaywrightCrawler.with_parsel_static_parser,
