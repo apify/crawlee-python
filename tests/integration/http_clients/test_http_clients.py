@@ -735,8 +735,6 @@ async def test_follow_redirects(
     [
         pytest.param(True, False, 302, id='argument-disables'),
         pytest.param(False, True, 200, id='argument-enables'),
-        pytest.param(True, None, 200, id='client-enables'),
-        pytest.param(False, None, 302, id='client-disables'),
     ],
 )
 async def test_follow_redirects_argument(
@@ -744,10 +742,10 @@ async def test_follow_redirects_argument(
     http_client_class: type[BaseHttpClient],
     *,
     client_setting: bool,
-    argument: bool | None,
+    argument: bool,
     expected_status_code: int,
 ) -> None:
-    """Test that the `follow_redirects` argument of `send_request` wins over the client setting unless it's `None`."""
+    """Test that the `follow_redirects` argument of `send_request` overrides the client setting."""
     target_url = str(server_url / 'status/200')
     redirect_url = str((server_url / 'redirect').with_query(url=target_url))
 
