@@ -97,15 +97,15 @@ async def test_send_request_follows_redirects_hop_by_hop() -> None:
     assert all(call.kwargs['max_redirects'] == 0 for call in page.request.fetch.await_args_list)
 
 
-async def test_send_request_follow_redirects_disabled() -> None:
+async def test_send_request_follow_redirects_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test that `send_request` with `follow_redirects=False` returns the redirect response without following it."""
     redirect = mock_response(302, 'https://example.com/start', location='/final')
     page = mock_page()
     client = PlaywrightHttpClient()
+    monkeypatch.setattr(PlaywrightHttpResponse, 'from_playwright_response', AsyncMock(return_value=redirect))
 
-    with patch.object(PlaywrightHttpResponse, 'from_playwright_response', new=AsyncMock(return_value=redirect)):
-        async with browser_page_context(page):
-            result = await client.send_request('https://example.com/start', follow_redirects=False)
+    async with browser_page_context(page):
+        result = await client.send_request('https://example.com/start', follow_redirects=False)
 
     assert result is redirect
     page.request.fetch.assert_awaited_once()
