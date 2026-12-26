@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from crawlee import CrawlingRequest, Request
 
 
@@ -31,16 +33,46 @@ def test_from_url_omits_crawlee_data_when_empty() -> None:
 
 
 def test_from_url_keeps_crawlee_data_when_supplied() -> None:
-    """Verify `from_url` serializes supplied `max_retries` and `enqueue_strategy` into the `__crawlee` block."""
-    request = Request.from_url('https://example.com', max_retries=3, enqueue_strategy='same-hostname')
+    """Verify `from_url` serializes the supplied crawler options into the `__crawlee` block."""
+    request = Request.from_url(
+        'https://example.com', max_retries=3, enqueue_strategy='same-hostname', session_id='session-1'
+    )
 
     assert request.model_dump()['user_data']['__crawlee'] == {
         'maxRetries': 3,
         'enqueueStrategy': 'same-hostname',
+        'sessionId': 'session-1',
     }
     crawling_request = CrawlingRequest.from_request(request)
     assert crawling_request.max_retries == 3
     assert crawling_request.enqueue_strategy == 'same-hostname'
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        pytest.param('sessionId', id='camel-case'),
+        pytest.param('session_id', id='snake-case'),
+    ],
+)
+def test_stored_session_id_is_read(key: str) -> None:
+    """Verify a stored request keeps its session ID under the current key and under the one that v1 wrote."""
+    record = {
+        'url': 'https://example.com',
+        'uniqueKey': 'https://example.com',
+        'userData': {'__crawlee': {key: 'session-1'}},
+    }
+
+    assert CrawlingRequest.model_validate(record).session_id == 'session-1'
+
+
+def test_from_url_session_id_overrides_user_data() -> None:
+    """Verify the `session_id` argument of `from_url` wins over the session ID in the passed `user_data`."""
+    user_data = {'__crawlee': {'sessionId': 'session-1'}}
+
+    request = CrawlingRequest.from_url('https://example.com', user_data=user_data, session_id='session-2')
+
+    assert request.session_id == 'session-2'
 
 
 def test_crawling_request_from_request_exposes_crawlee_data() -> None:

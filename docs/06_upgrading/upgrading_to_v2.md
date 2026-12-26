@@ -250,7 +250,7 @@ The change affects code that reads the properties from a `Request` it created it
 
 - To read the properties, use `CrawlingRequest.from_request(request)`. It returns a copy.
 - To set them on a new request, create it with `CrawlingRequest.from_url()`.
-- `Request.from_url()` takes the same arguments as before. It stores `max_retries`, `session_id` and `enqueue_strategy` under the `__crawlee` key of `user_data`, and the stored format doesn't change.
+- `Request.from_url()` takes the same arguments as before. It stores `max_retries`, `session_id` and `enqueue_strategy` under the `__crawlee` key of `user_data`.
 
 **Before (v1):**
 
@@ -440,6 +440,10 @@ The `context.html_to_text()` helper of `BeautifulSoupCrawler` and `ParselCrawler
 The storage backends now write their JSON data with camelCase keys, the same as Crawlee JS. The change covers the metadata, request and record metadata files of `FileSystemStorageBackend`, the request and record metadata JSON stored by `RedisStorageBackend`, and the request JSON stored by `SqlStorageBackend`. For example, `item_count` in a dataset's `__metadata__.json` becomes `itemCount`. The storage metadata documents and request locks of `RedisStorageBackend` keep their snake_case keys. So does the `CRAWLEE_REQUEST_QUEUE_STATE_<id>` record that `FileSystemStorageBackend` keeps for each request queue in the default key-value store.
 
 Data written by v1 still loads, so an existing storage directory or Redis instance keeps working. Any tooling that reads these files directly needs to handle both snake_case and camelCase keys, since v2 rewrites data written by v1 only when it changes it.
+
+The session ID that a request is bound to is now stored in the `__crawlee` data of the request as `sessionId`. In v1, it was stored as `session_id`. v1 ignores the new key, so if you bind requests to sessions, don't use the same request queue from v1 and v2 at the same time.
+
+Requests that Crawlee JS bound to a session now keep the binding. In v1, the crawler handled such a request with any session. Now its session pool needs a session with that ID, and the request fails without one.
 
 ### Each SQL and Redis backend opens its own storages
 

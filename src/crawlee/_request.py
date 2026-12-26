@@ -67,7 +67,7 @@ class CrawleeRequestData(BaseModel):
     crawl_depth: int = 0
     """The depth of the request in the crawl tree."""
 
-    session_id: Annotated[str | None, Field(alias='session_id')] = None
+    session_id: str | None = None
     """ID of a session to which the request is bound."""
 
 
@@ -339,7 +339,7 @@ class Request(BaseModel):
             crawlee_data_dict['enqueueStrategy'] = enqueue_strategy
 
         if session_id is not None:
-            crawlee_data_dict['session_id'] = session_id
+            crawlee_data_dict['sessionId'] = session_id
 
         if crawlee_data_dict:
             user_data_dict['__crawlee'] = CrawleeRequestData(**crawlee_data_dict)
