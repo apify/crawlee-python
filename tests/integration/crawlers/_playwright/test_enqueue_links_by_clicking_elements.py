@@ -97,6 +97,24 @@ async def test_enqueues_navigation(server_url: URL, body: str) -> None:
     assert not results['/page_x'][0].headers
 
 
+async def test_enqueues_to_forefront(server_url: URL) -> None:
+    """Test that the navigations enqueued with `forefront=True` are processed before the requests already queued."""
+    crawler = PlaywrightCrawler(concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1))
+    page_url = _page_url(server_url, '<div class="link" onclick="location.href = `/page_x`">x</div>')
+    queued_url = str(server_url / 'page_3')
+    visited = list[str]()
+
+    @crawler.router.default_handler
+    async def handler(context: PlaywrightCrawlingContext) -> None:
+        visited.append(context.request.url)
+        if context.request.url == page_url:
+            await context.enqueue_links_by_clicking_elements(selector='.link', forefront=True)
+
+    await crawler.run([page_url, queued_url])
+
+    assert visited == [page_url, str(server_url / 'page_x'), queued_url]
+
+
 async def test_enqueues_all_elements(server_url: URL) -> None:
     """Test that a navigation of one element does not prevent the next ones from being clicked."""
     links = [

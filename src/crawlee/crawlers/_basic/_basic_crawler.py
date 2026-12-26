@@ -1472,6 +1472,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             transform_request_function: Callable[[RequestOptions], RequestOptions | RequestTransformAction]
             | None = None,
             requests: Sequence[str | Request] | None = None,
+            forefront: bool = False,
             rq_id: str | None = None,
             rq_name: str | None = None,
             rq_alias: str | None = None,
@@ -1487,7 +1488,12 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                     )
                 # Add directly passed requests.
                 await context.add_requests(
-                    requests or list[str | Request](), rq_id=rq_id, rq_name=rq_name, rq_alias=rq_alias, **kwargs
+                    requests or list[str | Request](),
+                    forefront=forefront,
+                    rq_id=rq_id,
+                    rq_name=rq_name,
+                    rq_alias=rq_alias,
+                    **kwargs,
                 )
             else:
                 # Add requests from extracted links.
@@ -1500,6 +1506,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                         transform_request_function=transform_request_function,
                         **kwargs,
                     ),
+                    forefront=forefront,
                     rq_id=rq_id,
                     rq_name=rq_name,
                     rq_alias=rq_alias,
@@ -1837,6 +1844,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         origin: CrawlingRequest,
         requests: Sequence[str | Request],
         *,
+        forefront: bool = False,
         rq_id: str | None = None,
         rq_name: str | None = None,
         rq_alias: str | None = None,
@@ -1879,6 +1887,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         # without a pause, which would use up the time of the request handler.
         return await request_manager.add_requests(
             context_aware_requests,
+            forefront=forefront,
             wait_time_between_batches=timedelta(0),
             wait_for_all_requests_to_be_added=True,
         )
