@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import json
 import logging
 from asyncio import sleep as _retry_sleep  # Using alias for testing purposes
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
@@ -12,7 +13,6 @@ from crawlee.storage_backends.models import AddRequestsResponse
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
-    from datetime import datetime
 
     from crawlee import Request
     from crawlee._utils.log import LoggerOnce
@@ -60,6 +60,34 @@ def retry_unprocessed_requests(add_batch: TAddBatch) -> TAddBatch:
         )
 
     return cast('TAddBatch', wrapper)
+
+
+def load_json_object(data: str | bytes) -> dict[str, Any] | None:
+    """Return the stored JSON object of a request that can't be loaded, or `None` if the data isn't a JSON object."""
+    try:
+        record = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+
+    return record if isinstance(record, dict) else None
+
+
+def add_load_error(data: str | bytes, error: Exception) -> str | bytes:
+    """Add the error and the handling time to the stored JSON of a request that can't be loaded.
+
+    Data that isn't a JSON object is returned unchanged.
+    """
+    record = load_json_object(data)
+    if record is None:
+        return data
+
+    error_messages = record.get('errorMessages')
+    if not isinstance(error_messages, list):
+        error_messages = []
+
+    record['errorMessages'] = [*error_messages, repr(error)]
+    record['handledAt'] = datetime.now(UTC).isoformat()
+    return json.dumps(record)
 
 
 class TimestampThrottle:
