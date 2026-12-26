@@ -529,8 +529,8 @@ async def test_retry_after_exceeding_max_delay_logs_warning(
         manager.record_pacing_signal(RateLimitedSignal(url, wait=manager._max_delay + timedelta(seconds=240)))
 
     state = manager._domain_states[THROTTLED_DOMAIN]
-    actual_delay = state.throttled_until - datetime.now(UTC)
-    assert actual_delay <= manager._max_delay + 1
+    actual_delay = state.throttled_until - time.monotonic()
+    assert actual_delay <= manager._max_delay.total_seconds() + 1
 
     warnings = [r for r in caplog.records if r.levelname == 'WARNING']
     assert len(warnings) == 1
