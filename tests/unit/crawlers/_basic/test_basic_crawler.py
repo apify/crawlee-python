@@ -4158,7 +4158,7 @@ async def test_crawler_uses_default_services() -> None:
     custom_configuration = Configuration()
     service_locator.set_configuration(custom_configuration)
 
-    custom_event_manager = LocalEventManager.from_config(custom_configuration)
+    custom_event_manager = LocalEventManager.from_configuration(custom_configuration)
     service_locator.set_event_manager(custom_event_manager)
 
     custom_storage_backend = MemoryStorageBackend()

@@ -1785,6 +1785,10 @@ Entering the event manager with `async with` takes over its lifecycle, also when
 
 A custom event manager that has to await something to start, such as a connection, sets the `supports_lazy_start` class attribute to `False`. Whoever enters it with `async with` owns it, and calling `on()` while nobody has entered it raises a `RuntimeError`. A crawler no longer enters the event manager, so enter such a manager yourself around every `run()`. A subclass that starts its work in `__aenter__()` doesn't get that work on a lazy start, so it needs `supports_lazy_start = False` too.
 
+### `LocalEventManager.from_config` is renamed
+
+`LocalEventManager.from_config()` is renamed to `from_configuration()`, and its `config` argument to `configuration`.
+
 ### `Event` is a `StrEnum`
 
 `Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`. In v1, `str()` returned `'Event.SYSTEM_INFO'`, and so did an f-string on Python 3.11 and newer. Comparisons with plain strings work the same way as in v1.
