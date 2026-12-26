@@ -436,7 +436,8 @@ async def _read_ahead(response: HttpResponse) -> AsyncGenerator[bytes, None]:
                 # Such a body is truncated, so the rest of it isn't needed.
                 if raw_bytes > MAX_SITEMAP_SIZE:
                     break
-                # Lets the chunk be processed first, in case the sitemap ends with it, even if the stream never waits.
+                # Lets the chunks be processed in between, so the reading stops soon after the sitemap ends, even if the
+                # stream never waits.
                 await asyncio.sleep(0)
         finally:
             queue.put_nowait(None)
@@ -537,6 +538,9 @@ async def _fetch_and_process_sitemap(
                                 ):
                                     if result:
                                         yield result
+
+                            # The next piece is often available without waiting, so let other tasks run in between.
+                            await asyncio.sleep(0)
 
                         # Stop once the decompressed-size cap leaves unprocessed bytes, or the compressed input
                         # exceeds the cap (e.g. a stream that produces little or no output). Both are truncations.
