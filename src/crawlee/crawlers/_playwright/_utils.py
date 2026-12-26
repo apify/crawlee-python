@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from datetime import timedelta
 
     from playwright.async_api import Download, Page, Route
@@ -121,8 +123,10 @@ class NavigationRequestInterceptor:
         await route.continue_(method=self._method, headers=merged_headers, post_data=self._payload)
 
 
-async def infinite_scroll(page: Page) -> None:
-    """Scroll to the bottom of a page, handling loading of additional items."""
+async def infinite_scroll(
+    page: Page, *, stop_scroll_callback: Callable[[], bool | Awaitable[bool]] | None = None
+) -> None:
+    """Load additional items until the page settles or the callback returns `True`."""
     scrolled_distance = 0
     finished = False
 
@@ -170,7 +174,14 @@ async def infinite_scroll(page: Page) -> None:
         while not finished:
             await scroll()
             await page.wait_for_timeout(250)
+            if stop_scroll_callback is not None:
+                should_stop = stop_scroll_callback()
+                if inspect.isawaitable(should_stop):
+                    should_stop = await should_stop
+                if should_stop:
+                    break
     finally:
+        page.remove_listener('request', track_request)
         if not check_task.done():
             check_task.cancel()
         with suppress(asyncio.CancelledError):

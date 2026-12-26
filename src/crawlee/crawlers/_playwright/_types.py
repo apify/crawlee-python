@@ -9,7 +9,7 @@ from crawlee._utils.docs import docs_group
 from crawlee.http_clients import HttpResponse
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Mapping
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
     from datetime import timedelta
     from typing import NotRequired, Self, Unpack
 
@@ -36,6 +36,19 @@ class BlockRequestsFunction(Protocol):
         Args:
             url_patterns: List of URL patterns to block. If None, uses default patterns.
             extra_url_patterns: Additional URL patterns to append to the main patterns list.
+        """
+
+
+@docs_group('Functions')
+class InfiniteScrollFunction(Protocol):
+    """Scroll down a page to load more content until network activity settles or a callback stops scrolling."""
+
+    async def __call__(self, *, stop_scroll_callback: Callable[[], bool | Awaitable[bool]] | None = None) -> None:
+        """Scroll to load more content.
+
+        Args:
+            stop_scroll_callback: A synchronous or asynchronous function called after each scroll and the wait
+                for new content. Return `True` to stop before the next scroll or `False` to continue.
         """
 
 

@@ -8,11 +8,9 @@ from crawlee._utils.docs import docs_group
 from ._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
     from crawlee._types import EnqueueLinksFunction, ExtractLinksFunction
 
-    from ._types import EnqueueLinksByClickingElementsFunction
+    from ._types import EnqueueLinksByClickingElementsFunction, InfiniteScrollFunction
 
 
 @dataclass(frozen=True)
@@ -32,6 +30,6 @@ class PlaywrightCrawlingContext(PlaywrightPostNavCrawlingContext):
     extract_links: ExtractLinksFunction
     """The Playwright `ExtractLinksFunction` implementation."""
 
-    infinite_scroll: Callable[[], Awaitable[None]]
+    infinite_scroll: InfiniteScrollFunction
     """A function to perform infinite scrolling on the page. This scrolls to the bottom, triggering
     the loading of additional content if present."""
