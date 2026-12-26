@@ -69,8 +69,8 @@ class Configuration(BaseSettings):
     The file can be shared with a Crawlee for JavaScript project. The settings both versions have are also read from
     their JavaScript keys, such as `storageDir`, `persistStateIntervalMillis` or `logLevel`, with the values that
     JavaScript gives them: `internalTimeoutMillis` is in milliseconds, and `logLevel` can be a number or a level that
-    only JavaScript has, which becomes the nearest level of Python. A value of these keys that can't be converted is
-    ignored with a warning.
+    only JavaScript has, which becomes the nearest level of Python. A value of these keys that can't be converted raises
+    a `ValidationError`, unless a constructor argument or an environment variable sets the same setting.
 
     Instances are immutable, and assigning to a setting raises a `ValidationError`. To change a setting, pass the value
     to the constructor. `model_copy(update=...)` also creates a modified copy, but it takes field names, not aliases,
@@ -307,7 +307,29 @@ class _ConfigurationFileSettingsSource(InitSettingsSource):
 
     def __init__(self, settings_cls: type[BaseSettings]) -> None:
         file_data = _read_configuration_file()
-        super().__init__(settings_cls, _select_field_values(settings_cls, file_data))
+        values, self._js_values = _select_field_values(settings_cls, file_data)
+        super().__init__(settings_cls, values)
+
+    def __call__(self) -> dict[str, Any]:
+        """Return the values of the file, with those under JavaScript keys converted to what their fields expect.
+
+        A value under a JavaScript key is left out when a source of a higher priority sets its field, so it's
+        converted, and can fail, only when it would be used.
+
+        Raises:
+            ValidationError: If a value under a JavaScript key is used and can't be converted.
+        """
+        values = dict(super().__call__())
+        keys_set_by_other_sources = {key.lower() for key in self.current_state}
+
+        for field_name, js_value in self._js_values.items():
+            input_names = _get_input_names(field_name, self.settings_cls.model_fields[field_name])
+            is_overridden = any(name.lower() in keys_set_by_other_sources for name in input_names)
+
+            if not is_overridden:
+                values[input_names[0]] = _convert_js_value(self.settings_cls, field_name, js_value)
+
+        return values
 
 
 def _read_configuration_file() -> dict[str, Any]:
@@ -340,21 +362,23 @@ def _read_configuration_file() -> dict[str, Any]:
     return data
 
 
-def _select_field_values(settings_cls: type[BaseSettings], data: dict[str, Any]) -> dict[str, Any]:
+def _select_field_values(
+    settings_cls: type[BaseSettings], data: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the values in `data` whose keys name a field of the settings class.
 
     A key names a field when it matches the field name, one of its aliases, or the key that Crawlee for JavaScript
     gives the setting, ignoring letter case. When several keys name the same field, the alias listed first wins, then
-    the field name, and the JavaScript key comes last. The returned keys are the first alias of each field, or its name
-    if it has no alias, so they match regardless of `populate_by_name`.
+    the field name, and the JavaScript key comes last.
 
-    A value under a JavaScript key is converted to what the field expects.
-
-    Raises:
-        ValidationError: If a value under a JavaScript key can't be converted.
+    Returns:
+        The values under the field names and aliases, and the values under the JavaScript keys. The keys of the first
+        dict are the first alias of each field, or its name if it has no alias, so they match regardless of
+        `populate_by_name`. The keys of the second dict are field names, and its values are as the file has them.
     """
     values_by_key = {key.lower(): value for key, value in data.items()}
     selected = dict[str, Any]()
+    js_values = dict[str, Any]()
 
     for field_name, field_info in settings_cls.model_fields.items():
         input_names = _get_input_names(field_name, field_info)
@@ -365,27 +389,32 @@ def _select_field_values(settings_cls: type[BaseSettings], data: dict[str, Any])
             continue
 
         js_key = _JS_FILE_KEYS.get(field_name)
-        if js_key is None or js_key.lower() not in values_by_key:
-            continue
+        if js_key is not None and js_key.lower() in values_by_key:
+            js_values[field_name] = values_by_key[js_key.lower()]
 
-        value = values_by_key[js_key.lower()]
-        convert = _JS_FILE_VALUE_CONVERTERS.get(field_name)
+    return selected, js_values
 
-        if convert is not None:
-            try:
-                value = convert(value)
-            except ValueError as exc:
-                error: InitErrorDetails = {
-                    'type': 'value_error',
-                    'loc': (js_key,),
-                    'input': value,
-                    'ctx': {'error': exc},
-                }
-                raise ValidationError.from_exception_data(settings_cls.__name__, [error]) from None
 
-        selected[input_names[0]] = value
+def _convert_js_value(settings_cls: type[BaseSettings], field_name: str, value: Any) -> Any:
+    """Convert a value under the JavaScript key of a field to what the field expects.
 
-    return selected
+    Raises:
+        ValidationError: If the value can't be converted. Its location is the JavaScript key.
+    """
+    convert = _JS_FILE_VALUE_CONVERTERS.get(field_name)
+    if convert is None:
+        return value
+
+    try:
+        return convert(value)
+    except ValueError as exc:
+        error: InitErrorDetails = {
+            'type': 'value_error',
+            'loc': (_JS_FILE_KEYS[field_name],),
+            'input': value,
+            'ctx': {'error': exc},
+        }
+        raise ValidationError.from_exception_data(settings_cls.__name__, [error]) from None
 
 
 def _get_input_names(field_name: str, field_info: FieldInfo) -> list[str]:

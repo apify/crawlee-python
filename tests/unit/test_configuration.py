@@ -380,6 +380,7 @@ def test_configuration_file_converts_javascript_log_level(config_dir: Path, js_l
         pytest.param('logLevel', 'LOUD', id='unknown-log-level'),
         pytest.param('logLevel', 7, id='log-level-number-out-of-range'),
         pytest.param('internalTimeoutMillis', 'soon', id='timeout-not-a-number'),
+        pytest.param('persistStateIntervalMillis', 'abc', id='interval-not-a-number'),
         pytest.param('persistStateIntervalMillis', True, id='interval-boolean'),
     ],
 )
@@ -389,6 +390,95 @@ def test_unconvertible_javascript_value_raises(config_dir: Path, js_key: str, js
 
     with pytest.raises(ValidationError, match=js_key):
         Configuration()
+
+
+@pytest.mark.parametrize(
+    ('js_key', 'js_value', 'field_name', 'init_value', 'expected'),
+    [
+        pytest.param('logLevel', 'LOUD', 'log_level', 'DEBUG', 'DEBUG', id='unknown-log-level'),
+        pytest.param(
+            'persistStateIntervalMillis',
+            'abc',
+            'persist_state_interval',
+            timedelta(seconds=5),
+            timedelta(seconds=5),
+            id='interval-not-a-number',
+        ),
+    ],
+)
+def test_constructor_argument_overrides_unconvertible_javascript_value(
+    config_dir: Path, *, js_key: str, js_value: Any, field_name: str, init_value: Any, expected: Any
+) -> None:
+    """A value under a JavaScript key that can't be converted is not an error when a constructor argument is used."""
+    _write_configuration_file(config_dir, {js_key: js_value})
+
+    config = Configuration(**{field_name: init_value})
+
+    assert getattr(config, field_name) == expected
+
+
+@pytest.mark.parametrize(
+    ('js_key', 'js_value', 'field_name', 'env_var', 'env_value', 'expected'),
+    [
+        pytest.param('logLevel', 'LOUD', 'log_level', 'CRAWLEE_LOG_LEVEL', 'debug', 'DEBUG', id='unknown-log-level'),
+        pytest.param(
+            'logLevel', 'LOUD', 'log_level', 'APIFY_LOG_LEVEL', 'debug', 'DEBUG', id='unknown-log-level-other-alias'
+        ),
+        pytest.param(
+            'persistStateIntervalMillis',
+            'abc',
+            'persist_state_interval',
+            'CRAWLEE_PERSIST_STATE_INTERVAL_MILLIS',
+            '5000',
+            timedelta(seconds=5),
+            id='interval-not-a-number',
+        ),
+        pytest.param(
+            'internalTimeoutMillis',
+            'soon',
+            'internal_timeout',
+            'CRAWLEE_INTERNAL_TIMEOUT',
+            'PT20S',
+            timedelta(seconds=20),
+            id='timeout-not-a-number',
+        ),
+    ],
+)
+def test_environment_variable_overrides_unconvertible_javascript_value(
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    js_key: str,
+    js_value: Any,
+    field_name: str,
+    env_var: str,
+    env_value: str,
+    expected: Any,
+) -> None:
+    """A value under a JavaScript key that can't be converted is not an error when an environment variable is used."""
+    _write_configuration_file(config_dir, {js_key: js_value})
+    monkeypatch.setenv(env_var, env_value)
+
+    assert getattr(Configuration(), field_name) == expected
+
+
+def test_empty_environment_variable_does_not_override_unconvertible_javascript_value(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty environment variable sets nothing, so the value under the JavaScript key is used and fails."""
+    _write_configuration_file(config_dir, {'logLevel': 'LOUD'})
+    monkeypatch.setenv('CRAWLEE_LOG_LEVEL', '')
+
+    with pytest.raises(ValidationError, match='logLevel'):
+        Configuration()
+
+
+def test_unconvertible_javascript_value_raises_when_another_setting_is_overridden(config_dir: Path) -> None:
+    """A constructor argument for one setting doesn't hide an invalid value under the JavaScript key of another."""
+    _write_configuration_file(config_dir, {'logLevel': 'LOUD'})
+
+    with pytest.raises(ValidationError, match='logLevel'):
+        Configuration(storage_dir='./other')
 
 
 def test_configuration_file_prefers_python_key_to_javascript_key(config_dir: Path) -> None:
