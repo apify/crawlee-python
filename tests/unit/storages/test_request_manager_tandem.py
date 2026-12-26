@@ -4,8 +4,9 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from typing import Any, Literal
-from unittest.mock import DEFAULT, AsyncMock, create_autospec
+from unittest.mock import DEFAULT, AsyncMock, Mock, create_autospec
 
 import pytest
 
@@ -218,6 +219,28 @@ async def test_fetch_skips_handled_requests() -> None:
 
     assert request is not None
     assert request.url == 'https://c.placeholder.com'
+
+
+async def test_fetch_limits_skip_duration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch out of skip time takes the manager's next request, and the next fetch goes on with the loader's."""
+    # Each skipped request takes 5 seconds, so the second one uses up the skip time.
+    clock = Mock(monotonic=Mock(side_effect=count(step=5)))
+    monkeypatch.setattr('crawlee.request_loaders._request_manager_tandem.time', clock)
+    manager = await RequestQueue.open()
+    handled_urls = ['https://a.placeholder.com', 'https://b.placeholder.com']
+    await manager.add_requests(handled_urls)
+    while handled := await manager.fetch_next_request():
+        await manager.mark_request_as_handled(handled)
+    await manager.add_request('https://queued.placeholder.com')
+    tandem = RequestManagerTandem(RequestList([*handled_urls, 'https://new.placeholder.com']), manager)
+
+    first = await tandem.fetch_next_request()
+
+    assert first is not None
+    assert first.url == 'https://queued.placeholder.com'
+    second = await tandem.fetch_next_request()
+    assert second is not None
+    assert second.url == 'https://new.placeholder.com'
 
 
 def _hold_calls(
