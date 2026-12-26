@@ -67,6 +67,20 @@ async def get_blocked_until(rq_backend: SqlRequestQueueBackend, request: Request
         return result.scalar_one()
 
 
+async def override_stored_fields(
+    rq_backend: SqlRequestQueueBackend, request: Request, fields: dict[str, Any] | None
+) -> None:
+    """Overwrite fields in the stored JSON of the given request, or the whole JSON with plain text for `None`."""
+    data = 'not a JSON'
+    if fields is not None:
+        record = request.model_dump(mode='json', by_alias=True)
+        data = json.dumps(record | fields)
+
+    request_id = rq_backend._get_int_id_from_unique_key(request.unique_key)
+    async with rq_backend.get_session(with_simple_commit=True) as session:
+        await session.execute(update(RequestDb).where(RequestDb.request_id == request_id).values(data=data))
+
+
 # Helper function that allows you to use inspect with an asynchronous engine
 def get_tables(sync_conn: Connection) -> list[str]:
     inspector = inspect(sync_conn)
@@ -587,6 +601,120 @@ async def test_repeated_mark_stores_data(rq_backend: SqlRequestQueueBackend) -> 
     stored = await rq_backend.get_request(request.unique_key)
     assert stored is not None
     assert stored.user_data['note'] == 'marked again'
+
+
+@pytest.mark.parametrize(
+    'fields',
+    [
+        pytest.param(None, id='not-json'),
+        pytest.param({'method': 'PURGE'}, id='failed-validation'),
+        pytest.param({'headers': {'x-page': 1}}, id='non-string-header'),
+        pytest.param({'method': 'PURGE', 'uniqueKey': None}, id='null-unique-key'),
+    ],
+)
+async def test_invalid_request_marked_handled(
+    rq_backend: SqlRequestQueueBackend,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    fields: dict[str, Any] | None,
+) -> None:
+    """A stored request that can't be loaded is logged and marked as handled, and the fetch returns the next one."""
+    invalid = Request.from_url('https://example.com/invalid')
+    valid = Request.from_url('https://example.com/valid')
+    await rq_backend.add_batch_of_requests([invalid, valid])
+    await override_stored_fields(rq_backend, invalid, fields)
+
+    clock = Mock()
+    clock.now.return_value = datetime.now(UTC) + timedelta(minutes=1)
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == valid.unique_key
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.modified_at == clock.now.return_value
+    assert metadata.handled_request_count == 1
+    assert metadata.pending_request_count == 1
+
+    await rq_backend.mark_request_as_handled(fetched)
+    assert await rq_backend.is_finished() is True
+
+    request_id = rq_backend._get_int_id_from_unique_key(invalid.unique_key)
+    errors = [record.getMessage() for record in caplog.records if record.levelname == 'ERROR']
+    assert len(errors) == 1
+    has_unique_key = fields is not None and 'uniqueKey' not in fields
+    logged_key = invalid.unique_key if has_unique_key else request_id
+    assert f'"{logged_key}"' in errors[0]
+
+    async with rq_backend.get_session() as session:
+        stored = await session.scalar(select(RequestDb).where(RequestDb.request_id == request_id))
+    assert stored is not None
+    assert stored.time_blocked_until is None
+    assert stored.client_key is None
+    if fields is not None:
+        error_messages = json.loads(stored.data)['errorMessages']
+        assert len(error_messages) == 1
+        assert error_messages[0] in errors[0]
+
+
+async def test_fetch_keeps_modified_at(rq_backend: SqlRequestQueueBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch that marks no request as handled records its access, but no modification."""
+    await rq_backend.add_batch_of_requests([Request.from_url('https://example.com')])
+    initial_modified = (await rq_backend.get_metadata()).modified_at
+
+    clock = Mock()
+    clock.now.return_value = initial_modified + timedelta(minutes=1)
+    monkeypatch.setattr(_backend_mixin, 'datetime', clock)
+
+    assert await rq_backend.fetch_next_request() is not None
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.accessed_at == clock.now.return_value
+    assert metadata.modified_at == initial_modified
+
+
+async def test_lost_commit_logs_invalid_request(
+    rq_backend: SqlRequestQueueBackend, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An invalid request is logged even when the reply to the commit that marks it as handled is lost."""
+    invalid = Request.from_url('https://example.com/invalid')
+    await rq_backend.add_batch_of_requests([invalid])
+    await override_stored_fields(rq_backend, invalid, None)
+    get_session = rq_backend.get_session
+
+    @asynccontextmanager
+    async def lossy_session() -> AsyncGenerator[AsyncSession]:
+        async with get_session(with_simple_commit=True) as session:
+            yield session
+        raise OperationalError('COMMIT', {}, Exception('connection lost'))
+
+    # Only the first session, the one of the first batch fetch, loses the reply.
+    sessions = chain([lossy_session()], repeat(DEFAULT))
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
+    monkeypatch.setattr(rq_backend, 'get_session', Mock(side_effect=sessions, wraps=get_session))
+
+    assert await rq_backend.fetch_next_request() is None
+    assert await rq_backend.is_finished() is True
+
+    errors = [record for record in caplog.records if record.levelname == 'ERROR']
+    assert len(errors) == 1
+
+
+async def test_fetch_skips_invalid_batch(rq_backend: SqlRequestQueueBackend) -> None:
+    """A fetch marks a batch with no loadable request as handled and goes on to the next batch."""
+    batch_size = rq_backend._MAX_BATCH_FETCH_SIZE
+    requests = [Request.from_url(f'https://example.com/{i}') for i in range(batch_size + 1)]
+    await rq_backend.add_batch_of_requests(requests)
+    for request in requests[:batch_size]:
+        await override_stored_fields(rq_backend, request, None)
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == requests[-1].unique_key
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.handled_request_count == batch_size
 
 
 async def test_concurrent_fetch_waits_for_batch(

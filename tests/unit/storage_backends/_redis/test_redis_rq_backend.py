@@ -55,6 +55,18 @@ async def get_blocked_until(rq_backend: RedisRequestQueueBackend, request: Reque
     return json.loads(in_progress)['blocked_until_timestamp']
 
 
+async def override_stored_fields(
+    rq_backend: RedisRequestQueueBackend, request: Request, fields: dict[str, Any] | None
+) -> None:
+    """Overwrite fields in the stored JSON of the given request, or the whole JSON with non-UTF-8 bytes for `None`."""
+    data: str | bytes = b'\xff'
+    if fields is not None:
+        record = request.model_dump(mode='json', by_alias=True)
+        data = json.dumps(record | fields)
+
+    await await_redis_response(rq_backend.redis.hset(rq_backend._data_key, request.unique_key, data))
+
+
 @pytest.fixture(params=[pytest.param('default', id='default'), pytest.param('bloom', id='bloom')])
 async def rq_backend(
     redis_client: FakeAsyncRedis,
@@ -775,6 +787,88 @@ async def test_partial_fetch_keeps_queued(rq_backend: RedisRequestQueueBackend) 
     fetched = await rq_backend.fetch_next_request()
     assert fetched is not None
     assert fetched.unique_key == request.unique_key
+
+
+@pytest.mark.parametrize(
+    'fields',
+    [
+        pytest.param(None, id='not-json'),
+        pytest.param({'method': 'PURGE'}, id='failed-validation'),
+        pytest.param({'headers': {'x-page': 1}}, id='non-string-header'),
+    ],
+)
+async def test_invalid_request_marked_handled(
+    rq_backend: RedisRequestQueueBackend, caplog: pytest.LogCaptureFixture, fields: dict[str, Any] | None
+) -> None:
+    """A stored request that can't be loaded is logged and marked as handled, and the fetch returns the next one."""
+    invalid = Request.from_url('https://example.com/invalid')
+    valid = Request.from_url('https://example.com/valid')
+    await rq_backend.add_batch_of_requests([invalid, valid])
+    await override_stored_fields(rq_backend, invalid, fields)
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == valid.unique_key
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.handled_request_count == 1
+    assert metadata.pending_request_count == 1
+
+    await rq_backend.mark_request_as_handled(fetched)
+    assert await rq_backend.is_finished() is True
+
+    response = await rq_backend.add_batch_of_requests([invalid])
+    assert response.processed_requests[0].was_already_handled is True
+
+    errors = [record.getMessage() for record in caplog.records if record.levelname == 'ERROR']
+    assert len(errors) == 1
+    assert f'"{invalid.unique_key}"' in errors[0]
+
+    if fields is not None:
+        stored = await await_redis_response(rq_backend.redis.hget(rq_backend._data_key, invalid.unique_key))
+        assert stored is not None
+        error_messages = json.loads(stored)['errorMessages']
+        assert len(error_messages) == 1
+        assert error_messages[0] in errors[0]
+
+
+async def test_fetch_skips_invalid_batch(rq_backend: RedisRequestQueueBackend) -> None:
+    """A fetch marks a batch with no loadable request as handled and goes on to the next batch."""
+    batch_size = rq_backend._MAX_BATCH_FETCH_SIZE
+    requests = [Request.from_url(f'https://example.com/{i}') for i in range(batch_size + 1)]
+    await rq_backend.add_batch_of_requests(requests)
+    for request in requests[:batch_size]:
+        await override_stored_fields(rq_backend, request, None)
+
+    fetched = await rq_backend.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == requests[-1].unique_key
+
+    metadata = await rq_backend.get_metadata()
+    assert metadata.handled_request_count == batch_size
+
+
+async def test_failed_invalid_mark_keeps_batch(
+    rq_backend: RedisRequestQueueBackend, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An invalid request is logged and the rest of its batch still served when marking it as handled fails."""
+    invalid = Request.from_url('https://example.com/invalid')
+    valid = Request.from_url('https://example.com/valid')
+    await rq_backend.add_batch_of_requests([invalid, valid])
+    await override_stored_fields(rq_backend, invalid, None)
+
+    mark_script = AsyncMock(side_effect=RedisConnectionError('connection lost'))
+    monkeypatch.setattr('crawlee._utils.retry._retry_sleep', AsyncMock())
+    monkeypatch.setattr(rq_backend, '_mark_request_as_handled_script', mark_script)
+
+    fetched = await rq_backend.fetch_next_request()
+    assert mark_script.await_count == 1
+    assert fetched is not None
+    assert fetched.unique_key == valid.unique_key
+
+    errors = [record.getMessage() for record in caplog.records if record.levelname == 'ERROR']
+    assert len(errors) == 1
+    assert f'"{invalid.unique_key}"' in errors[0]
 
 
 async def test_concurrent_fetch_waits_for_batch(

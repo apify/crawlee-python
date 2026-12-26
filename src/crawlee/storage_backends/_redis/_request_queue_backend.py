@@ -14,7 +14,7 @@ from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import RequestQueueBackend
-from crawlee.storage_backends._utils import retry_unprocessed_requests
+from crawlee.storage_backends._utils import add_load_error, retry_unprocessed_requests
 from crawlee.storage_backends.models import (
     AddRequestsResponse,
     ProcessedRequest,
@@ -23,7 +23,7 @@ from crawlee.storage_backends.models import (
 )
 
 from ._backend_mixin import TRANSIENT_ERRORS, MetadataUpdateParams, RedisBackendMixin
-from ._utils import await_redis_response
+from ._utils import await_redis_response, decode_strings
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -360,8 +360,8 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
             async with self._fetch_lock:
                 # The batch fetched while this call waited for the lock may have filled the cache. Its requests are
                 # handed out outside the lock, so that concurrent calls don't wait for each other's re-locks.
-                if not self._pending_fetch_cache:
-                    return await self._fetch_batch(redis)
+                if not self._pending_fetch_cache and not await self._fetch_batch(redis):
+                    return None
 
     async def _relock_cached_request(
         self, redis: Redis, relock_script: AsyncScript, cached_request: _CachedRequest
@@ -399,8 +399,11 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
         )
         return False
 
-    async def _fetch_batch(self, redis: Redis) -> Request | None:
-        """Block the next batch of requests for this client, cache all but the first one and return the first one."""
+    async def _fetch_batch(self, redis: Redis) -> bool:
+        """Block the next batch of requests for this client and cache it, or return `False` if there are none to block.
+
+        A stored request that can't be loaded is marked as handled, so a batch may leave the cache empty.
+        """
         if self._fetch_script is None:
             raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the backend.')
 
@@ -410,26 +413,39 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
 
         blocked_until_timestamp = int((datetime.now(tz=UTC) + self._block_request_time).timestamp() * 1000)
 
-        # The script retrieves requests from the queue and places them in the in_progress hash.
-        requests_json = await self._fetch_script(
+        # The script retrieves requests from the queue and places them in the in_progress hash. It returns the unique
+        # key of each request followed by its data.
+        batch = await self._fetch_script(
             keys=[self._queue_key, self._in_progress_key, self._data_key],
             args=[self.client_key, blocked_until_timestamp, self._MAX_BATCH_FETCH_SIZE],
             client=redis,
         )
 
-        if not requests_json:
+        if not batch:
             # Yield to the event loop like the other clients do, so a caller polling an empty queue can't starve the
             # tasks that would fill it. A Redis client doesn't always yield on its own.
             await asyncio.sleep(0)
-            return None
+            return False
 
-        requests = [Request.model_validate_json(req_json) for req_json in requests_json]
+        unique_keys = decode_strings(batch[::2])
+        load_errors = list[tuple[str, str | bytes, Exception]]()
 
-        self._pending_fetch_cache.extend(
-            _CachedRequest(request, (blocked_until_timestamp,)) for request in requests[1:]
-        )
+        for unique_key, request_data in zip(unique_keys, batch[1::2], strict=True):
+            try:
+                request = Request.model_validate_json(request_data)
+            except Exception as exc:
+                # Not only a `ValidationError`, a header that isn't a string raises an `AttributeError`.
+                load_errors.append((unique_key, request_data, exc))
+            else:
+                self._pending_fetch_cache.append(_CachedRequest(request, (blocked_until_timestamp,)))
 
-        return requests[0]
+        # Marked once the rest of the batch is cached, so a failed mark doesn't leave it in progress unserved. Logged
+        # before the mark, which may have run even when it fails.
+        for unique_key, request_data, error in load_errors:
+            logger.error('Stored request "%s" could not be loaded and is marked as handled: %r', unique_key, error)
+            await self._run_mark_script(unique_key, add_load_error(request_data, error), datetime.now(UTC))
+
+        return True
 
     @retry_on_error(*TRANSIENT_ERRORS)
     @override
@@ -444,27 +460,12 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
     @retry_on_error(*TRANSIENT_ERRORS)
     @override
     async def mark_request_as_handled(self, request: Request) -> ProcessedRequest | None:
-        if self._mark_request_as_handled_script is None:
-            raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the client.')
-
         now = datetime.now(UTC)
         if request.handled_at is None:
             request.handled_at = now
         request_data = request.model_dump_json(by_alias=True)
 
-        if self._dedup_strategy == 'bloom':
-            dedup_keys = [self._handled_filter_key]
-        else:
-            dedup_keys = [self._handled_set_key, self._pending_set_key]
-
-        # One script, so a connection error can't leave the request out of `in_progress` without marking it handled.
-        marked = await self._mark_request_as_handled_script(
-            keys=[self._in_progress_key, self._data_key, self.metadata_key, *dedup_keys],
-            args=[request.unique_key, request_data, json.dumps(now.isoformat()), self._dedup_strategy],
-            client=self.redis,
-        )
-
-        if not marked:
+        if not await self._run_mark_script(request.unique_key, request_data, now):
             logger.warning('Marking request %s as handled that is not in progress.', request.unique_key)
             return None
 
@@ -604,6 +605,24 @@ class RedisRequestQueueBackend(RequestQueueBackend, RedisBackendMixin):
                     self._handled_filter_key, errorRate=self._bloom_error_rate, capacity=100000, expansion=10
                 )
             )
+
+    async def _run_mark_script(self, unique_key: str, request_data: str | bytes, now: datetime) -> bool:
+        """Mark a request as handled and store its data, or return `False` if the request isn't in progress."""
+        if self._mark_request_as_handled_script is None:
+            raise RuntimeError('Scripts not loaded. Call _ensure_scripts_loaded() before using the client.')
+
+        if self._dedup_strategy == 'bloom':
+            dedup_keys = [self._handled_filter_key]
+        else:
+            dedup_keys = [self._handled_set_key, self._pending_set_key]
+
+        # One script, so a connection error can't leave the request out of `in_progress` without marking it handled.
+        marked = await self._mark_request_as_handled_script(
+            keys=[self._in_progress_key, self._data_key, self.metadata_key, *dedup_keys],
+            args=[unique_key, request_data, json.dumps(now.isoformat()), self._dedup_strategy],
+            client=self.redis,
+        )
+        return bool(marked)
 
     async def _reclaim_stale_requests(self) -> None:
         """Reclaim requests that have been in progress for too long."""

@@ -20,7 +20,7 @@ from crawlee._utils.crypto import crypto_random_object_id
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.retry import retry_on_error
 from crawlee.storage_backends._base import RequestQueueBackend
-from crawlee.storage_backends._utils import retry_unprocessed_requests
+from crawlee.storage_backends._utils import add_load_error, load_json_object, retry_unprocessed_requests
 from crawlee.storage_backends.models import (
     AddRequestsResponse,
     ProcessedRequest,
@@ -472,8 +472,8 @@ class SqlRequestQueueBackend(
             async with self._fetch_lock:
                 # The batch fetched while this call waited for the lock may have filled the cache. Its requests are
                 # handed out outside the lock, so that concurrent calls don't wait for each other's re-locks.
-                if not self._pending_fetch_cache:
-                    return await self._fetch_batch()
+                if not self._pending_fetch_cache and not await self._fetch_batch():
+                    return None
 
     async def _relock_cached_request(self, cached_request: _CachedRequest) -> bool:
         """Lock a cached request for the whole block time from now, unless this client no longer holds the lock.
@@ -518,10 +518,14 @@ class SqlRequestQueueBackend(
         )
         return False
 
-    async def _fetch_batch(self) -> Request | None:
-        """Block the next batch of requests for this client, cache all but the first one and return the first one."""
+    async def _fetch_batch(self) -> bool:
+        """Block the next batch of requests for this client and cache it, or return `False` if there are none to block.
+
+        A stored request that can't be loaded is marked as handled, so a batch may leave the cache empty.
+        """
         dialect = self._storage_backend.get_dialect_name()
-        requests_db = None
+        requests = list[Request]()
+        load_error_count = 0
 
         async with self.get_session(with_simple_commit=True) as session:
             # Waiting for a connection from the pool mustn't shorten the lock.
@@ -548,7 +552,7 @@ class SqlRequestQueueBackend(
                 requests_db = result.scalars().all()
 
                 if not requests_db:
-                    return None
+                    return False
 
                 # All requests received have already been reserved for update with the help of `skip_locked`.
                 request_ids = {r.request_id for r in requests_db}
@@ -567,7 +571,7 @@ class SqlRequestQueueBackend(
                 requests_db = result.scalars().all()
 
                 if not requests_db:
-                    return None
+                    return False
 
                 request_ids = {r.request_id for r in requests_db}
 
@@ -588,21 +592,53 @@ class SqlRequestQueueBackend(
 
                 if not blocked_ids:
                     await session.rollback()
-                    return None
+                    return False
 
-            await self._add_buffer_record(session)
+            for request_db in requests_db:
+                if request_db.request_id not in blocked_ids:
+                    continue
 
-        if not requests_db:
-            return None
+                try:
+                    request = Request.model_validate_json(request_db.data)
+                except Exception as exc:
+                    # Not only a `ValidationError`, a header that isn't a string raises an `AttributeError`.
+                    load_error_count += 1
+                    await self._mark_unloadable_request(session, request_db, exc)
+                else:
+                    requests.append(request)
 
-        requests = [Request.model_validate_json(r.data) for r in requests_db if r.request_id in blocked_ids]
+            await self._add_buffer_record(
+                session,
+                update_modified_at=load_error_count > 0,
+                delta_pending_request_count=-load_error_count,
+                delta_handled_request_count=load_error_count,
+            )
 
-        if not requests:
-            return None
+        self._pending_fetch_cache.extend(_CachedRequest(request, (block_until,)) for request in requests)
+        return True
 
-        self._pending_fetch_cache.extend(_CachedRequest(request, (block_until,)) for request in requests[1:])
+    async def _mark_unloadable_request(self, session: AsyncSession, request_db: RequestDb, error: Exception) -> None:
+        """Log a stored request that can't be loaded and mark it as handled, in the transaction that blocked it."""
+        # The ID is a hash of the unique key, so it's logged only when the data has no readable key.
+        record = load_json_object(request_db.data) or {}
+        unique_key = record.get('uniqueKey') or request_db.request_id
+        # Logged before the commit, which may have marked the request even when it fails.
+        logger.error('Stored request "%s" could not be loaded and is marked as handled: %r', unique_key, error)
 
-        return requests[0]
+        stmt = (
+            update(self._ITEM_TABLE)
+            .where(
+                self._ITEM_TABLE.request_queue_id == self._id,
+                self._ITEM_TABLE.request_id == request_db.request_id,
+            )
+            .values(
+                is_handled=True,
+                time_blocked_until=None,
+                client_key=None,
+                data=add_load_error(request_db.data, error),
+            )
+        )
+        await session.execute(stmt)
 
     @retry_on_error(*TRANSIENT_ERRORS)
     @override

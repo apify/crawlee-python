@@ -30,6 +30,7 @@ for i = 1, #unique_keys do
         table.insert(in_progress_hmset, unique_key)
         table.insert(in_progress_hmset, in_progress_data)
 
+        table.insert(final_result, unique_key)
         table.insert(final_result, request_data)
     end
 end
@@ -43,5 +44,5 @@ end
 -- written. A queued request without data leaves the queue without being served.
 redis.call('ZREM', queue_key, unpack(unique_keys))
 
--- Return result with requests data
+-- Return the unique key and the data of each request, one after the other
 return final_result
