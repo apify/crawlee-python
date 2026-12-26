@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
+from crawlee._upgrade import UpgradeError, create_upgrade_prompt
+
 try:
     import inquirer
     import typer
@@ -299,3 +301,34 @@ def create(
 
     except KeyboardInterrupt:
         typer.echo('Operation cancelled by user.')
+
+
+@cli.command()
+def upgrade(
+    from_major: Annotated[
+        int | None,
+        typer.Option(
+            '--from',
+            show_default=False,
+            min=0,
+            help='Starting major version. Defaults to the version the project in the current directory depends on.',
+        ),
+    ] = None,
+    to_major: Annotated[
+        int | None,
+        typer.Option(
+            '--to',
+            show_default=False,
+            min=0,
+            help='Target major version. Defaults to the newest major with an upgrading guide.',
+        ),
+    ] = None,
+) -> None:
+    """Print an AI migration prompt that upgrades the project one Crawlee major at a time."""
+    try:
+        prompt = create_upgrade_prompt(from_major=from_major, to_major=to_major, cwd=Path.cwd())
+    except UpgradeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(prompt)

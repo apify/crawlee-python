@@ -6,6 +6,18 @@ description: Breaking changes and migration guide for upgrading from Crawlee for
 
 This page summarizes the breaking changes between Crawlee for Python v1 and v2.
 
+## Upgrade with an AI coding tool
+
+The Crawlee CLI prints a migration prompt for an AI coding agent. Run it in your project directory and pass the output to your agent:
+
+```bash
+uvx --python '>=3.11' --from 'crawlee[cli]>=2' crawlee upgrade
+```
+
+The `upgrade` command is new in v2, which needs Python 3.11 or newer. The options make `uvx` run it with Crawlee v2, even if your default Python is 3.10.
+
+The CLI reads the Crawlee version your project uses from its lockfile (`uv.lock`, `poetry.lock` or `pdm.lock`) or its virtual environment, including those at the root of a uv workspace. If it finds neither, it uses the version pinned in `pyproject.toml` or a requirements file, and then the lowest version your dependency allows. It then links this guide for each major version to upgrade through. Use `--from` and `--to` to choose the versions yourself.
+
 ## Python version support
 
 We drop support for Python 3.10, which reached its end of life in October 2026. The minimum supported version is now Python 3.11.
