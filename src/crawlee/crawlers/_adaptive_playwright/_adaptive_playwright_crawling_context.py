@@ -14,7 +14,7 @@ from crawlee.crawlers._playwright._playwright_post_nav_crawling_context import P
 from crawlee.crawlers._playwright._types import PlaywrightHttpResponse
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Callable, Sequence
     from typing import Self
 
     from playwright.async_api import Download, Page, Response
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         BlockRequestsFunction,
         EnqueueLinksByClickingElementsFunction,
         GotoOptions,
+        InfiniteScrollFunction,
     )
 
 
@@ -47,7 +48,7 @@ class AdaptivePlaywrightCrawlingContext(
     """
 
     _response: Response | None = None
-    _infinite_scroll: Callable[[], Awaitable[None]] | None = None
+    _infinite_scroll: InfiniteScrollFunction | None = None
     _list_downloads: Callable[[], list[Download]] | None = None
     _enqueue_links_by_clicking_elements: EnqueueLinksByClickingElementsFunction | None = None
     _page: Page | None = None
@@ -63,7 +64,7 @@ class AdaptivePlaywrightCrawlingContext(
         return self._page
 
     @property
-    def infinite_scroll(self) -> Callable[[], Awaitable[None]]:
+    def infinite_scroll(self) -> InfiniteScrollFunction:
         """A function to perform infinite scrolling on the page.
 
         This scrolls to the bottom, triggering the loading of additional content if present.
