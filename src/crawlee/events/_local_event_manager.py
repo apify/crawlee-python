@@ -37,8 +37,8 @@ class LocalEventManager(EventManager):
     ) -> None:
         """Initialize a new instance.
 
-        In most cases, you should use the `from_config` constructor to create a new instance based on
-        the provided configuration.
+        In most cases, you should use the `from_configuration` constructor to create a new instance based on the
+        provided configuration.
 
         Args:
             system_info_interval: Interval at which `SystemInfo` events are emitted.
@@ -59,18 +59,18 @@ class LocalEventManager(EventManager):
         """Recurring task emitting the `SystemInfo` events."""
 
     @classmethod
-    def from_config(cls, config: Configuration | None = None) -> LocalEventManager:
+    def from_configuration(cls, configuration: Configuration | None = None) -> LocalEventManager:
         """Initialize a new instance based on the provided `Configuration`.
 
         Args:
-            config: The `Configuration` instance. If not provided, the active one is used: the crawler's within its
-                methods, the global one elsewhere.
+            configuration: The `Configuration` instance. If not provided, the active one is used: the crawler's within
+                its methods, the global one elsewhere.
         """
-        config = config or Configuration.get_global_configuration()
+        configuration = configuration or Configuration.get_global_configuration()
 
         return cls(
-            system_info_interval=config.system_info_interval,
-            persist_state_interval=config.persist_state_interval,
+            system_info_interval=configuration.system_info_interval,
+            persist_state_interval=configuration.persist_state_interval,
         )
 
     @override

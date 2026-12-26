@@ -78,7 +78,7 @@ class ServiceLocator:
                     'Implicit creation of the event manager will implicitly set the configuration as side effect. '
                     'It is advised to explicitly first set the configuration or the event manager instead.'
                 )
-            ServiceLocator.global_event_manager = LocalEventManager.from_config(self.get_configuration())
+            ServiceLocator.global_event_manager = LocalEventManager.from_configuration(self.get_configuration())
 
         return ServiceLocator.global_event_manager
 
