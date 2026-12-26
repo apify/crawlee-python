@@ -126,7 +126,13 @@ async def test_enqueue_links_selector(server_url: URL, http_client: BaseHttpClie
     visit.assert_has_calls(expected_visit_calls, any_order=True)
 
 
-@pytest.mark.parametrize('use_requests', [False, True], ids=['extracted-links', 'explicit-requests'])
+@pytest.mark.parametrize(
+    'use_requests',
+    [
+        pytest.param(False, id='extracted-links'),
+        pytest.param(True, id='explicit-requests'),
+    ],
+)
 async def test_enqueue_links_forefront(server_url: URL, http_client: BaseHttpClient, *, use_requests: bool) -> None:
     """Links enqueued with `forefront=True` are processed before the requests already queued."""
     crawler = ParselCrawler(

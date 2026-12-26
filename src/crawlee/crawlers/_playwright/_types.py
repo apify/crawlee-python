@@ -100,8 +100,8 @@ class EnqueueLinksByClickingElementsFunction(Protocol):
                 - Modified `RequestOptions` to update the request configuration,
                 - `'skip'` to exclude the request from being enqueued,
                 - `'unchanged'` to use the original request options without modification.
-            forefront: If True, add the requests to the beginning of the queue, so they're processed before the
-                requests already in it.
+            forefront: If True, add the requests to the beginning of the queue instead of the end. When and in which
+                order they're processed depends on the request manager.
             rq_id: ID of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias` can be
                 provided.
             rq_name: Name of the `RequestQueue` to add the requests to. Only one of `rq_id`, `rq_name` or `rq_alias`
