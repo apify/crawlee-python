@@ -895,8 +895,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             if taken:
                 return request_manager
 
-        # A rebuilt tandem would lose the overrides, and a wrapped one wouldn't deduplicate its loader's requests
-        # against the ones added through the throttler.
+        # A rebuilt tandem would lose the overrides.
         if isinstance(request_manager, RequestManagerTandem) and type(request_manager) is not RequestManagerTandem:
             raise ValueError(
                 "`same_domain_delay` can't rebuild a subclass of `RequestManagerTandem` around a throttler. Give the "

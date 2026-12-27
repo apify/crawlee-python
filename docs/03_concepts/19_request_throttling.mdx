@@ -35,7 +35,7 @@ To use request throttling, create a <ApiLink to="class/ThrottlingRequestManager"
 
 ## Throttling every domain
 
-To throttle every domain the crawl meets, pass `domains='all'`. Each domain gets its sub-manager the first time one of its requests is added, so a crawl that follows links to new sites paces each of them on its own.
+To throttle every domain the crawl meets, pass `domains='all'`. Each domain gets its sub-manager with its first request, so a crawl that follows links to new sites paces each of them on its own.
 
 The crawler's <ApiLink to="class/BasicCrawler#__init__">`same_domain_delay`</ApiLink> option builds such a manager for you. It sets `throttle_by='registrable_domain'` and passes the delay as `min_crawl_delay`, so each site, its subdomains included, gets at most one request per delay. HTTP 429 responses are honored for every site too, and so are `robots.txt` crawl-delays with `respect_robots_txt_file=True`.
 
@@ -51,14 +51,17 @@ A sub-manager is a store of its own, so `max_throttled_domains` caps how many do
 
 - In a crawler, the page whose links went over the cap fails its attempt. If it has retries left, it stays in the queue, so after raising `max_throttled_domains`, a restart with the same `id` and `purge_on_start=False` crawls it again.
 - With a <ApiLink to="class/RequestManagerTandem">`RequestManagerTandem`</ApiLink>, a request that its loader hands over for a domain beyond the cap doesn't reach the queue. The tandem drops it, logs an error and marks it handled in the loader. Then the crawl stops, so only the requests that other tasks hand over at the same moment are dropped too. A loader that persists its progress, such as a <ApiLink to="class/SitemapRequestLoader">`SitemapRequestLoader`</ApiLink> or a named <ApiLink to="class/RequestList">`RequestList`</ApiLink>, doesn't hand the dropped requests over again after a restart.
+- A request that was already in the wrapped queue stays there, so after raising `max_throttled_domains`, a restart with the same `id` and `purge_on_start=False` crawls it.
 
 The manager keeps the domains it throttles in the default key-value store under `persist_state_key`, which defaults to `CRAWLEE_THROTTLED_DOMAINS_<id>`. A restart with `purge_on_start=False` reads the list and reopens their sub-managers. `drop()` deletes the list together with the sub-managers.
 
-Requests already in the wrapped queue when the crawl starts never went through the throttler. They're not deduplicated against the requests added through the manager, so a URL that's still pending in the wrapped queue can be crawled twice. With `min_crawl_delay`, which `same_domain_delay` sets, the manager still paces them, since the first one it hands out for a domain starts the domain's cooldown. Without it, the manager hands them out unpaced until their domain has a robots.txt crawl-delay or a sub-manager, and logs a warning when it hands out the first one. A request fetched during its domain's cooldown moves into the domain's sub-manager, which counts toward `max_throttled_domains`.
+Requests already in the wrapped queue when the crawl starts move into their domain's sub-manager before the manager hands them out. They're paced and deduplicated like the requests added through the manager, and their domains count toward `max_throttled_domains`.
+
+The sub-managers don't know the requests that the wrapped queue handled before you started to throttle the crawl. If you add `same_domain_delay` to resume such a crawl, the pages it finds again are crawled again. To resume the crawl without repeats, leave the option out and limit the pace with <ApiLink to="class/ConcurrencySettings">`ConcurrencySettings.max_tasks_per_minute`</ApiLink>.
 
 ## How it works
 
-1. **Insertion-time routing**: When you add requests via `add_request` or `add_requests`, each request is checked against the configured domain list. Matching requests go directly into a per-domain sub-manager. All others go to the inner manager. With `domains='all'`, every request with a hostname matches. Each request added this way lives in exactly one store, so it is deduplicated there. A request that reached the inner manager before its domain was configured moves into the domain's sub-manager if it's fetched during the domain's cooldown. Otherwise it's crawled from the inner manager.
+1. **Insertion-time routing**: When you add requests via `add_request` or `add_requests`, each request is checked against the configured domain list. Matching requests go directly into a per-domain sub-manager. All others go to the inner manager. With `domains='all'`, every request with a hostname matches. Each request added this way lives in exactly one store, so it is deduplicated there. A request that reached the inner manager before its domain was configured moves into the domain's sub-manager if it's fetched during the domain's cooldown. Otherwise it's crawled from the inner manager. With `domains='all'`, it always moves.
 
 2. **429 backoff**: When the crawler detects an HTTP 429 response, the `ThrottlingRequestManager` records an exponential backoff delay for that domain (starting at 2s, doubling up to 60s). Requests already in flight when the limit was hit are treated as a single rate-limit event, so the delay doubles once per backoff window rather than once per 429. Once the domain goes a full extra window without rate-limiting, the next 429 starts the backoff over at the initial delay. If the response includes a `Retry-After` header with a positive delay, that value takes priority.
 
@@ -93,11 +96,11 @@ Each throttled domain gets its own sub-manager, opened through the `request_mana
 Opening the sub-managers up front also makes requests that a previous run left behind visible again. Whether they're resumed or discarded depends on <ApiLink to="class/Configuration#purge_on_start">`Configuration.purge_on_start`</ApiLink>:
 
 - With the default `purge_on_start=True`, the leftover requests are purged when the sub-manager opens, just like the requests in an unnamed inner queue.
-- With `purge_on_start=False`, the leftover requests are picked up and crawled. Keep `throttle_by` the same between such runs. Under a different `throttle_by`, a leftover request can belong to another domain than its sub-manager. Fetching such a request raises `RuntimeError`, which stops the crawl.
+- With `purge_on_start=False`, the leftover requests are picked up and crawled. Keep `throttle_by` the same between such runs. Under a different `throttle_by`, a leftover request can belong to another domain than its sub-manager. Fetching such a request raises `RuntimeError`, which stops the crawl. The manager keeps how many requests it moved out of the wrapped queue in the default key-value store, under `CRAWLEE_THROTTLER_STATE_<id>`, so a restart doesn't count them twice. The count is saved periodically and at the end of a crawl, so if the process is killed, the requests moved since the last save still count twice.
 
 :::warning
 
-Named storages are exempt from `purge_on_start`, but aliased ones aren't. If you give the inner <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink> a `name` to make it persistent, the inner queue keeps its requests across a restart while the per-domain stores are still purged. To keep the requests in both, set `purge_on_start=False`.
+Named storages are exempt from `purge_on_start`, but aliased ones aren't. If you give the inner <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink> a `name` to make it persistent, the inner queue keeps its requests across a restart while the per-domain stores are still purged. A request that moved from the inner queue into a per-domain store counts as handled in the inner queue, so the purge loses it. To keep the requests in both, set `purge_on_start=False`.
 
 :::
 
