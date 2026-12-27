@@ -114,6 +114,25 @@ async def test_infinite_scroll_stops_at_item_limit(server_url: URL) -> None:
     assert counts == [20, 30]
 
 
+async def test_infinite_scroll_stops_when_item_limit_is_unreachable(server_url: URL) -> None:
+    """Scrolling finishes when the page runs out of items even if the callback keeps returning False."""
+    crawler = PlaywrightCrawler(max_request_retries=0)
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        items = context.page.locator('.item')
+
+        async def enough_items() -> bool:
+            await asyncio.sleep(0.3)
+            return await items.count() >= 100
+
+        await asyncio.wait_for(context.infinite_scroll(stop_scroll_callback=enough_items), timeout=15)
+        assert await items.count() == 40
+
+    result = await crawler.run([str(server_url / 'infinite_scroll')])
+    assert result.requests_failed == 0
+
+
 async def test_enqueue_links(redirect_server_url: URL, server_url: URL) -> None:
     redirect_target = str(server_url / 'start_enqueue')
     redirect_url = str(redirect_server_url.with_path('redirect').with_query(url=redirect_target))
