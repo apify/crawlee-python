@@ -645,7 +645,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         # Deadlines run on the monotonic clock; `ready_at` is a wall-clock wake-up time, so convert the remaining
         # delay at this boundary. A later probe recomputes it, so a system-clock step only shifts one wake-up.
         if ready_deadline is not None:
-            ready_at = datetime.now(UTC) + timedelta(seconds=max(0.0, ready_deadline - now))
+            ready_at = datetime.now(UTC) + timedelta(seconds=max(0.0, ready_deadline - time.monotonic()))
             return join_request_source_statuses(probed, WaitingStatus(ready_at=ready_at))
 
         candidate_statuses = await asyncio.gather(*(self._probe_domain(domain) for domain in candidates))

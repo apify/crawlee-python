@@ -1257,23 +1257,54 @@ async def test_expired_throttle_makes_the_domain_fetchable_again(
     assert result.url == url
 
 
-async def test_cooldown_runs_on_monotonic_clock(manager: ThrottlingRequestManager[RequestQueue]) -> None:
-    """Cooldown expiry follows the monotonic clock, and `ready_at` reports it as a wall-clock time."""
+@pytest.mark.parametrize(
+    'step',
+    [
+        pytest.param(timedelta(hours=1), id='forward'),
+        pytest.param(timedelta(hours=-1), id='back'),
+    ],
+)
+async def test_cooldown_ignores_wall_clock_change(
+    manager: ThrottlingRequestManager[RequestQueue], step: timedelta
+) -> None:
+    """A system clock change during a cooldown neither ends the cooldown early nor prolongs it."""
     url = f'https://{THROTTLED_DOMAIN}/page1'
     await manager.add_request(url)
 
     with _frozen_clock() as clock:
         manager.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=60)))
-        assert await manager.check_readiness() == WaitingStatus(ready_at=WALL_START + timedelta(seconds=60))
 
-        clock.monotonic.return_value += 59
-        assert await manager.fetch_next_request() is None
+        with patch(f'{MANAGER_MODULE}.datetime') as changed_wall_clock:
+            changed_wall_clock.now.return_value = WALL_START + step
+            status = await manager.check_readiness()
+            assert status == WaitingStatus(ready_at=WALL_START + step + timedelta(seconds=60))
+            assert await manager.fetch_next_request() is None
 
-        clock.monotonic.return_value += 1
-        result = await manager.fetch_next_request()
+            clock.monotonic.return_value += 60
+            result = await manager.fetch_next_request()
 
     assert result is not None
     assert result.url == url
+
+
+async def test_ready_at_excludes_probe_time(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """The time a readiness probe takes doesn't move `ready_at` past the end of the cooldown."""
+    url = f'https://{THROTTLED_DOMAIN}/page1'
+    await manager.add_request(url)
+    sub_manager = manager._sub_managers[THROTTLED_DOMAIN]
+    check_readiness = sub_manager.check_readiness
+
+    with _frozen_clock() as clock:
+
+        async def slow_check() -> RequestLoaderStatus:
+            clock.monotonic.return_value += 5
+            return await check_readiness()
+
+        manager.record_pacing_signal(RateLimitedSignal(url, wait=timedelta(seconds=60)))
+        with patch.object(sub_manager, 'check_readiness', side_effect=slow_check):
+            status = await manager.check_readiness()
+
+    assert status == WaitingStatus(ready_at=WALL_START + timedelta(seconds=60))
 
 
 async def test_waits_for_earliest_cooldown(two_domain_manager: ThrottlingRequestManager[RequestQueue]) -> None:
