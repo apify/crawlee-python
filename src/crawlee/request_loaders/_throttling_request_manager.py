@@ -46,7 +46,7 @@ TRequestManager_co = TypeVar('TRequestManager_co', bound=RequestManager, covaria
 """Covariant counterpart of `TRequestManager`, for protocols that only ever return a request manager."""
 
 _NEVER_THROTTLED = float('-inf')
-"""Sentinel monotonic timestamp meaning one of a domain's throttle clocks has never been armed."""
+"""Sentinel monotonic time meaning one of a domain's throttle clocks has never been armed."""
 
 _MAX_BACKOFF_EXPONENT = 20
 """Highest exponent the 429 backoff doubles to. `max_delay` caps the delay far below this, while an unbounded exponent
@@ -632,7 +632,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         cooling_statuses = await asyncio.gather(*(self._probe_domain(domain) for domain in cooling))
 
-        earliest_cooldown_end = min(
+        ready_deadline = min(
             (
                 self._domain_states[domain].throttled_until
                 for domain, readiness in zip(cooling, cooling_statuses, strict=True)
@@ -642,10 +642,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         )
 
         # A domain waiting out a cooldown with work left will still make progress, so the crawl isn't stuck yet.
-        if earliest_cooldown_end is not None:
-            # Cooldowns run on the monotonic clock, while `ready_at` is a wall-clock time.
-            remaining = timedelta(seconds=earliest_cooldown_end - time.monotonic())
-            return join_request_source_statuses(probed, WaitingStatus(ready_at=datetime.now(UTC) + remaining))
+        # Deadlines run on the monotonic clock; `ready_at` is a wall-clock wake-up time, so convert the remaining
+        # delay at this boundary. A later probe recomputes it, so a system-clock step only shifts one wake-up.
+        if ready_deadline is not None:
+            ready_at = datetime.now(UTC) + timedelta(seconds=max(0.0, ready_deadline - now))
+            return join_request_source_statuses(probed, WaitingStatus(ready_at=ready_at))
 
         candidate_statuses = await asyncio.gather(*(self._probe_domain(domain) for domain in candidates))
         stalled = [
@@ -1212,10 +1213,8 @@ class _DomainState:
         """Check whether the domain still rate-limits us and has rate-limited every request for longer than `window`."""
         since = self.rate_limited_since
         last = self.last_rate_limited_at
-        if since is None or last is None:
-            return False
         window_seconds = window.total_seconds()
-        return now - last <= window_seconds and now - since > window_seconds
+        return since is not None and last is not None and now - last <= window_seconds and now - since > window_seconds
 
     def apply_crawl_delay(self, now: float, min_crawl_delay: timedelta) -> None:
         """Block the domain for its crawl-delay or `min_crawl_delay`, whichever is longer."""
