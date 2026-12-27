@@ -2816,6 +2816,22 @@ async def test_use_state_refuses_new_state_to_crawler_that_had_one_before_restar
         await crawler_with_route('LIST').use_state()
 
 
+async def test_use_state_refuses_new_state_inside_run(restart: Callable[[], None]) -> None:
+    """A running crawler doesn't count as its own twin, so its changed creation index still ends the run."""
+    BasicCrawler()
+    await crawler_with_route('LIST').use_state()
+
+    restart()
+    crawler = BasicCrawler(max_request_retries=0)
+
+    @crawler.router.handler('LIST')
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.use_state()
+
+    with pytest.raises(CriticalError, match=r'would use a new "CRAWLEE_STATE_0" instead of its own "CRAWLEE_STATE_1"'):
+        await crawler.run([Request.from_url('https://a.placeholder.com', label='LIST')])
+
+
 async def test_use_state_loads_state_of_same_crawlers_after_restart(restart: Callable[[], None]) -> None:
     """Crawlers created in the same order find their states again, whichever of them asks first."""
     for label in ('LIST', 'DETAIL'):
