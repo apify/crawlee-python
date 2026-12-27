@@ -120,6 +120,10 @@ class StorageTransaction:
         recorded = self._request_queue_adds.get(request_queue, {}).get(unique_key)
         return None if recorded is None else recorded[0]
 
+    def get_request_queue_add_keys(self, request_queue: RequestQueue) -> set[str]:
+        """Return the unique keys of the requests recorded for `request_queue`."""
+        return set(self._request_queue_adds.get(request_queue, {}))
+
     def after_commit(self, callback: Callable[[], None]) -> None:
         """Register a callback that `commit` calls after applying the recorded writes.
 
