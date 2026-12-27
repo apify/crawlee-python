@@ -89,12 +89,21 @@ async def test_basic_request(method: HttpMethod, path: str, payload: HttpPayload
     assert (payload.decode() if payload else '') in result.get('page_content', '')
 
 
-async def test_infinite_scroll_stops_at_item_limit(server_url: URL) -> None:
+@pytest.fixture
+def scroll_crawler() -> PlaywrightCrawler:
+    """Keep the reported window height consistent with the viewport used for scrolling."""
+    return PlaywrightCrawler(
+        max_request_retries=0,
+        fingerprint_generator=None,
+        browser_new_context_options={'viewport': {'width': 1280, 'height': 720}},
+    )
+
+
+async def test_infinite_scroll_stops_at_item_limit(server_url: URL, scroll_crawler: PlaywrightCrawler) -> None:
     """An async callback can stop the crawler after two of the three available batches."""
-    crawler = PlaywrightCrawler(max_request_retries=0)
     counts: list[int] = []
 
-    @crawler.router.default_handler
+    @scroll_crawler.router.default_handler
     async def request_handler(context: PlaywrightCrawlingContext) -> None:
         items = context.page.locator('.item')
 
@@ -109,16 +118,17 @@ async def test_infinite_scroll_stops_at_item_limit(server_url: URL) -> None:
         await context.infinite_scroll(stop_scroll_callback=enough_items)
         assert await items.count() == 30
 
-    result = await crawler.run([str(server_url / 'infinite_scroll')])
+    result = await scroll_crawler.run([str(server_url / 'infinite_scroll')])
     assert result.requests_failed == 0
     assert counts == [20, 30]
 
 
-async def test_infinite_scroll_stops_when_item_limit_is_unreachable(server_url: URL) -> None:
+async def test_infinite_scroll_stops_when_item_limit_is_unreachable(
+    server_url: URL, scroll_crawler: PlaywrightCrawler
+) -> None:
     """Scrolling finishes when the page runs out of items even if the callback keeps returning False."""
-    crawler = PlaywrightCrawler(max_request_retries=0)
 
-    @crawler.router.default_handler
+    @scroll_crawler.router.default_handler
     async def request_handler(context: PlaywrightCrawlingContext) -> None:
         items = context.page.locator('.item')
 
@@ -129,7 +139,7 @@ async def test_infinite_scroll_stops_when_item_limit_is_unreachable(server_url: 
         await asyncio.wait_for(context.infinite_scroll(stop_scroll_callback=enough_items), timeout=15)
         assert await items.count() == 40
 
-    result = await crawler.run([str(server_url / 'infinite_scroll')])
+    result = await scroll_crawler.run([str(server_url / 'infinite_scroll')])
     assert result.requests_failed == 0
 
 

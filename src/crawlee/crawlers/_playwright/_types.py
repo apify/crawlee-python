@@ -49,8 +49,8 @@ class InfiniteScrollFunction(Protocol):
         Args:
             stop_scroll_callback: A synchronous or asynchronous function called after each scroll and a fixed
                 250 ms pause. New content may still be loading. Return `True` to stop before the next scroll.
-                With `False`, scrolling continues until the page is idle for four seconds. Time spent in the
-                callback is excluded from that interval.
+                With `False`, scrolling continues until four consecutive network checks find no new requests.
+                Checks run one second apart, excluding time spent in the callback.
         """
 
 

@@ -14,15 +14,41 @@ def page() -> Mock:
     """Provide a page with a scrollable body."""
     page = Mock(spec=Page)
     page.evaluate.return_value = 1000
+
+    async def evaluate(_: str) -> int:
+        await asyncio.sleep(0)
+        return page.evaluate.return_value
+
+    page.evaluate.side_effect = evaluate
     page.mouse.wheel = AsyncMock()
     return page
 
 
 @pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    """Control elapsed time without waiting for the browser."""
+def clock(monkeypatch: pytest.MonkeyPatch, page: Mock) -> Mock:
+    """Advance the clock on each scroll pause and let the network checker run."""
     clock = Mock(return_value=0.0)
     monkeypatch.setattr('crawlee.crawlers._playwright._utils.monotonic', clock)
+    tick = asyncio.Event()
+
+    async def sleep(seconds: float) -> None:
+        deadline = clock.return_value + seconds
+        while clock.return_value < deadline:
+            await tick.wait()
+            tick.clear()
+
+    async def advance(seconds: float) -> None:
+        clock.return_value += seconds
+        tick.set()
+        await asyncio.sleep(0)
+
+    async def wait_for_timeout(milliseconds: int) -> None:
+        await advance(milliseconds / 1000)
+
+    scheduler = Mock(wraps=asyncio, sleep=AsyncMock(side_effect=sleep), CancelledError=asyncio.CancelledError)
+    monkeypatch.setattr('crawlee.crawlers._playwright._utils.asyncio', scheduler)
+    clock.advance = advance
+    page.wait_for_timeout.side_effect = wait_for_timeout
     return clock
 
 
@@ -30,33 +56,28 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
     'event_loop_delay',
     [pytest.param(0.0, id='slow-batch'), pytest.param(4.2, id='blocked-event-loop')],
 )
-async def test_infinite_scroll_without_callback(
-    page: Mock, clock: Mock, monkeypatch: pytest.MonkeyPatch, event_loop_delay: float
-) -> None:
-    """A batch arriving 4.2 seconds after a request still gets another scroll."""
-
-    async def check_interval(seconds: float) -> None:
-        # One network check spans four 250 ms scroll pauses.
-        for _ in range(int(seconds * 4)):
-            await asyncio.sleep(0)
+async def test_infinite_scroll_passive_callback(page: Mock, clock: Mock, event_loop_delay: float) -> None:
+    """A passive callback preserves the scrolls that reach a batch arriving after 4.2 seconds."""
 
     async def wait_for_timeout(milliseconds: int) -> None:
-        await asyncio.sleep(0)
         if page.mouse.wheel.await_count == 1:
             page.on.call_args.args[1](Mock(spec=Request, resource_type='xhr'))
             clock.return_value += event_loop_delay
-        clock.return_value += milliseconds / 1000
+        await clock.advance(milliseconds / 1000)
+        if clock.return_value >= 4.2:
+            page.evaluate.return_value = 2000
 
-    scheduler = Mock(wraps=asyncio, sleep=AsyncMock(side_effect=check_interval))
-    monkeypatch.setattr('crawlee.crawlers._playwright._utils.asyncio', scheduler)
     page.wait_for_timeout.side_effect = wait_for_timeout
-
     await infinite_scroll(page)
+    expected_scrolls = page.mouse.wheel.await_count
+    page.mouse.wheel.assert_any_await(delta_x=0, delta_y=2000)
 
-    # A scroll at 4.25 seconds can pick up the late batch. The first check sees the request at one second.
-    assert page.mouse.wheel.await_count >= 18
-    assert scheduler.sleep.await_count == 5
-    page.remove_listener.assert_called_once_with('request', page.on.call_args.args[1])
+    clock.return_value = 0.0
+    page.evaluate.return_value = 1000
+    page.mouse.wheel.reset_mock()
+    await infinite_scroll(page, stop_scroll_callback=Mock(return_value=False))
+    page.mouse.wheel.assert_any_await(delta_x=0, delta_y=2000)
+    assert page.mouse.wheel.await_count == expected_scrolls
 
 
 async def test_infinite_scroll_sync_callback(page: Mock) -> None:
@@ -74,7 +95,7 @@ async def test_infinite_scroll_slow_callback(page: Mock, clock: Mock) -> None:
 
     async def stop() -> bool:
         if page.mouse.wheel.await_count == 1:
-            clock.return_value += 4
+            await clock.advance(4)
             return False
         return True
 
@@ -84,19 +105,15 @@ async def test_infinite_scroll_slow_callback(page: Mock, clock: Mock) -> None:
 
 
 async def test_infinite_scroll_idle_time_accumulates_across_callbacks(page: Mock, clock: Mock) -> None:
-    """A quiet page stops after four seconds of scrolling even when every callback returns False."""
-
-    async def wait_for_timeout(milliseconds: int) -> None:
-        clock.return_value += milliseconds / 1000
+    """The initial check and three more quiet checks stop scrolling despite slow callbacks."""
 
     async def stop() -> bool:
-        clock.return_value += 2
+        await clock.advance(2)
         return False
 
-    page.wait_for_timeout.side_effect = wait_for_timeout
     await infinite_scroll(page, stop_scroll_callback=stop)
 
-    assert page.mouse.wheel.await_count == 16
+    assert page.mouse.wheel.await_count == 12
     page.remove_listener.assert_called_once_with('request', page.on.call_args.args[1])
 
 
@@ -105,25 +122,25 @@ async def test_infinite_scroll_idle_time_accumulates_across_callbacks(page: Mock
     [pytest.param(False, id='between-callbacks'), pytest.param(True, id='during-callback')],
 )
 async def test_infinite_scroll_request_resets_idle_time(page: Mock, clock: Mock, *, during_callback: bool) -> None:
-    """A fetch on the last idle scroll gives the page another four seconds to load items."""
+    """A fetch before the last quiet check gives the page four more checks to load items."""
     request = Mock(spec=Request, resource_type='fetch')
 
     async def wait_for_timeout(milliseconds: int) -> None:
-        clock.return_value += milliseconds / 1000
-        if not during_callback and page.mouse.wheel.await_count == 16:
+        if not during_callback and page.mouse.wheel.await_count == 11:
             page.on.call_args.args[1](request)
+        await clock.advance(milliseconds / 1000)
 
     async def stop() -> bool:
-        clock.return_value += 2
-        if during_callback and page.mouse.wheel.await_count == 16:
+        await clock.advance(2)
+        if during_callback and page.mouse.wheel.await_count == 11:
             page.on.call_args.args[1](request)
-        clock.return_value += 2
+        await clock.advance(2)
         return False
 
     page.wait_for_timeout.side_effect = wait_for_timeout
     await infinite_scroll(page, stop_scroll_callback=stop)
 
-    assert page.mouse.wheel.await_count == 32
+    assert page.mouse.wheel.await_count == 28
 
 
 async def test_infinite_scroll_callback_error(page: Mock) -> None:
