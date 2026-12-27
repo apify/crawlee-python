@@ -105,9 +105,8 @@ async def open_throttler_held_until_reclaim(
     request sits out its cooldown in a stalled domain.
     """
     backoff = timedelta(minutes=1)
-    clock = Mock()
-    clock.monotonic.return_value = 0.0
-    monkeypatch.setattr(_throttling_request_manager, 'time', clock)
+    clock = Mock(return_value=time.monotonic())
+    monkeypatch.setattr(_throttling_request_manager, 'time', Mock(monotonic=clock))
     throttler = ThrottlingRequestManager(
         await RequestQueue.open(),
         domains=['throttled.placeholder.com'],
@@ -116,12 +115,12 @@ async def open_throttler_held_until_reclaim(
         max_delay=backoff,
         max_domain_stall=max_domain_stall,
     )
-    started_at = clock.monotonic.return_value
+    started_at = clock.return_value
     reclaim_request = throttler.reclaim_request
 
     async def reclaim_after_backoff(request: Request, *, forefront: bool = False) -> ProcessedRequest | None:
-        if clock.monotonic.return_value - started_at <= max_domain_stall.total_seconds():
-            clock.monotonic.return_value += backoff.total_seconds()
+        if clock.return_value - started_at <= max_domain_stall.total_seconds():
+            clock.return_value += backoff.total_seconds()
         return await reclaim_request(request, forefront=forefront)
 
     monkeypatch.setattr(throttler, 'reclaim_request', reclaim_after_backoff)
