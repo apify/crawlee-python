@@ -15,9 +15,12 @@ with _try_import(__name__, 'PlaywrightPostNavCrawlingContext', extra_name='playw
     from ._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
 with _try_import(__name__, 'BlockRequestsFunction', extra_name='playwright'):
     from ._types import BlockRequestsFunction
+with _try_import(__name__, 'InfiniteScrollFunction', extra_name='playwright'):
+    from ._types import InfiniteScrollFunction
 
 __all__ = [
     'BlockRequestsFunction',
+    'InfiniteScrollFunction',
     'PlaywrightCrawler',
     'PlaywrightCrawlingContext',
     'PlaywrightPostNavCrawlingContext',

@@ -129,13 +129,14 @@ INFINITE_SCROLL = b"""\
             loading = true;
             page++;
 
-            await new Promise(resolve => setTimeout(resolve, 100));
+            const response = await fetch('/infinite_scroll_batch?page=' + page);
+            const items = await response.json();
 
-            for (let i = 0; i < 10; i++) {
+            for (const item of items) {
                 const div = document.createElement('div');
                 div.className = 'item';
                 div.style.height = '200px';
-                div.textContent = 'Item ' + (page * 10 + i + 1);
+                div.textContent = item;
                 document.getElementById('content').appendChild(div);
             }
 

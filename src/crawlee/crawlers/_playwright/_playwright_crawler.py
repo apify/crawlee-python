@@ -34,7 +34,13 @@ from ._playwright_crawling_context import PlaywrightCrawlingContext
 from ._playwright_http_client import PlaywrightHttpClient, browser_page_context
 from ._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
 from ._playwright_pre_nav_crawling_context import PlaywrightPreNavCrawlingContext
-from ._types import BlockRequestsFunction, ClickOptions, EnqueueLinksByClickingElementsFunction, GotoOptions
+from ._types import (
+    BlockRequestsFunction,
+    ClickOptions,
+    EnqueueLinksByClickingElementsFunction,
+    GotoOptions,
+    InfiniteScrollFunction,
+)
 from ._utils import DownloadCollector, NavigationRequestInterceptor, block_requests, infinite_scroll
 
 if TYPE_CHECKING:
@@ -357,7 +363,7 @@ class PlaywrightCrawler(
                 goto_options=context.goto_options,
                 response=context.response,
                 list_downloads=context.list_downloads,
-                infinite_scroll=lambda: infinite_scroll(context.page),
+                infinite_scroll=cast('InfiniteScrollFunction', partial(infinite_scroll, context.page)),
                 extract_links=extract_links,
                 enqueue_links=self._create_enqueue_links_function(context, extract_links),
                 enqueue_links_by_clicking_elements=self._create_enqueue_links_by_clicking_elements_function(context),

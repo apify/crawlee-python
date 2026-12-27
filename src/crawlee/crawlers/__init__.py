@@ -42,10 +42,12 @@ with _try_import(
     'PlaywrightPostNavCrawlingContext',
     'PlaywrightPreNavCrawlingContext',
     'BlockRequestsFunction',
+    'InfiniteScrollFunction',
     extra_name='playwright',
 ):
     from ._playwright import (
         BlockRequestsFunction,
+        InfiniteScrollFunction,
         PlaywrightCrawler,
         PlaywrightCrawlingContext,
         PlaywrightPostNavCrawlingContext,
@@ -158,6 +160,7 @@ __all__ = [
     'HttpCrawlingContext',
     'IPydanticAiHtmlDistiller',
     'IPydanticAiHtmlExtractor',
+    'InfiniteScrollFunction',
     'ParsedHttpCrawlingContext',
     'ParselCrawler',
     'ParselCrawlingContext',

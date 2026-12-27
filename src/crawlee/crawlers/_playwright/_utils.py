@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from contextlib import suppress
+from time import monotonic
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from datetime import timedelta
 
     from playwright.async_api import Download, Page, Route
@@ -121,60 +124,64 @@ class NavigationRequestInterceptor:
         await route.continue_(method=self._method, headers=merged_headers, post_data=self._payload)
 
 
-async def infinite_scroll(page: Page) -> None:
-    """Scroll to the bottom of a page, handling loading of additional items."""
-    scrolled_distance = 0
-    finished = False
-
-    match_count = 0
-    match_count_threshold = 4
-
-    old_request_count = 0
-    new_request_count = 0
+async def infinite_scroll(
+    page: Page, *, stop_scroll_callback: Callable[[], bool | Awaitable[bool]] | None = None
+) -> None:
+    """Load additional items until the page settles or the callback returns `True`."""
+    quiet_check_limit = 4
+    request_count = 0
+    callback_finished = asyncio.Event()
+    callback_finished.set()
+    next_check = 0.0
 
     def track_request(request: PlaywrightRequest) -> None:
+        nonlocal request_count
         if request.resource_type in ['xhr', 'fetch', 'websocket', 'other']:
-            nonlocal new_request_count
-            new_request_count += 1
+            request_count += 1
 
-    page.on('request', track_request)
-
-    async def scroll() -> None:
-        body_scroll_height = await page.evaluate('() => document.body.scrollHeight')
-
-        delta = body_scroll_height or 10000
-        await page.mouse.wheel(delta_x=0, delta_y=delta)
-
-        nonlocal scrolled_distance
-        scrolled_distance += delta
-
-    async def check_finished() -> None:
-        nonlocal old_request_count, new_request_count, match_count, finished
-
+    async def wait_until_idle() -> None:
+        nonlocal next_check
+        # Count quiet checks so a delayed event loop cannot consume the entire idle period in one check.
+        previous_count = 0
+        quiet_checks = 0
         while True:
-            if old_request_count == new_request_count:
-                match_count += 1
-
-                if match_count >= match_count_threshold:
-                    finished = True
+            if previous_count == request_count:
+                quiet_checks += 1
+                if quiet_checks == quiet_check_limit:
                     return
             else:
-                match_count = 0
-                old_request_count = new_request_count
+                previous_count = request_count
+                quiet_checks = 0
+            # A callback can move the next check back while the checker is asleep.
+            delay = 1.0
+            next_check = monotonic() + delay
+            while delay > 0:
+                await asyncio.sleep(delay)
+                await callback_finished.wait()
+                delay = next_check - monotonic()
 
-            await asyncio.sleep(1)
-
-    check_task = asyncio.create_task(check_finished(), name='infinite_scroll_check_finished_task')
-
+    page.on('request', track_request)
+    idle_task = asyncio.create_task(wait_until_idle())
     try:
-        while not finished:
-            await scroll()
+        while not idle_task.done():
+            body_scroll_height = await page.evaluate('() => document.body.scrollHeight')
+            await page.mouse.wheel(delta_x=0, delta_y=body_scroll_height or 10000)
             await page.wait_for_timeout(250)
+            if stop_scroll_callback is not None:
+                callback_finished.clear()
+                callback_started = monotonic()
+                should_stop = stop_scroll_callback()
+                if inspect.isawaitable(should_stop):
+                    should_stop = await should_stop
+                if should_stop:
+                    break
+                next_check += monotonic() - callback_started
+                callback_finished.set()
     finally:
-        if not check_task.done():
-            check_task.cancel()
+        page.remove_listener('request', track_request)
+        idle_task.cancel()
         with suppress(asyncio.CancelledError):
-            await check_task
+            await idle_task
 
 
 async def block_requests(

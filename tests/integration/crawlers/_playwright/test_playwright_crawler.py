@@ -89,6 +89,60 @@ async def test_basic_request(method: HttpMethod, path: str, payload: HttpPayload
     assert (payload.decode() if payload else '') in result.get('page_content', '')
 
 
+@pytest.fixture
+def scroll_crawler() -> PlaywrightCrawler:
+    """Keep the reported window height consistent with the viewport used for scrolling."""
+    return PlaywrightCrawler(
+        max_request_retries=0,
+        fingerprint_generator=None,
+        browser_new_context_options={'viewport': {'width': 1280, 'height': 720}},
+    )
+
+
+async def test_infinite_scroll_stops_at_item_limit(server_url: URL, scroll_crawler: PlaywrightCrawler) -> None:
+    """An async callback can stop the crawler after two of the three available batches."""
+    counts: list[int] = []
+
+    @scroll_crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        items = context.page.locator('.item')
+
+        async def enough_items() -> bool:
+            # Wait for the batch triggered by this scroll, even if the browser is slow.
+            last_item = 19 if not counts else 29
+            await items.nth(last_item).wait_for(state='attached')
+            count = await items.count()
+            counts.append(count)
+            return count >= 30
+
+        await context.infinite_scroll(stop_scroll_callback=enough_items)
+        assert await items.count() == 30
+
+    result = await scroll_crawler.run([str(server_url / 'infinite_scroll')])
+    assert result.requests_failed == 0
+    assert counts == [20, 30]
+
+
+async def test_infinite_scroll_stops_when_item_limit_is_unreachable(
+    server_url: URL, scroll_crawler: PlaywrightCrawler
+) -> None:
+    """Scrolling finishes when the page runs out of items even if the callback keeps returning False."""
+
+    @scroll_crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        items = context.page.locator('.item')
+
+        async def enough_items() -> bool:
+            await asyncio.sleep(0.3)
+            return await items.count() >= 100
+
+        await asyncio.wait_for(context.infinite_scroll(stop_scroll_callback=enough_items), timeout=15)
+        assert await items.count() == 40
+
+    result = await scroll_crawler.run([str(server_url / 'infinite_scroll')])
+    assert result.requests_failed == 0
+
+
 async def test_enqueue_links(redirect_server_url: URL, server_url: URL) -> None:
     redirect_target = str(server_url / 'start_enqueue')
     redirect_url = str(redirect_server_url.with_path('redirect').with_query(url=redirect_target))

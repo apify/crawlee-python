@@ -161,6 +161,7 @@ async def app(scope: dict[str, Any], receive: Receive, send: Send) -> None:
         'slow': slow_response,
         'slow_body': slow_body,
         'infinite_scroll': infinite_scroll_endpoint,
+        'infinite_scroll_batch': infinite_scroll_batch_endpoint,
         'resource_loading_page': resource_loading_endpoint,
     }
     path = URL(scope['path']).parts[1]
@@ -620,6 +621,12 @@ async def infinite_scroll_endpoint(_scope: dict[str, Any], _receive: Receive, se
         send,
         INFINITE_SCROLL,
     )
+
+
+async def infinite_scroll_batch_endpoint(scope: dict[str, Any], _receive: Receive, send: Send) -> None:
+    """Return the next ten items for the infinite scroll page."""
+    page = int(get_query_params(scope['query_string'])['page'])
+    await send_json_response(send, [f'Item {page * 10 + i + 1}' for i in range(10)])
 
 
 async def resource_loading_endpoint(_scope: dict[str, Any], _receive: Receive, send: Send) -> None:
