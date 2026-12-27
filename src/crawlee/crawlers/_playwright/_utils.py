@@ -130,23 +130,39 @@ async def infinite_scroll(
     """Load additional items until the page settles or the callback returns `True`."""
     idle_timeout_seconds = 4
     idle_since = monotonic()
+    request_count = 0
 
     def track_request(request: PlaywrightRequest) -> None:
+        nonlocal idle_since, request_count
         if request.resource_type in ['xhr', 'fetch', 'websocket', 'other']:
-            nonlocal idle_since
+            request_count += 1
             idle_since = monotonic()
 
+    async def wait_until_idle() -> None:
+        # Count quiet checks so a delayed event loop cannot consume the entire idle period in one check.
+        previous_count = 0
+        quiet_checks = 0
+        while True:
+            if previous_count == request_count:
+                quiet_checks += 1
+                if quiet_checks == idle_timeout_seconds:
+                    return
+            else:
+                previous_count = request_count
+                quiet_checks = 0
+            await asyncio.sleep(1)
+
     page.on('request', track_request)
-
-    async def scroll() -> None:
-        body_scroll_height = await page.evaluate('() => document.body.scrollHeight')
-
-        delta = body_scroll_height or 10000
-        await page.mouse.wheel(delta_x=0, delta_y=delta)
-
+    idle_task = asyncio.create_task(wait_until_idle()) if stop_scroll_callback is None else None
     try:
-        while monotonic() - idle_since < idle_timeout_seconds:
-            await scroll()
+        while True:
+            if idle_task is not None and idle_task.done():
+                break
+            if stop_scroll_callback is not None and monotonic() - idle_since >= idle_timeout_seconds:
+                break
+
+            body_scroll_height = await page.evaluate('() => document.body.scrollHeight')
+            await page.mouse.wheel(delta_x=0, delta_y=body_scroll_height or 10000)
             await page.wait_for_timeout(250)
             if stop_scroll_callback is not None:
                 callback_started = monotonic()
@@ -159,6 +175,10 @@ async def infinite_scroll(
                 idle_since += monotonic() - max(callback_started, idle_since)
     finally:
         page.remove_listener('request', track_request)
+        if idle_task is not None:
+            idle_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await idle_task
 
 
 async def block_requests(
