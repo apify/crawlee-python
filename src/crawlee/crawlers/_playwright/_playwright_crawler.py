@@ -431,6 +431,14 @@ class PlaywrightCrawler(
             context.register_deferred_cleanup(lambda: self._remove_header_cookies(context.page, keys))
         context.register_deferred_cleanup(lambda: context.page.__aexit__(None, None, None))
 
+        # A header cookie wins over a session cookie of the same name. Such a session cookie isn't set at all, since in
+        # a shared browser context it would replace the header cookie of a concurrent request, even if only briefly.
+        accepted_names = set[str]()
+        if request_host and header_cookies:
+            accepted_names = await self._set_header_cookies(
+                context.page, header_cookies, context.request.url, request_host
+            )
+
         session_cookies = context.session.cookies.get_cookies_as_playwright_format()
         # A cookie without a domain applies to any domain, but a browser stores every cookie under one, so such a cookie
         # is set for the host of the request.
@@ -438,11 +446,12 @@ class PlaywrightCrawler(
             for cookie in session_cookies:
                 if not cookie.get('domain'):
                     cookie['domain'] = request_host
+            session_cookies = [
+                cookie
+                for cookie in session_cookies
+                if cookie.get('name') not in accepted_names or not _applies_to_host(cookie, request_host)
+            ]
         await self._update_cookies(context.page, session_cookies)
-
-        # Set after the session cookies, so that a header cookie wins over a session cookie of the same name.
-        if request_host and header_cookies:
-            await self._set_header_cookies(context.page, header_cookies, context.request.url, request_host)
 
         if context.request.method != 'GET':
             # Call the notification only once
@@ -835,8 +844,11 @@ class PlaywrightCrawler(
         """Update the cookies in the page context."""
         await page.context.add_cookies([{**cookie} for cookie in cookies])
 
-    async def _set_header_cookies(self, page: Page, cookies: dict[str, str], url: str, host: str) -> None:
-        """Set the cookies from a `Cookie` request header in the browser, for the host of the request."""
+    async def _set_header_cookies(self, page: Page, cookies: dict[str, str], url: str, host: str) -> set[str]:
+        """Set the cookies from a `Cookie` request header in the browser, for the host of the request.
+
+        Returns the names of the cookies that the browser accepted.
+        """
         accepted_names = set[str]()
 
         # The browser rejects a whole batch because of one invalid cookie, so each cookie is set on its own.
@@ -858,16 +870,18 @@ class PlaywrightCrawler(
         # session keeps its own copy.
         shadowed_cookies = list[PlaywrightCookieParam]()
         for cookie in await self._get_cookies(page):
-            domain = cookie.get('domain', '')
-            applies_to_host = domain == host or (domain.startswith('.') and f'.{host}'.endswith(domain))
-            if cookie.get('name') not in accepted_names or not applies_to_host:
+            if cookie.get('name') not in accepted_names or not _applies_to_host(cookie, host):
                 continue
-            key = self._get_header_cookie_key(page, cookie)
-            if key in self._header_cookies and cookie.get('path') == '/':
-                self._stored_header_cookies[key] = frozenset(cookie.items())
-            else:
+            if cookie.get('domain') != host or cookie.get('path') != '/':
                 shadowed_cookies.append(cookie)
+                continue
+            # This one took the place of the header cookie, so removing it could remove the header cookie that
+            # a concurrent request has just set.
+            key = self._get_header_cookie_key(page, cookie)
+            if key in self._header_cookies:
+                self._stored_header_cookies[key] = frozenset(cookie.items())
         await self._expire_cookies(page, shadowed_cookies)
+        return accepted_names
 
     async def _remove_header_cookies(self, page: Page, keys: list[tuple[BrowserContext, str, str, str]]) -> None:
         """Remove the unchanged cookies of a `Cookie` request header, unless another request still uses them."""
@@ -912,6 +926,12 @@ class PlaywrightCrawler(
         # The server can send the same value again with other attributes, which changes the cookie.
         cookie_items = frozenset(cookie.items())
         return self._stored_header_cookies.get(key, cookie_items) == cookie_items
+
+
+def _applies_to_host(cookie: PlaywrightCookieParam, host: str) -> bool:
+    """Check whether the browser sends the cookie to the host, on some path at least."""
+    domain = cookie.get('domain', '')
+    return domain == host or (domain.startswith('.') and f'.{host}'.endswith(domain))
 
 
 def _parse_cookie_header(header: str) -> dict[str, str]:

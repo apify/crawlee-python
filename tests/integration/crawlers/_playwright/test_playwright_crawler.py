@@ -1083,6 +1083,53 @@ async def test_cookie_header_shared_by_concurrent_requests(server_url: URL) -> N
     assert sent_cookies == [{'auth': 'secret'}]
 
 
+async def test_cookie_header_stays_set_while_concurrent_request_starts(server_url: URL) -> None:
+    """A request with the same header doesn't replace or remove the header cookie of a request in progress."""
+    crawler = PlaywrightCrawler(
+        concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2), max_request_retries=0
+    )
+    first_page_open = asyncio.Event()
+    second_page_open = asyncio.Event()
+    sent_cookies: list[dict[str, str]] = []
+    auth_cookies: list[list[str]] = []
+
+    @crawler.pre_navigation_hook
+    async def set_session_cookie(context: PlaywrightPreNavCrawlingContext) -> None:
+        context.session.cookies.set('auth', 'session')
+        if context.request.unique_key == '2':
+            await asyncio.wait_for(first_page_open.wait(), timeout=30)
+
+    @crawler.router.default_handler
+    async def request_handler(context: PlaywrightCrawlingContext) -> None:
+        sent_cookies.append((await context.response.json())['cookies'])
+        if context.request.unique_key == '2':
+            second_page_open.set()
+            return
+
+        browser_context = context.page.context
+        add_cookies = browser_context.add_cookies
+
+        async def add_and_record_cookies(cookies: Any) -> None:
+            await add_cookies(cookies)
+            auth_cookies.append([c['value'] for c in await browser_context.cookies() if c['name'] == 'auth'])
+
+        # The first request could send its cookies at any time, so they are checked after each change by the second one.
+        with mock.patch.object(browser_context, 'add_cookies', add_and_record_cookies):
+            first_page_open.set()
+            await asyncio.wait_for(second_page_open.wait(), timeout=30)
+
+    await crawler.run(
+        [
+            Request.from_url(str(server_url / 'cookies'), headers={'Cookie': 'auth=header'}, unique_key=unique_key)
+            for unique_key in ('1', '2')
+        ]
+    )
+
+    assert sent_cookies == [{'auth': 'header'}, {'auth': 'header'}]
+    assert auth_cookies
+    assert all(values == ['header'] for values in auth_cookies)
+
+
 @pytest.mark.parametrize('redirected', [pytest.param(False, id='direct'), pytest.param(True, id='redirect')])
 @pytest.mark.parametrize(
     'session_cookie',
