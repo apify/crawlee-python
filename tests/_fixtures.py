@@ -20,7 +20,7 @@ from crawlee.http_clients import CurlImpersonateHttpClient, HttpxHttpClient, Imp
 from crawlee.request_loaders import ThrottlingRequestManager
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
-from crawlee.storages import KeyValueStore
+from crawlee.storages import KeyValueStore, _ordered_names
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator
@@ -73,6 +73,10 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
         Statistics._Statistics__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         BasicCrawler._BasicCrawler__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         BasicCrawler._BasicCrawler__ids_in_use.clear()  # ty:ignore[missing-attribute] # Mangled attribute
+        BasicCrawler._BasicCrawler__live_crawlers.clear()  # ty:ignore[missing-attribute] # Mangled attribute
+        BasicCrawler._BasicCrawler__started_crawlers.clear()  # ty:ignore[missing-attribute] # Mangled attribute
+        _ordered_names._claimed_names.clear()
+        _ordered_names._logger_once._seen.clear()
         SessionPool._SessionPool__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         ThrottlingRequestManager._ThrottlingRequestManager__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute
         DefaultRenderingTypePredictor._DefaultRenderingTypePredictor__next_id = 0  # ty:ignore[missing-attribute] # Mangled attribute

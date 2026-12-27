@@ -10,6 +10,7 @@ import sys
 import threading
 import traceback
 from asyncio import CancelledError
+from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, NotRequired, ParamSpec, Self, TypedDict, Unpack, cast
+from weakref import WeakSet
 
 from cachetools import LRUCache
 from typing_extensions import TypeVar
@@ -78,6 +80,7 @@ from crawlee.router import Router
 from crawlee.sessions import Session, SessionCookies, SessionPool
 from crawlee.statistics import Statistics, StatisticsState
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue, direct_storage_access
+from crawlee.storages._ordered_names import claim_ordered_name
 from crawlee.storages._transaction import StorageTransaction
 
 from ._context_pipeline import ContextPipeline
@@ -234,8 +237,10 @@ class _BasicCrawlerOptions(TypedDict):
     Without it, the ID follows the order in which crawlers are created, and the statistics and the session pool generate
     their own IDs. Two live crawler instances can't use the same ID, and `BasicCrawler.destroy` or leaving an
     `async with` block frees it. Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like
-    `'0'` or `'1'`. To share state between crawlers, use `crawlee.storages.use_state`. The ID is part of key-value store
-    keys, so it must be at most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`."""
+    `'0'` or `'1'`. If a restarted script creates crawlers without an ID in a different order, `use_state` raises
+    `CriticalError` instead of returning the state of another crawler. To share state between crawlers, use
+    `crawlee.storages.use_state`. The ID is part of key-value store keys, so it must be at most 217 characters long and
+    contain only the characters `a-zA-Z0-9!-_.'()`."""
 
 
 class _BasicCrawlerOptionsGeneric(TypedDict, Generic[TCrawlingContext, TStatisticsState]):
@@ -318,6 +323,13 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
     __ids_in_use: ClassVar[dict[str, _CrawlerIdentity]] = {}
     """IDs of live crawlers, mapped to the identity of the crawler holding each. Explicit and generated IDs share this
     namespace."""
+
+    __live_crawlers: ClassVar[WeakSet[BasicCrawler[Any, Any]]] = WeakSet()
+    """Crawlers that still exist in this process."""
+
+    __started_crawlers: ClassVar[Counter[str]] = Counter()
+    """How many crawlers without an explicit ID have run in this process, by description. A crawler that ran can be
+    garbage collected without having used the state that it owns."""
 
     _SAFE_MIGRATION_WAIT = timedelta(seconds=20)
     """How long a migration, an abort or Ctrl+C waits for the requests in progress."""
@@ -440,9 +452,11 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 statistics and session pool. Without it, the ID follows the order in which crawlers are created, and the
                 statistics and the session pool generate their own IDs. Two live crawler instances can't use the same
                 ID, and `BasicCrawler.destroy` or leaving an `async with` block frees it. Explicit IDs share one
-                namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. To share state between
-                crawlers, use `crawlee.storages.use_state`. The ID is part of key-value store keys, so it must be at
-                most 217 characters long and contain only the characters `a-zA-Z0-9!-_.'()`.
+                namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`. If a restarted script
+                creates crawlers without an ID in a different order, `use_state` raises `CriticalError` instead of
+                returning the state of another crawler. To share state between crawlers, use
+                `crawlee.storages.use_state`. The ID is part of key-value store keys, so it must be at most 217
+                characters long and contain only the characters `a-zA-Z0-9!-_.'()`.
             _context_pipeline: Enables extending the request lifecycle and modifying the crawling context.
                 Intended for use by subclasses rather than direct instantiation of `BasicCrawler`.
 
@@ -593,6 +607,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         # State flags
         self._keep_alive = keep_alive
+        self._state_claimed = False
+        self._started_as: str | None = None
         self._stop_before_run = False
         self._logger_once = LoggerOnce(self._logger)
 
@@ -601,6 +617,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
 
         # Claimed last, so that a constructor that fails earlier leaves the ID free for a retry.
         BasicCrawler.__ids_in_use[self._id] = self.__identity
+        BasicCrawler.__live_crawlers.add(self)
 
     @staticmethod
     def __create_identity(id: str | None) -> _CrawlerIdentity:
@@ -982,6 +999,10 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 'them yourself. Crawlers can share statistics only when they run one after another.'
             )
 
+        if self._started_as is None and not self.__identity.has_explicit_id:
+            self._started_as = self.__describe()
+            BasicCrawler.__started_crawlers[self._started_as] += 1
+
         self._last_run = self._create_run()
 
         try:
@@ -1303,7 +1324,36 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         default_value: MutableMapping[str, JsonSerializable] | None = None,
     ) -> MutableMapping[str, JsonSerializable]:
         kvs = await self.get_key_value_store()
-        return await kvs.get_auto_saved_value(f'{self._CRAWLEE_STATE_KEY}_{self._id}', default_value)
+        state_key = f'{self._CRAWLEE_STATE_KEY}_{self._id}'
+
+        if not self.__identity.has_explicit_id and not self._state_claimed:
+            description = self.__describe()
+            await claim_ordered_name(
+                kvs,
+                state_key,
+                record='`use_state` state',
+                owner=description,
+                has_twin=self.__has_twin(description),
+            )
+            self._state_claimed = True
+
+        return await kvs.get_auto_saved_value(state_key, default_value)
+
+    def __has_twin(self, description: str) -> bool:
+        """Whether this process has, or has already run, another crawler with the same description."""
+        started = BasicCrawler.__started_crawlers[description] - (self._started_as == description)
+        return started > 0 or any(
+            crawler is not self and BasicCrawler.__describe(crawler) == description
+            for crawler in BasicCrawler.__live_crawlers
+        )
+
+    def __describe(self) -> str:
+        """Describe the crawler in a way that stays the same after a restart, whatever its creation order."""
+        if self.__identity.has_explicit_id:
+            return f'crawler "{self._id}"'
+
+        labels = self._router.get_labels() if self._router is not None else []
+        return f'{type(self).__name__} without an `id` with routes [{", ".join(labels)}]'
 
     async def _save_crawler_state(self) -> None:
         store = await self.get_key_value_store()

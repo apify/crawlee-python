@@ -160,6 +160,10 @@ class Router(Generic[TCrawlingContext]):
         timeouts = [route.request_handler_timeout for route in routes if route.request_handler_timeout is not None]
         return max(timeouts, default=None)
 
+    def get_labels(self) -> list[str]:
+        """Get the sorted labels of the registered handlers."""
+        return sorted(self._routes_by_label)
+
     def use(self, middleware: RequestHandler[TCrawlingContext]) -> RequestHandler[TCrawlingContext]:
         """Register a middleware.
 

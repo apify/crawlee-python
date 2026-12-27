@@ -67,6 +67,8 @@ The `use_state` helper of the crawling context returns a dictionary that's saved
 
 The dictionary is stored under the `CRAWLEE_STATE_<id>` key, where the id is the crawler's `id` argument or, without one, a per-process counter of crawler instances. Two live crawler instances in a process can't share an `id`, explicit or generated. A finished run doesn't free the `id`; <ApiLink to="class/BasicCrawler#destroy">`crawler.destroy()`</ApiLink> does. To share state between several crawlers, call the standalone `use_state` function from `crawlee.storages` with an explicit key. It returns the same dictionary for every call with that key. Outside request handlers, use <ApiLink to="class/BasicCrawler#use_state">`crawler.use_state()`</ApiLink>. Values have to be JSON serializable.
 
+A crawler without an `id` finds its state after a restart only if the script creates its crawlers in the same order, with the same classes and route labels. If a restart would give the crawler the state of another one, or a new state instead of its own, `use_state` raises `CriticalError`, which ends the run. To avoid that, give each crawler a stable `id`. For details, see [Crawler `id` is a string](../upgrading/upgrading-to-v2#crawler-id-is-a-string).
+
 The following example stores the page title of every visited URL in the crawler state and reads it after the run:
 
 <RunnableCodeBlock className="language-python" language="python">
