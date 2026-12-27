@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlencode
@@ -824,8 +824,8 @@ async def test_persistent_429_raises_after_stall(
     # sits between one and two backoffs, so the domain counts as stalled on the check after its second 429.
     backoff = timedelta(minutes=1)
     clock = Mock()
-    clock.now.return_value = datetime.now(UTC)
-    monkeypatch.setattr(_throttling_request_manager, 'datetime', clock)
+    clock.monotonic.return_value = 0.0
+    monkeypatch.setattr(_throttling_request_manager, 'time', clock)
     throttler = ThrottlingRequestManager(
         await RequestQueue.open(alias='throttle-429-inner'),
         domains=[server_url.host or ''],
@@ -845,7 +845,7 @@ async def test_persistent_429_raises_after_stall(
     is_finished = cast('Any', crawler)._BasicCrawler__is_finished_function
 
     async def is_finished_after_backoff() -> bool:
-        clock.now.return_value += backoff
+        clock.monotonic.return_value += backoff.total_seconds()
         return await is_finished()
 
     monkeypatch.setattr(crawler, '_BasicCrawler__is_finished_function', is_finished_after_backoff)

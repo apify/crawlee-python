@@ -642,9 +642,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         )
 
         # A domain waiting out a cooldown with work left will still make progress, so the crawl isn't stuck yet.
-        # Cooldown deadlines are monotonic; `ready_at` is a wall-clock instant, so convert the remaining wait.
         if earliest_cooldown_end is not None:
-            return join_request_source_statuses(probed, WaitingStatus(ready_at=datetime.now(UTC) + timedelta(seconds=earliest_cooldown_end - time.monotonic())))
+            # Cooldowns run on the monotonic clock, while `ready_at` is a wall-clock time.
+            remaining = timedelta(seconds=earliest_cooldown_end - time.monotonic())
+            return join_request_source_statuses(probed, WaitingStatus(ready_at=datetime.now(UTC) + remaining))
 
         candidate_statuses = await asyncio.gather(*(self._probe_domain(domain) for domain in candidates))
         stalled = [
@@ -660,7 +661,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         if stalled:
             summary = ', '.join(
-                f'"{domain}" ({(now - since):.0f}s)'
+                f'"{domain}" ({now - since:.0f}s)'
                 for domain in stalled
                 if (since := self._domain_states[domain].rate_limited_since) is not None
             )
@@ -1211,7 +1212,10 @@ class _DomainState:
         """Check whether the domain still rate-limits us and has rate-limited every request for longer than `window`."""
         since = self.rate_limited_since
         last = self.last_rate_limited_at
-        return since is not None and last is not None and now - last <= window.total_seconds() and now - since > window.total_seconds()
+        if since is None or last is None:
+            return False
+        window_seconds = window.total_seconds()
+        return now - last <= window_seconds and now - since > window_seconds
 
     def apply_crawl_delay(self, now: float, min_crawl_delay: timedelta) -> None:
         """Block the domain for its crawl-delay or `min_crawl_delay`, whichever is longer."""
