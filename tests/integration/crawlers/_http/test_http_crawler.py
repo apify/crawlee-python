@@ -823,9 +823,8 @@ async def test_persistent_429_raises_after_stall(
     # a stall only while idle, so a backoff can't run out before the crawler decides to defer a 429. The stall window
     # sits between one and two backoffs, so the domain counts as stalled on the check after its second 429.
     backoff = timedelta(minutes=1)
-    clock = Mock()
-    clock.monotonic.return_value = 0.0
-    monkeypatch.setattr(_throttling_request_manager, 'time', clock)
+    clock = Mock(return_value=time.monotonic())
+    monkeypatch.setattr(_throttling_request_manager, 'time', Mock(monotonic=clock))
     throttler = ThrottlingRequestManager(
         await RequestQueue.open(alias='throttle-429-inner'),
         domains=[server_url.host or ''],
@@ -845,7 +844,7 @@ async def test_persistent_429_raises_after_stall(
     is_finished = cast('Any', crawler)._BasicCrawler__is_finished_function
 
     async def is_finished_after_backoff() -> bool:
-        clock.monotonic.return_value += backoff.total_seconds()
+        clock.return_value += backoff.total_seconds()
         return await is_finished()
 
     monkeypatch.setattr(crawler, '_BasicCrawler__is_finished_function', is_finished_after_backoff)
