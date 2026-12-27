@@ -179,8 +179,8 @@ class MemoryKeyValueStoreBackend(KeyValueStoreBackend):
         )
 
     @override
-    async def get_public_url(self, *, key: str) -> str:
-        raise NotImplementedError('Public URLs are not supported for memory key-value stores.')
+    async def get_public_url(self, *, key: str) -> str | None:
+        return None
 
     @override
     async def record_exists(self, *, key: str) -> bool:

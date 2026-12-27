@@ -774,6 +774,10 @@ The key-value store from `context.get_key_value_store()` serializes a value when
 
 `KeyValueStore.purge()` now also drops the values that `get_auto_saved_value()` and `use_state()` keep in memory for the store, the same as `drop()`. Their later changes aren't saved, and the next `get_auto_saved_value()` or `use_state()` call starts from the default value. In v1, a later save could write them back into the purged store.
 
+### `get_public_url` returns `None` without a public URL
+
+`KeyValueStore.get_public_url` now returns `None` when the storage backend has no public URLs, and its return type is `str | None`. The built-in `MemoryStorageBackend`, `SqlStorageBackend` and `RedisStorageBackend` have none. In v1, the method raised `NotImplementedError` for them. A custom `KeyValueStoreBackend` without public URLs should return `None` too.
+
 ### Custom key-value store backends
 
 A custom `KeyValueStoreBackend` no longer serializes or parses the values:

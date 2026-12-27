@@ -453,14 +453,14 @@ class KeyValueStore(Storage):
 
         return await self._backend.record_exists(key=key)
 
-    async def get_public_url(self, key: str) -> str:
+    async def get_public_url(self, key: str) -> str | None:
         """Get the public URL for the given key.
 
         Args:
             key: Key of the record for which URL is required.
 
         Returns:
-            The public URL for the given key.
+            The public URL for the given key, or `None` if the storage backend has no public URLs.
         """
         return await self._backend.get_public_url(key=key)
 
