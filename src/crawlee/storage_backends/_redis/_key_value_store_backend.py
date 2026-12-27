@@ -272,8 +272,8 @@ class RedisKeyValueStoreBackend(KeyValueStoreBackend, RedisBackendMixin):
         )
 
     @override
-    async def get_public_url(self, *, key: str) -> str:
-        raise NotImplementedError('Public URLs are not supported for Redis key-value stores.')
+    async def get_public_url(self, *, key: str) -> str | None:
+        return None
 
     @retry_on_error(*TRANSIENT_ERRORS)
     @override

@@ -109,8 +109,8 @@ class KeyValueStoreBackend(ABC):
         """
 
     @abstractmethod
-    async def get_public_url(self, *, key: str) -> str:
-        """Get the public URL for the given key.
+    async def get_public_url(self, *, key: str) -> str | None:
+        """Get the public URL for the given key, or `None` if the backend has no public URLs.
 
         The backend method for the `KeyValueStore.get_public_url` call.
         """

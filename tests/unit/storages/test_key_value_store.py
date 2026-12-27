@@ -1097,6 +1097,32 @@ async def test_record_exists_after_purge(kvs: KeyValueStore) -> None:
     assert await kvs.record_exists('key2') is False
 
 
+@pytest.mark.parametrize(
+    'storage_backend',
+    [
+        pytest.param('memory', id='memory'),
+        pytest.param('sql', id='sql'),
+        pytest.param('redis', id='redis'),
+    ],
+    indirect=True,
+)
+async def test_get_public_url_not_available(kvs: KeyValueStore) -> None:
+    """A storage backend without public URLs returns `None` for a stored record."""
+    await kvs.set_value('key', 'value')
+
+    assert await kvs.get_public_url('key') is None
+
+
+@pytest.mark.parametrize('storage_backend', [pytest.param('file_system', id='file-system')], indirect=True)
+async def test_get_public_url_of_record_file(kvs: KeyValueStore, tmp_path: Path) -> None:
+    """With the file-system backend, the public URL is the `file://` URL of the record file."""
+    await kvs.set_value('key', 'value')
+
+    record_path = tmp_path / 'key_value_stores' / 'default' / 'key'
+    assert record_path.exists()
+    assert await kvs.get_public_url('key') == record_path.as_uri()
+
+
 async def test_open_with_alias(
     storage_backend: StorageBackend,
 ) -> None:

@@ -290,8 +290,8 @@ class SqlKeyValueStoreBackend(
             return result.scalar_one_or_none() is not None
 
     @override
-    async def get_public_url(self, *, key: str) -> str:
-        raise NotImplementedError('Public URLs are not supported for SQL key-value stores.')
+    async def get_public_url(self, *, key: str) -> str | None:
+        return None
 
     @override
     def _specific_update_metadata(self, **_kwargs: dict[str, Any]) -> dict[str, Any]:
