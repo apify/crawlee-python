@@ -6401,9 +6401,7 @@ async def test_max_requests_per_crawl_precedes_stall() -> None:
         # This request keeps the stall from being reported while in flight, so watch the stall clock. It's of another
         # domain, so handling it doesn't reset that clock and the stall is live once the limit is reached.
         stall_live.append(
-            await poll_until_condition(
-                lambda: state.is_stall_candidate(datetime.now(UTC), MAX_DOMAIN_STALL), timeout=10
-            )
+            await poll_until_condition(lambda: state.is_stall_candidate(time.monotonic(), MAX_DOMAIN_STALL), timeout=10)
         )
 
     stats = await crawler.run([THROTTLED_URL, 'https://free.placeholder.com/slow'])

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Self, TypeVar, cast, overload
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -105,9 +105,8 @@ async def open_throttler_held_until_reclaim(
     request sits out its cooldown in a stalled domain.
     """
     backoff = timedelta(minutes=1)
-    clock = Mock()
-    clock.now.return_value = datetime.now(UTC)
-    monkeypatch.setattr(_throttling_request_manager, 'datetime', clock)
+    clock = Mock(return_value=time.monotonic())
+    monkeypatch.setattr(_throttling_request_manager, 'time', Mock(monotonic=clock))
     throttler = ThrottlingRequestManager(
         await RequestQueue.open(),
         domains=['throttled.placeholder.com'],
@@ -116,12 +115,12 @@ async def open_throttler_held_until_reclaim(
         max_delay=backoff,
         max_domain_stall=max_domain_stall,
     )
-    started_at = clock.now.return_value
+    started_at = clock.return_value
     reclaim_request = throttler.reclaim_request
 
     async def reclaim_after_backoff(request: Request, *, forefront: bool = False) -> ProcessedRequest | None:
-        if clock.now.return_value - started_at <= max_domain_stall:
-            clock.now.return_value += backoff
+        if clock.return_value - started_at <= max_domain_stall.total_seconds():
+            clock.return_value += backoff.total_seconds()
         return await reclaim_request(request, forefront=forefront)
 
     monkeypatch.setattr(throttler, 'reclaim_request', reclaim_after_backoff)
