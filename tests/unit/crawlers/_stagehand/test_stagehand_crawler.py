@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -26,6 +26,21 @@ class _ConfigToSuperCrawler(StagehandCrawler):
     def __init__(self, **kwargs: Any) -> None:
         configuration = service_locator.get_configuration().model_copy(update={'headless': False})
         super().__init__(configuration=configuration, **kwargs)
+
+
+@pytest.fixture
+def session_start(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Replace the start of a Stagehand session with one that fails."""
+    playwright = Mock()
+    playwright.chromium.executable_path = '/playwright/chrome'
+    context_manager = AsyncMock()
+    context_manager.__aenter__.return_value = playwright
+    stagehand_client = AsyncMock()
+    stagehand_client.sessions.start.side_effect = ConnectionError('session failed')
+    module = 'crawlee.browsers._stagehand_browser_plugin'
+    monkeypatch.setattr(f'{module}.async_playwright', Mock(return_value=context_manager))
+    monkeypatch.setattr(f'{module}.AsyncStagehand', Mock(return_value=stagehand_client))
+    return stagehand_client.sessions.start
 
 
 def test_init_raises_with_browser_pool_and_params() -> None:
@@ -56,18 +71,41 @@ def test_init_with_valid_browser_pool() -> None:
 @pytest.mark.parametrize(
     'create_crawler',
     [
-        pytest.param(lambda: StagehandCrawler(configuration=Configuration(headless=False)), id='passed-to-crawler'),
+        pytest.param(
+            lambda **kwargs: StagehandCrawler(configuration=Configuration(headless=False), **kwargs),
+            id='passed-to-crawler',
+        ),
         pytest.param(_ConfigToSuperCrawler, id='passed-to-super-init'),
     ],
 )
-def test_default_pool_uses_crawler_config(create_crawler: Callable[[], StagehandCrawler]) -> None:
+async def test_default_pool_uses_crawler_config(
+    create_crawler: Callable[..., StagehandCrawler], session_start: AsyncMock
+) -> None:
     """The browser pool a crawler creates takes the browser options from the crawler's configuration."""
     service_locator.set_configuration(Configuration(headless=True))
+    crawler = create_crawler(max_request_retries=0)
 
-    crawler = create_crawler()
+    await crawler.run(['https://a.placeholder.com'])
 
-    [plugin] = crawler._browser_pool.plugins
-    assert plugin.browser_launch_options['headless'] is False
+    session_start.assert_awaited_once()
+    assert session_start.call_args.kwargs['browser']['launch_options']['headless'] is False
+
+
+async def test_passed_pool_uses_crawler_config(session_start: AsyncMock) -> None:
+    """A browser pool entered outside the crawler launches its browsers with the crawler's configuration."""
+    service_locator.set_configuration(Configuration(headless=True, default_browser_path='/global/chrome'))
+
+    async with BrowserPool([StagehandBrowserPlugin()]) as browser_pool:
+        crawler = StagehandCrawler(
+            browser_pool=browser_pool, configuration=Configuration(headless=False), max_request_retries=0
+        )
+        await crawler.run(['https://a.placeholder.com'])
+
+    session_start.assert_awaited_once()
+    launch_options = session_start.call_args.kwargs['browser']['launch_options']
+    assert launch_options['headless'] is False
+    # The crawler's configuration has no browser path, so the browser is the Chromium of Playwright.
+    assert launch_options['executable_path'] == '/playwright/chrome'
 
 
 async def test_run_needs_entered_browser_pool() -> None:

@@ -324,7 +324,7 @@ class PlaywrightBrowserController(BrowserController):
         """Whether a persistent browser has `user_agent` in its launch options, which its context then uses."""
         if not isinstance(self._browser, PlaywrightPersistentBrowser):
             return False
-        return 'user_agent' in self._browser._browser_launch_options  # noqa: SLF001
+        return 'user_agent' in self._browser.browser_launch_options
 
     async def _create_browser_context(
         self,

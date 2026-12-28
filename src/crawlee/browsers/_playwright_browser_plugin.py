@@ -80,7 +80,9 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
                 storage.
             browser_launch_options: Keyword arguments to pass to the browser launch method. These options are provided
                 directly to Playwright's `browser_type.launch` method. For more details, refer to the Playwright
-                documentation: https://playwright.dev/python/docs/api/class-browsertype#browser-type-launch.
+                documentation: https://playwright.dev/python/docs/api/class-browsertype#browser-type-launch. The
+                defaults of `headless`, `executable_path` and `chromium_sandbox` come from the configuration active when
+                a browser is launched, such as the one of the crawler that opens the page.
             browser_new_context_options: Keyword arguments to pass to the browser new context method. These options
                 are provided directly to Playwright's `browser.new_context` method. For more details, refer to the
                 Playwright documentation: https://playwright.dev/python/docs/api/class-browser#browser-new-context.
@@ -91,35 +93,20 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
             fingerprint_generator: An optional instance of implementation of `FingerprintGenerator` that is used
                 to generate browser fingerprints together with consistent headers.
         """
-        config = service_locator.get_configuration()
-
-        # Default browser launch options are based on the configuration.
-        default_launch_browser_options: dict[str, Any] = {
-            'headless': config.headless,
-            'executable_path': config.default_browser_path,
-            'chromium_sandbox': not config.disable_browser_sandbox,
-        }
-        explicit_browser_launch_options = browser_launch_options or {}
+        # The launch options apart from the defaults that come from the configuration.
+        self._base_browser_launch_options: dict[str, Any] = dict(browser_launch_options or {})
 
         # Map 'chrome' to 'chromium' with the 'chrome' channel.
         if browser_type == 'chrome':
             browser_type = 'chromium'
             # Chromium parameter 'channel' set to 'chrome' enables using installed Google Chrome.
-            default_launch_browser_options['channel'] = 'chrome'
-
-            if executable_path := explicit_browser_launch_options.get(
-                'executable_path', default_launch_browser_options.get('executable_path')
-            ):
-                logger.debug(
-                    "Using browser executable from %s, which takes precedence over 'chrome' channel.", executable_path
-                )
+            self._base_browser_launch_options.setdefault('channel', 'chrome')
 
         self._browser_type: BrowserType = browser_type
-        self._browser_launch_options: dict[str, Any] = default_launch_browser_options | explicit_browser_launch_options
         if browser_type == 'chromium':
             # Keep `navigator.webdriver` false, as in a browser that a person started.
-            self._browser_launch_options['args'] = _with_automation_controlled_disabled(
-                self._browser_launch_options.get('args')
+            self._base_browser_launch_options['args'] = _with_automation_controlled_disabled(
+                self._base_browser_launch_options.get('args')
             )
         self._browser_new_context_options = dict(browser_new_context_options or {})
         # A fingerprint sets its own user agent in the page scripts, so the contexts have to use that one.
@@ -127,7 +114,7 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
             launch_user_agent = next(
                 (
                     arg.split('=', 1)[1]
-                    for arg in self._browser_launch_options['args']
+                    for arg in self._base_browser_launch_options['args']
                     if arg.startswith('--user-agent=')
                 ),
                 None,
@@ -176,8 +163,17 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
         Keyword arguments to pass to the browser launch method. These options are provided directly to Playwright's
         `browser_type.launch` method. For more details, refer to the Playwright documentation:
          https://playwright.dev/python/docs/api/class-browsertype#browser-type-launch.
+
+        Each read returns a new mapping, with the defaults from the configuration active at that moment.
         """
-        return self._browser_launch_options
+        config = service_locator.get_configuration()
+
+        return {
+            'headless': config.headless,
+            'executable_path': config.default_browser_path,
+            'chromium_sandbox': not config.disable_browser_sandbox,
+            **self._base_browser_launch_options,
+        }
 
     @property
     @override
@@ -246,11 +242,19 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
         else:
             raise ValueError(f'Invalid browser type: {self._browser_type}')
 
+        launch_options = dict(self.browser_launch_options)
+
+        if launch_options.get('channel') == 'chrome' and (executable_path := launch_options.get('executable_path')):
+            logger.debug(
+                "Using browser executable from %s, which takes precedence over 'chrome' channel.", executable_path
+            )
+
         if self._use_incognito_pages:
-            browser: Browser | PlaywrightPersistentBrowser = await browser_type.launch(**self._browser_launch_options)
+            browser: Browser | PlaywrightPersistentBrowser = await browser_type.launch(**launch_options)
         else:
+            # The browser launches with its first page, maybe one of another crawler, so it reads the options then.
             browser = PlaywrightPersistentBrowser(
-                browser_type, self._user_data_dir, browser_launch_options=self._browser_launch_options
+                browser_type, self._user_data_dir, browser_launch_options=lambda: self.browser_launch_options
             )
 
         return PlaywrightBrowserController(

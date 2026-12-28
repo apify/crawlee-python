@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import tempfile
+from collections.abc import Mapping
 from datetime import timedelta
 from logging import getLogger
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing_extensions import override
 from crawlee._utils.docs import docs_group
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from playwright.async_api import BrowserContext, BrowserType, CDPSession, Page
 
 logger = getLogger(__name__)
@@ -41,8 +44,17 @@ class PlaywrightPersistentBrowser(Browser):
         browser_type: BrowserType,
         user_data_dir: str | Path | None,
         *,
-        browser_launch_options: dict[str, Any],
+        browser_launch_options: Mapping[str, Any] | Callable[[], Mapping[str, Any]],
     ) -> None:
+        """Initialize a new instance.
+
+        Args:
+            browser_type: The Playwright browser type to launch.
+            user_data_dir: Path to a user data directory. If `None`, the browser uses a temporary one.
+            browser_launch_options: Keyword arguments to pass to the browser launch method, or a callable that returns
+                them. The browser launches when its context is created, and the callable is called at each attempt to
+                launch it.
+        """
         self._browser_type = browser_type
         self._browser_launch_options = browser_launch_options
         self._user_data_dir = user_data_dir
@@ -62,6 +74,13 @@ class PlaywrightPersistentBrowser(Browser):
     def contexts(self) -> list[BrowserContext]:
         return [self._context] if self._context else []
 
+    @property
+    def browser_launch_options(self) -> Mapping[str, Any]:
+        """Return the options for the next launch. If they come from a callable, each read calls it."""
+        if isinstance(self._browser_launch_options, Mapping):
+            return self._browser_launch_options
+        return self._browser_launch_options()
+
     def is_connected(self) -> bool:
         return self._is_connected
 
@@ -70,7 +89,7 @@ class PlaywrightPersistentBrowser(Browser):
         if self._context:
             raise RuntimeError('Persistent browser can have only one context')
 
-        launch_options = self._browser_launch_options | context_options
+        launch_options = {**self.browser_launch_options, **context_options}
 
         if self._user_data_dir:
             user_data_dir = self._user_data_dir

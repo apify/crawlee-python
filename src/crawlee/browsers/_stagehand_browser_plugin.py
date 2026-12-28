@@ -66,46 +66,34 @@ class StagehandBrowserPlugin(BrowserPlugin):
             stagehand_options: Stagehand-specific configuration (model, API key, env, etc.).
             browser_launch_options: Keyword arguments passed to Stagehand's `BrowserLaunchOptions` on session start.
                 Supported keys are a subset of Playwright's `browser_type.launch` options. These take priority over
-                `browser_new_context_options` for shared keys.
+                `browser_new_context_options` for shared keys. The defaults of `headless`, `executable_path` and
+                `chromium_sandbox` come from the configuration active when a browser is launched, such as the one of the
+                crawler that opens the page.
             browser_new_context_options: Additional options merged with `browser_launch_options` at lower priority.
                 Subject to the same `BrowserLaunchOptions` constraints.
             max_open_pages_per_browser: The maximum number of pages that can be open in a single browser instance.
                 Once reached, a new browser instance will be launched.
         """
-        config = service_locator.get_configuration()
-
         self._max_open_pages_per_browser = max_open_pages_per_browser
         self._stagehand_options = stagehand_options or StagehandOptions()
 
         is_local = self._stagehand_options.env == 'LOCAL'
 
-        # browser_launch_options take priority over browser_new_context_options for shared keys.
-        self._browser_launch_options: dict[str, Any] = {
-            'headless': config.headless,
-            'chromium_sandbox': not config.disable_browser_sandbox,
+        # The launch options apart from the defaults that come from the configuration. `browser_launch_options` take
+        # priority over `browser_new_context_options` for shared keys.
+        self._base_browser_launch_options: dict[str, Any] = {
             **(browser_new_context_options or {}),
             **(browser_launch_options or {}),
         }
 
-        if config.default_browser_path:
-            self._browser_launch_options.setdefault('executable_path', config.default_browser_path)
-
         if user_data_dir is not None:
-            self._browser_launch_options['user_data_dir'] = str(user_data_dir)
-
-        # Stagehand's BrowserLaunchOptions accept `chromium_sandbox` but the field is not propagated
-        # to the underlying Chromium launch, so containers running as root hit ECONNREFUSED on the CDP port.
-        # Inject `--no-sandbox` explicitly when the sandbox is disabled.
-        if not self._browser_launch_options['chromium_sandbox']:
-            args = list(self._browser_launch_options.get('args') or [])
-            if '--no-sandbox' not in args:
-                args.append('--no-sandbox')
-            self._browser_launch_options['args'] = args
+            self._base_browser_launch_options['user_data_dir'] = str(user_data_dir)
 
         # Parameters for AsyncStagehand.
         self._stagehand_init_params: dict[str, Any] = {
             'server': 'local' if is_local else 'remote',
-            'local_headless': self._browser_launch_options['headless'],
+            # `True` would run every browser of the server headless, also for a session that sets `headless` to `False`.
+            'local_headless': False,
             'local_ready_timeout_s': self._stagehand_options.local_ready_timeout_s,
         }
         if self._stagehand_options.model_api_key is not None:
@@ -118,6 +106,7 @@ class StagehandBrowserPlugin(BrowserPlugin):
         self._stagehand_client: AsyncStagehand | None = None
         self._playwright_context_manager = async_playwright()
         self._playwright: Playwright | None = None
+        self._playwright_chromium_path: str | None = None
         self._active = False
 
     @property
@@ -128,7 +117,7 @@ class StagehandBrowserPlugin(BrowserPlugin):
             return None
         if self._stagehand_options.env != 'LOCAL':
             return None
-        path = self._browser_launch_options.get('user_data_dir')
+        path = self._base_browser_launch_options.get('user_data_dir')
         return path if isinstance(path, (str, Path)) else None
 
     @property
@@ -148,8 +137,30 @@ class StagehandBrowserPlugin(BrowserPlugin):
 
         These are a subset of Playwright's `browser_type.launch` options — only keys recognised by Stagehand's
         `BrowserLaunchOptions` take effect.
+
+        Each read returns a new mapping, with the defaults from the configuration active at that moment.
         """
-        return self._browser_launch_options
+        config = service_locator.get_configuration()
+
+        options: dict[str, Any] = {
+            'headless': config.headless,
+            'chromium_sandbox': not config.disable_browser_sandbox,
+            **self._base_browser_launch_options,
+        }
+
+        if executable_path := config.default_browser_path or self._playwright_chromium_path:
+            options.setdefault('executable_path', executable_path)
+
+        # Stagehand's BrowserLaunchOptions accept `chromium_sandbox` but the field is not propagated
+        # to the underlying Chromium launch, so containers running as root hit ECONNREFUSED on the CDP port.
+        # Inject `--no-sandbox` explicitly when the sandbox is disabled.
+        if not options['chromium_sandbox']:
+            args = list(options.get('args') or [])
+            if '--no-sandbox' not in args:
+                args.append('--no-sandbox')
+            options['args'] = args
+
+        return options
 
     @property
     @override
@@ -157,11 +168,11 @@ class StagehandBrowserPlugin(BrowserPlugin):
         """Return the browser context options passed to Stagehand's `BrowserLaunchOptions`.
 
         Stagehand creates the browser and its context together in a single `sessions.start()` call, so context-level
-        options such as `viewport` and `locale` are part of `BrowserLaunchOptions` and share the same dictionary as
-        `browser_launch_options`. Pre-navigation hooks that modify these options before the first page will take effect,
-        because session creation is deferred until the first `new_page` call.
+        options such as `viewport` and `locale` are part of `BrowserLaunchOptions`, and these are the same options as
+        `browser_launch_options`. A `pre_page_create_hook` that modifies the options it receives for the first page of a
+        browser takes effect, because session creation is deferred until the first `new_page` call.
         """
-        return self._browser_launch_options
+        return self.browser_launch_options
 
     @property
     @override
@@ -184,12 +195,15 @@ class StagehandBrowserPlugin(BrowserPlugin):
             self._playwright = await self._playwright_context_manager.__aenter__()
 
             if self._stagehand_options.env == 'LOCAL':
-                if 'executable_path' not in self._browser_launch_options:
-                    chrome_path = self._playwright.chromium.executable_path
-                    self._browser_launch_options['executable_path'] = chrome_path
-                    logger.debug('Resolved Chromium path from Playwright: %s', chrome_path)
+                self._playwright_chromium_path = self._playwright.chromium.executable_path
+                logger.debug('Resolved Chromium path from Playwright: %s', self._playwright_chromium_path)
 
-                self._stagehand_init_params['local_chrome_path'] = self._browser_launch_options['executable_path']
+                # The server uses it only for a session without an `executable_path`, such as one of a subclass that
+                # overrides `browser_launch_options`.
+                default_browser_path = service_locator.get_configuration().default_browser_path
+                self._stagehand_init_params['local_chrome_path'] = self._base_browser_launch_options.get(
+                    'executable_path', default_browser_path or self._playwright_chromium_path
+                )
 
             client = AsyncStagehand(**self._stagehand_init_params)
             await client.__aenter__()
@@ -241,4 +255,7 @@ class StagehandBrowserPlugin(BrowserPlugin):
         )
         # The pool hands the profile over only after this controller ends its session.
         controller._uses_fixed_profile = self._persistent_profile is not None  # noqa: SLF001
+        # The server leaves the headless mode to each session, also to one started without the options of the plugin.
+        default_headless = service_locator.get_configuration().headless
+        controller._headless = self.browser_launch_options.get('headless', default_headless)  # noqa: SLF001
         return controller

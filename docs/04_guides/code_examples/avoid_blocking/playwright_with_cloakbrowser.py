@@ -27,7 +27,7 @@ class CloakBrowserPlugin(PlaywrightBrowserPlugin):
         stealth_args = get_default_stealth_args()
 
         # Merge CloakBrowser stealth args with any user-provided launch options.
-        launch_options = dict(self._browser_launch_options)
+        launch_options = dict(self.browser_launch_options)
         launch_options.pop('executable_path', None)
         launch_options.pop('chromium_sandbox', None)
         existing_args = list(launch_options.pop('args', []))
