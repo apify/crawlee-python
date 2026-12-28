@@ -43,6 +43,41 @@ async def test_close_awaits_each_callback_once(caplog: pytest.LogCaptureFixture)
     assert caplog.messages == ['A close callback of the storage backend failed.']
 
 
+async def test_blocked_callback_keeps_others_running(caplog: pytest.LogCaptureFixture) -> None:
+    """A callback that blocks `close` until a cancel doesn't keep a later one from running and logging its error."""
+    storage_backend = MemoryStorageBackend()
+    failing_callback = AsyncMock(side_effect=RuntimeError('callback failed'))
+    storage_backend.on_close(AsyncMock(side_effect=asyncio.Event().wait))
+    storage_backend.on_close(failing_callback)
+
+    with caplog.at_level(logging.ERROR), pytest.raises(TimeoutError):
+        await asyncio.wait_for(storage_backend.close(), timeout=0.1)
+
+    failing_callback.assert_awaited_once()
+    assert caplog.messages == ['A close callback of the storage backend failed.']
+
+
+async def test_cancelled_close_waits_for_callbacks() -> None:
+    """A cancelled `close` returns only once a callback that cleans up longer than the others has stopped."""
+    storage_backend = MemoryStorageBackend()
+    cleaned_up = asyncio.Event()
+
+    async def clean_up_on_cancel() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.01)
+            cleaned_up.set()
+
+    storage_backend.on_close(AsyncMock(side_effect=asyncio.Event().wait))
+    storage_backend.on_close(clean_up_on_cancel)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(storage_backend.close(), timeout=0.1)
+
+    assert cleaned_up.is_set()
+
+
 _CLOSING_BACKENDS = [
     pytest.param(lambda _: SqlStorageBackend(), id='sql'),
     pytest.param(lambda redis_client: RedisStorageBackend(redis=redis_client), id='redis'),

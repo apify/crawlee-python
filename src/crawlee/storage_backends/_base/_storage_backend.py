@@ -20,6 +20,14 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 
+async def _run_close_callback(callback: Callable[[], Awaitable[None]]) -> None:
+    """Await a callback registered with `StorageBackend.on_close`, and log its error."""
+    try:
+        await callback()
+    except Exception:
+        logger.exception('A close callback of the storage backend failed.')
+
+
 @docs_group('Storage backends')
 class StorageBackend(ABC):
     """Base class for storage backends.
@@ -60,8 +68,9 @@ class StorageBackend(ABC):
         """Register a callback that `close` awaits before the storage backend releases its resources.
 
         Each storage created through the storage backend registers one, which removes the storage from the cache of
-        storage instances and lets a key-value store save its autosaved values. Unless `closes_storages` is set, the
-        callback is dropped, since the storages stay usable after `close`.
+        storage instances, lets a key-value store save its autosaved values and lets an RQ finish adding requests in
+        the background. Unless `closes_storages` is set, the callback is dropped, since the storages stay usable after
+        `close`.
 
         Args:
             callback: The callback to await.
@@ -82,19 +91,19 @@ class StorageBackend(ABC):
     async def close(self) -> None:
         """Close the storage backend.
 
-        Awaits each callback registered with `on_close` once, logging those that fail. A call made while another one
-        runs doesn't wait for its callbacks, and a cancelled call skips those that haven't run yet. A storage backend
-        that holds connections releases them after calling this method, so that the callbacks can still use them.
+        Awaits the callbacks registered with `on_close` concurrently, each one once, logging those that fail. A call
+        made while another one runs doesn't wait for its callbacks, and a cancelled call cancels those still running. A
+        storage backend that holds connections releases them after calling this method, so that the callbacks can still
+        use them.
         """
         self._close_started = True
         callbacks = self._close_callbacks or []
         self._close_callbacks = None
 
-        for callback in callbacks:
-            try:
-                await callback()
-            except Exception:
-                logger.exception('A close callback of the storage backend failed.')
+        # An RQ can take long to finish its background adds, and the other storages must not wait for it. With
+        # `return_exceptions`, a cancelled call returns only once every callback has stopped.
+        callback_runs = [_run_close_callback(callback) for callback in callbacks]
+        await asyncio.gather(*callback_runs, return_exceptions=True)
 
     def get_storage_backend_cache_key(self, configuration: Configuration) -> Hashable:  # noqa: ARG002
         """Return a cache key that can differentiate between different storages of this and other backends.

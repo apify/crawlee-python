@@ -133,7 +133,7 @@ The <ApiLink to="class/MemoryStorageBackend">`MemoryStorageBackend`</ApiLink> st
 
 Each `MemoryStorageBackend` instance opens its own storages. To read what a crawler stored, open the storage through the backend instance you passed to the crawler.
 
-The storages stay in memory until you drop them or call the backend's `close()`. In a process that creates many backends, such as one per HTTP request, close each backend once you've read the results. A closed backend can't open storages.
+The storages stay in memory until you drop them or call the backend's `close()`. In a process that creates many backends, such as one per HTTP request, close each backend once you've read the results. A closed backend can't open storages. If <ApiLink to="class/RequestQueue#add_requests">`RequestQueue.add_requests`</ApiLink> is still adding requests in the background, `close()` waits for them.
 
 :::warning Persistence limitation
 The `MemoryStorageBackend` does not persist data between runs. All data is lost when the program terminates.
@@ -166,7 +166,7 @@ To use it, you need to install Crawlee with the appropriate extra dependency:
 By default, <ApiLink to="class/SqlStorageBackend">SqlStorageBackend</ApiLink> uses SQLite.
 To use a different database, just provide the appropriate connection string via the `connection_string` parameter. No other code changes are needed—the same backend works for all supported databases.
 
-Use the backend as an async context manager, so that its connections are closed when you're done. It disposes an engine it created, but not one you pass in. Storages opened through a backend stop working once it's closed.
+Use the backend as an async context manager, so that its connections are closed when you're done. It disposes an engine it created, but not one you pass in. Storages opened through a backend stop working once it's closed. On exit, it first waits for the requests that <ApiLink to="class/RequestQueue#add_requests">`RequestQueue.add_requests`</ApiLink> is still adding in the background, also when an error, a timeout or a cancellation ends the block. Ctrl+C during the wait stops it, and the requests that aren't added yet are lost.
 
 Each backend opens its own storages. With `purge_on_start` enabled, it purges the unnamed storages, such as the default dataset, when it opens them. As a result, a new backend connected to the same database wipes the data an earlier one wrote to these storages.
 
@@ -386,7 +386,7 @@ Data persistence in Redis depends on your [database configuration](https://redis
 
 The backend requires either a Redis connection string or a pre-configured Redis client instance. Use a pre-configured client when you need custom Redis settings such as connection pooling, timeouts, or SSL/TLS encryption.
 
-Use the backend as an async context manager, so that its connections are closed when you're done. It closes a client it created from the connection string, but not one you pass in. Storages opened through a backend stop working once it's closed.
+Use the backend as an async context manager, so that its connections are closed when you're done. It closes a client it created from the connection string, but not one you pass in. Storages opened through a backend stop working once it's closed. On exit, it first waits for the requests that <ApiLink to="class/RequestQueue#add_requests">`RequestQueue.add_requests`</ApiLink> is still adding in the background, also when an error, a timeout or a cancellation ends the block. Ctrl+C during the wait stops it, and the requests that aren't added yet are lost.
 
 Each backend opens its own storages. With `purge_on_start` enabled, it purges the unnamed storages, such as the default dataset, when it opens them. As a result, a new backend connected to the same database wipes the data an earlier one wrote to these storages.
 
@@ -546,7 +546,7 @@ Here is an example of a custom storage backend that implements the <ApiLink to="
 
 Custom storage backends can implement any storage logic, such as connecting to a database, using a cloud storage service, or integrating with other systems. They must implement the required methods for creating, reading, updating, and deleting data in the respective storages.
 
-A custom storage backend whose storages stop working when it closes, such as one that holds a database pool, sets `closes_storages = True` and returns a different cache key for each of its instances from `get_storage_backend_cache_key()`. It overrides `close()` and releases the connections after `await super().close()`. The base `close()` lets the key-value stores opened through the backend save their autosaved values, and they still need the connections for it.
+A custom storage backend whose storages stop working when it closes, such as one that holds a database pool, sets `closes_storages = True` and returns a different cache key for each of its instances from `get_storage_backend_cache_key()`. It overrides `close()` and releases the connections after `await super().close()`. The base `close()` lets the storages opened through the backend finish their work, and they still need the connections for it. Key-value stores save their autosaved values, and request queues add the batches that `add_requests()` left in the background.
 
 ## Registering storage backends
 

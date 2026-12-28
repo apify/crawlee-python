@@ -151,6 +151,7 @@ class RequestQueue(Storage, RequestManager):
             alias=alias,
             backend_opener_coro=backend_opener_coro,
             register_close_callback=storage_backend.on_close,
+            release_resources=cls._finish_background_adds,
             storage_backend_cache_key=additional_cache_key,
         )
 
@@ -452,6 +453,16 @@ class RequestQueue(Storage, RequestManager):
             so the request may be processed twice.
         """
         return await self._backend.extend_request_processing_time(request, delta)
+
+    async def _finish_background_adds(self) -> None:
+        """Wait until the batches that `add_requests` is still adding in the background are processed."""
+        loop = asyncio.get_running_loop()
+        # Waiting for a task that another event loop left unfinished would never end.
+        unfinished_tasks = [task for task in self._add_requests_tasks if not task.done() and task.get_loop() is loop]
+
+        if unfinished_tasks:
+            logger.info('Waiting for the requests that are still being added to the request queue in the background.')
+            await asyncio.wait(unfinished_tasks)
 
     async def _process_batch(
         self,

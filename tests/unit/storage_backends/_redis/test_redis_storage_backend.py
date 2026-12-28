@@ -38,14 +38,25 @@ async def test_close_closes_own_client(suppress_user_warning: None) -> None:  # 
     aclose.assert_awaited_once()
 
 
-async def test_cancelled_close_closes_own_client(suppress_user_warning: None) -> None:  # noqa: ARG001
-    """A `close()` cancelled in a close callback still closes the client created from the connection string."""
-    with patch.object(Redis, 'aclose', AsyncMock()) as aclose:
-        storage_backend = RedisStorageBackend(connection_string='redis://localhost:6379')
-        storage_backend.on_close(AsyncMock(side_effect=asyncio.CancelledError))
+async def test_cancelled_close_closes_own_client(
+    suppress_user_warning: None,  # noqa: ARG001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A closing cancelled in a close callback still closes the client created from the connection string."""
+    aclose = AsyncMock()
+    monkeypatch.setattr(Redis, 'aclose', aclose)
+    storage_backend = RedisStorageBackend(connection_string='redis://localhost:6379')
+    callback = AsyncMock(side_effect=asyncio.Event().wait)
+    storage_backend.on_close(callback)
 
-        with pytest.raises(asyncio.CancelledError):
-            await storage_backend.close()
+    close_call = asyncio.create_task(storage_backend.close())
+    assert await poll_until_condition(lambda: callback.called)
+
+    # The end of the event loop cancels the closing itself, not only the call that waits for it.
+    assert storage_backend._close_task is not None
+    storage_backend._close_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await close_call
 
     aclose.assert_awaited_once()
 

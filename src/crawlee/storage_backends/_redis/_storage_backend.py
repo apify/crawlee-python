@@ -126,9 +126,9 @@ class RedisStorageBackend(StorageBackend):
     async def close(self) -> None:
         """Close the Redis client, unless it was passed in.
 
-        Key-value stores opened with the storage backend save their autosaved values first. Further calls wait for the
-        first one, and cancelling a call doesn't stop the closing. The storage backend and the storages can't be used
-        afterwards.
+        First, key-value stores opened with the storage backend save their autosaved values, and RQs finish adding
+        requests in the background. Further calls wait for the first one, and cancelling a call doesn't stop the
+        closing. The storage backend and the storages can't be used afterwards.
         """
         if self._close_task is None:
             self._close_task = asyncio.create_task(self._close())
