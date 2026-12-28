@@ -6,12 +6,8 @@ from crawlee.crawlers import PlaywrightCrawler, PlaywrightCrawlingContext
 
 async def main() -> None:
     # Create a plugin for each required browser.
-    plugin_chromium = PlaywrightBrowserPlugin(
-        browser_type='chromium', max_open_pages_per_browser=1
-    )
-    plugin_firefox = PlaywrightBrowserPlugin(
-        browser_type='firefox', max_open_pages_per_browser=1
-    )
+    plugin_chromium = PlaywrightBrowserPlugin(browser_type='chromium')
+    plugin_firefox = PlaywrightBrowserPlugin(browser_type='firefox')
 
     browser_pool = BrowserPool(plugins=[plugin_chromium, plugin_firefox])
 
