@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import gzip
 import re
 from collections import deque
@@ -8,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+from pydantic import ValidationError
 
 from crawlee import Glob, RequestOptions, service_locator
 from crawlee._utils.sitemap import DEFAULT_MAX_DEPTH
@@ -168,6 +170,15 @@ async def test_negative_sitemap_retries_raises() -> None:
         SitemapRequestLoader([f'{DEFAULT_URL}sitemap.xml'], http_client=AsyncMock(spec=IHttpClient), sitemap_retries=-1)
 
 
+@pytest.mark.parametrize('max_buffer_size', [pytest.param(0, id='zero'), pytest.param(-1, id='negative')])
+async def test_max_buffer_size_below_one_raises(max_buffer_size: int) -> None:
+    """A `max_buffer_size` that leaves no room for any URL raises a `ValueError`."""
+    with pytest.raises(ValueError, match='max_buffer_size'):
+        SitemapRequestLoader(
+            [f'{DEFAULT_URL}sitemap.xml'], http_client=AsyncMock(spec=IHttpClient), max_buffer_size=max_buffer_size
+        )
+
+
 async def test_sitemap_loader_drains_requests_after_later_source_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """Already loaded URLs are still handed out after a later sitemap fails."""
     monkeypatch.setattr('crawlee._utils.sitemap.SITEMAP_RETRY_DELAY', 0)
@@ -239,6 +250,21 @@ async def test_sitemap_loader_skips_unparsable_sitemap_url(invalid_url: str) -> 
 
     assert attempts == [200]
     assert set(urls) == get_basic_results()
+
+
+async def test_invalid_url_in_sitemap_skipped() -> None:
+    """A URL that `Request` rejects isn't transformed, and the sitemap's other URLs are handed out."""
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    valid_urls = [f'{DEFAULT_URL}a', f'{DEFAULT_URL}b']
+    sitemap = make_urlset([valid_urls[0], 'http://999.1.1.1/', valid_urls[1]])
+    client, _ = make_status_stream_client({sitemap_url: [(200, sitemap)]})
+    transform = Mock(return_value='unchanged')
+    loader = SitemapRequestLoader(
+        [sitemap_url], http_client=client, enqueue_strategy='all', transform_request_function=transform
+    )
+
+    assert await drain(loader) == valid_urls
+    assert transform.call_count == 2
 
 
 async def test_restored_sitemap_loader_skips_unparsable_in_progress_sitemap_url(
@@ -574,6 +600,129 @@ async def test_transformed_url_skipped_while_in_progress() -> None:
 
     assert duplicate is None
     assert await loader.get_total_count() == 1
+
+
+@pytest.mark.parametrize(
+    'skipped_url',
+    [
+        pytest.param(f'{DEFAULT_URL}a', id='duplicate-in-progress'),
+        pytest.param(f'{DEFAULT_URL}skip', id='skipped-by-transform'),
+    ],
+)
+async def test_fetch_does_not_wait_after_skipping(skipped_url: str) -> None:
+    """A fetch that skips all the buffered URLs returns `None` while the next sitemap is still being loaded."""
+    sitemaps = {
+        f'{DEFAULT_URL}sitemap-1.xml': make_urlset([f'{DEFAULT_URL}a']),
+        f'{DEFAULT_URL}sitemap-2.xml': make_urlset([skipped_url]),
+        f'{DEFAULT_URL}sitemap-3.xml': make_urlset([f'{DEFAULT_URL}b']),
+    }
+    client, _ = make_status_stream_client({url: [(200, body)] for url, body in sitemaps.items()})
+    send_request = client.send_request.side_effect
+    last_sitemap_released = asyncio.Event()
+
+    async def send_request_with_held_sitemap(url: str, **kwargs: Any) -> HttpResponse:
+        if url == f'{DEFAULT_URL}sitemap-3.xml':
+            await last_sitemap_released.wait()
+        return await send_request(url, **kwargs)
+
+    client.send_request.side_effect = send_request_with_held_sitemap
+    transform = Mock(side_effect=lambda options: 'skip' if options['url'].endswith('skip') else 'unchanged')
+    # With room for a single URL, the last sitemap's URL is buffered only once the skipped URL has freed the buffer.
+    loader = SitemapRequestLoader(
+        list(sitemaps), http_client=client, max_buffer_size=1, transform_request_function=transform
+    )
+
+    request = await loader.fetch_next_request()
+    assert request is not None
+    assert await poll_until_condition(loader.get_pending_count, lambda count: count == 2) == 2
+
+    assert await asyncio.wait_for(loader.fetch_next_request(), timeout=5) is None
+    await loader.mark_request_as_handled(request)
+    assert (await loader.check_readiness()).status == 'waiting'
+
+    last_sitemap_released.set()
+    assert await drain(loader) == [f'{DEFAULT_URL}b']
+
+
+async def test_fetch_goes_on_after_skipped_url() -> None:
+    """A fetch that skips a buffered URL returns the request of the next buffered one."""
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, _ = make_status_stream_client(
+        {sitemap_url: [(200, make_urlset([f'{DEFAULT_URL}skip', f'{DEFAULT_URL}a']))]}
+    )
+    transform = Mock(side_effect=lambda options: 'skip' if options['url'].endswith('skip') else 'unchanged')
+    loader = SitemapRequestLoader([sitemap_url], http_client=client, transform_request_function=transform)
+    assert await poll_until_condition(loader.get_pending_count, lambda count: count == 2) == 2
+
+    request = await loader.fetch_next_request()
+
+    assert request is not None
+    assert request.url == f'{DEFAULT_URL}a'
+
+
+@pytest.mark.parametrize(
+    ('transform_result', 'expected_error'),
+    [
+        pytest.param(RuntimeError('transform failed'), RuntimeError, id='raised-error'),
+        pytest.param({'url': f'{DEFAULT_URL}a', 'method': 'INVALID'}, ValidationError, id='invalid-method'),
+    ],
+)
+async def test_failed_transform_keeps_url(
+    transform_result: Exception | dict[str, str], expected_error: type[Exception]
+) -> None:
+    """An error in `transform_request_function` or in the options it returns is raised, and the URL isn't lost."""
+    urls = [f'{DEFAULT_URL}a', f'{DEFAULT_URL}b']
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, _ = make_status_stream_client({sitemap_url: [(200, make_urlset(urls))]})
+    transform = Mock(side_effect=[transform_result, 'unchanged', 'unchanged'])
+    loader = SitemapRequestLoader([sitemap_url], http_client=client, transform_request_function=transform)
+
+    with pytest.raises(expected_error):
+        await loader.fetch_next_request()
+
+    assert await drain(loader) == urls
+
+
+async def test_invalid_transformed_url_skipped(caplog: pytest.LogCaptureFixture) -> None:
+    """A URL that `transform_request_function` turns into an invalid one is skipped with a warning and not counted."""
+    urls = [f'{DEFAULT_URL}a', f'{DEFAULT_URL}b']
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, _ = make_status_stream_client({sitemap_url: [(200, make_urlset(urls))]})
+    transform = Mock(side_effect=[RequestOptions(url='http://999.1.1.1/'), 'unchanged'])
+    loader = SitemapRequestLoader([sitemap_url], http_client=client, transform_request_function=transform)
+
+    assert await drain(loader) == urls[1:]
+    assert await loader.get_total_count() == 1
+    assert f'Skipping sitemap URL {urls[0]!r}' in caplog.text
+
+
+async def test_restored_invalid_url_skipped(key_value_store: KeyValueStore) -> None:
+    """A URL in the restored state that `Request` rejects is skipped and not counted."""
+    persisted_state = SitemapRequestLoaderState(
+        url_queue=deque(['http://999.1.1.1/', f'{DEFAULT_URL}a']),
+        pending_sitemap_urls=deque(),
+        completed=True,
+        total_count=2,
+    )
+    await key_value_store.set_value('sitemap-state', persisted_state.model_dump(mode='json', by_alias=True))
+    loader = SitemapRequestLoader(
+        [f'{DEFAULT_URL}sitemap.xml'], http_client=AsyncMock(spec=IHttpClient), persist_state_key='sitemap-state'
+    )
+
+    assert await drain(loader) == [f'{DEFAULT_URL}a']
+    assert await loader.get_total_count() == 1
+
+
+async def test_transformed_url_on_other_host_served() -> None:
+    """A URL that `transform_request_function` moves to a host outside the enqueue strategy is served."""
+    sitemap_url = f'{DEFAULT_URL}sitemap.xml'
+    client, _ = make_status_stream_client({sitemap_url: [(200, make_urlset([f'{DEFAULT_URL}a']))]})
+    transform = Mock(return_value=RequestOptions(url='http://other.placeholder.com/a'))
+    loader = SitemapRequestLoader(
+        [sitemap_url], http_client=client, enqueue_strategy='same-hostname', transform_request_function=transform
+    )
+
+    assert await drain(loader) == ['http://other.placeholder.com/a']
 
 
 async def test_restored_request_served_once_for_duplicate_url() -> None:

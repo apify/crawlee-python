@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import TYPE_CHECKING, assert_never
 
-from pydantic import AnyHttpUrl, TypeAdapter
+from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 from yarl import URL
 
 from crawlee._utils.public_suffix import public_suffix_list
@@ -106,6 +106,13 @@ def filter_url(
 
     if not _is_supported_url_scheme(target_url):
         return False, UNSUPPORTED_SCHEME_MESSAGE
+
+    # yarl accepts hosts that `Request` rejects, such as `999.1.1.1`.
+    try:
+        validate_http_url(str(target))
+    except ValidationError as error:
+        reason = error.errors()[0]['msg']
+        return False, f'cannot be parsed ({reason})'
 
     if not _matches_enqueue_strategy(strategy, target_url=target_url, origin_url=_to_url(origin)):
         return False, f'does not match enqueue strategy {strategy!r}'

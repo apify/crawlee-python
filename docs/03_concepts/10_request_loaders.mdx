@@ -146,6 +146,8 @@ The loader supports filtering URLs using glob patterns and regular expressions, 
     {SitemapExample}
 </RunnableCodeBlock>
 
+The loop in the example reads until `check_readiness` reports `finished`, not until the first `None`, because `fetch_next_request` can return `None` while the sitemaps are still being loaded. Such a call has skipped every buffered URL, for example because a `transform_request_function` left it out or because its request is still in progress. When several tasks read the loader, sleep briefly after each `None`, since a loop without a pause blocks the event loop while the last requests are in progress.
+
 ### Sitemap request loader with persistence
 
 The <ApiLink to="class/SitemapRequestLoader">`SitemapRequestLoader`</ApiLink> persists its state by default to resume processing from where it left off. This is especially valuable when processing large sitemaps that may take considerable time to complete. Requests that were in progress when the state was saved are served again after a restart. Crawlee purges the default key-value store on start, so to resume after a restart, disable `purge_on_start` as the example does. All sitemap loaders store their state under the same default key, so give each loader its own `persist_state_key` when you use more than one. To turn persistence off, pass `persistence_enabled=False`.
@@ -158,7 +160,7 @@ When using persistence with `SitemapRequestLoader`, make sure to use the context
 
 ### Transforming loaded requests
 
-The `transform_request_function` parameter lets you adjust request properties, such as labels and user data, based on the source URL before the request is enqueued, enabling different handling logic for different websites or sections. The following example loads sitemaps from two different domains, assigns each request a label based on its host, and routes the requests to the corresponding handlers.
+The `transform_request_function` parameter lets you adjust request properties, such as labels and user data, based on the source URL before the request is enqueued, enabling different handling logic for different websites or sections. To leave out a URL, return `'skip'`. An error in the function ends the crawl, and the next run that restores the state of the loader tries the same URL again. The following example loads sitemaps from two different domains, assigns each request a label based on its host, and routes the requests to the corresponding handlers.
 
 <RunnableCodeBlock className="language-python" language="python">
     {SitemapTransformExample}
