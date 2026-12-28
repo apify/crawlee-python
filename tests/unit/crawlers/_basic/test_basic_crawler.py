@@ -38,9 +38,9 @@ from crawlee.errors import (
     ContextPipelineInterruptedError,
     CriticalError,
     MissingRouteError,
+    MissingSessionError,
     NonRetryableError,
     PersistentRateLimitError,
-    RequestCollisionError,
     RequestThrottledError,
     RetryRequestError,
     SessionError,
@@ -637,9 +637,24 @@ async def test_session_error_aborts_run() -> None:
     request_handler.assert_awaited_once()
 
 
-async def test_session_error_retry_warning(caplog: pytest.LogCaptureFixture) -> None:
-    """The retry warning of a session error says that the session is retired and keeps the error message."""
-    request_handler = AsyncMock(side_effect=SessionError('captcha'))
+@pytest.mark.parametrize(
+    ('error', 'logged_error'),
+    [
+        pytest.param(
+            SessionError('captcha'),
+            'due to: Detected a session error, retiring session... captcha. ',
+            id='session-error',
+        ),
+        pytest.param(RuntimeError('failed'), 'due to: failed. ', id='no-period'),
+        pytest.param(RuntimeError('failed.'), 'due to: failed. ', id='period'),
+        pytest.param(RuntimeError('failed...'), 'due to: failed... ', id='ellipsis'),
+    ],
+)
+async def test_retry_warning_error_message(
+    caplog: pytest.LogCaptureFixture, error: Exception, logged_error: str
+) -> None:
+    """The retry warning keeps the error message and adds a period only to one that doesn't end with one."""
+    request_handler = AsyncMock(side_effect=error)
     crawler = BasicCrawler(configure_logging=False, max_request_retries=1, request_handler=request_handler)
 
     with caplog.at_level(logging.WARNING, logger='crawlee'):
@@ -648,7 +663,7 @@ async def test_session_error_retry_warning(caplog: pytest.LogCaptureFixture) -> 
     messages = [record.getMessage() for record in caplog.records]
     retry_messages = [message for message in messages if message.startswith('Retrying request')]
     assert len(retry_messages) == 1
-    assert 'due to: Detected a session error, retiring session... captcha.' in retry_messages[0]
+    assert logged_error in retry_messages[0]
 
 
 async def test_retry_reclaims_request_to_the_back() -> None:
@@ -825,7 +840,7 @@ async def test_failed_internal_call_ends_run(method: str, attempts: int) -> None
         pytest.param(True, id='bound-session'),
     ],
 )
-async def test_failed_session_lookup_retried(*, bound: bool) -> None:
+async def test_failed_session_lookup_retried(monkeypatch: pytest.MonkeyPatch, *, bound: bool) -> None:
     """A failed session lookup retries the request, and the error handler gets no proxy and a raising `send_request`."""
     request_handler = AsyncMock()
     error_handler = AsyncMock()
@@ -844,8 +859,9 @@ async def test_failed_session_lookup_retried(*, bound: bool) -> None:
                 raise lookup_error
             return await lookup(*args)
 
-        with patch.object(session_pool, 'get_session', side_effect=fail_first_lookup) as lookup_mock:
-            await crawler.run([request])
+        lookup_mock = AsyncMock(side_effect=fail_first_lookup)
+        monkeypatch.setattr(session_pool, 'get_session', lookup_mock)
+        await crawler.run([request])
 
     request_handler.assert_awaited_once()
     error_handler.assert_awaited_once()
@@ -853,7 +869,7 @@ async def test_failed_session_lookup_retried(*, bound: bool) -> None:
     assert error is lookup_error
     assert context.session.retired
     assert context.proxy_info is None
-    with pytest.raises(RuntimeError, match='`send_request` is unavailable'):
+    with pytest.raises(MissingSessionError, match='`send_request` is unavailable'):
         await context.send_request('https://b.placeholder.com')
 
 
@@ -983,6 +999,7 @@ async def test_failed_mark_gets_second_attempt(caplog: pytest.LogCaptureFixture,
         pytest.param('middleware-cleanup', 0, 0, True, id='middleware-cleanup'),
         pytest.param('error-handler', 1, 0, True, id='error-handler'),
         pytest.param('failed-request-handler', 1, 1, False, id='failed-request-handler'),
+        pytest.param('session-pool', 0, 0, True, id='session-pool'),
     ],
 )
 async def test_critical_error_ends_crawl(
@@ -1004,8 +1021,16 @@ async def test_critical_error_ends_crawl(
         if site == 'middleware-cleanup':
             raise critical_error
 
+    session_pool = None
+    if site == 'session-pool':
+        session_pool = Mock(
+            spec=ISessionPool, active=True, max_pool_size=1, get_session=AsyncMock(side_effect=critical_error)
+        )
     crawler = BasicCrawler(
-        configure_logging=False, max_request_retries=1, _context_pipeline=ContextPipeline().compose(step)
+        configure_logging=False,
+        max_request_retries=1,
+        session_pool=session_pool,
+        _context_pipeline=ContextPipeline().compose(step),
     )
     handler_error: Exception | None = RuntimeError('Arbitrary crash for testing purposes')
     if site == 'request-handler':
@@ -4861,7 +4886,8 @@ async def test_bound_sessions_to_same_request() -> None:
     assert set(used_sessions) == set(check_sessions)
 
 
-async def test_error_bound_session_to_request() -> None:
+async def test_missing_bound_session_retried() -> None:
+    """Test that a request bound to a missing session is retried and then fails."""
     crawler = BasicCrawler(request_handler=AsyncMock())
 
     requests = [Request.from_url('https://a.placeholder.com', session_id='1', always_enqueue=True) for _ in range(10)]
@@ -4870,61 +4896,65 @@ async def test_error_bound_session_to_request() -> None:
 
     assert stats.requests_total == 10
     assert stats.requests_failed == 10
-    assert stats.retry_histogram == [10]
-
-
-async def test_handle_error_bound_session_to_request() -> None:
-    error_handler_mock = AsyncMock()
-    crawler = BasicCrawler(request_handler=AsyncMock())
-
-    @crawler.failed_request_handler
-    async def error_req_hook(context: BasicCrawlingContext, error: Exception) -> None:
-        if isinstance(error, RequestCollisionError):
-            await error_handler_mock(context, error)
-
-    requests = [Request.from_url('https://a.placeholder.com', session_id='1')]
-
-    await crawler.run(requests)
-
-    assert error_handler_mock.call_count == 1
+    assert stats.retry_histogram == [0, 0, 0, 10]
 
 
 @pytest.mark.parametrize(
-    'create_crawler_kwargs',
+    'new_session_id',
     [
-        pytest.param(
-            lambda: {'proxy_configuration': ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000'])},
-            id='default-pool',
-        ),
-        pytest.param(
-            lambda: {
-                'session_pool': Mock(
-                    spec=ISessionPool,
-                    active=True,
-                    max_pool_size=1,
-                    get_session=AsyncMock(return_value=None),
-                )
-            },
-            id='custom-pool',
-        ),
+        pytest.param('added', id='another-session'),
+        pytest.param(None, id='unbound'),
     ],
 )
-async def test_missing_bound_session_gives_retired_stand_in(
-    create_crawler_kwargs: Callable[[], dict[str, Any]],
-) -> None:
-    """Test that the failed request handler gets a retired session without a proxy for a missing bound session."""
+async def test_error_handler_rebinds_request(new_session_id: str | None) -> None:
+    """Test that the error handler retries a request whose bound session is missing with another session."""
+    request_handler = AsyncMock()
+    session_pool = SessionPool(max_pool_size=1)
+    crawler = BasicCrawler(session_pool=session_pool, request_handler=request_handler)
+
+    @crawler.error_handler
+    async def rebind(context: BasicCrawlingContext, _error: Exception) -> None:
+        context.request.session_id = new_session_id
+
+    async with session_pool:
+        await session_pool.add_session({'id': 'added'})
+        await crawler.run([Request.from_url('https://a.placeholder.com', session_id='missing')])
+
+    request_handler.assert_awaited_once()
+    context = request_handler.call_args.args[0]
+    assert context.request.session_id == new_session_id
+    assert context.session.id == 'added'
+
+
+@pytest.mark.parametrize(
+    'retired_in_pool',
+    [
+        pytest.param(False, id='not-in-pool'),
+        pytest.param(True, id='retired-in-pool'),
+    ],
+)
+async def test_missing_bound_session_stand_in(*, retired_in_pool: bool) -> None:
+    """Test that the failed request handler of a missing bound session gets a stand-in that can't send requests."""
     failed_request_handler = AsyncMock()
-    crawler = BasicCrawler(request_handler=AsyncMock(), **create_crawler_kwargs())
+    session_pool = SessionPool(proxy_configuration=ProxyConfiguration(proxy_urls=['http://proxy.placeholder.com:8000']))
+    crawler = BasicCrawler(session_pool=session_pool, request_handler=AsyncMock())
     crawler.failed_request_handler(failed_request_handler)
 
-    await crawler.run([Request.from_url('https://a.placeholder.com', session_id='missing')])
+    async with session_pool:
+        if retired_in_pool:
+            pooled_session = await session_pool.add_session({'id': 'bound'})
+            pooled_session.retire()
+        await crawler.run([Request.from_url('https://a.placeholder.com', session_id='bound')])
 
     failed_request_handler.assert_awaited_once()
     context, error = failed_request_handler.call_args.args
-    assert isinstance(error, RequestCollisionError)
-    assert context.session.id == 'missing'
+    assert isinstance(error, MissingSessionError)
+    assert str(error) == "The current SessionPool instance couldn't find a valid session for the following id: bound."
+    assert context.session.id == 'bound'
     assert context.session.retired
     assert context.proxy_info is None
+    with pytest.raises(MissingSessionError, match='`send_request` is unavailable'):
+        await context.send_request('https://b.placeholder.com')
 
 
 @pytest.mark.parametrize(
@@ -4978,27 +5008,11 @@ def test_rejects_pool_and_proxy_configuration() -> None:
         )
 
 
-async def test_unusable_bound_session_reaches_failed_request_handler() -> None:
-    """Test that a request bound to an unusable session in the pool reaches the failed request handler with it."""
-    failed_request_handler = AsyncMock()
-
-    async with SessionPool() as session_pool:
-        session = await session_pool.get_session()
-        session.retire()
-        crawler = BasicCrawler(session_pool=session_pool, request_handler=AsyncMock())
-        crawler.failed_request_handler(failed_request_handler)
-
-        await crawler.run([Request.from_url('https://a.placeholder.com', session_id=session.id)])
-
-    failed_request_handler.assert_awaited_once()
-    context, error = failed_request_handler.call_args.args
-    assert isinstance(error, RequestCollisionError)
-    assert context.session is session
-
-
 async def test_custom_session_pool_serves_sessions() -> None:
     """Test that the crawler handles a request with a session from a passed session pool implementation."""
-    session = Mock(spec=ISession, id='custom', cookies=SessionCookies(), proxy_info=None, is_usable=True)
+    session = Mock(
+        spec=ISession, id='custom', cookies=SessionCookies(), proxy_info=None, is_usable=True, is_blocked=False
+    )
     session_pool = Mock(spec=ISessionPool, active=True, max_pool_size=1, get_session=AsyncMock(return_value=session))
     request_handler = AsyncMock()
     crawler = BasicCrawler(session_pool=session_pool, request_handler=request_handler)
@@ -6663,6 +6677,41 @@ async def test_robots_txt_needs_entered_session_pool() -> None:
 
     with pytest.raises(RuntimeError, match='SessionPool passed to the crawler is not active'):
         await crawler.add_requests(['https://site.placeholder.com/private'])
+
+
+@pytest.mark.parametrize(
+    'call_site',
+    [
+        pytest.param('add-requests', id='add-requests'),
+        pytest.param('run-with-requests', id='run-with-requests'),
+        pytest.param('queued-request', id='queued-request'),
+    ],
+)
+async def test_robots_txt_critical_error(call_site: str) -> None:
+    """A pool's `CriticalError` in the robots.txt check isn't retried, reaches the caller and adds no requests."""
+    critical_error = CriticalError('Out of sessions')
+    session_pool = Mock(
+        spec=ISessionPool, active=True, max_pool_size=1, get_session=AsyncMock(side_effect=critical_error)
+    )
+    crawler = BasicCrawler(configure_logging=False, session_pool=session_pool, respect_robots_txt_file=True)
+    request_manager = await crawler.get_request_manager()
+    url = 'https://site.placeholder.com/private'
+    if call_site == 'add-requests':
+        call = crawler.add_requests([url])
+    elif call_site == 'run-with-requests':
+        call = crawler.run([url])
+    else:
+        await request_manager.add_request(url)
+        call = crawler.run()
+
+    with pytest.raises(CriticalError) as exc_info:
+        await call
+
+    assert exc_info.value is critical_error
+    session_pool.get_session.assert_awaited_once()
+    # Only the request queued before the run is in the request manager, reclaimed after the failed attempt.
+    next_request = await request_manager.fetch_next_request()
+    assert (next_request is not None) == (call_site == 'queued-request')
 
 
 async def test_robots_txt_proxy_lookup_error_allows_all_urls() -> None:

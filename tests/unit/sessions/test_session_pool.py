@@ -493,22 +493,20 @@ async def test_pool_does_not_reuse_retired_session_after_success() -> None:
 
 
 async def test_get_session_no_usable(caplog: pytest.LogCaptureFixture, session_pool: SessionPool) -> None:
-    """Ensure that retrieval of a non-existent or retired session returns None and logs warning."""
-    session = await session_pool.get_session('non_existent')
-    assert session is None
-
+    """Ensure that retrieval of a non-existent or retired session returns None and logs a DEBUG message."""
     session = Session(id='test_session_not_usable')
     await session_pool.add_session(session=session)
     session.retire()
     assert not session.is_usable
     assert session_pool.session_count == 1
 
-    with caplog.at_level(logging.WARNING):
-        session = await session_pool.get_session('test_session_not_usable')
-        assert session is None
+    with caplog.at_level(logging.DEBUG):
+        assert await session_pool.get_session('non_existent') is None
+        assert await session_pool.get_session('test_session_not_usable') is None
 
-    assert 'Session with ID non_existent not found.' in caplog.text
-    assert 'Session with ID test_session_not_usable is not usable.' in caplog.text
+    levels = {record.getMessage(): record.levelno for record in caplog.records}
+    assert levels['Session with ID non_existent not found.'] == logging.DEBUG
+    assert levels['Session with ID test_session_not_usable is not usable.'] == logging.DEBUG
 
 
 @pytest.mark.parametrize(

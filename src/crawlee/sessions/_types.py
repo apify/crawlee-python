@@ -34,6 +34,14 @@ class ISession(Protocol):
     def is_usable(self) -> bool:
         """Whether the session can handle another request."""
 
+    @property
+    def is_blocked(self) -> bool:
+        """Whether the session is blocked: its error score reached the maximum, or `retire()` was called.
+
+        Unlike the other reasons for a session to be unusable, such as its age or usage count, a block means that the
+        identity itself is burned.
+        """
+
     def mark_good(self) -> None:
         """Record that a request handled with the session succeeded, or that no handler matched its label."""
 
@@ -67,7 +75,9 @@ class ISessionPool(ICollaborator, Protocol):
     async def get_session(self, session_id: str) -> ISession | None: ...
 
     async def get_session(self, session_id: str | None = None) -> ISession | None:
-        """Get a session for a request.
+        """Get a usable session for a request.
+
+        The crawler doesn't check the session it gets, so a pool shouldn't return one that's no longer usable.
 
         Args:
             session_id: The ID of the session that the request is bound to. Without it, the pool picks the session.
