@@ -24,16 +24,6 @@ class Event(StrEnum):
     ABORTING = 'aborting'
     EXIT = 'exit'
 
-    # Session pool events
-    SESSION_RETIRED = 'sessionRetired'
-
-    # Browser pool events
-    BROWSER_LAUNCHED = 'browserLaunched'
-    BROWSER_RETIRED = 'browserRetired'
-    BROWSER_CLOSED = 'browserClosed'
-    PAGE_CREATED = 'pageCreated'
-    PAGE_CLOSED = 'pageClosed'
-
     # State events
     STATUS_MESSAGE = 'statusMessage'
 
