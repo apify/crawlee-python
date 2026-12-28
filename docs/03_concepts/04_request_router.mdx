@@ -18,6 +18,7 @@ import FailedRequestHandler from '!!raw-loader!roa-loader!./code_examples/reques
 import PlaywrightPreNavigation from '!!raw-loader!roa-loader!./code_examples/request_router/playwright_pre_navigation.py';
 import AdaptiveCrawlerHandlers from '!!raw-loader!roa-loader!./code_examples/request_router/adaptive_crawler_handlers.py';
 import RouterMiddleware from '!!raw-loader!roa-loader!./code_examples/request_router/router_middleware.py';
+import UserDataModels from '!!raw-loader!roa-loader!./code_examples/request_router/user_data_models.py';
 
 The <ApiLink to="class/Router">`Router`</ApiLink> class manages request flow and coordinates the execution of user-defined logic in Crawlee projects. It routes incoming requests to appropriate user-defined handlers based on labels, manages error scenarios, and provides hooks for pre-navigation execution. The <ApiLink to="class/Router">`Router`</ApiLink> serves as the orchestrator for all crawling operations, ensuring that each request is processed by the correct handler according to its type and label.
 
@@ -68,6 +69,32 @@ When the time a request needs only becomes clear while the handler runs, await <
 <RunnableCodeBlock className="language-python" language="python">
     {HandlerTimeouts}
 </RunnableCodeBlock>
+
+### Validating user data
+
+To check the `user_data` of requests before a handler gets them, pass a [Pydantic model](https://docs.pydantic.dev/latest/concepts/models/) as `user_data_model` to <ApiLink to="class/Router#handler">`router.handler()`</ApiLink> or <ApiLink to="class/Router#default_handler">`router.default_handler()`</ApiLink>. The router parses `context.request.user_data` into the model and passes the instance to the handler as its second argument. Name the argument as you like and annotate it with the model, so that type checkers and editors know its fields.
+
+`context.request.user_data` itself doesn't change. Read the validated values from the argument. To keep a value for a retry, set a key in `context.request.user_data`.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {UserDataModels}
+</RunnableCodeBlock>
+
+Data that doesn't match the model raises a <ApiLink to="class/RequestValidationError">`RequestValidationError`</ApiLink>:
+
+- When you add requests through the crawler or the crawling context, such as with `crawler.run()`, `crawler.add_requests()`, `context.add_requests()` or `context.enqueue_links()`, the error is raised from that call, and none of its requests are added. Requests that a handler adds to another queue with `rq_id`, `rq_name` or `rq_alias` aren't validated.
+- Every request is also validated right before its handler is called. Requests that come from elsewhere, such as a queue filled in advance or a <ApiLink to="class/RequestList">`RequestList`</ApiLink>, get only this check.
+
+`RequestValidationError` is a <ApiLink to="class/NonRetryableError">`NonRetryableError`</ApiLink>, so the request that's being processed fails without a retry. A request handler that adds an invalid request and doesn't catch the error fails its own request the same way. In an [error handler](#error-handlers), such an uncaught error ends the crawl.
+
+The two checks can see different data. Note that:
+
+- When a request is added, no [middleware](#middleware) has run yet, so the request has to be valid even if a middleware would fill in a missing value.
+- The check on add uses the handler that's registered for the label at that moment, so register your handlers before you add requests.
+- Right before the handler is called, the check sees what the navigation hooks, the middlewares and earlier attempts left in `user_data`. In <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>, the two sub crawler runs of one attempt share `user_data` as well.
+- If hooks, middlewares or handlers write their own keys to `user_data`, a model that forbids extra fields has to declare those keys as optional. Otherwise, the request fails without a retry at the next check, and `AdaptivePlaywrightCrawler` can keep opening static pages in the browser.
+
+The model can declare a field for the request's `label`, but it doesn't have to, even when it forbids extra fields. Requests whose handler has no model aren't validated, even when the default handler has one.
 
 ## Middleware
 

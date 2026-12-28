@@ -25,6 +25,7 @@ __all__ = [
     'RequestCollisionError',
     'RequestHandlerError',
     'RequestThrottledError',
+    'RequestValidationError',
     'RetryRequestError',
     'ServiceConflictError',
     'SessionError',
@@ -69,6 +70,18 @@ class MissingRouteError(NonRetryableError):
 
     The request fails without a retry, and the crawl goes on.
     """
+
+
+@docs_group('Errors')
+class RequestValidationError(NonRetryableError):
+    """Raised when the `user_data` of a request doesn't match the `user_data_model` of the handler for its label.
+
+    The crawler raises it when such a request is added, and the router when it's about to call the handler. The Pydantic
+    `ValidationError` with the details is available as `__cause__`.
+    """
+
+    _raised_by_router: bool = False
+    """Whether the router rejected the request being processed, so its handler wasn't called."""
 
 
 @docs_group('Errors')

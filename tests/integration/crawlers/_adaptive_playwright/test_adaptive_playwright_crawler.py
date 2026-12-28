@@ -12,6 +12,7 @@ import impit
 import pytest
 from bs4 import Tag
 from parsel import Selector
+from pydantic import BaseModel, ConfigDict
 from typing_extensions import override
 
 from crawlee import ConcurrencySettings, Request
@@ -40,6 +41,7 @@ from crawlee.errors import (
     MissingRouteError,
     ProxyError,
     RequestThrottledError,
+    RequestValidationError,
 )
 from crawlee.http_clients import HttpResponse, IHttpClient, ImpitHttpClient
 from crawlee.sessions import Session, SessionPool
@@ -585,9 +587,20 @@ async def test_detection_run_static_fetch_failure(
     assert [c.args[1] for c in mocked_store_result.call_args_list] == expected_stored
 
 
-async def test_detection_run_error_in_static_handler_is_stored_as_client_only(test_urls: list[str]) -> None:
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(ValueError('Element not found in the static content'), id='missing-element'),
+        pytest.param(RequestValidationError('Invalid `user_data`'), id='invalid-added-request'),
+    ],
+)
+async def test_detection_run_error_in_static_handler_is_stored_as_client_only(
+    error: Exception, test_urls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Test that a static handler failing on its own, e.g. on a missing element, is a `client only` signal."""
     predictor = _SimpleRenderingTypePredictor()
+    mocked_store_result = Mock()
+    monkeypatch.setattr(predictor, 'store_result', mocked_store_result)
     crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(rendering_type_predictor=predictor)
 
     @crawler.router.default_handler
@@ -595,10 +608,9 @@ async def test_detection_run_error_in_static_handler_is_stored_as_client_only(te
         try:
             context.page  # noqa: B018 Intentionally "useless expression". Raises outside the browser sub crawler.
         except AdaptiveContextError:
-            raise ValueError('Element not found in the static content') from None
+            raise error from None
 
-    with patch.object(predictor, 'store_result', Mock()) as mocked_store_result:
-        await crawler.run(test_urls[:1])
+    await crawler.run(test_urls[:1])
 
     mocked_store_result.assert_called_once()
     assert mocked_store_result.call_args.args[1] == 'client only'
@@ -650,6 +662,32 @@ async def test_detection_run_static_handler_timeout_is_not_stored(test_urls: lis
         await crawler.run(test_urls[:1])
 
     mocked_static_handler.assert_called_once_with()
+    mocked_store_result.assert_not_called()
+
+
+async def test_detection_run_user_data_mismatch_is_not_stored(
+    test_urls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A static detection run rejected for a key the browser run wrote to `user_data` doesn't train the predictor."""
+
+    class EmptyData(BaseModel):
+        model_config = ConfigDict(extra='forbid')
+
+    predictor = _SimpleRenderingTypePredictor()
+    mocked_store_result = Mock()
+    monkeypatch.setattr(predictor, 'store_result', mocked_store_result)
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(rendering_type_predictor=predictor)
+    mocked_handler = Mock()
+
+    @crawler.router.default_handler(user_data_model=EmptyData)
+    async def request_handler(context: AdaptivePlaywrightCrawlingContext, _user_data: EmptyData) -> None:
+        mocked_handler()
+        context.request.user_data['title'] = 'Test'
+
+    await crawler.run(test_urls[:1])
+
+    # Only the browser run gets to the handler.
+    mocked_handler.assert_called_once_with()
     mocked_store_result.assert_not_called()
 
 
@@ -1485,6 +1523,38 @@ async def test_static_throttled_error_without_backoff_falls_back_to_browser(test
     await crawler.run(test_urls[:1])
 
     assert [c.args[0] for c in rendering_types.call_args_list] == ['static', 'client only']
+
+
+async def test_static_user_data_mismatch_falls_back_to_browser(test_urls: list[str]) -> None:
+    """A request whose `user_data` only a browser hook completes is rejected in the static run, not in the browser."""
+
+    class ProductData(BaseModel):
+        price: float
+
+    crawler = AdaptivePlaywrightCrawler.with_beautifulsoup_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(
+            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
+        ),
+        max_request_retries=0,
+    )
+    prices = Mock()
+
+    @crawler.pre_navigation_hook(playwright_only=True)
+    async def set_price(context: AdaptivePlaywrightPreNavCrawlingContext) -> None:
+        context.request.user_data['price'] = 1
+
+    @crawler.router.default_handler(user_data_model=ProductData)
+    async def handler(_context: AdaptivePlaywrightCrawlingContext, user_data: ProductData) -> None:
+        prices(user_data.price)
+
+    # Added directly to the queue, since `run()` rejects a request without the price.
+    request_manager = await crawler.get_request_manager()
+    await request_manager.add_request(test_urls[0])
+    await crawler.run()
+
+    prices.assert_called_once_with(1)
+    assert crawler.statistics.state.http_only_request_handler_runs == 1
+    assert crawler.statistics.state.browser_request_handler_runs == 1
 
 
 @pytest.mark.parametrize(

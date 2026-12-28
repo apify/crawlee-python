@@ -66,6 +66,7 @@ from crawlee.errors import (
     RequestCollisionError,
     RequestHandlerError,
     RequestThrottledError,
+    RequestValidationError,
     RetryRequestError,
     SessionError,
     UserDefinedErrorHandlerError,
@@ -958,6 +959,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 raised it, once the requests in progress finish.
             PersistentRateLimitError: If a domain throttled by a `ThrottlingRequestManager` has rate-limited every
                 request for longer than the manager's `max_domain_stall` and no other requests are left.
+            RequestValidationError: If the `user_data` of one of the `requests` doesn't match the `user_data_model` of
+                its handler. The crawler doesn't start then.
         """
         # A crawler run from a request handler of another crawler isn't part of that request's storage transaction.
         with direct_storage_access():
@@ -1266,6 +1269,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 without a limit, zero cancels the requests still being added right away.
 
         Raises:
+            RequestValidationError: If the `user_data` of a request doesn't match the `user_data_model` of its handler.
+                No request is added then.
             RuntimeError: If it has to fetch a robots.txt file while a session pool passed to the crawler isn't entered.
         """
         allowed_requests = []
@@ -1274,6 +1279,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
         for request in requests:
             check_url = request.url if isinstance(request, Request) else request
             if await self._is_allowed_based_on_robots_txt_file(check_url):
+                self._validate_user_data(request)
                 allowed_requests.append(request)
             elif isinstance(request, Request):
                 skipped.append(request)
@@ -1675,13 +1681,17 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             context.request.state = RequestState.ERROR
             raise
 
-        # The router looks up the route after the navigation, so a missing route counts as a good use of the session,
-        # the same as a handled request. So does a navigation that downloads a file. Without the file, the response may
-        # be an error with an attachment header, which Chromium also reports as a download.
+        # The router looks up the route and validates the `user_data` after the navigation, so a request it rejects
+        # counts as a good use of the session, the same as a handled request. So does a navigation that downloads a
+        # file. Without the file, the response may be an error with an attachment header, which Chromium also reports as
+        # a download.
+        rejected_by_router = isinstance(error, MissingRouteError) or (
+            isinstance(error, RequestValidationError) and error._raised_by_router  # noqa: SLF001
+        )
         file_downloaded = isinstance(error, DownloadStartedError) and error.download is not None
 
         # A session error has already retired the session.
-        if isinstance(error, MissingRouteError) or file_downloaded:
+        if rejected_by_router or file_downloaded:
             context.session.mark_good()
         elif mark_session_bad and not isinstance(error, SessionError):
             context.session.mark_bad()
@@ -1873,6 +1883,9 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             dst_request.crawl_depth = origin.crawl_depth + 1
 
             if self._max_crawl_depth is None or dst_request.crawl_depth <= self._max_crawl_depth:
+                # An explicitly chosen queue can belong to another crawler, which has its own router.
+                if not (rq_id or rq_name or rq_alias):
+                    self._validate_user_data(dst_request)
                 context_aware_requests.append(dst_request)
 
         # The request succeeds only once every batch is added, so a batch that fails fails the request. The batches go
@@ -1882,6 +1895,12 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
             wait_time_between_batches=timedelta(0),
             wait_for_all_requests_to_be_added=True,
         )
+
+    def _validate_user_data(self, request: str | Request) -> None:
+        """Validate the `user_data` of a request that is being added to the request manager of the crawler."""
+        # Not `self.router`, which would create an empty router, and the `router` setter would then refuse the user's.
+        if self._router is not None:
+            self._router.validate_user_data(request)
 
     async def _commit_request_handler_result(
         self, context: BasicCrawlingContext, transaction: StorageTransaction

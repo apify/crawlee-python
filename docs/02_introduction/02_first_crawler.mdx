@@ -35,7 +35,7 @@ The requests are stored in a <ApiLink to="class/RequestQueue">`RequestQueue`</Ap
 
 In the request handler you tell the crawler what to do at each and every page it visits. You can use it to handle extraction of data from the page, processing the data, saving it, calling APIs, doing calculations and so on.
 
-The request handler is a user-defined function, invoked automatically by the crawler for each <ApiLink to="class/Request">`Request`</ApiLink> from the <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink>. It always receives a single argument - <ApiLink to="class/BasicCrawlingContext">`BasicCrawlingContext`</ApiLink> (or its descendants). Its properties change depending on the crawler class used, but it always includes the `request` property, which represents the currently crawled URL and related metadata.
+The request handler is a user-defined function, invoked automatically by the crawler for each <ApiLink to="class/Request">`Request`</ApiLink> from the <ApiLink to="class/RequestQueue">`RequestQueue`</ApiLink>. It receives a <ApiLink to="class/BasicCrawlingContext">`BasicCrawlingContext`</ApiLink> (or one of its descendants). The context's properties change depending on the crawler class used, but it always includes the `request` property, which represents the currently crawled URL and related metadata.
 
 ## Building a crawler
 
