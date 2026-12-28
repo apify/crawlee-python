@@ -1789,6 +1789,12 @@ A custom event manager that has to await something to start, such as a connectio
 
 `Event` now subclasses `enum.StrEnum`. Calling `str()` on a member or formatting it in an f-string returns its value, for example `'systemInfo'`. In v1, `str()` returned `'Event.SYSTEM_INFO'`, and so did an f-string on Python 3.11 and newer. Comparisons with plain strings work the same way as in v1.
 
+### Unused `Event` members are removed
+
+The `SESSION_RETIRED`, `BROWSER_LAUNCHED`, `BROWSER_RETIRED`, `BROWSER_CLOSED`, `PAGE_CREATED` and `PAGE_CLOSED` members of `Event` are removed. Crawlee never emitted these events, so a listener for one of them ran only if your own code emitted it. Remove such listeners and `emit()` calls from your code. To run code when a browser launches or a page opens or closes, use the [`BrowserPool` lifecycle hooks](../concepts/playwright-crawler#browser-pool-lifecycle-hooks).
+
+Every remaining event has a payload, so for an `event` that isn't a literal, `EventManager.on()` is now typed to take an `EventListener[EventData]`. In v1, it took an `EventListener[None]`. If you override `on()` with the v1 overloads, or pass it an `EventListener[None]`, change the annotation.
+
 ## Statistics and persisted state
 
 ### Persistence is on by default

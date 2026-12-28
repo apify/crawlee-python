@@ -365,8 +365,6 @@ Crawlee defines several built-in event types:
 - `EXIT` - Emitted when the crawler is exiting.
 - `STATUS_MESSAGE` - Provides status updates from crawlers, including a terminal one when a run finishes.
 
-Additional specialized events for browser and session management are also available.
-
 The whole process shares one event manager. It starts by itself on the first `on()` call in a running event loop and runs until the event loop shuts down. Event listeners can be either synchronous or asynchronous functions and are executed safely without blocking the main event loop.
 
 ```mermaid
