@@ -64,6 +64,8 @@ async def test_multiple_plugins_new_page_creation(server_url: URL) -> None:
         page_2 = await browser_pool.new_page()
         await page_2.page.goto(str(server_url / 'headers'))
         assert page_2.browser_type == 'firefox'
+        assert page_2.page.context.browser is not None
+        assert page_2.page.context.browser.browser_type.name == 'firefox'
         assert page_2.page.url == str(server_url / 'headers')
         assert '<html' in await page_2.page.content()  # there is some HTML content
 

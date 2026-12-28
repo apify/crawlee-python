@@ -27,7 +27,6 @@ def _make_controller(
     new_page_side_effect: object = None,
 ) -> Mock:
     controller = Mock(spec=BrowserController)
-    controller.AUTOMATION_LIBRARY = 'playwright'
     controller.is_browser_connected = is_connected
     controller.has_free_capacity = has_free_capacity
     controller.is_opening_pages = is_opening_pages
@@ -46,7 +45,6 @@ def _make_controller(
 
 def _make_plugin(controllers: Sequence[BrowserController | Mock]) -> Mock:
     plugin = Mock(spec=BrowserPlugin)
-    plugin.AUTOMATION_LIBRARY = 'playwright'
     plugin.browser_type = 'chromium'
     plugin.browser_new_context_options = {}
     plugin._persistent_profile = None
@@ -215,6 +213,21 @@ async def test_skips_and_retires_disconnected_browser() -> None:
         assert fresh_browser in pool.active_browsers
         crashed_browser.new_page.assert_awaited_once()
         fresh_browser.new_page.assert_awaited_once()
+
+
+async def test_browser_reused_only_by_its_plugin() -> None:
+    """Each plugin of the pool launches a browser of its own, and its later pages open in that browser."""
+    first_browser = _make_controller()
+    second_browser = _make_controller()
+    first_plugin = _make_plugin([first_browser])
+    second_plugin = _make_plugin([second_browser])
+
+    async with BrowserPool([first_plugin, second_plugin]) as pool:
+        for _ in range(4):
+            await pool.new_page()
+
+        assert first_browser.new_page.await_count == 2
+        assert second_browser.new_page.await_count == 2
 
 
 @pytest.mark.parametrize(

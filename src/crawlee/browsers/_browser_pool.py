@@ -77,12 +77,13 @@ class BrowserPool:
             retire_browser_after_page_count: The maximum number of processed pages after which the browser is considered
                 as retired.
             browser_per_proxy: If True, a page reuses only a browser that was opened with the same proxy URL (or with
-                no proxy, when the page has none). Otherwise a new browser is launched. By default any browser with
-                free capacity is reused, so with `use_incognito_pages=False` the proxy of the first page applies to
-                all later pages of that browser.
+                no proxy, when the page has none). Otherwise a new browser is launched. By default any browser of the
+                same plugin with free capacity is reused, so with `use_incognito_pages=False` the proxy of the first
+                page applies to all later pages of that browser.
         """
         self._plugins = plugins or [PlaywrightBrowserPlugin()]
         self._browser_per_proxy = browser_per_proxy
+        self._browser_plugins: dict[BrowserController, BrowserPlugin] = {}
         self._browser_proxy_urls = dict[BrowserController, str | None]()
         self._operation_timeout = operation_timeout
         self._browser_inactive_threshold = browser_inactive_threshold
@@ -276,6 +277,7 @@ class BrowserPool:
                     self._profile_owners.clear()
                     self._profile_locks.clear()
                     self._profile_pending.clear()
+                    self._browser_plugins.clear()
                     self._browser_proxy_urls.clear()
 
                     try:
@@ -414,9 +416,9 @@ class BrowserPool:
         browser_plugin: BrowserPlugin,
         proxy_url: str | None = None,
     ) -> BrowserController | None:
-        """Pick a connected browser with free capacity that matches the plugin (and proxy, if `browser_per_proxy`).
+        """Pick a connected browser of the plugin with free capacity (and the same proxy, if `browser_per_proxy`).
 
-        Any disconnected browser found along the way is retired. Browsers that own a fixed profile are skipped.
+        Any disconnected browser found along the way is retired.
         """
         for browser in list(self._active_browsers):
             if not browser.is_browser_connected:
@@ -424,9 +426,8 @@ class BrowserPool:
                 continue
 
             if (
-                browser not in self._profile_pending
+                self._browser_plugins[browser] is browser_plugin
                 and browser.has_free_capacity
-                and browser.AUTOMATION_LIBRARY == browser_plugin.AUTOMATION_LIBRARY
                 and self._matches_proxy(browser, proxy_url)
             ):
                 return browser
@@ -482,6 +483,7 @@ class BrowserPool:
         self._inactive_browsers.remove(browser)
         del self._profile_owners[profile]
         del self._profile_pending[browser]
+        self._browser_plugins.pop(browser, None)
         self._browser_proxy_urls.pop(browser, None)
 
     def _retire_browser(self, browser: BrowserController) -> None:
@@ -506,6 +508,7 @@ class BrowserPool:
                 logger.exception('Failed to close browser after post_launch_hook error.')
             raise
 
+        self._browser_plugins[browser] = plugin
         self._active_browsers.append(browser)
         return browser
 
@@ -540,6 +543,7 @@ class BrowserPool:
             if browser not in self._profile_pending and not browser.pages and not browser.is_opening_pages:
                 await browser.close()
                 self._inactive_browsers.remove(browser)
+                self._browser_plugins.pop(browser, None)
                 self._browser_proxy_urls.pop(browser, None)
 
     async def _stop_recurring_tasks(self) -> None:
