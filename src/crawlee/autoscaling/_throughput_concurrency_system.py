@@ -140,8 +140,8 @@ class ThroughputConcurrencySystem(ConcurrencySystem):
     `per_consumer` set, each crawler gets a search of its own and a fair share of `max_concurrency` instead.
 
     Each step waits for its tasks to finish, so on slow pages the system reaches a high concurrency later than
-    `ConcurrencySystem` does. Every completion counts as delivered work, so a target that answers faster by refusing
-    requests reads as one that can take more.
+    `ConcurrencySystem` does. Every completion counts as delivered work, so a target that refuses requests quickly, or
+    lets all of them time out, reads as one that can take more.
 
     Tune it by subclassing and overriding the class attributes below.
 
@@ -199,7 +199,11 @@ class ThroughputConcurrencySystem(ConcurrencySystem):
     """Members a window enrols before it closes."""
 
     patience_dead_times = 5.0
-    """Task durations a window may take to finish before it counts as a level the target cannot serve."""
+    """Task durations a window may take to finish before it counts as a level the target cannot serve.
+
+    The duration is that of the last level that finished, or the recent one if that's longer, and never less than an
+    autoscale interval.
+    """
 
     hold_cycles_at_peak = 6
     """Windows the system holds its centre for once the two levels tie at the narrowest spread. Zero never holds."""
@@ -342,10 +346,9 @@ class ThroughputConcurrencySystem(ConcurrencySystem):
     def _clamp_desired_concurrency(self) -> None:
         if self._per_consumer:
             self._share_budget()
-        for controller in self._controllers.values():
-            controller.desired_concurrency = min(
-                max(controller.desired_concurrency, self._min_concurrency), controller.bound
-            )
+        else:
+            for controller in self._controllers.values():
+                controller.clamp()
         self._sync_desired_concurrency()
 
     @override
@@ -474,12 +477,17 @@ class _ThroughputController:
         return self._concurrency_for(self._phase, bound=self._system.max_concurrency)
 
     def limit_to(self, share: int) -> None:
-        """Bound this controller by its share of the budget, cutting its desired concurrency at once if it is above."""
+        """Bound this controller by its share of the budget, clamping its desired concurrency at once."""
         self._share = share
-        if self.desired_concurrency > share:
-            self.desired_concurrency = share
-            # A drop leaves no raise to undo, as in `_set_desired_concurrency`.
+        self.clamp()
+
+    def clamp(self) -> None:
+        """Bring the desired concurrency inside the system's bounds and this controller's share."""
+        clamped = min(max(self.desired_concurrency, self._system.min_concurrency), self.bound)
+        if self._concurrency_before_raise is not None and clamped <= self._concurrency_before_raise:
+            # A cut down to the level before the raise leaves no raise to undo.
             self._concurrency_before_raise = None
+        self.desired_concurrency = clamped
 
     def restart(self) -> None:
         """Settle the desired concurrency from now, dropping any window left open."""
@@ -509,7 +517,10 @@ class _ThroughputController:
 
     @property
     def _patience_unit(self) -> float:
-        """Seconds patience is counted in: the median task duration of the last level read, else the recent one."""
+        """Least seconds patience is counted in: the duration of the last level that finished, else the recent one.
+
+        It is never less than a tick. A window that runs out of patience raises it to a longer recent duration.
+        """
         if math.isinf(self._dead_time_at_move) and self._dead_time is not None:
             return max(self._dead_time, self._tick)
         return self._dead_time_at_move
@@ -553,7 +564,8 @@ class _ThroughputController:
         elif new_concurrency < self.desired_concurrency:
             self._concurrency_before_raise = None
         self.desired_concurrency = new_concurrency
-        # Past the knee recent durations are the congested ones, so patience comes from the last level that finished.
+        # Past the knee recent durations are the congested ones, so the settle time and the least patience come from the
+        # last level that finished.
         fallback = self._dead_time if self._dead_time is not None else float('inf')
         self._dead_time_at_move = max(self._reference_duration or fallback, self._tick)
 
@@ -627,6 +639,7 @@ class _ThroughputController:
         self._enrolling = None
         self._window = None
         self._concurrency_before_raise = None
+        previous_concurrency = self.desired_concurrency
         if cut_to is not None:
             # A raise recorded before `min_concurrency` was raised may sit below the new minimum.
             self.desired_concurrency = max(self._system.min_concurrency, cut_to)
@@ -634,8 +647,9 @@ class _ThroughputController:
             step = math.ceil(self._scale_down_step_ratio * self.desired_concurrency)
             self.desired_concurrency = max(self._system.min_concurrency, self.desired_concurrency - step)
 
-        reason = 'right after a raise, undoing it' if cut_to is not None else 'cutting by the parent step'
-        logger.debug('Machine overloaded %s; concurrency is now %s', reason, self.desired_concurrency)
+        if self.desired_concurrency < previous_concurrency:
+            reason = 'right after a raise, undoing it' if cut_to is not None else 'cutting by the parent step'
+            logger.debug('Machine overloaded %s; concurrency is now %s', reason, self.desired_concurrency)
 
         # The cut level becomes the lower level of the next cycle, so a burst is cut at the parent's pace. Near the
         # floor the centre sits a task above it, since the lower level is always at least a task below the centre.
@@ -692,13 +706,18 @@ class _ThroughputController:
         if window is None:
             return
 
-        median = window.median(now)
+        # While a running member can still change the median, the most it can be stands in for it.
+        median = window.median(now) or window.median_ceiling()
+        recent = self._dead_time or 0.0
         if self._finished(window):
             rate = self._rate(window)
             self._reference_duration = median or self._reference_duration
         elif (bound := self._losing_bound(window, now)) is not None:
             rate = bound
-        elif now - self._stage_since > self._system.patience_dead_times * self._patience_unit:
+        elif now - self._stage_since > self._system.patience_dead_times * max(self._patience_unit, recent):
+            # Patience follows the recent task duration up, so tasks that slowed down for good still get measured. That
+            # duration then stays the least one until a level finishes.
+            self._reference_duration = max(self._reference_duration, recent)
             rate = 0.0
         else:
             return
@@ -711,7 +730,7 @@ class _ThroughputController:
         wanted = self._desired_ratio * self.desired_concurrency
         self._filled = window.concurrency >= wanted and self._current_concurrency() >= wanted
 
-        self._read(rate, median if median is not None else window.median_ceiling())
+        self._read(rate, median)
         # The level this window measured has run without the machine objecting, so it no longer needs undoing.
         self._concurrency_before_raise = None
         self._set_desired_concurrency()
