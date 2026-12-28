@@ -371,6 +371,7 @@ async def test_drop_before_and_after_use_clears_state_without_reregistering_list
         service_locator.set_event_manager(event_manager)
 
         initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        state_key = f'CRAWLEE_REQUEST_QUEUE_STATE_{initial_rq.id}'
         await initial_rq.add_request('https://example.com/stale')
         await initial_rq._backend._state.teardown()
         service_locator.storage_instance_manager.clear_cache()
@@ -378,6 +379,8 @@ async def test_drop_before_and_after_use_clears_state_without_reregistering_list
         # Drop before first use: next call must not load stale state or register a listener.
         reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
         await reopened.drop()
+        kvs = await KeyValueStore.open(storage_backend=storage_backend, configuration=config)
+        assert await kvs.get_value(state_key) is None
         assert await reopened.fetch_next_request() is None
         assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
 
@@ -389,6 +392,72 @@ async def test_drop_before_and_after_use_clears_state_without_reregistering_list
         await used_rq.drop()
         assert await used_rq._backend.is_finished() is True
         assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+
+async def test_purge_before_use_clears_persisted_state_without_listener(tmp_path: Path) -> None:
+    """Explicit purge() on an unused RQ clears persisted state even when purge_on_start=False."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        state_key = f'CRAWLEE_REQUEST_QUEUE_STATE_{initial_rq.id}'
+        await initial_rq.add_request('https://example.com/stale-purge')
+        await initial_rq._backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+
+        reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        await reopened._backend.purge()
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+        kvs = await KeyValueStore.open(storage_backend=storage_backend, configuration=config)
+        assert await kvs.get_value(state_key) is None
+        assert await reopened._backend.is_finished() is True
+        assert await reopened.fetch_next_request() is None
+
+
+async def test_drop_clears_cache_even_if_reset_store_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed reset_store() during drop() still clears the in-memory request cache."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        rq = await RequestQueue.open(name='drop-fail-rq', storage_backend=storage_backend, configuration=config)
+        await rq.add_request('https://example.com/cached')
+        monkeypatch.setattr(rq._backend._state, 'reset_store', AsyncMock(side_effect=RuntimeError('store down')))
+
+        with pytest.raises(RuntimeError, match='store down'):
+            await rq.drop()
+
+        assert await rq.fetch_next_request() is None
+
+
+async def test_purge_unused_keeps_files_if_reset_store_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On an unused RQ, purge() clears persisted state before unlinking request files."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        await initial_rq.add_request('https://example.com/keep-me')
+        await initial_rq._backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+
+        reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        before_files = await reopened._backend._get_request_files(reopened._backend.path_to_rq)
+        assert len(before_files) == 1
+        monkeypatch.setattr(reopened._backend._state, 'reset_store', AsyncMock(side_effect=RuntimeError('store down')))
+
+        with pytest.raises(RuntimeError, match='store down'):
+            await reopened._backend.purge()
+
+        after_files = await reopened._backend._get_request_files(reopened._backend.path_to_rq)
+        assert after_files == before_files
 
 
 async def test_purge_on_start_registers_no_listener_and_clears_stale_state(tmp_path: Path) -> None:

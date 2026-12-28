@@ -301,36 +301,47 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
             if self.path_to_rq.exists():
                 await asyncio.to_thread(shutil.rmtree, self.path_to_rq)
 
-            # Clear recoverable state and prevent future calls from reloading old records or re-registering listeners.
+            # Clear recoverable state and request cache before awaiting I/O so even if reset_store()
+            # raises after files are deleted, future calls cannot reload old records or return cached requests.
             self._dropped = True
-            self._needs_discovery = False
             self._state.reset()
-            await self._state.teardown()
-            await self._state.reset_store()
             self._request_cache.clear()
             self._request_cache_needs_refresh = True
-
-            # Invalidate is_empty cache.
             self._is_empty_cache = None
+            await self._state.teardown()
+            await self._state.reset_store()
 
     @override
     async def purge(self) -> None:
         async with self._lock:
-            request_files = await self._get_request_files(self.path_to_rq)
-
-            for file_path in request_files:
-                await asyncio.to_thread(file_path.unlink, missing_ok=True)
-
-            # Reset in-memory state immediately after deleting files so a failed store write cannot leave stale items.
-            self._needs_discovery = False
-            self._state.reset()
-            self._request_cache.clear()
-            self._request_cache_needs_refresh = True
-
             if self._state.is_initialized:
+                request_files = await self._get_request_files(self.path_to_rq)
+                for file_path in request_files:
+                    await asyncio.to_thread(file_path.unlink, missing_ok=True)
+
+                # Reset in-memory state immediately after deleting files so a failed persist cannot leave stale items
+                # for an already-initialized queue.
+                self._needs_discovery = False
+                self._state.reset()
+                self._request_cache.clear()
+                self._request_cache_needs_refresh = True
+                self._is_empty_cache = None
+
                 await self._state.persist_state()
             else:
+                # Clear the persisted record before deleting files so a failed or cancelled clear on an unused queue
+                # cannot leave a stale record to be loaded over empty state on the next call.
                 await self._state.reset_store()
+
+                request_files = await self._get_request_files(self.path_to_rq)
+                for file_path in request_files:
+                    await asyncio.to_thread(file_path.unlink, missing_ok=True)
+
+                self._needs_discovery = False
+                self._state.reset()
+                self._request_cache.clear()
+                self._request_cache_needs_refresh = True
+                self._is_empty_cache = None
 
             await self._update_metadata(
                 update_modified_at=True,
@@ -340,9 +351,6 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
                 new_handled_request_count=0,
                 new_total_request_count=0,
             )
-
-            # Invalidate is_empty cache.
-            self._is_empty_cache = None
 
     @override
     async def add_batch_of_requests(
