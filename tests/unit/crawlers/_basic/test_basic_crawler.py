@@ -1165,6 +1165,147 @@ async def test_cleanup_error_retries_request() -> None:
     mark_bad_mock.assert_not_called()
 
 
+async def test_cleanup_order_after_error() -> None:
+    """After an error, the middleware cleanups run after the error handling and before the deferred cleanups."""
+    calls = list[str]()
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        context.register_deferred_cleanup(AsyncMock(side_effect=lambda: calls.append('deferred_cleanup')))
+        yield context
+        calls.append('middleware_cleanup')
+
+    crawler = BasicCrawler(
+        configure_logging=False, max_request_retries=0, _context_pipeline=ContextPipeline().compose(step)
+    )
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    crawler.failed_request_handler(AsyncMock(side_effect=lambda *_: calls.append('failed_request_handler')))
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert calls == ['failed_request_handler', 'middleware_cleanup', 'deferred_cleanup']
+
+
+async def test_critical_cleanup_after_handled_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A `CriticalError` from a cleanup ends the crawl without reclaiming a request that waits for its retry again."""
+    critical_error = CriticalError('Out of credits')
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise critical_error
+
+    crawler = BasicCrawler(configure_logging=False, _context_pipeline=ContextPipeline().compose(step))
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    error_handler = AsyncMock()
+    crawler.error_handler(error_handler)
+    request_manager = await crawler.get_request_manager()
+    reclaim_mock = AsyncMock(side_effect=request_manager.reclaim_request)
+    monkeypatch.setattr(request_manager, 'reclaim_request', reclaim_mock)
+
+    with pytest.raises(CriticalError) as exc_info:
+        await crawler.run(['https://a.placeholder.com'])
+
+    assert exc_info.value is critical_error
+    assert critical_error.__context__ is None
+    error_handler.assert_awaited_once()
+    reclaim_mock.assert_awaited_once()
+    # Logged when the cleanup error fails the run.
+    assert any(message.startswith('A critical error in https://a.placeholder.com') for message in caplog.messages)
+
+
+@pytest.mark.parametrize(
+    ('handler_error', 'expected_error'),
+    [
+        pytest.param(RuntimeError('Crash in error handler'), UserDefinedErrorHandlerError, id='error'),
+        pytest.param(PersistentRateLimitError('Crash in error handler'), PersistentRateLimitError, id='critical-error'),
+    ],
+)
+async def test_critical_cleanup_after_failed_error_handler(
+    handler_error: Exception, expected_error: type[Exception], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A `CriticalError` from a cleanup is only logged when the error handler has raised an error."""
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise CriticalError('Out of credits')
+
+    crawler = BasicCrawler(configure_logging=False, _context_pipeline=ContextPipeline().compose(step))
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    crawler.error_handler(AsyncMock(side_effect=handler_error))
+
+    with pytest.raises(expected_error):
+        await crawler.run(['https://a.placeholder.com'])
+
+    assert 'Failed to clean up a middleware for the request https://a.placeholder.com' in caplog.messages
+
+
+async def test_critical_cleanup_after_swallowed_cancellation(caplog: pytest.LogCaptureFixture) -> None:
+    """A `CriticalError` from a cleanup fails the run also when an error handler has swallowed a cancellation."""
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        raise CriticalError('Out of credits')
+
+    async def swallow_cancellation(_context: BasicCrawlingContext, _error: Exception) -> None:
+        task = asyncio.current_task()
+        if task is not None:
+            task.cancel()
+        with suppress(asyncio.CancelledError):
+            await asyncio.sleep(0)
+
+    crawler = BasicCrawler(configure_logging=False, _context_pipeline=ContextPipeline().compose(step))
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    crawler.error_handler(swallow_cancellation)
+
+    with pytest.raises(CriticalError, match='Out of credits'):
+        await crawler.run(['https://a.placeholder.com'])
+
+    # Logged when the cleanup error fails the run.
+    assert any(message.startswith('A critical error in https://a.placeholder.com') for message in caplog.messages)
+
+
+async def test_second_yield_after_handled_error_ends_crawl() -> None:
+    """A middleware that yields twice ends the crawl, also when the error of its request is handled already."""
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        yield context
+
+    crawler = BasicCrawler(configure_logging=False, _context_pipeline=ContextPipeline().compose(step))
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+    error_handler = AsyncMock()
+    crawler.error_handler(error_handler)
+
+    with pytest.raises(RuntimeError, match='The middleware yielded more than once'):
+        await crawler.run(['https://a.placeholder.com'])
+
+    error_handler.assert_awaited_once()
+
+
+async def test_cancelled_pipeline_cleanup_runs_deferred_cleanup() -> None:
+    """The deferred cleanups run after a cancellation in the middleware cleanup of a failed request."""
+    deferred_cleanup = AsyncMock()
+
+    async def step(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        context.register_deferred_cleanup(deferred_cleanup)
+        yield context
+        task = asyncio.current_task()
+        # Only the first attempt is cancelled, so that a retry could finish the crawl.
+        if task is not None and not deferred_cleanup.await_count:
+            task.cancel()
+            await asyncio.sleep(0)
+
+    crawler = BasicCrawler(
+        configure_logging=False, max_request_retries=0, _context_pipeline=ContextPipeline().compose(step)
+    )
+    crawler.router.default_handler(AsyncMock(side_effect=RuntimeError('Arbitrary crash for testing purposes')))
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    deferred_cleanup.assert_awaited_once_with()
+
+
 async def test_commit_timeout_retries_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1569,18 +1710,26 @@ async def test_cancelled_task_keeps_run_going() -> None:
     ],
 )
 async def test_failed_run_starts_no_new_request(max_request_retries: int, crashing_hook: str) -> None:
-    """An error that ends the run starts no new request while the deferred cleanup of the failed one still runs."""
-    crawler = BasicCrawler(
-        configure_logging=False,
-        max_request_retries=max_request_retries,
-        concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2),
-    )
+    """An error that ends the run starts no new request while the cleanups of the failed one still run."""
     started_urls = list[str]()
 
     async def close_page() -> None:
         await asyncio.sleep(0.5)
 
     cleanup = AsyncMock(side_effect=close_page)
+    middleware_cleanup = AsyncMock(side_effect=close_page)
+
+    async def middleware(context: BasicCrawlingContext) -> AsyncGenerator[BasicCrawlingContext, None]:
+        yield context
+        if context.request.url == 'https://a.placeholder.com':
+            await middleware_cleanup()
+
+    crawler = BasicCrawler(
+        configure_logging=False,
+        max_request_retries=max_request_retries,
+        concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2),
+        _context_pipeline=ContextPipeline().compose(middleware),
+    )
 
     @crawler.router.default_handler
     async def handler(context: BasicCrawlingContext) -> None:
@@ -1597,6 +1746,7 @@ async def test_failed_run_starts_no_new_request(max_request_retries: int, crashi
     with pytest.raises(UserDefinedErrorHandlerError):
         await crawler.run([f'https://{name}.placeholder.com' for name in 'abcdef'])
 
+    middleware_cleanup.assert_awaited_once()
     cleanup.assert_awaited_once()
     assert set(started_urls) <= {'https://a.placeholder.com', 'https://b.placeholder.com'}
 

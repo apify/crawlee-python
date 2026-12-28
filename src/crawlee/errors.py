@@ -161,7 +161,7 @@ class RequestHandlerError(Exception, Generic[TCrawlingContext]):
 class ContextPipelineInitializationError(Exception):
     """Wraps an exception thrown in the initialization step of a context pipeline middleware.
 
-    We may not have the complete context at this point, so only `BasicCrawlingContext` is provided.
+    We may not have the complete context at this point, so `crawling_context` is the one that the middleware got.
     """
 
     def __init__(self, wrapped_exception: Exception, crawling_context: BasicCrawlingContext) -> None:

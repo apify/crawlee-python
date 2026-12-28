@@ -85,6 +85,16 @@ Crawlee provides error handling mechanisms to manage request processing failures
 
 The error handler executes when exceptions occur during request processing, before any retry attempts. This handler receives the error context and can implement custom recovery logic, modify request parameters, or determine whether the request should be retried. Error handlers enable control over failure scenarios and allow applications to implement error recovery strategies.
 
+The context depends on the step that failed:
+
+- After an error in the request handler, it's the full context of the crawler.
+- After an error before the request handler, it has only what the crawler had prepared by then. After an error status code, <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink> passes a context with `page` and `response`, but no `enqueue_links`, and HTTP crawlers pass one with `http_response`. After a failed navigation, the context of `PlaywrightCrawler` has a `page` but no `response`.
+- After an error in storing the results of the request handler, it's a plain <ApiLink to="class/BasicCrawlingContext">`BasicCrawlingContext`</ApiLink>.
+
+To find out what you got, use `isinstance` with a context class such as <ApiLink to="class/PlaywrightPostNavCrawlingContext">`PlaywrightPostNavCrawlingContext`</ApiLink> or <ApiLink to="class/HttpCrawlingContext">`HttpCrawlingContext`</ApiLink>. The page and the HTTP response stay open until the error handler finishes. The failed request handler gets the same context.
+
+<ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink> passes the context of the sub crawler that ran the request handler, such as <ApiLink to="class/PlaywrightCrawlingContext">`PlaywrightCrawlingContext`</ApiLink>. After a timeout of the request handler or an error before it, it passes a plain `BasicCrawlingContext`.
+
 <RunnableCodeBlock className="language-python" language="python">
     {ErrorHandler}
 </RunnableCodeBlock>

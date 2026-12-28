@@ -1,3 +1,4 @@
+import asyncio
 import traceback
 from contextvars import copy_context
 from pathlib import Path
@@ -198,6 +199,19 @@ async def test_statistics_reset_keeps_error_snapshots(monkeypatch: pytest.Monkey
 
     assert statistics.error_tracker.total == 1
     assert capture_snapshot.await_count == 2
+
+
+async def test_stray_cancellation_drops_snapshot(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A snapshot that raises a `CancelledError`, although nothing cancelled the task, is only logged."""
+    monkeypatch.setattr(ErrorSnapshotter, 'capture_snapshot', AsyncMock(side_effect=asyncio.CancelledError))
+    error_tracker = ErrorTracker(save_error_snapshots=True)
+
+    await error_tracker.add(ValueError('Some value error'), context=Mock())
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages == ['Error when trying to collect error snapshot for exception: Some value error']
 
 
 async def test_snapshot_store_taken_at_creation() -> None:

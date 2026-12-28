@@ -7,15 +7,20 @@ from unittest.mock import ANY, AsyncMock, Mock, call
 
 import pytest
 
+from crawlee.configuration import Configuration
 from crawlee.crawlers import HttpCrawler, HttpCrawlingContext
 from crawlee.errors import HttpClientStatusCodeError, NonRetryableError, SessionError
 from crawlee.http_clients import HttpResponse, IHttpClient
 from crawlee.request_loaders import RateLimitedSignal, RequestList, RequestManagerTandem
 from crawlee.sessions import Session, SessionPool
+from crawlee.statistics import Statistics
+from crawlee.statistics._error_tracker import ErrorTracker
 from tests._utils import PlainHttpClient, open_throttler_held_until_reclaim
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from crawlee.crawlers import BasicCrawlingContext
 
 
 @pytest.fixture
@@ -310,6 +315,63 @@ async def test_session_error_handlers_get_crawler_context() -> None:
 
     assert isinstance(error_handler.call_args.args[0], HttpCrawlingContext)
     assert isinstance(failed_request_handler.call_args.args[0], HttpCrawlingContext)
+
+
+async def test_error_handlers_get_open_response() -> None:
+    """After an error status code, both error handlers get a context with the response, which is still open."""
+    url = 'https://a.placeholder.com'
+    responses = [mock_response(500, url) for _ in range(2)]
+    http_client = AsyncMock(spec=IHttpClient, active=True)
+    http_client.send_request.side_effect = responses
+    crawler = HttpCrawler(http_client=http_client, max_request_retries=1)
+    handler_call = Mock()
+
+    async def record_call(context: BasicCrawlingContext, _error: Exception) -> None:
+        response = cast('HttpCrawlingContext', context).http_response
+        handler_call(response, closed=cast('Mock', response).aclose.called)
+
+    crawler.error_handler(record_call)
+    crawler.failed_request_handler(record_call)
+
+    await crawler.run([url])
+
+    assert handler_call.call_args_list == [call(response, closed=False) for response in responses]
+
+
+@pytest.mark.parametrize(
+    ('snapshot_timeout', 'internal_timeout', 'expected_timeout'),
+    [
+        pytest.param(timedelta(milliseconds=100), timedelta(seconds=5), 0.1, id='snapshot-timeout'),
+        pytest.param(timedelta(minutes=1), timedelta(seconds=2), 1.0, id='half-of-internal-timeout'),
+    ],
+)
+async def test_hung_error_body_fails_request(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    snapshot_timeout: timedelta,
+    internal_timeout: timedelta,
+    expected_timeout: float,
+) -> None:
+    """An error response whose body never arrives fails its request once the error snapshot is given up."""
+    url = 'https://a.placeholder.com'
+    response = mock_response(500, url)
+    response.read.side_effect = asyncio.Event().wait
+    http_client = AsyncMock(spec=IHttpClient, active=True)
+    http_client.send_request.return_value = response
+    monkeypatch.setattr(ErrorTracker, '_SNAPSHOT_TIMEOUT', snapshot_timeout)
+    crawler = HttpCrawler(
+        configure_logging=False,
+        http_client=http_client,
+        configuration=Configuration(internal_timeout=internal_timeout),
+        max_request_retries=0,
+        statistics=Statistics.with_default_state(save_error_snapshots=True),
+    )
+
+    stats = await crawler.run([url])
+
+    assert stats.requests_failed == 1
+    response.read.assert_awaited_once()
+    assert f'Capturing the snapshot timed out after {expected_timeout} seconds' in caplog.text
 
 
 def test_lock_time_counts_navigation() -> None:

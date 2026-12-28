@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from typing_extensions import TypeVar
 
@@ -120,6 +120,8 @@ class FileDownloadCrawler(AbstractHttpCrawler[FileDownloadCrawlingContext, bytes
             .compose(self._manage_shared_navigation_timeout)
             .compose(self._execute_pre_navigation_hooks)
             .compose(self._make_http_request)
+            # Right after the request, since a snapshot of an `HttpCrawlingContext` would read the whole file.
+            .compose(self._to_file_download_crawling_context)
             .compose(self._execute_post_navigation_hooks)
             .compose(self._handle_status_code_response)
         )
@@ -128,7 +130,8 @@ class FileDownloadCrawler(AbstractHttpCrawler[FileDownloadCrawlingContext, bytes
         if not self._stream_response_body:
             pipeline = pipeline.compose(self._read_http_response)
 
-        return pipeline.compose(self._to_file_download_crawling_context)
+        # The steps after the conversion pass on the context they get.
+        return cast('ContextPipeline[FileDownloadCrawlingContext]', pipeline)
 
     async def _to_file_download_crawling_context(
         self, context: HttpCrawlingContext

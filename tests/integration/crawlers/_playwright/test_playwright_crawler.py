@@ -7,6 +7,7 @@ import logging
 import re
 import sys
 from datetime import timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest import mock
 from unittest.mock import AsyncMock, Mock
@@ -26,8 +27,11 @@ from crawlee import (
 )
 from crawlee.browsers import BrowserPool, PlaywrightBrowserPlugin
 from crawlee.crawlers import (
+    BasicCrawlingContext,
     PlaywrightCrawler,
     PlaywrightCrawlingContext,
+    PlaywrightPostNavCrawlingContext,
+    PlaywrightPreNavCrawlingContext,
 )
 from crawlee.errors import ProxyError, SessionError
 from crawlee.fingerprint_suite import (
@@ -49,19 +53,13 @@ from tests._utils import open_throttler_held_until_reclaim
 from tests.integration.server_endpoints import GENERIC_RESPONSE, HELLO_WORLD
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
+    from playwright.async_api import Page
     from playwright.async_api import Request as PlaywrightRequest
     from yarl import URL
 
     from crawlee._request import RequestOptions
     from crawlee._types import HttpMethod, HttpPayload
     from crawlee.browsers._types import BrowserType
-    from crawlee.crawlers import (
-        BasicCrawlingContext,
-        PlaywrightPostNavCrawlingContext,
-        PlaywrightPreNavCrawlingContext,
-    )
 
 
 @pytest.mark.parametrize(
@@ -1923,8 +1921,8 @@ async def test_error_handler_can_access_page(server_url: URL) -> None:
     await crawler.run([str(server_url / 'hello-world')])
 
     # Each handler records page content only when it received a `PlaywrightCrawlingContext`. On CI (notably Windows
-    # under `xdist` load) navigation can spuriously fail with `net::ERR_NO_BUFFER_SPACE` before the page is created,
-    # yielding a `BasicCrawlingContext` that never reached the page.
+    # under `xdist` load) navigation can spuriously fail with `net::ERR_NO_BUFFER_SPACE`, yielding a
+    # `PlaywrightPreNavCrawlingContext` whose page never loaded the URL.
     #
     # The error handler runs on every retry, so at least one attempt must have reached the page, and every attempt that
     # did must expose its HTML.
@@ -1932,6 +1930,106 @@ async def test_error_handler_can_access_page(server_url: URL) -> None:
     # The failed-request handler runs only on the final attempt, which may itself be a non-navigated one, so an empty
     # result is legitimate here. Any content it did record must still be the page HTML.
     assert set(failed_handler_calls) <= {HELLO_WORLD.decode()}
+
+
+@pytest.mark.parametrize(
+    ('failure', 'expected_context', 'expected_status'),
+    [
+        pytest.param('hook', PlaywrightPreNavCrawlingContext, None, id='pre-navigation-hook'),
+        pytest.param('navigation', PlaywrightPreNavCrawlingContext, None, id='failed-navigation'),
+        pytest.param('status-code', PlaywrightPostNavCrawlingContext, 500, id='error-status-code'),
+        pytest.param('request-handler', PlaywrightCrawlingContext, 200, id='request-handler'),
+        pytest.param('commit', BasicCrawlingContext, None, id='commit'),
+    ],
+)
+async def test_error_handler_context_by_failure(
+    server_url: URL,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    expected_context: type[BasicCrawlingContext],
+    expected_status: int | None,
+) -> None:
+    """The error handler gets the context of the failed step, and its `send_request` works."""
+    crawler = PlaywrightCrawler(max_request_retries=1)
+    crawler.router.default_handler(
+        AsyncMock(side_effect=RuntimeError('Intentional crash') if failure == 'request-handler' else None)
+    )
+    if failure == 'commit':
+        monkeypatch.setattr(
+            crawler, '_commit_request_handler_result', AsyncMock(side_effect=RuntimeError('Storage failed'))
+        )
+    handler_call = Mock()
+
+    @crawler.error_handler
+    async def error_handler(context: BasicCrawlingContext, _error: Exception) -> None:
+        response = await context.send_request(str(server_url / 'hello-world'))
+        page_status = context.response.status if isinstance(context, PlaywrightPostNavCrawlingContext) else None
+        page_closed = context.page.is_closed() if isinstance(context, PlaywrightPreNavCrawlingContext) else False
+        handler_call(type(context), page_status, page_closed=page_closed, body=await response.read())
+
+    if failure == 'hook':
+        crawler.pre_navigation_hook(AsyncMock(side_effect=[RuntimeError('Intentional crash'), None]))
+
+    url = server_url / ('status/500' if failure == 'status-code' else 'hello-world')
+    if failure == 'navigation':
+
+        @crawler.pre_navigation_hook
+        async def abort_navigation(context: PlaywrightPreNavCrawlingContext) -> None:
+            await context.page.route(str(url), lambda route: route.abort())
+
+    await crawler.run([str(url)])
+
+    handler_call.assert_called_once_with(expected_context, expected_status, page_closed=False, body=HELLO_WORLD)
+
+
+async def test_failed_pre_nav_hook_closes_page(server_url: URL) -> None:
+    """The page of a failed pre-navigation hook is closed after the deferred cleanups that the hook registered."""
+    pages: list[Page] = []
+    cleanup_call = Mock()
+
+    async with BrowserPool() as browser_pool:
+        crawler = PlaywrightCrawler(browser_pool=browser_pool, max_request_retries=0)
+        crawler.router.default_handler(AsyncMock())
+
+        @crawler.pre_navigation_hook
+        async def failing_hook(context: PlaywrightPreNavCrawlingContext) -> None:
+            pages.append(context.page)
+
+            async def cleanup() -> None:
+                cleanup_call(page_closed=context.page.is_closed())
+
+            context.register_deferred_cleanup(cleanup)
+            raise RuntimeError('Intentional crash')
+
+        await crawler.run([str(server_url)])
+
+        cleanup_call.assert_called_once_with(page_closed=False)
+        assert [page.is_closed() for page in pages] == [True]
+
+
+@pytest.mark.parametrize(
+    ('path', 'expected_suffixes'),
+    [
+        pytest.param('hello-world', set[str](), id='failed-navigation'),
+        pytest.param('status/500', {'.html', '.jpg'}, id='error-status-code'),
+    ],
+)
+async def test_error_snapshot_needs_response(server_url: URL, path: str, expected_suffixes: set[str]) -> None:
+    """A page that got a response with an error status code has an error snapshot, and one with no response has none."""
+    crawler = PlaywrightCrawler(
+        statistics=Statistics.with_default_state(save_error_snapshots=True), max_request_retries=0
+    )
+
+    @crawler.pre_navigation_hook
+    async def abort_navigation(context: PlaywrightPreNavCrawlingContext) -> None:
+        await context.page.route('**/hello-world', lambda route: route.abort())
+
+    stats = await crawler.run([str(server_url / path)])
+
+    kvs = await crawler.get_key_value_store()
+    snapshot_keys = [key_info.key async for key_info in kvs.iterate_keys() if 'ERROR_SNAPSHOT' in key_info.key]
+    assert stats.requests_failed == 1
+    assert {Path(key).suffix for key in snapshot_keys} == expected_suffixes
 
 
 async def test_throttled_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
