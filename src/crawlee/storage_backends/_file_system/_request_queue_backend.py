@@ -314,34 +314,26 @@ class FileSystemRequestQueueBackend(RequestQueueBackend):
     @override
     async def purge(self) -> None:
         async with self._lock:
-            if self._state.is_initialized:
-                request_files = await self._get_request_files(self.path_to_rq)
-                for file_path in request_files:
-                    await asyncio.to_thread(file_path.unlink, missing_ok=True)
-
-                # Reset in-memory state immediately after deleting files so a failed persist cannot leave stale items
-                # for an already-initialized queue.
-                self._needs_discovery = False
-                self._state.reset()
-                self._request_cache.clear()
-                self._request_cache_needs_refresh = True
-                self._is_empty_cache = None
-
-                await self._state.persist_state()
-            else:
+            was_initialized = self._state.is_initialized
+            if not was_initialized:
                 # Clear the persisted record before deleting files so a failed or cancelled clear on an unused queue
                 # cannot leave a stale record to be loaded over empty state on the next call.
                 await self._state.reset_store()
 
-                request_files = await self._get_request_files(self.path_to_rq)
-                for file_path in request_files:
-                    await asyncio.to_thread(file_path.unlink, missing_ok=True)
+            request_files = await self._get_request_files(self.path_to_rq)
+            for file_path in request_files:
+                await asyncio.to_thread(file_path.unlink, missing_ok=True)
 
-                self._needs_discovery = False
-                self._state.reset()
-                self._request_cache.clear()
-                self._request_cache_needs_refresh = True
-                self._is_empty_cache = None
+            # Reset in-memory state immediately after deleting files so a failed persist cannot leave stale items
+            # for an already-initialized queue.
+            self._needs_discovery = False
+            self._state.reset()
+            self._request_cache.clear()
+            self._request_cache_needs_refresh = True
+            self._is_empty_cache = None
+
+            if was_initialized:
+                await self._state.persist_state()
 
             await self._update_metadata(
                 update_modified_at=True,

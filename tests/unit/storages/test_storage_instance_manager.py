@@ -2,7 +2,7 @@ import asyncio
 import gc
 import logging
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, Mock, patch
 from weakref import ref
 
@@ -14,6 +14,9 @@ from crawlee.events import Event, EventManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend, SqlStorageBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
 from crawlee.storages._base import Storage
+
+if TYPE_CHECKING:
+    from crawlee.storage_backends._file_system import FileSystemRequestQueueBackend
 
 
 @pytest.fixture(autouse=True)
@@ -324,7 +327,8 @@ async def test_open_fs_rq_by_id_then_alias_keeps_single_persist_state_listener(t
         await initial_rq.add_request('https://example.com/initial')
         assert len(event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})) == 1
 
-        await initial_rq._backend._state.teardown()
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
         service_locator.storage_instance_manager.clear_cache()
         assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
 
@@ -341,7 +345,8 @@ async def test_open_fs_rq_by_id_then_alias_keeps_single_persist_state_listener(t
         assert fetched.url == 'https://example.com/initial'
         assert len(event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})) == 1
 
-        await rq_by_id._backend._state.teardown()
+        rq_by_id_backend = cast('FileSystemRequestQueueBackend', rq_by_id._backend)
+        await rq_by_id_backend._state.teardown()
 
 
 async def test_failed_close_registration_leaves_no_fs_rq_listener(
@@ -373,7 +378,8 @@ async def test_drop_before_and_after_use_clears_state_without_reregistering_list
         initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
         state_key = f'CRAWLEE_REQUEST_QUEUE_STATE_{initial_rq.id}'
         await initial_rq.add_request('https://example.com/stale')
-        await initial_rq._backend._state.teardown()
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
         service_locator.storage_instance_manager.clear_cache()
 
         # Drop before first use: next call must not load stale state or register a listener.
@@ -405,7 +411,8 @@ async def test_purge_before_use_clears_persisted_state_without_listener(tmp_path
         initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
         state_key = f'CRAWLEE_REQUEST_QUEUE_STATE_{initial_rq.id}'
         await initial_rq.add_request('https://example.com/stale-purge')
-        await initial_rq._backend._state.teardown()
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
         service_locator.storage_instance_manager.clear_cache()
 
         reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
@@ -426,8 +433,15 @@ async def test_drop_clears_cache_even_if_reset_store_raises(tmp_path: Path, monk
         service_locator.set_event_manager(event_manager)
 
         rq = await RequestQueue.open(name='drop-fail-rq', storage_backend=storage_backend, configuration=config)
+        await rq.add_request('https://example.com/first')
         await rq.add_request('https://example.com/cached')
-        monkeypatch.setattr(rq._backend._state, 'reset_store', AsyncMock(side_effect=RuntimeError('store down')))
+        # First fetch populates _request_cache with the remaining request.
+        first = await rq.fetch_next_request()
+        assert first is not None
+        assert first.url == 'https://example.com/first'
+        rq_backend = cast('FileSystemRequestQueueBackend', rq._backend)
+        assert len(rq_backend._request_cache) > 0
+        monkeypatch.setattr(rq_backend._state, 'reset_store', AsyncMock(side_effect=RuntimeError('store down')))
 
         with pytest.raises(RuntimeError, match='store down'):
             await rq.drop()
@@ -445,18 +459,20 @@ async def test_purge_unused_keeps_files_if_reset_store_raises(tmp_path: Path, mo
 
         initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
         await initial_rq.add_request('https://example.com/keep-me')
-        await initial_rq._backend._state.teardown()
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
         service_locator.storage_instance_manager.clear_cache()
 
         reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
-        before_files = await reopened._backend._get_request_files(reopened._backend.path_to_rq)
+        reopened_backend = cast('FileSystemRequestQueueBackend', reopened._backend)
+        before_files = await reopened_backend._get_request_files(reopened_backend.path_to_rq)
         assert len(before_files) == 1
-        monkeypatch.setattr(reopened._backend._state, 'reset_store', AsyncMock(side_effect=RuntimeError('store down')))
+        monkeypatch.setattr(reopened_backend._state, 'reset_store', AsyncMock(side_effect=RuntimeError('store down')))
 
         with pytest.raises(RuntimeError, match='store down'):
             await reopened._backend.purge()
 
-        after_files = await reopened._backend._get_request_files(reopened._backend.path_to_rq)
+        after_files = await reopened_backend._get_request_files(reopened_backend.path_to_rq)
         assert after_files == before_files
 
 
@@ -470,11 +486,13 @@ async def test_purge_on_start_registers_no_listener_and_clears_stale_state(tmp_p
         initial_config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
         initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=initial_config)
         await initial_rq.add_request('https://example.com/old')
-        await initial_rq._backend._state.teardown()
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
         service_locator.storage_instance_manager.clear_cache()
 
         purged_config = Configuration(purge_on_start=True, storage_dir=str(tmp_path))
         purged_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=purged_config)
         assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
         assert await purged_rq._backend.is_finished() is True
-        await purged_rq._backend._state.teardown()
+        purged_backend = cast('FileSystemRequestQueueBackend', purged_rq._backend)
+        await purged_backend._state.teardown()
