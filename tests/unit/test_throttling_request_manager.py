@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -342,6 +342,78 @@ async def test_add_requests_routes_mixed_domains(
     # Sub-manager gets the listed domain request.
     assert THROTTLED_DOMAIN in manager._sub_managers
     assert await manager._sub_managers[THROTTLED_DOMAIN].get_total_count() == 1
+
+
+@pytest.mark.parametrize(
+    'deferred',
+    [
+        pytest.param(False, id='added-right-away'),
+        pytest.param(True, id='deferred'),
+    ],
+)
+async def test_max_new_spans_managers(manager: ThrottlingRequestManager[RequestQueue], *, deferred: bool) -> None:
+    """`max_new_requests` spans the managers, a request they hold doesn't use it up, and a repeat isn't over it."""
+    stored_urls = [f'https://{THROTTLED_DOMAIN}/stored', f'https://{NON_THROTTLED_DOMAIN}/stored']
+    await manager.add_requests(stored_urls)
+    urls = [
+        *stored_urls,
+        f'https://{NON_THROTTLED_DOMAIN}/1',
+        f'https://{THROTTLED_DOMAIN}/1',
+        f'https://{NON_THROTTLED_DOMAIN}/1',
+        f'https://{NON_THROTTLED_DOMAIN}/2',
+    ]
+
+    with StorageTransaction(defer_request_queue_adds=True).activate() if deferred else nullcontext():
+        result = await manager.add_requests(urls, wait_time_between_batches=timedelta(0), max_new_requests=2)
+
+    assert {request.unique_key: request.was_already_present for request in result.processed_requests} == {
+        urls[0]: True,
+        urls[1]: True,
+        urls[2]: False,
+        urls[3]: False,
+    }
+    assert [request.url for request in result.requests_over_limit] == [urls[5]]
+
+
+async def test_max_new_pauses_between_chunks(
+    manager: ThrottlingRequestManager[RequestQueue], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `max_new_requests`, the chunks are added `wait_time_between_batches` apart."""
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, 'sleep', sleep)
+    urls = [f'https://{NON_THROTTLED_DOMAIN}/{index}' for index in range(3)]
+
+    await manager.add_requests(urls, batch_size=1, wait_time_between_batches=timedelta(seconds=5), max_new_requests=3)
+
+    assert sleep.await_args_list.count(call(5)) == 2
+
+
+async def test_negative_max_new_raises(manager: ThrottlingRequestManager[RequestQueue]) -> None:
+    """A negative `max_new_requests` raises."""
+    with pytest.raises(ValueError, match='must not be negative'):
+        await manager.add_requests([f'https://{THROTTLED_DOMAIN}/1'], max_new_requests=-1)
+
+
+@pytest.mark.parametrize(
+    'max_new_requests',
+    [
+        pytest.param(None, id='without-limit'),
+        pytest.param(1, id='with-limit'),
+    ],
+)
+async def test_batch_size_below_one_raises(
+    manager: ThrottlingRequestManager[RequestQueue], inner_queue: RequestQueue, max_new_requests: int | None
+) -> None:
+    """A `batch_size` below 1 raises before any request is routed, with or without `max_new_requests`."""
+    with pytest.raises(ValueError, match='at least 1'):
+        await manager.add_requests(
+            [f'https://{THROTTLED_DOMAIN}/1', f'https://{NON_THROTTLED_DOMAIN}/1'],
+            batch_size=0,
+            max_new_requests=max_new_requests,
+        )
+
+    assert THROTTLED_DOMAIN not in manager._sub_managers
+    assert await inner_queue.get_total_count() == 0
 
 
 async def test_subdomains_apart_by_default(inner_queue: RequestQueue, service_locator: ServiceLocator) -> None:

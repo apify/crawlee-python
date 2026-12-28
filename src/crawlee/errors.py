@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from playwright.async_api import Download
 
 __all__ = [
+    'AfterCommitError',
     'ContextPipelineFinalizationError',
     'ContextPipelineInitializationError',
     'ContextPipelineInterruptedError',
@@ -58,8 +59,18 @@ class NonRetryableError(Exception):
 class CriticalError(NonRetryableError):
     """Raise it from the request handler, a navigation hook or one of the error handlers to end the crawl.
 
-    The crawler doesn't retry the request or call the error handlers for it. It lets the requests in progress finish,
-    and then `run()` logs the final statistics and raises the error.
+    An `after_storage_commit` callback can raise it too. The crawler doesn't retry the request or call the error
+    handlers for it. It lets the requests in progress finish, and then `run()` logs the final statistics and raises the
+    error.
+    """
+
+
+@docs_group('Errors')
+class AfterCommitError(NonRetryableError):
+    """Wraps the error of an `after_storage_commit` callback that raised after the request's writes were stored.
+
+    The crawler doesn't retry the request, since a retry would store the writes again. A callback that raises a
+    `NonRetryableError` of its own isn't wrapped.
     """
 
 

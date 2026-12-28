@@ -8,6 +8,9 @@ from crawlee._utils.docs import docs_group
 if TYPE_CHECKING:
     from datetime import datetime, timedelta
 
+    from crawlee._request import Request
+    from crawlee.storage_backends.models import ProcessedRequest
+
 
 @docs_group('Request loaders')
 @dataclass(frozen=True)
@@ -115,3 +118,23 @@ class MinIntervalSignal:
 
 PacingSignal = RateLimitedSignal | MinIntervalSignal
 """A signal about the pace at which requests may go out, as reported by `RequestManager.record_pacing_signal`."""
+
+
+@docs_group('Request loaders')
+@dataclass(frozen=True, kw_only=True)
+class AddRequestsResult:
+    """The outcome of adding requests to a request manager.
+
+    It covers only the batches that the call waited for. Without `wait_for_all_requests_to_be_added`, the requests that
+    the background batches add or leave out are in neither list. The requests still being added when the wait times out
+    and those that the storage backend didn't take aren't in them either.
+    """
+
+    processed_requests: list[ProcessedRequest] = field(default_factory=list)
+    """The requests that the manager processed, including those it already held."""
+
+    requests_over_limit: list[Request] = field(default_factory=list)
+    """The requests left out because the given maximum number of new requests was reached.
+
+    The call doesn't look them up, so they can include requests that the manager already holds.
+    """

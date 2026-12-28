@@ -55,7 +55,16 @@ See the following example about how to create request handler and use context he
     {AdaptivePlaywrightCrawlerHandler}
 </RunnableCodeBlock>
 
-The request handler can run once with each sub crawler for the same request. Each run records its storage writes, and the crawler commits only those of the run it keeps. The requests that a run adds to a request queue are recorded too, so they're added only with the writes of the kept run. For a recorded request, <ApiLink to="class/RequestQueue#add_request">`RequestQueue.add_request`</ApiLink> doesn't check the queue. Its result says `was_already_present` only for a request that the run has already added, and `was_already_handled` is always `False`. For how the writes are committed, see [Crawling context](./crawling-context#results-are-committed-after-the-handler-succeeds).
+The request handler can run once with each sub crawler for the same request. Each run records its storage writes, and the crawler commits only those of the run it keeps. The requests that a run adds to a request queue are recorded too, so they're added only with the writes of the kept run. For a recorded request, <ApiLink to="class/RequestQueue#add_request">`RequestQueue.add_request`</ApiLink> doesn't look it up in the storage. Its result says `was_already_present` only for a request that the run has already added or that the queue remembers, and `was_already_handled` only for one that it remembers as handled. For how the writes are committed, see [Crawling context](./crawling-context#results-are-committed-after-the-handler-succeeds).
+
+### Adding requests under a limit
+
+When the request handler adds requests under the `limit` of `enqueue_links` and `context.add_requests`, or under `max_requests_per_crawl` for the crawler's own queue, the queue checks each request that this run of the handler hasn't added yet, and looks up the ones it doesn't remember in the storage. A request that the queue already holds then doesn't count towards the limit, and the result says whether it's already handled. Without a limit, the queue doesn't look up any request, so one that it holds but doesn't remember is reported as new.
+
+The counts of the queue, such as <ApiLink to="class/RequestQueue#get_pending_count">`RequestQueue.get_pending_count`</ApiLink>, include the requests that the run has recorded as new, so they count towards `max_requests_per_crawl` when the run adds more. More requests than `max_requests_per_crawl` leaves can still be added in two cases:
+
+- One run of the handler makes several calls at the same time, such as with `asyncio.gather`. They don't count each other's requests.
+- The crawler processes several requests at the same time. A run counts the requests that the other runs have recorded only once they're committed.
 
 ## Crawler configuration
 
