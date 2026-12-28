@@ -2,7 +2,7 @@ import asyncio
 import gc
 import logging
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, Mock, patch
 from weakref import ref
 
@@ -10,9 +10,13 @@ import pytest
 
 from crawlee import service_locator
 from crawlee.configuration import Configuration
+from crawlee.events import Event, EventManager
 from crawlee.storage_backends import FileSystemStorageBackend, MemoryStorageBackend, SqlStorageBackend
 from crawlee.storages import Dataset, KeyValueStore, RequestQueue
 from crawlee.storages._base import Storage
+
+if TYPE_CHECKING:
+    from crawlee.storage_backends._file_system import FileSystemRequestQueueBackend
 
 
 @pytest.fixture(autouse=True)
@@ -305,3 +309,190 @@ async def test_dropped_storage_not_kept_alive(storage_type: type[Storage], caplo
         await storage_backend.close()
 
     assert caplog.messages == []
+
+
+async def test_open_fs_rq_by_id_then_alias_keeps_single_persist_state_listener(tmp_path: Path) -> None:
+    """Discarding a lazily initialized file-system RQ backend on alias lookup leaves no extra listener."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        rq_id = initial_rq.id
+        # Opening an unused queue must not register a PERSIST_STATE listener yet.
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+        await initial_rq.add_request('https://example.com/initial')
+        assert len(event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})) == 1
+
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+        rq_by_id = await RequestQueue.open(id=rq_id, storage_backend=storage_backend, configuration=config)
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+        rq_by_alias = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        assert rq_by_alias is rq_by_id
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+        # First real operation initializes state and discovers existing requests once.
+        fetched = await rq_by_id.fetch_next_request()
+        assert fetched is not None
+        assert fetched.url == 'https://example.com/initial'
+        assert len(event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})) == 1
+
+        rq_by_id_backend = cast('FileSystemRequestQueueBackend', rq_by_id._backend)
+        await rq_by_id_backend._state.teardown()
+
+
+async def test_failed_close_registration_leaves_no_fs_rq_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file-system RQ whose close callback fails registration does not register a PERSIST_STATE listener."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        on_close = Mock(side_effect=RuntimeError('closed'))
+        monkeypatch.setattr(storage_backend, 'on_close', on_close)
+        with pytest.raises(RuntimeError, match=r'closed'):
+            await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+
+async def test_drop_before_and_after_use_clears_state_without_reregistering_listener(tmp_path: Path) -> None:
+    """Dropping a file-system RQ clears persisted state and prevents subsequent calls from re-registering listeners."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        state_key = f'CRAWLEE_REQUEST_QUEUE_STATE_{initial_rq.id}'
+        await initial_rq.add_request('https://example.com/stale')
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+
+        # Drop before first use: next call must not load stale state or register a listener.
+        reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        await reopened.drop()
+        kvs = await KeyValueStore.open(storage_backend=storage_backend, configuration=config)
+        assert await kvs.get_value(state_key) is None
+        assert await reopened.fetch_next_request() is None
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+        # Drop after use: next call must not re-register a PERSIST_STATE listener.
+        service_locator.storage_instance_manager.clear_cache()
+        used_rq = await RequestQueue.open(name='used-rq', storage_backend=storage_backend, configuration=config)
+        await used_rq.add_request('https://example.com/live')
+        assert len(event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})) == 1
+        await used_rq.drop()
+        assert await used_rq._backend.is_finished() is True
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+
+
+async def test_purge_before_use_clears_persisted_state_without_listener(tmp_path: Path) -> None:
+    """Explicit purge() on an unused RQ clears persisted state even when purge_on_start=False."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        state_key = f'CRAWLEE_REQUEST_QUEUE_STATE_{initial_rq.id}'
+        await initial_rq.add_request('https://example.com/stale-purge')
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+
+        reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        await reopened._backend.purge()
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+        kvs = await KeyValueStore.open(storage_backend=storage_backend, configuration=config)
+        assert await kvs.get_value(state_key) is None
+        assert await reopened._backend.is_finished() is True
+        assert await reopened.fetch_next_request() is None
+
+
+async def test_drop_clears_cache_even_if_reset_store_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed reset_store() during drop() still clears the in-memory request cache."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        rq = await RequestQueue.open(name='drop-fail-rq', storage_backend=storage_backend, configuration=config)
+        await rq.add_request('https://example.com/first')
+        await rq.add_request('https://example.com/cached')
+        # First fetch populates _request_cache with the remaining request.
+        first = await rq.fetch_next_request()
+        assert first is not None
+        assert first.url == 'https://example.com/first'
+        rq_backend = cast('FileSystemRequestQueueBackend', rq._backend)
+        assert len(rq_backend._request_cache) > 0
+        monkeypatch.setattr(rq_backend._state, 'reset_store', AsyncMock(side_effect=RuntimeError('store down')))
+
+        with pytest.raises(RuntimeError, match='store down'):
+            await rq.drop()
+
+        assert await rq.fetch_next_request() is None
+
+
+async def test_purge_unused_keeps_files_if_reset_store_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On an unused RQ, purge() clears persisted state before unlinking request files."""
+    config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        await initial_rq.add_request('https://example.com/keep-me')
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+
+        reopened = await RequestQueue.open(storage_backend=storage_backend, configuration=config)
+        reopened_backend = cast('FileSystemRequestQueueBackend', reopened._backend)
+        before_files = await reopened_backend._get_request_files(reopened_backend.path_to_rq)
+        assert len(before_files) == 1
+        monkeypatch.setattr(reopened_backend._state, 'reset_store', AsyncMock(side_effect=RuntimeError('store down')))
+
+        with pytest.raises(RuntimeError, match='store down'):
+            await reopened._backend.purge()
+
+        after_files = await reopened_backend._get_request_files(reopened_backend.path_to_rq)
+        assert after_files == before_files
+
+
+async def test_purge_on_start_registers_no_listener_and_clears_stale_state(tmp_path: Path) -> None:
+    """Opening an unnamed RQ with default purge_on_start=True clears persisted state without registering a listener."""
+    storage_backend = FileSystemStorageBackend()
+
+    async with EventManager() as event_manager:
+        service_locator.set_event_manager(event_manager)
+
+        initial_config = Configuration(purge_on_start=False, storage_dir=str(tmp_path))
+        initial_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=initial_config)
+        await initial_rq.add_request('https://example.com/old')
+        initial_backend = cast('FileSystemRequestQueueBackend', initial_rq._backend)
+        await initial_backend._state.teardown()
+        service_locator.storage_instance_manager.clear_cache()
+
+        purged_config = Configuration(purge_on_start=True, storage_dir=str(tmp_path))
+        purged_rq = await RequestQueue.open(storage_backend=storage_backend, configuration=purged_config)
+        assert event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {}) == {}
+        assert await purged_rq._backend.is_finished() is True
+        purged_backend = cast('FileSystemRequestQueueBackend', purged_rq._backend)
+        await purged_backend._state.teardown()
