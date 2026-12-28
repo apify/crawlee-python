@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections import deque
 from contextlib import contextmanager
 from datetime import timedelta
@@ -634,20 +635,67 @@ def test_losing_window_is_read_early(clock: FakeClock) -> None:
     assert read.call_args.args[0] == pytest.approx(40 * 3 / 32)
 
 
-def test_out_of_patience_reads_zero() -> None:
-    """A window that outlasts its patience reads as a level the target cannot serve."""
+@pytest.mark.parametrize(
+    ('waited', 'recent', 'readings'),
+    [
+        pytest.param(49.0, 5.0, [], id='inside-patience'),
+        pytest.param(51.0, 5.0, [0.0], id='past-patience'),
+        pytest.param(99.0, 20.0, [], id='inside-patience-for-slower-tasks'),
+        pytest.param(101.0, 20.0, [0.0], id='past-patience-for-slower-tasks'),
+    ],
+)
+def test_out_of_patience_reads_zero(
+    monkeypatch: pytest.MonkeyPatch, waited: float, recent: float, readings: list[float]
+) -> None:
+    """A window that outlasts five task durations, the recent ones if longer, reads as a level that cannot be served."""
     system = make_system(desired=40)
-    window = make_cohort([1.0], running=[0.0] * 9, concurrency=40)
+    controller = system._controllers[_SHARED]
+    read = Mock()
+    monkeypatch.setattr(controller, '_dead_time_at_move', 10.0)
+    monkeypatch.setattr(controller, '_durations', deque([recent] * 10))
+    monkeypatch.setattr(controller, '_window', make_cohort([1.0], running=[0.0] * 9, concurrency=40))
+    monkeypatch.setattr(controller, '_stage_since', 100.0)
+    monkeypatch.setattr(controller, '_read', read)
 
-    with (
-        patch.object(_ThroughputController, '_patience_unit', new_callable=PropertyMock, return_value=10.0),
-        patch.object(system._controllers[_SHARED], '_window', window),
-        patch.object(system._controllers[_SHARED], '_stage_since', 0.0),
-        patch.object(system._controllers[_SHARED], '_read') as read,
-    ):
-        system._controllers[_SHARED]._wait(51.0)
+    controller._wait(100.0 + waited)
 
-    assert read.call_args.args[0] == 0.0
+    assert [call.args[0] for call in read.call_args_list] == readings
+
+
+@pytest.mark.parametrize(
+    ('window', 'reference', 'expected'),
+    [
+        pytest.param(make_cohort([9.0] * 5 + [16.0] * 5, concurrency=40), 30.0, 12.0, id='finished-level'),
+        # The two members that started ten seconds before the reading could still finish sooner than the others did.
+        pytest.param(
+            make_cohort([15.0] * 8, running=[-141.0] * 2, concurrency=40),
+            30.0,
+            15.0,
+            id='finished-level-open-median',
+        ),
+        pytest.param(make_cohort([3.0] * 10, concurrency=40), 30.0, TICK, id='finished-level-quick-tasks'),
+        pytest.param(make_cohort(running=[0.0] * 10, concurrency=40), 4.0, 20.0, id='out-of-patience-slower-tasks'),
+        pytest.param(make_cohort(running=[0.0] * 10, concurrency=40), 30.0, 30.0, id='out-of-patience-quicker-tasks'),
+    ],
+)
+def test_patience_after_reading(
+    monkeypatch: pytest.MonkeyPatch, window: _Cohort, reference: float, expected: float
+) -> None:
+    """A finished level sets the least patience, and an outlasted level can only raise it."""
+    system = make_system(desired=40)
+    controller = system._controllers[_SHARED]
+    recent = 20.0
+
+    monkeypatch.setattr(controller, '_durations', deque([recent] * 11 + window.finished_durations))
+    monkeypatch.setattr(controller, '_reference_duration', reference)
+    monkeypatch.setattr(controller, '_dead_time_at_move', max(reference, TICK))
+    monkeypatch.setattr(controller, '_window', window)
+    monkeypatch.setattr(controller, '_stage_since', 0.0)
+    monkeypatch.setattr(controller, '_read', Mock())
+
+    controller._wait(system.patience_dead_times * max(reference, recent) + 1)
+
+    assert controller._patience_unit == expected
 
 
 @pytest.mark.parametrize(
@@ -745,22 +793,24 @@ def test_overload_forgets_last_win(clock: FakeClock) -> None:
 
 
 @pytest.mark.parametrize(
-    ('desired', 'expected'),
+    ('desired', 'expected', 'logged'),
     [
-        pytest.param(1, 1, id='floor'),
-        pytest.param(3, 2, id='three'),
-        pytest.param(4, 3, id='four'),
+        pytest.param(1, 1, False, id='floor'),
+        pytest.param(3, 2, True, id='three'),
+        pytest.param(4, 3, True, id='four'),
     ],
 )
-def test_overload_near_floor(desired: int, expected: int) -> None:
-    """An overload near the minimum concurrency cuts by one parent step, and at the minimum leaves the system there."""
+def test_overload_near_floor(caplog: pytest.LogCaptureFixture, desired: int, expected: int, logged: bool) -> None:  # noqa: FBT001
+    """An overload near the minimum cuts by one parent step and logs it, and at the minimum neither cuts nor logs."""
     status = idle_status()
     status.get_historical_system_info.return_value = MagicMock(is_system_idle=False)
     system = make_system(desired=desired, status=status)
 
-    system._autoscale()
+    with caplog.at_level(logging.DEBUG, logger='crawlee.autoscaling._throughput_concurrency_system'):
+        system._autoscale()
 
     assert system.desired_concurrency == expected
+    assert ('Machine overloaded' in caplog.text) is logged
 
 
 def test_overload_undoes_raise(clock: FakeClock) -> None:
@@ -1216,6 +1266,26 @@ def test_share_cut_drops_raise() -> None:
         controller.limit_to(10)
 
         assert (controller.desired_concurrency, controller._concurrency_before_raise) == (10, None)
+
+
+@pytest.mark.parametrize(
+    ('max_concurrency', 'expected'),
+    [
+        pytest.param(15, None, id='down-to-the-raise'),
+        pytest.param(18, 15, id='within-the-raise'),
+    ],
+)
+def test_lower_max_drops_reached_raise(
+    monkeypatch: pytest.MonkeyPatch, max_concurrency: int, expected: int | None
+) -> None:
+    """Lowering `max_concurrency` drops a recorded raise once the cut reaches the level before it, else keeps it."""
+    system = make_system(desired=20, max_concurrency=30)
+    controller = system._controllers[_SHARED]
+    monkeypatch.setattr(controller, '_concurrency_before_raise', 15)
+
+    system.max_concurrency = max_concurrency
+
+    assert controller._concurrency_before_raise == expected
 
 
 def test_concurrency_in_budget_after_tick() -> None:
