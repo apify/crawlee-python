@@ -10,7 +10,7 @@ import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 import ContextHelpersExample from '!!raw-loader!roa-loader!./code_examples/crawling_context/context_helpers.py';
 import BufferedResultsExample from '!!raw-loader!roa-loader!./code_examples/crawling_context/buffered_results.py';
 
-Every request handler receives a single argument, the crawling context. It holds the request being processed, the session and proxy used for it, and a set of helper functions for storing data and adding new requests. The crawler creates a new context for each request, so handlers don't share it.
+Every request handler receives the crawling context as its first argument. It holds the request being processed, the session and proxy used for it, and a set of helper functions for storing data and adding new requests. The crawler creates a new context for each request, so handlers don't share it.
 
 ## Context types
 

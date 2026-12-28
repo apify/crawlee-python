@@ -41,6 +41,7 @@ from crawlee.errors import (
     ProxyError,
     RequestHandlerError,
     RequestThrottledError,
+    RequestValidationError,
     SessionError,
     UserDefinedErrorHandlerError,
 )
@@ -759,9 +760,11 @@ def _is_inconclusive_static_failure(exception: Exception) -> bool:
     """Tell whether a failed static run says nothing about whether the page needs a browser.
 
     A static run that could not fetch or prepare the page (a connection error, a proxy error, a 429 recorded by a
-    `ThrottlingRequestManager`) or that timed out is inconclusive. A blocked session (including a 429 without a
-    `ThrottlingRequestManager`, which the browser may get past on a retry), an error status code, a hook accessing the
-    browser, or an exception raised by the request handler is evidence that the page needs a browser.
+    `ThrottlingRequestManager`) or that timed out is inconclusive. So is one whose `user_data` the router rejected,
+    since the browser run passed the same check and may have changed the `user_data` they share. A blocked session
+    (including a 429 without a `ThrottlingRequestManager`, which the browser may get past on a retry), an error status
+    code, a hook accessing the browser, or an exception raised by the request handler is evidence that the page needs a
+    browser.
     """
     if isinstance(exception, ContextPipelineInitializationError):
         error = exception.wrapped_exception
@@ -771,7 +774,10 @@ def _is_inconclusive_static_failure(exception: Exception) -> bool:
         )
 
     if isinstance(exception, RequestHandlerError):
-        return isinstance(exception.wrapped_exception, ProxyError)
+        error = exception.wrapped_exception
+        if isinstance(error, RequestValidationError):
+            return error._raised_by_router  # noqa: SLF001
+        return isinstance(error, ProxyError)
 
     return isinstance(exception, TimeoutError)
 

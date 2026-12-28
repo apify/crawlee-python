@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, create_autospec, patch
 
 import pytest
+from pydantic import BaseModel, field_validator
 
 from crawlee import ConcurrencySettings, CrawlingRequest, Glob, service_locator
 from crawlee._log_config import CrawleeLogFormatter
@@ -42,6 +43,7 @@ from crawlee.errors import (
     PersistentRateLimitError,
     RequestCollisionError,
     RequestThrottledError,
+    RequestValidationError,
     RetryRequestError,
     SessionError,
     UserDefinedErrorHandlerError,
@@ -373,37 +375,182 @@ async def test_request_fails_without_retry(error: Exception, *, no_retry: bool) 
     failed_request_handler_mock.assert_awaited_once_with(ANY, error)
 
 
-async def test_missing_route_fails_without_retry() -> None:
-    """An unmatched request fails at once, counts as a good use of its session, and the crawl goes on."""
+class ProductData(BaseModel):
+    price: float
+
+
+@pytest.mark.parametrize(
+    ('label', 'error_type'),
+    [
+        pytest.param('B', MissingRouteError, id='missing-route'),
+        pytest.param('A', RequestValidationError, id='invalid-user-data'),
+    ],
+)
+async def test_rejected_request_not_retried(label: str, error_type: type[Exception]) -> None:
+    """A request the router rejects fails at once, counts as a good use of its session, and the crawl goes on."""
     # One request at a time, so the matching request is processed after the other one fails. Both use the only session.
     session_pool = SessionPool(max_pool_size=1)
+    # The requests go directly to the queue, so that the crawler doesn't validate their `user_data` beforehand.
+    queue = await RequestQueue.open()
+    await queue.add_requests(
+        [
+            Request.from_url('https://a.placeholder.com', label=label),
+            Request.from_url('https://b.placeholder.com', label='A', user_data={'price': 1}),
+        ]
+    )
     crawler = BasicCrawler(
         concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+        request_manager=queue,
         session_pool=session_pool,
     )
     handler_mock = AsyncMock()
     error_handler_mock = AsyncMock()
     failed_request_handler_mock = AsyncMock()
-    crawler.router.handler('A')(handler_mock)
+    crawler.router.handler('A', user_data_model=ProductData)(handler_mock)
     crawler.error_handler(error_handler_mock)
     crawler.failed_request_handler(failed_request_handler_mock)
 
     async with session_pool:
-        await crawler.run(
-            [
-                Request.from_url('https://a.placeholder.com', label='B'),
-                Request.from_url('https://b.placeholder.com', label='A'),
-            ]
-        )
+        await crawler.run()
 
     handler_mock.assert_awaited_once()
     error_handler_mock.assert_not_awaited()
     failed_request_handler_mock.assert_awaited_once()
     _, error = failed_request_handler_mock.await_args_list[0].args
-    assert isinstance(error, MissingRouteError)
+    assert isinstance(error, error_type)
     session = cast('Session', handler_mock.await_args_list[0].args[0].session)
     assert session.usage_count == 2
     assert session.error_score == 0
+
+
+@pytest.mark.parametrize(
+    'invalid_request',
+    [
+        pytest.param(
+            Request.from_url('https://b.placeholder.com', label='PRODUCT', user_data={'price': 'free'}), id='label'
+        ),
+        pytest.param('https://b.placeholder.com', id='url'),
+    ],
+)
+async def test_add_requests_validates_user_data(invalid_request: str | Request) -> None:
+    """Adding a request that doesn't match the model of its handler raises, and none of the requests is added."""
+    queue = await RequestQueue.open()
+    crawler = BasicCrawler(request_manager=queue)
+    crawler.router.handler('PRODUCT', user_data_model=ProductData)(AsyncMock())
+    crawler.router.default_handler(user_data_model=ProductData)(AsyncMock())
+    valid_request = Request.from_url('https://a.placeholder.com', label='PRODUCT', user_data={'price': 1})
+
+    with pytest.raises(RequestValidationError, match=r'https://b\.placeholder\.com'):
+        await crawler.add_requests([valid_request, invalid_request])
+
+    assert await queue.fetch_next_request() is None
+
+
+async def test_context_add_validates_user_data() -> None:
+    """An invalid request added by a handler fails the handled one without a retry, and marks its session as bad."""
+    crawler = BasicCrawler(max_request_retries=3)
+    default_handler_mock = AsyncMock()
+    product_handler_mock = AsyncMock()
+    failed_request_handler_mock = AsyncMock()
+    crawler.router.handler('PRODUCT', user_data_model=ProductData)(product_handler_mock)
+    crawler.failed_request_handler(failed_request_handler_mock)
+
+    async def add_product(context: BasicCrawlingContext) -> None:
+        await context.add_requests(
+            [
+                Request.from_url('https://b.placeholder.com', label='PRODUCT', user_data={'price': 1}),
+                Request.from_url('https://c.placeholder.com', label='PRODUCT', user_data={'price': 'free'}),
+            ]
+        )
+
+    default_handler_mock.side_effect = add_product
+    crawler.router.default_handler(default_handler_mock)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    default_handler_mock.assert_awaited_once()
+    product_handler_mock.assert_not_awaited()
+    failed_request_handler_mock.assert_awaited_once()
+    context, error = failed_request_handler_mock.await_args_list[0].args
+    assert context.request.url == 'https://a.placeholder.com'
+    assert isinstance(error, RequestValidationError)
+    assert context.session.error_score == 1
+
+
+@pytest.mark.parametrize(
+    'queue_param',
+    [
+        pytest.param('rq_id', id='id'),
+        pytest.param('rq_name', id='name'),
+        pytest.param('rq_alias', id='alias'),
+    ],
+)
+async def test_other_queue_skips_validation(queue_param: str) -> None:
+    """A request for an explicitly chosen queue isn't validated, since the queue can belong to another crawler."""
+    if queue_param == 'rq_alias':
+        other_queue = await RequestQueue.open(alias='other-queue')
+    else:
+        other_queue = await RequestQueue.open(name='other-queue')
+    queue_kwargs: dict[str, Any] = {queue_param: other_queue.id if queue_param == 'rq_id' else 'other-queue'}
+
+    crawler = BasicCrawler()
+    crawler.router.handler('PRODUCT', user_data_model=ProductData)(AsyncMock())
+    request = Request.from_url('https://b.placeholder.com', label='PRODUCT')
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests([request], **queue_kwargs)
+
+    await crawler.run(['https://a.placeholder.com'])
+
+    assert await other_queue.get_request(request.unique_key) is not None
+
+
+async def test_disallowed_request_skips_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request that robots.txt disallows is skipped, so its `user_data` isn't validated."""
+    queue = await RequestQueue.open()
+    crawler = BasicCrawler(request_manager=queue)
+    crawler.router.default_handler(user_data_model=ProductData)(AsyncMock())
+    monkeypatch.setattr(crawler, '_is_allowed_based_on_robots_txt_file', AsyncMock(return_value=False))
+
+    await crawler.add_requests(['https://a.placeholder.com'])
+
+    assert await queue.fetch_next_request() is None
+
+
+async def test_too_deep_request_skips_validation() -> None:
+    """A request beyond `max_crawl_depth` is skipped, so its `user_data` isn't validated."""
+    crawler = BasicCrawler(max_crawl_depth=0)
+    crawler.router.handler('PRODUCT', user_data_model=ProductData)(AsyncMock())
+
+    @crawler.router.default_handler
+    async def handler(context: BasicCrawlingContext) -> None:
+        await context.add_requests([Request.from_url('https://b.placeholder.com', label='PRODUCT')])
+
+    stats = await crawler.run(['https://a.placeholder.com'])
+
+    assert stats.requests_total == 1
+    assert stats.requests_failed == 0
+
+
+async def test_retry_parses_original_user_data() -> None:
+    """A model that transforms a value gives the handler the same result on every attempt."""
+
+    class PriceData(BaseModel):
+        cents: int
+
+        @field_validator('cents', mode='before')
+        @classmethod
+        def convert_to_cents(cls, value: float) -> int:
+            return round(value * 100)
+
+    crawler = BasicCrawler(max_request_retries=1)
+    handler_mock = AsyncMock(side_effect=[RuntimeError('Arbitrary crash for testing purposes'), None])
+    crawler.router.default_handler(user_data_model=PriceData)(handler_mock)
+
+    await crawler.run([Request.from_url('https://a.placeholder.com', user_data={'cents': 1.5})])
+
+    assert [handler_call.args[1] for handler_call in handler_mock.await_args_list] == [PriceData(cents=1.5)] * 2
 
 
 @pytest.mark.parametrize(
@@ -4635,6 +4782,20 @@ async def test_lock_time_capped_at_a_day(route_timeout: timedelta, caplog: pytes
     assert set_mock.await_args_list == [call(timedelta(days=1)), call(timedelta(days=1))]
     cap_warnings = [record for record in caplog.records if 'the longest time the crawler asks' in record.message]
     assert len(cap_warnings) == 1
+
+
+async def test_router_set_after_add_requests() -> None:
+    """A router can still be set after `add_requests`, which looks for the models of the handlers."""
+    crawler = BasicCrawler()
+    await crawler.add_requests(['https://a.placeholder.com'])
+    router = Router[BasicCrawlingContext]()
+    handler_mock = AsyncMock()
+    router.default_handler(handler_mock)
+
+    crawler.router = router
+    await crawler.run()
+
+    handler_mock.assert_awaited_once()
 
 
 async def test_router_set_after_empty_run() -> None:
