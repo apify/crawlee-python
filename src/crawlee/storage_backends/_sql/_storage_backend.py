@@ -227,10 +227,10 @@ class SqlStorageBackend(StorageBackend):
     async def close(self) -> None:
         """Close the database connection pool, unless the engine was passed in.
 
-        Key-value stores opened with the storage backend save their autosaved values first. Then requests that the RQ
-        backends prefetched but did not hand out are unlocked, so that other clients can fetch them right away. Further
-        calls wait for the first one, and cancelling a call doesn't stop the closing. The storage backend and the
-        storages can't be used afterwards.
+        First, key-value stores opened with the storage backend save their autosaved values, and RQs finish adding
+        requests in the background. Then requests that the RQ backends prefetched but did not hand out are unlocked, so
+        that other clients can fetch them right away. Further calls wait for the first one, and cancelling a call
+        doesn't stop the closing. The storage backend and the storages can't be used afterwards.
         """
         if self._close_task is None:
             self._close_task = asyncio.create_task(self._close())

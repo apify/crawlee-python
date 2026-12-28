@@ -114,15 +114,25 @@ async def test_close_disposes_own_engine(tmp_path: Path) -> None:
     await engine.dispose()
 
 
-async def test_cancelled_close_disposes_own_engine(tmp_path: Path) -> None:
-    """A `close()` cancelled in a close callback still disposes the engine created from the connection string."""
+async def test_cancelled_close_disposes_own_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A closing cancelled in a close callback still disposes the engine created from the connection string."""
     storage_backend = SqlStorageBackend(connection_string=f'sqlite+aiosqlite:///{tmp_path / "test.db"}')
     await storage_backend.initialize(Configuration(storage_dir=str(tmp_path)))
     engine = storage_backend.engine
-    storage_backend.on_close(AsyncMock(side_effect=asyncio.CancelledError))
+    callback = AsyncMock(side_effect=asyncio.Event().wait)
+    storage_backend.on_close(callback)
+    dispose = AsyncMock()
 
-    with patch.object(AsyncEngine, 'dispose', AsyncMock()) as dispose, pytest.raises(asyncio.CancelledError):
-        await storage_backend.close()
+    with monkeypatch.context() as patched:
+        patched.setattr(AsyncEngine, 'dispose', dispose)
+        close_call = asyncio.create_task(storage_backend.close())
+        assert await poll_until_condition(lambda: callback.called)
+
+        # The end of the event loop cancels the closing itself, not only the call that waits for it.
+        assert storage_backend._close_task is not None
+        storage_backend._close_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await close_call
 
     dispose.assert_awaited_once()
     await engine.dispose()

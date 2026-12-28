@@ -5,6 +5,7 @@ import logging
 import sys
 from contextlib import nullcontext, suppress
 from datetime import UTC, datetime, timedelta
+from importlib.util import find_spec
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock, call, create_autospec, patch
 
@@ -13,7 +14,7 @@ import pytest
 from crawlee import Request, service_locator
 from crawlee.configuration import Configuration
 from crawlee.request_loaders import RateLimitedSignal
-from crawlee.storage_backends import MemoryStorageBackend
+from crawlee.storage_backends import MemoryStorageBackend, RedisStorageBackend, SqlStorageBackend
 from crawlee.storage_backends._base import RequestQueueBackend
 from crawlee.storage_backends.models import AddRequestsResponse, UnprocessedRequest
 from crawlee.storages import RequestQueue
@@ -21,7 +22,9 @@ from crawlee.storages._storage_instance_manager import StorageInstanceManager
 from tests._utils import poll_until_condition
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Sequence
+    from collections.abc import AsyncGenerator, Callable, Sequence
+
+    from fakeredis import FakeAsyncRedis
 
     from crawlee.storage_backends import StorageBackend
 
@@ -553,6 +556,59 @@ async def test_readiness_waits_for_background_adds(rq: RequestQueue) -> None:
         release.set()
         readiness = await poll_until_condition(rq.check_readiness, lambda readiness: readiness.status == 'ready')
         assert readiness.status == 'ready'
+
+
+@pytest.mark.parametrize(
+    'create_backend',
+    [
+        pytest.param(lambda _: SqlStorageBackend(), id='sql'),
+        pytest.param(
+            lambda redis_client: RedisStorageBackend(redis=redis_client),
+            id='redis',
+            marks=pytest.mark.skipif(find_spec('lupa') is None, reason='`lupa` is not installed'),
+        ),
+    ],
+)
+async def test_backend_close_finishes_background_adds(
+    create_backend: Callable[[FakeAsyncRedis], SqlStorageBackend | RedisStorageBackend],
+    redis_client: FakeAsyncRedis,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Closing a storage backend logs once that it waits for the background adds of its queue, and saves them."""
+    caplog.set_level(logging.INFO, logger='crawlee.storages._request_queue')
+    urls = [f'https://example.com/{i}' for i in range(3)]
+
+    async with create_backend(redis_client) as storage_backend:
+        rq = await RequestQueue.open(name='close-test', storage_backend=storage_backend)
+        # The pause keeps the last batch from being added before the storage backend closes.
+        await rq.add_requests(urls, batch_size=1, wait_time_between_batches=timedelta(milliseconds=100))
+
+    async with create_backend(redis_client) as storage_backend:
+        rq = await RequestQueue.open(name='close-test', storage_backend=storage_backend)
+        assert await rq.get_total_count() == 3
+
+    # The second backend had nothing to wait for.
+    assert [record.getMessage() for record in caplog.records if record.name == 'crawlee.storages._request_queue'] == [
+        'Waiting for the requests that are still being added to the request queue in the background.'
+    ]
+
+
+def test_close_ignores_adds_of_other_loop(caplog: pytest.LogCaptureFixture) -> None:
+    """Closing a storage backend doesn't wait for an add that its queue left in another event loop."""
+    caplog.set_level(logging.INFO, logger='crawlee.storages._request_queue')
+    storage_backend = MemoryStorageBackend()
+
+    async def open_and_add() -> None:
+        rq = await RequestQueue.open(storage_backend=storage_backend)
+        await rq.add_requests([f'https://example.com/{i}' for i in range(3)], batch_size=1)
+
+    # The other event loop stays open, so that its exit cleans up the pending add.
+    with asyncio.Runner() as runner:
+        runner.run(open_and_add())
+        # Capped, as waiting for the add of the other event loop would never end.
+        asyncio.run(asyncio.wait_for(storage_backend.close(), timeout=5))
+
+    assert caplog.messages == []
 
 
 async def test_empty_fetch_yields(rq: RequestQueue) -> None:

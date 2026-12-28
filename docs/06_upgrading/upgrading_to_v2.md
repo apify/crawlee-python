@@ -447,6 +447,7 @@ In v1, all `SqlStorageClient` instances in a process shared the storages opened 
 
 Use both backends as async context managers, or call their `close()` when you're done. Storages opened through a closed backend stop working. On exit or `close()`:
 
+- Both backends first wait for the requests that `RequestQueue.add_requests()` is still adding in the background, including the pauses between the batches. In v1, nothing waited for them, so they were lost when the event loop ended first. Ctrl+C during the wait stops it, and the requests that aren't added yet are lost. To close sooner, pass a shorter `wait_time_between_batches`. To limit the wait, call `asyncio.wait_for(backend.close(), timeout=30)` instead of using `async with`.
 - `RedisStorageBackend` closes the Redis client it created from the connection string. In v1, nothing closed that client. A client you pass in stays open, so close it yourself.
 - `SqlStorageBackend` disposes the engine it created from the connection string or for the default SQLite database. In v1, it also disposed an engine you passed in. Now it leaves that engine open, so dispose it yourself. In v1, storages opened through a closed SQL storage client silently opened a new connection pool that nobody closed.
 
@@ -2123,6 +2124,8 @@ When the storage backend returns requests that it didn't add, `RequestQueue.add_
 `FileSystemStorageBackend` logs the new DEBUG message `Writing <path>: attempt <attempt>/3 failed. Retrying in <delay> seconds.` before each retry of a file write. For details, see [`FileSystemStorageBackend` retries only transient write errors](#filesystemstoragebackend-retries-only-transient-write-errors).
 
 `RequestQueue.add_requests()` with `wait_for_all_requests_to_be_added=True` no longer logs the WARNING `Task raised an exception: <error>` when a batch fails. It raises the error instead. Without the wait, or after the wait timed out or was cancelled, a batch that fails in the background logs the new ERROR `Failed to add a batch of requests to the request queue in the background` with the traceback. For details, see [`RequestQueue.add_requests` reports a failed batch](#requestqueueadd_requests-reports-a-failed-batch).
+
+When a storage backend closes while `RequestQueue.add_requests()` is still adding requests in the background, the queue logs the new INFO message `Waiting for the requests that are still being added to the request queue in the background.` For details, see [Each SQL and Redis backend opens its own storages](#each-sql-and-redis-backend-opens-its-own-storages).
 
 The WARNING `<error>: retrying (<attempt>/3)` that the crawler logged before another attempt at fetching a request, taking a session or marking a request as handled is removed. The crawler no longer retries fetching a request or taking a session, and a mark gets a second attempt after the new WARNING `Failed to mark request to <url> as handled, trying again: <error>`. For details, see [The crawler makes fewer attempts at request manager and session pool calls](#the-crawler-makes-fewer-attempts-at-request-manager-and-session-pool-calls).
 
