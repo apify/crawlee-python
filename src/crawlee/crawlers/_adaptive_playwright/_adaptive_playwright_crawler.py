@@ -293,6 +293,10 @@ class AdaptivePlaywrightCrawler(
         kwargs.pop('proxy_configuration', None)
         # Not forwarded to the sub crawlers, since an ID may only be held by one live crawler.
         kwargs.pop('id', None)
+        # The sub crawlers report 429 responses to the manager that paces this crawler, which also takes their
+        # `same_domain_delay`, so they don't build a manager of their own.
+        if self._request_manager is not None:
+            kwargs['request_manager'] = self._request_manager
 
         # The sub crawlers log under the adaptive crawler's logger, and only errors, since the adaptive crawler reports
         # the outcome of each request itself.

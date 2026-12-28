@@ -18,6 +18,7 @@ from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.events import Event, EventManager, EventPersistStateData
 from crawlee.http_clients import ImpitHttpClient
 from crawlee.proxy_configuration import ProxyConfiguration
+from crawlee.request_loaders import ThrottlingRequestManager
 from crawlee.sessions import SessionPool
 from crawlee.statistics import Statistics
 from crawlee.storage_backends import MemoryStorageBackend
@@ -165,6 +166,14 @@ def test_sub_crawlers_log_errors_under_crawler_logger() -> None:
 
     assert logging.getLogger(f'{logger.name}.static').level == logging.ERROR
     assert logging.getLogger(f'{logger.name}.playwright').level == logging.ERROR
+
+
+def test_sub_crawlers_share_paced_manager() -> None:
+    """With `same_domain_delay`, the sub crawlers report to the crawler's `ThrottlingRequestManager`."""
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(same_domain_delay=timedelta(seconds=1))
+
+    assert isinstance(crawler._request_manager, ThrottlingRequestManager)
+    assert all(sub_crawler._request_manager is crawler._request_manager for sub_crawler in crawler._sub_crawlers)
 
 
 def test_proxy_configuration_reaches_session_pool() -> None:

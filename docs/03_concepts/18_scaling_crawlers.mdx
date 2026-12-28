@@ -24,7 +24,7 @@ All of these options are available across all crawlers provided by Crawlee. The 
 
 ## Max tasks per minute
 
-The `max_tasks_per_minute` setting in <ApiLink to="class/ConcurrencySettings">`ConcurrencySettings`</ApiLink> controls how many total tasks the crawler can process per minute. The tasks started over the last 60 seconds are counted, so the crawler may spend the whole limit early in the minute, as fast as its concurrency allows. It then waits until the oldest of those starts ages out of the window. By default, this is set to `Infinity`, meaning the crawler can run at full speed, limited only by `max_concurrency`. Use this option if you want to throttle your crawler to avoid overwhelming the target website with continuous requests.
+The `max_tasks_per_minute` setting in <ApiLink to="class/ConcurrencySettings">`ConcurrencySettings`</ApiLink> controls how many total tasks the crawler can process per minute. The tasks started over the last 60 seconds are counted, so the crawler may spend the whole limit early in the minute, as fast as its concurrency allows. It then waits until the oldest of those starts ages out of the window. By default, this is set to `Infinity`, meaning the crawler can run at full speed, limited only by `max_concurrency`. Use this option if you want to throttle your crawler to avoid overwhelming the target website with continuous requests. To space out the requests to each site instead, set <ApiLink to="class/BasicCrawler#__init__">`same_domain_delay`</ApiLink>. For details, see [Request throttling](./request-throttling#throttling-every-domain).
 
 <RunnableCodeBlock className="language-python" language="python">
     {MaxTasksPerMinuteExample}
@@ -99,7 +99,7 @@ The system works best on long-running crawls. It learns the peak from finished t
 Known limitations:
 
 - Each step waits for its tasks to finish, so on slow pages the throughput system ramps up more slowly than the default one.
-- Every finished task counts as work, so a site that answers fast with errors such as HTTP 429 looks like it can take more. To soften this, crawl through a <ApiLink to="class/ThrottlingRequestManager">`ThrottlingRequestManager`</ApiLink> with the site's domain in its list. It holds back the domain's requests after a 429, so the fast errors don't keep coming. For details, see [Request throttling](./request-throttling).
+- Every finished task counts as work, so a site that answers fast with errors such as HTTP 429 looks like it can take more. To soften this, set <ApiLink to="class/BasicCrawler#__init__">`same_domain_delay`</ApiLink>, or crawl through a <ApiLink to="class/ThrottlingRequestManager">`ThrottlingRequestManager`</ApiLink> with the site's domain in its list. Both hold back a domain's requests after a 429, so the fast errors don't keep coming. For details, see [Request throttling](./request-throttling).
 - A crawler that hits many hosts gets one search over all of them. It settles at the concurrency that suits the mix as a whole, which the slowest hosts tend to set. To give each site a peak of its own, crawl each with a crawler of its own on one system with `per_consumer` set.
 - Stay with the default system when the machine is the bottleneck. When you need a fixed rate, use `max_tasks_per_minute` with the default system, since the throughput system only settles at whatever rate the limit lets through.
 

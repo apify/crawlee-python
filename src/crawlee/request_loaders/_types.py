@@ -70,8 +70,9 @@ PacingScope = str
 """How much of the URL space a pacing signal covers.
 
 The vocabulary is open, so a manager that paces by something else can be reported to in its own terms. Crawlee itself
-reports `'hostname'`, and `'registrable_domain'` names a whole site with its subdomains. `ThrottlingRequestManager`
-accepts `'hostname'`, and also `'registrable_domain'` when its `throttle_by` groups requests that way.
+reports `'hostname'` for a robots.txt crawl-delay, and `'registrable_domain'`, a whole site with its subdomains, for
+`same_domain_delay`. `ThrottlingRequestManager` accepts `'hostname'`, and also `'registrable_domain'` when its
+`throttle_by` groups requests that way.
 """
 
 
@@ -113,5 +114,24 @@ class MinIntervalSignal:
     """How much of the URL space the interval applies to."""
 
 
-PacingSignal = RateLimitedSignal | MinIntervalSignal
+@docs_group('Request loaders')
+@dataclass(frozen=True, kw_only=True)
+class MinIntervalEverywhereSignal:
+    """A minimum interval between two requests to each domain, such as the crawler's `same_domain_delay`.
+
+    Whoever owns the crawl declares it, not a source, so it has no URL. A manager that paces only some of its domains
+    raises an error instead of leaving the rest unpaced.
+    """
+
+    reason: ClassVar[Literal['min_interval_everywhere']] = 'min_interval_everywhere'
+    """The signal name, so a check doesn't need to import the class."""
+
+    interval: timedelta
+    """The minimum interval between two requests to any one domain."""
+
+    scope: PacingScope
+    """What counts as one domain."""
+
+
+PacingSignal = RateLimitedSignal | MinIntervalSignal | MinIntervalEverywhereSignal
 """A signal about the pace at which requests may go out, as reported by `RequestManager.record_pacing_signal`."""

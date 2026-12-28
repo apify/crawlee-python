@@ -7,8 +7,8 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from logging import DEBUG, WARNING, getLogger
-from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeVar
+from logging import DEBUG, getLogger
+from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeVar, cast
 from urllib.parse import quote
 
 from cachetools import TTLCache
@@ -28,7 +28,7 @@ from ._types import FinishedStatus, StalledStatus, WaitingStatus
 from ._utils import join_request_source_statuses
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import MutableMapping, Sequence
 
     from crawlee._request import Request
     from crawlee.configuration import Configuration
@@ -60,6 +60,12 @@ _MAX_INNER_MIGRATIONS = 1000
 _PERSIST_STATE_KEY_PREFIX = 'CRAWLEE_THROTTLED_DOMAINS_'
 """Prefix of the default key under which `domains='all'` keeps the list of domains it throttles."""
 
+_MIGRATION_STATE_KEY_PREFIX = 'CRAWLEE_THROTTLER_STATE_'
+"""Prefix of the key under which a manager keeps how many requests it moved out of `inner`."""
+
+_MIGRATED_COUNT_FIELD = 'migratedFromInner'
+"""Field of the record under `_MIGRATION_STATE_KEY_PREFIX` that holds the count."""
+
 _MAX_NAMED_DOMAINS = 10
 """How many domains the error about `max_throttled_domains` names before it only counts the rest."""
 
@@ -81,8 +87,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
     Requests for explicitly configured domains are routed into dedicated sub-managers, so each request lives in exactly
     one store and is deduplicated there. A configured-domain request that's already in `inner` moves into the domain's
     sub-manager if it's fetched during the domain's cooldown. Otherwise it's dispatched and completed in `inner`. With
-    `domains='all'`, each domain gets its sub-manager the first time one of its requests is added, up to
-    `max_throttled_domains` domains.
+    `domains='all'`, every request already in `inner` moves into its domain's sub-manager before it's dispatched, and
+    each domain gets its sub-manager with its first request, up to `max_throttled_domains` domains.
 
     `fetch_next_request()` takes from the sub-manager whose domain has been waiting the longest, skipping domains in a
     cooldown, and falls back to the inner manager when no sub-manager yields a request. If nothing can be dispatched
@@ -91,6 +97,9 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     The crawler reports HTTP 429 responses and robots.txt crawl-delay directives through `record_pacing_signal`, which
     wrapping managers such as `RequestManagerTandem` forward, so the throttler paces its domains wherever it sits.
+
+    The crawler's `same_domain_delay` builds one with `domains='all'` and `throttle_by='registrable_domain'`. Pass one
+    like that as the crawler's `request_manager`, and `same_domain_delay` raises its `min_crawl_delay` instead.
 
     The class is generic over the wrapped manager type. The first asynchronous operation opens one sub-manager per
     throttled domain through `request_manager_opener`, so all of them share the subclass and backing store of `inner`;
@@ -101,7 +110,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
     Requests a previous run left in a persistent store become visible again at open, if the manager has the same `id` as
     in that run. The default `purge_on_start=True` empties them; `purge_on_start=False` resumes them. Named stores are
     exempt from that purge and aliased ones are not, so a named `inner` keeps its requests while the per-domain stores
-    are emptied. Under `domains='all'`, the manager keeps the domains it throttles in the default key-value store under
+    are emptied. A request that moved out of a named `inner` is then lost, since `inner` holds it as handled. Under
+    `domains='all'`, the manager keeps the domains it throttles in the default key-value store under
     `persist_state_key`, so a restart reopens their sub-managers too.
 
     ### Usage
@@ -150,7 +160,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 trailing root dot are all normalized away. With the default `throttle_by`, it's also exact. Subdomain
                 wildcards such as `*.example.com` are not supported. List each subdomain explicitly, or set
                 `throttle_by='registrable_domain'`. Pass `'all'` to throttle every domain the requests come from, each
-                getting its sub-manager the first time one of its requests is added.
+                getting its sub-manager with its first request, whether added or already in `inner`.
             throttle_by: What counts as one domain. `'hostname'` paces each hostname on its own. `'registrable_domain'`
                 gives a site and its subdomains, such as `example.com` and `www.example.com`, one delay and one
                 sub-manager, and makes each `domains` entry cover its whole site. Sites come from the ICANN section of
@@ -161,25 +171,27 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
                 Must accept `alias`, `storage_backend`, and `configuration` keyword arguments and return the same
                 concrete subclass as `inner` (e.g. `RequestQueue.open` when `inner` is a `RequestQueue`). Without
                 `inner`, it's also called without `alias` to open the default one.
-            id: An identifier of the manager, used in the aliases of the per-domain sub-managers and in the default
-                `persist_state_key`. Defaults to a per-process counter of the `ThrottlingRequestManager` instances
-                created without an `id`. Pass the same `id` after a restart to resume the requests of the previous run.
-                Explicit IDs share one namespace with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
-            service_locator: Service locator for creating sub-managers and the default `inner`. Defaults to the one
-                active when the manager is created: the crawler's within its methods, the global one elsewhere. The
-                public `service_locator` stands for that one too.
+            id: An identifier of the manager, used in the aliases of the per-domain sub-managers, in the default
+                `persist_state_key` and in the key of the record that counts the requests moved out of `inner`. Defaults
+                to a per-process counter of the `ThrottlingRequestManager` instances created without an `id`. Pass the
+                same `id` after a restart to resume the requests of the previous run. Explicit IDs share one namespace
+                with the generated ones, so avoid explicit IDs like `'0'` or `'1'`.
+            service_locator: Service locator for creating sub-managers and the default `inner`, and for opening the
+                default key-value store, which keeps the manager's state. Defaults to the one active when the manager is
+                created: the crawler's within its methods, the global one elsewhere. The public `service_locator` stands
+                for that one too.
             base_delay: Initial delay after the first 429 response from a domain. Must be positive.
             max_delay: Maximum delay between requests to a rate-limited domain. Must be positive.
             max_domain_stall: How long a domain may rate-limit every request before the crawler raises
                 `PersistentRateLimitError`. A crawler running with `keep_alive` never raises it. The crawler checks
                 for a stall about twice a second, so a window under a second may not be detected.
             min_crawl_delay: Minimum interval between two requests to each throttled domain. A longer robots.txt
-                crawl-delay takes precedence.
+                crawl-delay takes precedence. A `MinIntervalEverywhereSignal` raises it, and never lowers it.
             max_throttled_domains: How many domains `domains='all'` throttles before it refuses new ones, since each of
                 them holds a sub-manager of its own. Adding a request for a domain beyond this limit raises
                 `RuntimeError`, and from then on so do `fetch_next_request` and `check_readiness`, so a crawler stops.
-                A domain counts from the first request added for it, also when an `AdaptivePlaywrightCrawler` run that
-                added it is then dropped.
+                A domain counts from its first request, added or moved out of `inner`, also when an
+                `AdaptivePlaywrightCrawler` run that added it is then dropped.
             persist_state_key: Key under which `domains='all'` keeps the domains it throttles in the default key-value
                 store, so a restart with `purge_on_start=False` reopens their sub-managers. Defaults to
                 `CRAWLEE_THROTTLED_DOMAINS_{id}`.
@@ -262,14 +274,19 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._sub_managers_lock = asyncio.Lock()
         self._in_flight_from_inner: set[tuple[str, str]] = set()
         """`(unique_key, url)` pairs of requests that `fetch_next_request` took from `inner` and dispatched, which must
-        be completed there, even if their domain gets a sub-manager meanwhile. A request fetched while its domain is in
-        a cooldown moves into the domain's sub-manager instead. The URL is part of the key because an explicit
-        `unique_key` is only unique per store. Identical pairs held by `inner` and by a sub-manager are
-        indistinguishable, so their completions can cross; both stores hold the key, so the cost is a duplicate crawl
-        and a retry without the domain's delay."""
+        be completed there, even if their domain has a sub-manager. A request fetched while its domain is in a cooldown,
+        and every one with a hostname under `domains='all'`, moves into the domain's sub-manager instead. The URL is
+        part of the key because an explicit `unique_key` is only unique per store. Identical pairs held by `inner` and
+        by a sub-manager are indistinguishable, so their completions can cross; both stores hold the key, so the cost is
+        a duplicate crawl and a retry without the domain's delay."""
+        # Follows the ID, as the aliases of the sub-managers that hold the moved requests do.
+        self._migration_state_key = f'{_MIGRATION_STATE_KEY_PREFIX}{id}'
         self._migrated_from_inner = 0
         """Number of requests moved from `inner` into a sub-manager. Both stores count such a request, so the handled
         and total counts subtract it."""
+        self._migration_state: MutableMapping[str, int] | None = None
+        """The auto-saved record of `_migrated_from_inner`. `None` until the first move, unless a previous run left a
+        record, since the store keeps saving every auto-saved value until it's closed."""
         self._expected_request_processing_time: timedelta | None = None
         """The longest `set_expected_request_processing_time` value since the last purge or drop, kept for a default
         `inner` or a sub-manager opened later."""
@@ -279,9 +296,10 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         """Domains whose sub-manager reported `finished`, skipped until a request is added to them through the manager
         or such an add is committed, a check finds work in their sub-manager, or the entry expires."""
         self._domain_adds = Counter[str]()
-        """How many adds through the manager each domain's sub-manager got, counting failed ones, which may have stored
-        requests too. An add that a storage transaction defers counts again when its requests are committed. A check of
-        the sub-manager during which an add ended doesn't mark the domain, since its answer may predate the add."""
+        """How many adds each domain's sub-manager got through the manager, moves out of `inner` included. Failed ones
+        count, as they may have stored requests too. An add that a storage transaction defers counts again when its
+        requests are committed. A check of the sub-manager during which an add ended doesn't mark the domain, since its
+        answer may predate the add."""
         self._domain_limit_message: str | None = None
         """Message of the first refusal over `max_throttled_domains`. Fetching and readiness checks raise it from then
         on, so a crawl stops instead of failing every page that links to a new domain."""
@@ -307,7 +325,6 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         self._sub_managers.clear()
         self._sub_managers_ready = False
         self._in_flight_from_inner.clear()
-        self._migrated_from_inner = 0
         self._exhausted_domains.clear()
         self._domain_limit_message = None
         self._expected_request_processing_time = None
@@ -315,6 +332,7 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             state.reset_throttling()
         if self._owns_inner:
             self._inner = None
+        await self._reset_migrated_count()
         # The list only reopens sub-managers, and they are gone now.
         if self._domain_list_store is not None:
             await self._domain_list_store.delete_value(self._persist_state_key)
@@ -332,11 +350,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         await asyncio.gather(inner.purge(), *(sm.purge() for sm in self._sub_managers.values()))
         self._in_flight_from_inner.clear()
         self._exhausted_domains.clear()
-        self._migrated_from_inner = 0
         self._domain_limit_message = None
         self._expected_request_processing_time = None
         for state in self._domain_states.values():
             state.reset_throttling()
+        await self._reset_migrated_count()
 
     @override
     async def set_expected_request_processing_time(self, processing_time: timedelta) -> None:
@@ -478,55 +496,11 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         await self._ensure_sub_managers()
 
         for domain in self._fetchable_domains():
-            state = self._domain_states[domain]
-            # Another call may have armed the domain while an earlier fetch of this call was suspended.
-            if datetime.now(UTC) < state.throttled_until:
-                continue
-            # Armed before the fetch suspends, so a concurrent call can't dispatch to the domain in the same window.
-            previous_crawl_delay_until = state.crawl_delay_until
-            state.apply_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
-            armed_crawl_delay_until = state.crawl_delay_until
-            request: Request | None = None
-            try:
-                request = await self._sub_managers[domain].fetch_next_request()
-            finally:
-                # Nothing was dispatched, so the domain keeps its turn, unless another call has armed it since. A
-                # crawl-delay raised during the fetch still holds from the last dispatch.
-                if request is None and state.crawl_delay_until == armed_crawl_delay_until:
-                    state.crawl_delay_until = previous_crawl_delay_until
-                    state.extend_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
+            request = await self._fetch_from_sub_manager(domain)
             if request is not None:
-                # Completions are routed by the request's domain, so a request in the store of another domain could
-                # never be marked as handled.
-                request_domain = self._extract_domain(request.url)
-                if request_domain != domain:
-                    await self._sub_managers[domain].reclaim_request(request, forefront=True)
-                    raise RuntimeError(
-                        f'Request {request.url} is stored under "{domain}", but `throttle_by={self._throttle_by!r}` '
-                        f'groups it under "{request_domain}". Its store was most likely filled by a run with a '
-                        'different `throttle_by`. Keep `throttle_by` the same between runs that resume stored '
-                        'requests, or start with `purge_on_start=True`.'
-                    )
-                # The window runs from the dispatch, so a slow fetch doesn't shorten it. A fetch slower than the
-                # crawl-delay outlives the arm, so a concurrent call may have dispatched to the domain meanwhile.
-                self._mark_domain_dispatched(domain)
                 return request
 
-        request = await self._fetch_from_inner()
-        if request is None:
-            return None
-        if self._throttles_every_domain:
-            self._logger_once.log(
-                "Under `domains='all'`, requests fetched from `inner` go out unpaced unless their domain is already "
-                'throttled, because they were not added through the throttler. Add requests through the '
-                '`ThrottlingRequestManager` to pace them.',
-                key='inner_not_throttled',
-                level=WARNING,
-            )
-        self._in_flight_from_inner.add((request.unique_key, request.url))
-        domain = self._extract_domain(request.url)
-        self._mark_domain_dispatched(domain)
-        return request
+        return await self._fetch_from_inner()
 
     @override
     async def reclaim_request(self, request: Request, *, forefront: bool = False) -> ProcessedRequest | None:
@@ -594,11 +568,16 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
         await self._ensure_sub_managers()
         inner = await self._get_inner()
+        adds = self._domain_adds.total()
         skipped = {domain for domain in self._sub_managers if domain in self._exhausted_domains}
         status = await self._probe_readiness(inner, skipped=skipped)
         # A skipped sub-manager may have received a request meanwhile, so a final status probes them all.
         if skipped and status.status in {'finished', 'stalled'}:
             status = await self._probe_readiness(inner, skipped=set())
+        # A request that moved out of `inner` during the check is missed if `inner` answered after the move, and its
+        # sub-manager before it or, if the move opened it, not at all. The next check asks again.
+        if status.status in {'finished', 'stalled'} and self._domain_adds.total() != adds:
+            return WaitingStatus()
         return status
 
     async def _probe_readiness(self, inner: TRequestManager, *, skipped: set[str]) -> RequestSourceStatus:
@@ -676,22 +655,24 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
 
     @override
     def record_pacing_signal(self, signal: PacingSignal) -> bool:
-        """Record a pacing signal for the domain of its URL.
+        """Record a pacing signal for the domain of its URL, or for every domain.
 
         A `RateLimitedSignal` backs the domain off for the signal's `wait` if it's positive, and exponentially from
         `base_delay` otherwise. Only the first refusal of a burst advances the backoff. A `MinIntervalSignal` becomes
         the domain's crawl-delay, unless the domain already has a longer one or `min_crawl_delay` is longer. So the
         strictest robots.txt among the origins a domain covers sets the pace, and a robots.txt re-fetch can't speed up
-        the dispatch cadence. A crawl-delay raised after a dispatch holds the domain from that dispatch.
+        the dispatch cadence. A `MinIntervalEverywhereSignal` raises `min_crawl_delay`. A crawl-delay or
+        `min_crawl_delay` raised after a dispatch holds the domain from that dispatch.
 
         Returns:
             `True` if the URL's domain is throttled, so the manager paces it by the signal. `False` if the domain isn't
                 throttled or the signal's `reason` isn't one this manager handles, in which case the call is a no-op.
                 Under `domains='all'`, a crawl-delay counts for any domain, and a 429 for a domain the manager already
-                tracks.
+                tracks. A `MinIntervalEverywhereSignal` is refused only by a manager that throttles no domain.
 
         Raises:
-            ValueError: If the signal's `scope` is wider than `throttle_by`, or one this manager doesn't know.
+            ValueError: If the signal's `scope` is wider than `throttle_by`, or one this manager doesn't know, or if a
+                `MinIntervalEverywhereSignal` arrives while only listed domains are throttled.
         """
         if signal.reason == 'rate_limited':
             self._check_scope(signal.scope, signal.url)
@@ -701,16 +682,19 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             self._check_scope(signal.scope, signal.url)
             return self._record_declared_interval(signal.url, signal.interval)
 
+        if signal.reason == 'min_interval_everywhere':
+            return self._record_everywhere_floor(signal.interval, signal.scope)
+
         return False
 
-    def _check_scope(self, scope: PacingScope | None, url: str) -> None:
+    def _check_scope(self, scope: PacingScope | None, url: str | None) -> None:
         """Raise unless a signal scoped to `scope` can be honored as declared or wider."""
         # No scope means the reporter can't tell how far the signal reaches, so `throttle_by` is as good as any.
         if scope is None or scope == self._throttle_by:
             return
 
         if scope == 'hostname' and self._throttle_by == 'registrable_domain':
-            state = self._get_domain_state(url)
+            state = self._get_domain_state(url) if url is not None else None
             # A host without a registrable domain is paced on its own, so the signal isn't widened.
             if state is not None and public_suffix_list.get_registrable_domain(state.domain) is not None:
                 self._logger_once.log(
@@ -731,6 +715,30 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             f'Cannot honor a pacing signal scoped to "{scope}": this manager paces by "{self._throttle_by}", so it '
             f'would leave part of what the signal covers unpaced. {hint}'
         )
+
+    def _record_everywhere_floor(self, interval: timedelta, scope: PacingScope) -> bool:
+        """Raise `min_crawl_delay` to `interval`, if this manager throttles every domain."""
+        # Refused before the scope check, so a caller can pace a manager that throttles nothing from the outside.
+        if not (self._listed_domains or self._throttles_every_domain):
+            return False
+
+        self._check_scope(scope, None)
+
+        if not self._throttles_every_domain:
+            raise ValueError(
+                'Cannot honor a minimum interval for every domain: this manager throttles only the `domains` it was '
+                "given, so the others would go unpaced. Set `domains='all'`, or set `min_crawl_delay` on this manager "
+                'instead.'
+            )
+
+        if interval > self._min_crawl_delay:
+            self._min_crawl_delay = interval
+            now = datetime.now(UTC)
+            for state in self._domain_states.values():
+                state.extend_crawl_delay(now, self._min_crawl_delay)
+            logger.debug('Set crawl-delay floor for every domain to %.1fs', interval.total_seconds())
+
+        return True
 
     def _record_rate_limit(self, url: str, wait: timedelta | None) -> bool:
         """Put the URL's domain into a backoff after a refusal, doubling from `base_delay` while it keeps refusing.
@@ -893,6 +901,15 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         if self._expected_request_processing_time is not None:
             await sub_manager.set_expected_request_processing_time(self._expected_request_processing_time)
 
+    async def _open_state_store(self) -> KeyValueStore:
+        """Open the default key-value store, which keeps what a restart needs besides the requests."""
+        from crawlee.storages import KeyValueStore  # noqa: PLC0415 avoid circular import
+
+        return await KeyValueStore.open(
+            storage_backend=self._service_locator.get_storage_backend(),
+            configuration=self._service_locator.get_configuration(),
+        )
+
     async def _ensure_sub_managers(self) -> None:
         """Open a sub-manager for every throttled domain, once; a retry opens only what is still missing.
 
@@ -905,16 +922,14 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             if self._sub_managers_ready:
                 return
 
+            store = await self._open_state_store()
             if self._throttles_every_domain and self._domain_list_store is None:
-                from crawlee.storages import KeyValueStore  # noqa: PLC0415
-
-                store = await KeyValueStore.open(
-                    storage_backend=self._service_locator.get_storage_backend(),
-                    configuration=self._service_locator.get_configuration(),
-                )
                 persisted = await store.get_value(self._persist_state_key, [])
                 self._discovered_domains.update(dict.fromkeys(persisted))
                 self._domain_list_store = store
+
+            if self._migration_state is None and await store.record_exists(self._migration_state_key):
+                await self._open_migration_state()
 
             for domain in self._discovered_domains:
                 self._domain_states.setdefault(domain, _DomainState(domain=domain))
@@ -993,7 +1008,8 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             f'Cannot throttle {named}: {self._max_throttled_domains} domains are already throttled '
             '(`max_throttled_domains`). Each of them holds a sub-manager of its own, so a crawl that keeps finding new '
             'domains would fill the storage with them. Narrow the crawl down, pace it with '
-            '`ConcurrencySettings.max_tasks_per_minute` instead, or raise `max_throttled_domains`.'
+            "`ConcurrencySettings.max_tasks_per_minute` instead, or raise `max_throttled_domains`. With a crawler's "
+            '`same_domain_delay`, pass a `ThrottlingRequestManager` of your own to raise it.'
         )
         if self._domain_limit_message is None:
             self._domain_limit_message = message
@@ -1025,19 +1041,71 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
             managers.append(self._inner)
         return managers
 
+    async def _fetch_from_sub_manager(self, domain: str) -> Request | None:
+        """Fetch the next request from the domain's sub-manager, unless the domain is in a cooldown."""
+        state = self._domain_states[domain]
+        # Another call may have armed the domain while an earlier fetch of this call was suspended.
+        if datetime.now(UTC) < state.throttled_until:
+            return None
+        # Armed before the fetch suspends, so a concurrent call can't dispatch to the domain in the same window.
+        previous_crawl_delay_until = state.crawl_delay_until
+        state.apply_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
+        armed_crawl_delay_until = state.crawl_delay_until
+        request: Request | None = None
+        try:
+            request = await self._sub_managers[domain].fetch_next_request()
+        finally:
+            # Nothing was dispatched, so the domain keeps its turn, unless another call has armed it since. A
+            # crawl-delay raised during the fetch still holds from the last dispatch.
+            if request is None and state.crawl_delay_until == armed_crawl_delay_until:
+                state.crawl_delay_until = previous_crawl_delay_until
+                state.extend_crawl_delay(datetime.now(UTC), self._min_crawl_delay)
+        if request is None:
+            return None
+
+        # Completions are routed by the request's domain, so a request in the store of another domain could never be
+        # marked as handled.
+        request_domain = self._extract_domain(request.url)
+        if request_domain != domain:
+            await self._sub_managers[domain].reclaim_request(request, forefront=True)
+            raise RuntimeError(
+                f'Request {request.url} is stored under "{domain}", but `throttle_by={self._throttle_by!r}` '
+                f'groups it under "{request_domain}". Its store was most likely filled by a run with a '
+                'different `throttle_by`. Keep `throttle_by` the same between runs that resume stored '
+                'requests, or start with `purge_on_start=True`.'
+            )
+        # The window runs from the dispatch, so a slow fetch doesn't shorten it. A fetch slower than the crawl-delay
+        # outlives the arm, so a concurrent call may have dispatched to the domain meanwhile.
+        self._mark_domain_dispatched(domain)
+        return request
+
     async def _fetch_from_inner(self) -> Request | None:
-        """Fetch the next request from `inner`, moving each one whose domain is in a cooldown into its sub-manager."""
+        """Fetch the next request from `inner`, moving requests into their domain's sub-manager where needed.
+
+        A request moves if its domain is in a cooldown. Under `domains='all'`, every request with a hostname moves, so
+        its sub-manager deduplicates it against the requests added through the manager.
+        """
         inner = await self._get_inner()
         for _ in range(_MAX_INNER_MIGRATIONS):
             request = await inner.fetch_next_request()
             if request is None:
                 return None
 
-            state = self._get_domain_state(request.url)
-            if state is None or datetime.now(UTC) >= state.throttled_until:
+            domain = self._extract_domain(request.url)
+            state = self._domain_states.get(domain)
+            is_cooling = state is not None and datetime.now(UTC) < state.throttled_until
+            always_moves = bool(domain) and self._throttles_every_domain
+            if not is_cooling and not always_moves:
+                self._in_flight_from_inner.add((request.unique_key, request.url))
+                self._mark_domain_dispatched(domain)
                 return request
 
             await self._migrate_to_sub_manager(request, inner)
+            # `None` if the domain is in a cooldown, or if its sub-manager has nothing to hand out, such as when it has
+            # already handled the moved request.
+            request = await self._fetch_from_sub_manager(domain)
+            if request is not None:
+                return request
 
         return None
 
@@ -1045,24 +1113,53 @@ class ThrottlingRequestManager(RequestManager, Generic[TRequestManager]):
         """Move a request fetched from `inner` into its domain's sub-manager."""
         domain = self._extract_domain(request.url)
         try:
-            # Under `domains='all'`, the domain may have only a crawl-delay so far.
+            # Opened before the move, so that no other storage call comes between the mark and the count.
+            if self._migration_state is None:
+                await self._open_migration_state()
+            # Under `domains='all'`, the domain may have no sub-manager yet.
             sub_manager = await self._get_sub_manager(domain)
-            # A copy, because some storage backends keep the added object and `inner` marks this one handled below.
-            processed = await sub_manager.add_request(request.model_copy(deep=True))
-        # Includes cancellation, which would otherwise leave the request in progress in `inner`.
+            try:
+                # A copy, because some storage backends keep the added object and `inner` marks this one handled below.
+                processed = await sub_manager.add_request(request.model_copy(deep=True))
+            finally:
+                # Before the mark, so a readiness check that finds the request gone from `inner` sees the add.
+                self._count_domain_add(domain)
+            # A storage that refuses the request returns `None` instead of raising.
+            if processed is None:
+                raise RuntimeError(f'The storage refused to move request {request.url} into its domain queue.')  # noqa: TRY301
+            await inner.mark_request_as_handled(request)
+        # Includes cancellation, which would otherwise leave the request in progress in `inner`. The sub-manager may
+        # already hold the request, and deduplicates it if it moves again. With listed domains, `inner` can dispatch it
+        # too, so it may be crawled twice.
         except BaseException:
             await inner.reclaim_request(request, forefront=True)
             raise
-        finally:
-            self._count_domain_add(domain)
+        self._set_migrated_count(self._migrated_from_inner + 1)
 
-        # A storage that refuses the request returns `None` instead of raising.
-        if processed is None:
-            await inner.reclaim_request(request, forefront=True)
-            raise RuntimeError(f'The storage refused to move request {request.url} into its domain queue.')
+    async def _open_migration_state(self) -> None:
+        """Start auto-saving the migration count, from the value that a previous run left, if any."""
+        store = await self._open_state_store()
+        state = cast('MutableMapping[str, int]', await store.get_auto_saved_value(self._migration_state_key))
+        inner = await self._get_inner()
+        # `inner` holds each moved request as handled. If it has handled fewer, it was purged since, or the previous run
+        # wrapped another one.
+        count = min(state.get(_MIGRATED_COUNT_FIELD, 0), await inner.get_handled_count())
+        # A concurrent move may have opened it meanwhile.
+        if self._migration_state is None:
+            self._migration_state = state
+            self._set_migrated_count(count)
 
-        await inner.mark_request_as_handled(request)
-        self._migrated_from_inner += 1
+    def _set_migrated_count(self, count: int) -> None:
+        self._migrated_from_inner = count
+        if self._migration_state is not None:
+            self._migration_state[_MIGRATED_COUNT_FIELD] = count
+
+    async def _reset_migrated_count(self) -> None:
+        """Set the migration count to zero and delete its record right away, since a killed process saves nothing."""
+        self._migrated_from_inner = 0
+        if self._migration_state is not None:
+            store = await self._open_state_store()
+            await store.delete_value(self._migration_state_key)
 
     def _count_domain_add(self, domain: str) -> None:
         """Count an add to the domain's sub-manager and stop skipping the domain.
