@@ -7,7 +7,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
         - 'actions/setup-python@v7.1.0'
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
         - 'astral-sh/setup-uv@v10.4.2'
         - 'codecov/codecov-action@v7.1.1'
         - 'crate-ci/typos@v1.52.2'
@@ -17,10 +17,9 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'github/gh-actions-lock@verify/v0.5.1'
     '.github/workflows/factory_review.yaml':
-        - 'apify/actions@v1.10.0'
+        - 'apify/actions@v1.18.0'
     '.github/workflows/manual_release_beta.yaml':
-        - 'apify/actions@v1.15.0'
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
     '.github/workflows/manual_release_docs.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/configure-pages@v6.0.0'
@@ -28,12 +27,10 @@ workflows:
         - 'actions/setup-node@v7.2.0'
         - 'actions/setup-python@v7.1.0'
         - 'actions/upload-pages-artifact@v5.0.1'
-        - 'apify/actions@v1.15.0'
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
         - 'astral-sh/setup-uv@v10.4.2'
     '.github/workflows/manual_release_stable.yaml':
-        - 'apify/actions@v1.15.0'
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
         - 'softprops/action-gh-release@v3.0.6'
     '.github/workflows/manual_version_docs.yaml':
         - 'actions/checkout@v7.0.1'
@@ -41,15 +38,14 @@ workflows:
         - 'actions/setup-node@v7.2.0'
         - 'actions/setup-python@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
-        - 'apify/actions@v1.15.0'
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
         - 'astral-sh/setup-uv@v10.4.2'
     '.github/workflows/on_issue.yaml':
         - 'actions/github-script@v9.0.0'
     '.github/workflows/on_master.yaml':
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
     '.github/workflows/on_pull_request.yaml':
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
     '.github/workflows/on_schedule_tests.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
@@ -65,13 +61,11 @@ workflows:
     '.github/workflows/update_playwright_version.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
-        - 'apify/actions@v1.15.0'
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
     '.github/workflows/update_public_suffix_list.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
-        - 'apify/actions@v1.15.0'
-        - 'apify/actions@v1.9.0'
+        - 'apify/actions@v1.18.0'
 dependencies:
     'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9':
         ref: 'v6.1.0'
@@ -192,29 +186,9 @@ dependencies:
         repo_id: 1238646352
         uses:
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
-    'apify/actions@v1.10.0':
-        ref: 'v1.10.0'
-        commit: 'sha1-62f09e2456d6bfab33891dc37a604c67aeb98298'
-        owner_id: 24586296
-        repo_id: 1238646352
-    'apify/actions@v1.15.0':
-        ref: 'v1.15.0'
-        commit: 'sha1-fdcde7e606040a4668377b94402d43f37acd5b19'
-        owner_id: 24586296
-        repo_id: 1238646352
     'apify/actions@v1.18.0':
         ref: 'v1.18.0'
         commit: 'sha1-3192e818574a9ae8fda096a986d44f22da78a17b'
-        owner_id: 24586296
-        repo_id: 1238646352
-        uses:
-            - 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803'
-            - 'actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1'
-            - 'astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b'
-            - 'astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78'
-    'apify/actions@v1.9.0':
-        ref: 'v1.9.0'
-        commit: 'sha1-994a3e5ec79a5575ac4d81365bab7549c9687c32'
         owner_id: 24586296
         repo_id: 1238646352
         uses:

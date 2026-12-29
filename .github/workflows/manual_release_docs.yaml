@@ -74,7 +74,7 @@ jobs:
 
       - name: Wait for checks
         if: ${{ !inputs.skip_checks }}
-        uses: apify/actions/wait-for-checks@v1.9.0
+        uses: apify/actions/wait-for-checks@v1.18.0
         with:
           ref: ${{ steps.sha.outputs.sha }}
           check-regexp: ^Checks
@@ -98,7 +98,7 @@ jobs:
         run: uv run poe install-dev
 
       - name: Install pnpm and website dependencies
-        uses: apify/actions/pnpm-install@v1.9.0
+        uses: apify/actions/pnpm-install@v1.18.0
         with:
           working-directory: website
 
@@ -145,7 +145,7 @@ jobs:
     steps:
       - name: Get Docs Deployer token
         id: app-token
-        uses: apify/actions/get-github-app-token@v1.15.0
+        uses: apify/actions/get-github-app-token@v1.18.0
         with:
           app: apify-docs-deployer
           repositories: apify-docs-private

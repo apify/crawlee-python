@@ -21,7 +21,7 @@ jobs:
       checks: read
     steps:
       - name: Wait for checks
-        uses: apify/actions/wait-for-checks@v1.9.0
+        uses: apify/actions/wait-for-checks@v1.18.0
         with:
           ref: ${{ github.sha }}
           check-regexp: ^Checks
@@ -34,7 +34,7 @@ jobs:
       version_number: ${{ steps.release_prepare.outputs.version_number }}
       changelog_artifact_name: ${{ steps.release_prepare.outputs.changelog_artifact_name }}
     steps:
-      - uses: apify/actions/git-cliff-release@v1.9.0
+      - uses: apify/actions/git-cliff-release@v1.18.0
         id: release_prepare
         name: Release prepare
         with:
@@ -58,7 +58,7 @@ jobs:
       # Pushes the version and changelog commit.
       - name: Get Open Source Release Bot token
         id: app-token
-        uses: apify/actions/get-github-app-token@v1.15.0
+        uses: apify/actions/get-github-app-token@v1.18.0
         with:
           app: apify-open-source-release-bot
           permissions: |
@@ -66,7 +66,7 @@ jobs:
 
       - name: Bump version and update changelog
         id: changelog_update
-        uses: apify/actions/python-bump-and-update-changelog@v1.9.0
+        uses: apify/actions/python-bump-and-update-changelog@v1.18.0
         with:
           version-number: ${{ needs.release_prepare.outputs.version_number }}
           changelog-artifact-name: ${{ needs.release_prepare.outputs.changelog_artifact_name }}
@@ -81,7 +81,7 @@ jobs:
       actions: write # Required by execute-workflow.
     steps:
       - name: Dispatch PyPI publish workflow
-        uses: apify/actions/execute-workflow@v1.9.0
+        uses: apify/actions/execute-workflow@v1.18.0
         with:
           workflow: publish_to_pypi.yaml
           inputs: >
