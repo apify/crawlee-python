@@ -14,9 +14,10 @@ from curl_cffi.requests.exceptions import Timeout
 from curl_cffi.requests.impersonate import DEFAULT_CHROME as CURL_DEFAULT_CHROME
 from typing_extensions import override
 
-from crawlee._types import HttpHeaders, HttpMethod, HttpPayload
+from crawlee._types import HttpHeaders
 from crawlee._utils.blocked import ROTATE_PROXY_ERRORS
 from crawlee._utils.docs import docs_group
+from crawlee._utils.http import drain_small_body
 from crawlee.errors import ProxyError
 from crawlee.http_clients import BaseHttpClient, HttpResponse
 
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     from curl_cffi.requests import Response
     from curl_cffi.requests.session import HttpMethod as CurlHttpMethod
 
-    from crawlee._types import HttpMethod
+    from crawlee._types import HttpMethod, HttpPayload
     from crawlee.proxy_configuration import ProxyInfo
 
 
@@ -63,11 +64,7 @@ class _CurlImpersonateResponse(HttpResponse):
             return 'HTTP/1.0'
         if self._response.http_version == CurlHttpVersion.V1_1:
             return 'HTTP/1.1'
-        if self._response.http_version in {
-            CurlHttpVersion.V2_0,
-            CurlHttpVersion.V2TLS,
-            CurlHttpVersion.V2_PRIOR_KNOWLEDGE,
-        }:
+        if self._response.http_version == CurlHttpVersion.V2_0:
             return 'HTTP/2'
         if self._response.http_version == CurlHttpVersion.V3:
             return 'HTTP/3'
@@ -116,14 +113,16 @@ class _CurlImpersonateResponse(HttpResponse):
             yield chunk
 
     async def aclose(self) -> None:
-        # `curl_cffi` returns an empty body to a read after the response is closed, so the body counts as consumed.
-        if self._content is None:
-            self._consumed = True
-        # Aborts the transfer if the body hasn't fully arrived yet.
         try:
-            await self._response.aclose()
+            await drain_small_body(self)
         finally:
-            self._lease = None
+            # `curl_cffi` returns an empty body to a read after the response is closed, so the body counts as consumed.
+            self._consumed = True
+            # Aborts the transfer if the body hasn't fully arrived yet.
+            try:
+                await self._response.aclose()
+            finally:
+                self._lease = None
 
 
 @docs_group('HTTP clients')

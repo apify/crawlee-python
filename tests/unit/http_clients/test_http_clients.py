@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx2
 import pytest
 from curl_cffi.requests import AsyncSession
+from curl_cffi.requests import Headers as CurlHeaders
 from curl_cffi.requests import Response as CurlResponse
 from impit import AsyncClient
 from pydantic import ValidationError
@@ -18,6 +19,7 @@ from yarl import URL
 from crawlee import HttpHeaders
 from crawlee.http_clients import CurlImpersonateHttpClient, HttpResponse, HttpxHttpClient, ImpitHttpClient
 from crawlee.http_clients._base import _is_cross_origin, _redirect_method
+from crawlee.http_clients._curl_impersonate import _CurlImpersonateResponse
 from crawlee.http_clients._httpx import _HttpxResponse
 from crawlee.http_clients._impit import _ImpitResponse
 from crawlee.http_clients._utils import ClientLease
@@ -112,6 +114,12 @@ def test_verify_argument_warns_with_ignore_tls_errors(
             ),
             id='httpx',
         ),
+        pytest.param(
+            lambda response: _CurlImpersonateResponse(
+                response, deadline=None, lease=ClientLease(Mock(spec=AsyncSession), Mock())
+            ),
+            id='curl',
+        ),
     ],
 )
 async def test_aclose_closes_when_cancelled_while_reading(
@@ -120,6 +128,7 @@ async def test_aclose_closes_when_cancelled_while_reading(
     """Test that `aclose` closes the response of the library when it is cancelled while reading a small body."""
     library_response = Mock(headers={'content-length': '10'})
     library_response.aread = AsyncMock(side_effect=asyncio.CancelledError)
+    library_response.acontent = AsyncMock(side_effect=asyncio.CancelledError)
     library_response.aclose = AsyncMock()
     response = create_response(library_response)
 
@@ -420,7 +429,7 @@ def _httpx_client() -> Mock:
 
 def _curl_session() -> Mock:
     """Return a `curl_cffi` session whose requests succeed."""
-    response = Mock(spec=CurlResponse)
+    response = Mock(spec=CurlResponse, headers=CurlHeaders())
     return Mock(spec=AsyncSession, request=AsyncMock(return_value=response))
 
 
