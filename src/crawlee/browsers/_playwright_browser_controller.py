@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
-from asyncio import Lock
+from asyncio import Lock, wait_for
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
@@ -99,6 +99,9 @@ class PlaywrightBrowserController(BrowserController):
 
     AUTOMATION_LIBRARY = 'playwright'
     _DEFAULT_HEADER_GENERATOR = HeaderGenerator()
+
+    _CONTEXT_CLOSE_TIMEOUT = timedelta(seconds=5)
+    """The time limit for closing the context of an incognito page that failed to open."""
 
     def __init__(
         self,
@@ -243,7 +246,13 @@ class PlaywrightBrowserController(BrowserController):
                     browser_new_context_options=browser_new_context_options,
                     proxy_info=proxy_info,
                 )
-                page = await new_context.new_page()
+                try:
+                    page = await new_context.new_page()
+                    await self._apply_user_agent_override(page)
+                except BaseException:
+                    await self._discard_context(new_context)
+                    raise
+                self._override_page_close(page)
             else:
                 async with await self._get_context_creation_lock():
                     if not self._browser_context:
@@ -252,8 +261,7 @@ class PlaywrightBrowserController(BrowserController):
                             proxy_info=proxy_info,
                         )
                 page = await self._browser_context.new_page()
-
-            await self._apply_user_agent_override(page)
+                await self._apply_user_agent_override(page)
 
             # A page that closed in the meantime has already emitted its close event, so it must not be tracked.
             if not page.is_closed():
@@ -288,6 +296,34 @@ class PlaywrightBrowserController(BrowserController):
     def register_page_closed(self, page: Page) -> None:
         if page in self._pages:
             self._pages.remove(page)
+
+    def _override_page_close(self, page: Page) -> None:
+        """Override the close method of an incognito page to close its context as well."""
+        original_close = page.close
+
+        async def close_with_context(*args: Any, **kwargs: Any) -> None:
+            await original_close(*args, **kwargs)
+
+            # A page closed with `run_before_unload` can stay open.
+            if not page.is_closed():
+                return
+
+            try:
+                await page.context.close()
+            except Exception as exc:
+                # For example, the browser closed at the same time, or the HAR file can't be written.
+                logger.debug('Could not close the browser context of a page: %s', exc)
+
+        # `Page.close` is a regular method, so type checkers reject reassigning it directly.
+        untyped_page: Any = page
+        untyped_page.close = close_with_context
+
+    async def _discard_context(self, context: BrowserContext) -> None:
+        """Close the context of a page that failed to open. A close that fails or gets stuck is only logged."""
+        try:
+            await wait_for(context.close(), self._CONTEXT_CLOSE_TIMEOUT.total_seconds())
+        except Exception:
+            logger.debug('Could not close the browser context of a page that failed to open.', exc_info=True)
 
     def _filter_context_options(self, options: dict[str, Any]) -> dict[str, Any]:
         """Filter browser context options based on the current mode (incognito vs persistent).

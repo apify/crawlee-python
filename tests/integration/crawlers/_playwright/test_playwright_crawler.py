@@ -831,6 +831,29 @@ async def test_save_cookies_after_handler_processing(server_url: URL) -> None:
         assert session_cookies == {'check': 'test'}
 
 
+async def test_handler_closes_incognito_page(server_url: URL) -> None:
+    """Test that a handler can close its incognito page, and the session gets only the cookies set before it."""
+    async with SessionPool(max_pool_size=1) as session_pool:
+        crawler = PlaywrightCrawler(session_pool=session_pool, use_incognito_pages=True, max_request_retries=0)
+        handler_call = Mock()
+
+        @crawler.router.default_handler
+        async def request_handler(context: PlaywrightCrawlingContext) -> None:
+            browser = context.page.context.browser
+            assert browser is not None
+            await context.page.context.add_cookies([{'name': 'check', 'value': 'test', 'url': str(server_url)}])
+            await context.page.close()
+            handler_call(open_contexts=browser.contexts)
+
+        stats = await crawler.run([str(server_url.with_path('set_cookies').extend_query(a=1))])
+
+        session = await session_pool.get_session()
+
+        handler_call.assert_called_once_with(open_contexts=[])
+        assert stats.requests_succeeded == 1
+        assert {cookie['name']: cookie['value'] for cookie in session.cookies.get_cookies_as_dicts()} == {'a': '1'}
+
+
 async def test_save_response_cookies_disabled(server_url: URL) -> None:
     """Test that `save_response_cookies=False` keeps the cookies of the page out of the session."""
     async with SessionPool(max_pool_size=1) as session_pool:

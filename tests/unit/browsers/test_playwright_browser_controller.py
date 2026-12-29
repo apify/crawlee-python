@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -225,3 +226,70 @@ async def test_failed_user_agent_override_keeps_open_page() -> None:
     page = await controller.new_page()
 
     assert controller.pages == [page]
+
+
+@pytest.mark.parametrize(
+    'close_error',
+    [
+        pytest.param(PlaywrightError('Target page, context or browser has been closed'), id='closed-browser'),
+        pytest.param(PermissionError('Permission denied'), id='failed-har-export'),
+    ],
+)
+async def test_incognito_context_close_error_is_not_raised(close_error: Exception) -> None:
+    """Closing an incognito page doesn't raise when its context fails to close."""
+    browser = _mocked_browser()
+    context = browser.new_context.return_value
+    context.close.side_effect = close_error
+    controller = PlaywrightBrowserController(browser, use_incognito_pages=True)
+    page = await controller.new_page()
+    context.new_page.return_value.is_closed.return_value = True
+
+    await page.close()
+
+    context.close.assert_awaited_once_with()
+
+
+async def test_incognito_page_left_open_keeps_context() -> None:
+    """The context of an incognito page that `run_before_unload` leaves open closes with the next page close."""
+    browser = _mocked_browser()
+    context = browser.new_context.return_value
+    original_close = context.new_page.return_value.close
+    controller = PlaywrightBrowserController(browser, use_incognito_pages=True)
+    page = await controller.new_page()
+
+    await page.close(run_before_unload=True)
+    original_close.assert_awaited_once_with(run_before_unload=True)
+    context.close.assert_not_awaited()
+
+    context.new_page.return_value.is_closed.return_value = True
+    await page.close()
+    context.close.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize(
+    ('failing_method', 'error', 'close_error'),
+    [
+        pytest.param('new_page', PlaywrightError('Page crashed'), None, id='failed-page-stuck-close'),
+        pytest.param(
+            'new_cdp_session', asyncio.CancelledError(), PermissionError('Denied'), id='cancelled-setup-failed-close'
+        ),
+    ],
+)
+async def test_failed_incognito_page_closes_context(
+    failing_method: str,
+    error: BaseException,
+    close_error: Exception | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An incognito page that fails to open closes its context, and a failed or stuck close keeps the error."""
+    monkeypatch.setattr(PlaywrightBrowserController, '_CONTEXT_CLOSE_TIMEOUT', timedelta(milliseconds=10))
+    browser = _mocked_browser()
+    context = browser.new_context.return_value
+    getattr(context, failing_method).side_effect = error
+    context.close.side_effect = close_error or asyncio.Event().wait
+    controller = PlaywrightBrowserController(browser, use_incognito_pages=True)
+
+    with pytest.raises(type(error)):
+        await asyncio.wait_for(controller.new_page(), timeout=5)
+
+    context.close.assert_awaited_once_with()

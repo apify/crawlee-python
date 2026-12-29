@@ -53,7 +53,7 @@ The first request receives a cookie in the browser. Crawlee merges it onto the s
     {PlaywrightCookies}
 </RunnableCodeBlock>
 
-By default all pages share one browser context, so cookies from different sessions can mix in it. To keep each session's cookies isolated, set <ApiLink to="class/PlaywrightCrawler#__init__">`use_incognito_pages`</ApiLink> to `True`, which gives each page its own context.
+By default all pages share one browser context, so cookies from different sessions can mix in it. To keep each session's cookies isolated, set <ApiLink to="class/PlaywrightCrawler#__init__">`use_incognito_pages`</ApiLink> to `True`, which gives each page its own context. In this mode, the context closes together with its page. If the handler closes the page itself, the session doesn't get the cookies set in the handler. After that, <ApiLink to="class/SendRequestFunction">`send_request`</ApiLink> fails with the default HTTP client, and the files that the page downloaded are deleted.
 
 ## Keeping cookies across retries
 
