@@ -10,6 +10,7 @@ from playwright.async_api import Browser, Playwright, async_playwright
 from stagehand import AsyncSession, AsyncStagehand
 
 from crawlee.browsers import StagehandBrowserController, StagehandOptions, StagehandPage
+from crawlee.errors import BrowserLaunchError
 from crawlee.proxy_configuration import ProxyInfo
 
 if TYPE_CHECKING:
@@ -410,7 +411,7 @@ async def test_fixed_profile_session_end_failure_before_cdp_attach_blocks_new_se
     session_mock.end.side_effect = [OSError('session still running'), None, None]
     options = {'user_data_dir': 'profile'}
 
-    with pytest.raises(RuntimeError, match='CDP attach failed'):
+    with pytest.raises(BrowserLaunchError, match='Failed to connect'):
         await controller.new_page(browser_new_context_options=options)
     with pytest.raises(OSError, match='session still running'):
         await controller.new_page(browser_new_context_options=options)

@@ -230,6 +230,7 @@ class PlaywrightBrowserController(BrowserController):
 
         Raises:
             ValueError: If the browser has reached the maximum number of open pages.
+            BrowserLaunchError: If a persistent browser, which starts with its first page, fails to launch.
         """
         if not self.has_free_capacity:
             raise ValueError('Cannot open more pages in this browser.')

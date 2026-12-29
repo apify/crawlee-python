@@ -415,6 +415,22 @@ Unlike other cleanup errors, a `CriticalError` from a cleanup takes the place of
 
 `PersistentRateLimitError` now extends the new `CriticalError`, which the request handler, a navigation hook, the error handler or the failed request handler can raise to end the crawl. `run()` logs the final statistics before it raises either of them.
 
+## A browser that fails to launch ends the crawl
+
+When a browser fails to launch, for example because it isn't installed or its executable path is wrong, `PlaywrightCrawler`, `StagehandCrawler` and `AdaptivePlaywrightCrawler` raise the new `BrowserLaunchError`, with the original error as its cause. It's a `CriticalError`, so the request isn't retried and `run()` raises the error once the requests in progress finish. In v1, every request failed through all its retries, and `run()` returned as usual. A failure that would pass on a retry ends the crawl too. The request goes back to the request manager, so the next `run()` processes it again.
+
+By default, the browser launches with the context options and the proxy of its first page. A context option or a proxy that the browser doesn't accept, such as a SOCKS5 proxy with a password in Chromium, fails the launch and ends the crawl. With `use_incognito_pages=True`, such an error fails only the request, which is retried as before.
+
+A launch that takes longer than the `operation_timeout` of `BrowserPool` still raises a `TimeoutError`, and the crawler retries the request. A timeout of Playwright or Stagehand itself, such as the `timeout` launch option, ends the crawl like any other launch failure.
+
+If you have a browser plugin that overrides `new_browser()`, raise the `BrowserLaunchError` in it yourself. The crawler retries the request after its other errors, as in v1.
+
+Outside a crawler, `BrowserPool.new_page()` raises the `BrowserLaunchError` too. If your code catches Playwright's `Error` there to handle a failed launch, catch `BrowserLaunchError`.
+
+### A browser plugin that times out fails the pool entry
+
+When a browser plugin doesn't start within `operation_timeout`, entering the `BrowserPool` raises a `TimeoutError` and stops the plugins that have already started. In v1, the pool logged a warning and stayed open, but that plugin and the ones after it couldn't launch a browser. A crawler that creates its own pool raises the error from `run()`.
+
 ## A request with no matching handler fails without a retry
 
 When no handler matches the label of a request and the router has no default handler, the router raises the new `MissingRouteError` instead of a `RuntimeError`. It's a `NonRetryableError`, so the request fails right away without calling the `error_handler`, and the crawl goes on. It counts as a good use of the session, the same as a handled request, since the router looks up the route after the navigation. In `AdaptivePlaywrightCrawler`, a `MissingRouteError` from the static run fails the request without the browser run and without calling `should_propagate_error`. In v1, the crawler retried the request up to `max_request_retries` times and marked the session of every attempt as bad. Crawlee JS ends the crawl instead.
@@ -2137,6 +2153,8 @@ An error in a middleware cleanup now leads to the WARNING `Retrying request to <
 The SQL request queue no longer recounts its requests after a failed add, since the add leaves the counts right. It no longer logs the DEBUG message `Failed to recount requests after a failed add: ...`.
 
 When a `CriticalError` from a request ends the crawl, the crawler logs the new ERROR `A critical error in <url> ends the crawl once the requests in progress finish: <error>`. Before it raises a `CriticalError`, `run()` logs `Final request statistics`, and `Error analysis` when there were errors. In v1, `run()` raised `PersistentRateLimitError` without logging them. When saving the crawler state fails before `run()` raises a `CriticalError`, the crawler logs the new ERROR `Failed to save the crawler state` with the traceback and still raises the `CriticalError`. For details, see [`PersistentRateLimitError` is a `CriticalError`](#persistentratelimiterror-is-a-criticalerror).
+
+The WARNING `Initializing of the browser plugin <plugin> timed out, will be skipped.` of `BrowserPool` is removed. The pool raises a `TimeoutError` instead. For details, see [A browser plugin that times out fails the pool entry](#a-browser-plugin-that-times-out-fails-the-pool-entry).
 
 When a `CriticalError` from a middleware cleanup takes the place of an error of the request handler or a middleware, the crawler logs that error with the new WARNING `A critical error in a middleware cleanup replaces the error of the request <url>` and its traceback. For details, see [An error in a middleware cleanup retries the request](#an-error-in-a-middleware-cleanup-retries-the-request).
 

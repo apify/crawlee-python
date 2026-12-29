@@ -74,7 +74,7 @@ Use the configuration options provided by <ApiLink to="class/PlaywrightBrowserPl
 
 Create a subclass only when an integration uses a different browser launch API. Override `new_browser()` to launch the browser and return a <ApiLink to="class/PlaywrightBrowserController">`PlaywrightBrowserController`</ApiLink>. <ApiLink to="class/BrowserPool">`BrowserPool`</ApiLink> initializes the plugin before calling this method, forwards its browser context options when creating pages, and manages the returned controller's lifecycle.
 
-Keep the inherited plugin configuration intact so that browser context options remain available to <ApiLink to="class/BrowserPool">`BrowserPool`</ApiLink>. When constructing the controller, explicitly preserve or intentionally replace `use_incognito_pages`, `max_open_pages_per_browser`, and fingerprint or header generation behavior. The custom launch path must likewise define how it applies browser launch options and `user_data_dir`.
+Keep the inherited plugin configuration intact so that browser context options remain available to <ApiLink to="class/BrowserPool">`BrowserPool`</ApiLink>. When constructing the controller, explicitly preserve or intentionally replace `use_incognito_pages`, `max_open_pages_per_browser`, and fingerprint or header generation behavior. The custom launch path must likewise define how it applies browser launch options and `user_data_dir`. When the browser fails to launch, raise a <ApiLink to="class/BrowserLaunchError">`BrowserLaunchError`</ApiLink> to end the crawl instead of retrying every request.
 
 See the [Camoufox example](../guides/avoid-blocking#using-camoufox) for a complete implementation that uses a different browser launcher.
 
@@ -84,7 +84,7 @@ The <ApiLink to="class/BrowserPool">`BrowserPool`</ApiLink> exposes lifecycle ho
 
 ### Browser launch hooks
 
-The <ApiLink to="class/BrowserPool#pre_launch_hook">`pre_launch_hook`</ApiLink> and <ApiLink to="class/BrowserPool#post_launch_hook">`post_launch_hook`</ApiLink> are called once per browser instance, before and after it is launched. Use them for logging, metrics, or any setup at the browser level. Note that these hooks are not called when a new page is created in an already-running browser.
+The <ApiLink to="class/BrowserPool#pre_launch_hook">`pre_launch_hook`</ApiLink> and <ApiLink to="class/BrowserPool#post_launch_hook">`post_launch_hook`</ApiLink> are called once per browser instance, before and after its <ApiLink to="class/BrowserController">`BrowserController`</ApiLink> is created. By default, the browser starts when its first page opens, after both hooks. In `post_launch_hook`, it's already running only when the plugin launches it in `new_browser()`, as the built-in plugin does with `use_incognito_pages=True`. Use the hooks for logging, metrics, or any setup at the browser level. Note that these hooks are not called when a new page is created in an already-running browser.
 
 <RunnableCodeBlock className="language-python" language="python">
     {BrowserPoolLaunchHooksExample}

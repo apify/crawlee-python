@@ -25,13 +25,11 @@ async def main() -> None:
             )
 
         @browser_pool.post_launch_hook
-        async def log_browser_launched(
+        async def log_controller_created(
             page_id: str, controller: BrowserController
         ) -> None:
-            """Log after a new browser instance has been launched."""
-            logger.info(
-                'Browser launched for page %s, controller: %s', page_id, controller
-            )
+            """Log after the controller of a new browser instance has been created."""
+            logger.info('Browser controller for page %s: %s', page_id, controller)
 
         crawler = PlaywrightCrawler(
             browser_pool=browser_pool,

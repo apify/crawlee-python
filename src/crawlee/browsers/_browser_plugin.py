@@ -94,4 +94,7 @@ class BrowserPlugin(ABC):
 
         Returns:
             A new browser instance wrapped in a controller.
+
+        Raises:
+            BrowserLaunchError: If the browser fails to launch. The error ends the crawl.
         """

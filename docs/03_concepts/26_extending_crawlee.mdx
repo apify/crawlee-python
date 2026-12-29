@@ -161,7 +161,7 @@ A browser plugin launches browsers for <ApiLink to="class/PlaywrightCrawler">`Pl
 
 The abstract contract is <ApiLink to="class/BrowserPlugin">`BrowserPlugin`</ApiLink>:
 
-- `new_browser` launches a browser and returns a <ApiLink to="class/BrowserController">`BrowserController`</ApiLink>, which the pool uses to open pages and tear down the browser.
+- `new_browser` launches a browser and returns a <ApiLink to="class/BrowserController">`BrowserController`</ApiLink>, which the pool uses to open pages and tear down the browser. When the browser fails to launch, raise a <ApiLink to="class/BrowserLaunchError">`BrowserLaunchError`</ApiLink> to end the crawl.
 - `browser_launch_options` and `browser_new_context_options` hold the options the pool forwards.
 - `browser_type` tells the pool what the plugin launches, and `max_open_pages_per_browser` is the per-browser page limit the plugin passes to the controllers it creates. The pool asks the controller for free capacity, not the plugin.
 - `__aenter__` and `__aexit__` start and stop whatever the plugin holds open, and `active` reports whether the plugin is started.

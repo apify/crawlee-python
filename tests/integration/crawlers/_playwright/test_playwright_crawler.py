@@ -29,7 +29,7 @@ from crawlee.crawlers import (
     PlaywrightCrawler,
     PlaywrightCrawlingContext,
 )
-from crawlee.errors import ProxyError, SessionError
+from crawlee.errors import BrowserLaunchError, ProxyError, SessionError
 from crawlee.fingerprint_suite import (
     DefaultFingerprintGenerator,
     FingerprintGenerator,
@@ -1969,3 +1969,22 @@ async def test_throttled_429_is_deferred(monkeypatch: pytest.MonkeyPatch) -> Non
     assert handled[0].request.retry_count == 0
     session = cast('Session', handled[0].session)
     assert session.error_score == 0
+
+
+@pytest.mark.parametrize(
+    'use_incognito_pages',
+    [
+        pytest.param(False, id='persistent-context'),
+        pytest.param(True, id='incognito-pages'),
+    ],
+)
+async def test_browser_launch_failure_ends_crawl(server_url: URL, *, use_incognito_pages: bool) -> None:
+    """A browser that fails to launch ends the crawl with a `BrowserLaunchError`."""
+    crawler = PlaywrightCrawler(
+        browser_launch_options={'executable_path': '/missing/browser'},
+        use_incognito_pages=use_incognito_pages,
+    )
+    crawler.router.default_handler(AsyncMock())
+
+    with pytest.raises(BrowserLaunchError):
+        await crawler.run([str(server_url)])

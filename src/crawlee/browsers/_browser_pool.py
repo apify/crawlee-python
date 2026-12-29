@@ -219,6 +219,7 @@ class BrowserPool:
 
         Raises:
             RuntimeError: If the context manager is already active.
+            TimeoutError: If a browser plugin doesn't start within `operation_timeout`.
         """
         if self._active:
             raise RuntimeError(f'The {self.__class__.__name__} is already active.')
@@ -232,10 +233,11 @@ class BrowserPool:
 
         try:
             for plugin in self._plugins:
-                await asyncio.wait_for(plugin.__aenter__(), timeout)
+                try:
+                    await asyncio.wait_for(plugin.__aenter__(), timeout)
+                except TimeoutError as exc:
+                    raise TimeoutError(f'Initializing the browser plugin {plugin} timed out.') from exc
                 self._entered_plugins.append(plugin)
-        except TimeoutError:
-            logger.warning('Initializing of the browser plugin %s timed out, will be skipped.', plugin)
         except BaseException:
             try:
                 await self.__aexit__(None, None, None)
@@ -315,6 +317,10 @@ class BrowserPool:
 
         Returns:
             The newly created browser page.
+
+        Raises:
+            BrowserLaunchError: If the page needs a new browser and it fails to launch.
+            TimeoutError: If launching the browser or opening the page takes longer than `operation_timeout`.
         """
         if page_id in self.pages:
             raise ValueError(f'Page with ID: {page_id} already exists.')
@@ -615,9 +621,11 @@ class BrowserPool:
     def post_launch_hook(
         self, hook: Callable[[str, BrowserController], Awaitable[None]]
     ) -> Callable[[str, BrowserController], Awaitable[None]]:
-        """Register a hook to be called right after a new browser is launched.
+        """Register a hook to be called right after a new `BrowserController` is created.
 
-        The hook receives the page ID that triggered the launch and the newly created `BrowserController`.
+        The hook receives the page ID that triggered the launch and the new controller. The browser is already running
+        only when the plugin launches it in `new_browser()`, as `PlaywrightBrowserPlugin` does with
+        `use_incognito_pages=True`. Otherwise it starts with its first page, after the hook.
         """
         self._post_launch_hooks.append(hook)
         return hook
