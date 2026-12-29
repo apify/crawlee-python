@@ -169,3 +169,14 @@ async def test_browser_with_pre_existing_context(tmp_path: Path) -> None:
         page_1 = await controller.new_page()
         page_2 = await controller.new_page()
         assert page_1.context == page_2.context == persistent_context
+
+
+async def test_incognito_page_closes_only_its_context(browser: Browser) -> None:
+    """Test that closing an incognito page leaves only the contexts of the other pages open."""
+    controller = PlaywrightBrowserController(browser, use_incognito_pages=True)
+    page = await controller.new_page()
+    other_page = await controller.new_page()
+
+    await page.close()
+
+    assert browser.contexts == [other_page.context]

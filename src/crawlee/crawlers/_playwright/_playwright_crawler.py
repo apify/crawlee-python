@@ -748,7 +748,13 @@ class PlaywrightCrawler(
 
         yield context
 
-        await self._copy_browser_cookies_to_session(context, skip=browser_cookies)
+        try:
+            await self._copy_browser_cookies_to_session(context, skip=browser_cookies)
+        except playwright.async_api.Error as exc:
+            # The handler closed its incognito page, which also closes the browser context, or the browser is gone.
+            context.log.debug(
+                'Could not copy the browser cookies to the session: %s', exc, extra=request_log_extra(context.request)
+            )
 
     async def _create_crawling_context(self, context: TPostNavContext) -> AsyncGenerator[TCrawlingContext, None]:
         yield self._build_crawling_context(context)

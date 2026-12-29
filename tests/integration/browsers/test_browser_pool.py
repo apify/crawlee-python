@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import BrowserContext, Page
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page
 
 from crawlee.browsers import BrowserPool, PlaywrightBrowserController, PlaywrightBrowserPlugin
 from crawlee.browsers._browser_controller import BrowserController
@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
-    from playwright.async_api import BrowserContext
     from yarl import URL
 
     from crawlee.browsers._browser_plugin import BrowserPlugin
@@ -401,15 +400,26 @@ async def test_post_page_close_hook() -> None:
     assert isinstance(controller, BrowserController)
 
 
+@pytest.mark.parametrize(
+    ('use_incognito_pages', 'stuck_class'),
+    [
+        pytest.param(False, Page, id='page'),
+        pytest.param(True, BrowserContext, id='incognito-context'),
+    ],
+)
 async def test_page_close_that_never_finishes_releases_page(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    *,
+    use_incognito_pages: bool,
+    stuck_class: type[Page | BrowserContext],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A page whose close never finishes is released, its browser is retired, and the post close hooks still run."""
     monkeypatch.setattr(BrowserPool, '_PAGE_CLOSE_TIMEOUT', timedelta(milliseconds=100))
-    monkeypatch.setattr(Page, 'close', AsyncMock(side_effect=asyncio.Event().wait))
+    monkeypatch.setattr(stuck_class, 'close', AsyncMock(side_effect=asyncio.Event().wait))
     post_hook = AsyncMock()
 
-    async with BrowserPool() as browser_pool:
+    async with BrowserPool.with_default_plugin(use_incognito_pages=use_incognito_pages) as browser_pool:
         browser_pool.post_page_close_hook(post_hook)
         test_page = await browser_pool.new_page()
         controller = browser_pool.active_browsers[0]

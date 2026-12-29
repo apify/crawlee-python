@@ -284,7 +284,7 @@ class ClickNavigationInterceptor:
             await popup.close()
 
     async def _close_popups(self) -> None:
-        """Close the popups that are still open. Closing the page that opened them leaves them open."""
+        """Close the popups that are still open. In a shared context, they outlive the page that opened them."""
         for popup in self._popups:
             with suppress(PlaywrightError):
                 await popup.close()
