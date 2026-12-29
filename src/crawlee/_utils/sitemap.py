@@ -299,7 +299,9 @@ def _get_parser(content_type: str = '', url: str | None = None) -> _XmlSitemapPa
     # Strip a trailing `.gz` so gzipped sitemaps are classified by their real extension (e.g. `sitemap.txt.gz`
     # is a text sitemap, not XML) even when the compressed response is served as `application/gzip`.
     path = URL(url).path.removesuffix('.gz') if url else ''
-    if 'text/plain' in content_type.lower() or path.endswith('.txt'):
+    # Some hosts serve every text file as `text/plain`, so a `.xml` path takes precedence over that content type.
+    is_plain_text = 'text/plain' in content_type.lower() and not path.endswith('.xml')
+    if is_plain_text or path.endswith('.txt'):
         return _TxtSitemapParser()
     # Default to XML parser for most cases
     return _XmlSitemapParser()
