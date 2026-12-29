@@ -162,7 +162,7 @@ async def test_timed_out_request_closes_connection() -> None:
 
 
 async def test_closing_response_aborts_unread_body() -> None:
-    """Test that closing a response with an unread body closes the connection and leaves the body unreadable."""
+    """Test that closing a response with a large unread body closes the connection and leaves the body unreadable."""
     client_closed = asyncio.Event()
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

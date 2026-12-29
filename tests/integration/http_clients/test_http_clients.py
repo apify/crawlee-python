@@ -740,15 +740,16 @@ async def test_closing_unread_response_reuses_connection(http_client_class: type
             while True:
                 request_head = await reader.readuntil(b'\r\n\r\n')
                 if request_head.startswith(b'GET /start '):
-                    writer.write(b'HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 5\r\n\r\n')
-                    body = b'moved'
+                    writer.write(b'HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 5\r\n\r\nm')
+                    body_rest = b'oved'
                 else:
-                    writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n')
-                    body = b'ok'
+                    writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no')
+                    body_rest = b'k'
                 await writer.drain()
-                # The body arrives after the headers, so a response closed right away hasn't received it yet.
+                # The rest of the body arrives later, so a response closed right away hasn't received it yet. The first
+                # part comes with the headers, since `curl_cffi` waits for it before it returns the response.
                 await asyncio.sleep(0.05)
-                writer.write(body)
+                writer.write(body_rest)
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
@@ -768,8 +769,9 @@ async def test_closing_unread_response_reuses_connection(http_client_class: type
             assert await response.read() == b'ok'
 
     # `impit` returns a drained connection to its pool in the background, so a request sent right after a close can
-    # still open a second connection. Dropping the connections of the closed responses would take three.
-    assert connection_opened.call_count <= 2
+    # still open a second connection.
+    max_connections = 2 if http_client_class is ImpitHttpClient else 1
+    assert connection_opened.call_count <= max_connections
 
 
 async def test_client_headers_sent(server_url: URL, http_client_class: type[BaseHttpClient]) -> None:

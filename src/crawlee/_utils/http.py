@@ -83,7 +83,7 @@ def parse_retry_after_header(value: str | None) -> timedelta | None:
 async def drain_small_body(response: HttpResponse) -> None:
     """Read the body of a response known to be small, so that closing the response keeps its HTTP/1.1 connection.
 
-    `httpx2` and `impit` drop the connection of a response closed before its body arrives.
+    HTTP libraries drop the connection of a response closed before its body arrives.
     """
     content_length = response.headers.get('content-length', '')
     if content_length.isdigit() and int(content_length) <= _MAX_DRAINED_BODY_SIZE:
