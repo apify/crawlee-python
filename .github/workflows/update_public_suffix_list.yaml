@@ -34,7 +34,7 @@ jobs:
       # Pushes the update branch, and opens the pull request and enables its auto-merge.
       - name: Get Open Source Release Bot token
         id: app-token
-        uses: apify/actions/get-github-app-token@v1.15.0
+        uses: apify/actions/get-github-app-token@v1.18.0
         with:
           app: apify-open-source-release-bot
           permissions: |
@@ -77,7 +77,7 @@ jobs:
       - name: Commit and push changes
         id: commit-and-push
         if: steps.changes.outputs.has-changes == 'true'
-        uses: apify/actions/signed-commit@v1.9.0
+        uses: apify/actions/signed-commit@v1.18.0
         with:
           message: "chore: Update public suffix list snapshot"
           github-token: ${{ steps.app-token.outputs.token }}
