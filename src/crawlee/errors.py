@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from playwright.async_api import Download
 
 __all__ = [
+    'BrowserLaunchError',
     'ContextPipelineFinalizationError',
     'ContextPipelineInitializationError',
     'ContextPipelineInterruptedError',
@@ -60,6 +61,15 @@ class CriticalError(NonRetryableError):
 
     The crawler doesn't retry the request or call the error handlers for it. It lets the requests in progress finish,
     and then `run()` logs the final statistics and raises the error.
+    """
+
+
+@docs_group('Errors')
+class BrowserLaunchError(CriticalError):
+    """Raised when a browser fails to launch, for example because it isn't installed.
+
+    It ends the crawl. Raise it from `new_browser()` of a custom browser plugin when the launch fails. The original
+    error, if there is one, is available as `__cause__`.
     """
 
 

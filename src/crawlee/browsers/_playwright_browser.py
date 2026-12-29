@@ -13,6 +13,8 @@ from typing_extensions import override
 
 from crawlee._utils.docs import docs_group
 
+from ._utils import create_launch_error
+
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, BrowserType, CDPSession, Page
 
@@ -66,7 +68,11 @@ class PlaywrightPersistentBrowser(Browser):
         return self._is_connected
 
     async def new_context(self, **context_options: Any) -> BrowserContext:
-        """Create persistent context instead of regular one. Merge launch options with context options."""
+        """Create persistent context instead of regular one. Merge launch options with context options.
+
+        Raises:
+            BrowserLaunchError: If the browser fails to launch.
+        """
         if self._context:
             raise RuntimeError('Persistent browser can have only one context')
 
@@ -78,9 +84,13 @@ class PlaywrightPersistentBrowser(Browser):
             user_data_dir = tempfile.mkdtemp(prefix=self._TMP_DIR_PREFIX)
             self._temp_dir = Path(user_data_dir)
 
-        self._context = await self._browser_type.launch_persistent_context(
-            user_data_dir=user_data_dir, **launch_options
-        )
+        try:
+            self._context = await self._browser_type.launch_persistent_context(
+                user_data_dir=user_data_dir, **launch_options
+            )
+        except Exception as exc:
+            await self._delete_temp_dir()
+            raise create_launch_error(launch_options) from exc
 
         self._context.on('close', self._on_context_close)
 

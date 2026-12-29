@@ -10,6 +10,7 @@ from typing_extensions import override
 from crawlee._utils.docs import docs_group
 from crawlee.browsers._browser_controller import BrowserController
 from crawlee.browsers._stagehand_types import StagehandPage
+from crawlee.errors import BrowserLaunchError
 from crawlee.fingerprint_suite import HeaderGenerator
 from crawlee.fingerprint_suite._header_generator import fingerprint_browser_type_from_playwright_browser_type
 
@@ -148,7 +149,7 @@ class StagehandBrowserController(BrowserController):
 
         Raises:
             ValueError: If the browser has reached the maximum number of open pages.
-            RuntimeError: If the Stagehand session fails to initialise.
+            BrowserLaunchError: If the Stagehand session fails to start or Playwright can't connect to its browser.
         """
         if not self.has_free_capacity:
             raise ValueError('Cannot open more pages in this browser.')
@@ -295,19 +296,34 @@ class StagehandBrowserController(BrowserController):
         if self._uses_fixed_profile and self._session is not None:
             await self.close()
 
-        session: AsyncSession = await self._stagehand_client.sessions.start(**session_start_params)
+        env = self._stagehand_options.env
+        try:
+            session: AsyncSession = await self._stagehand_client.sessions.start(**session_start_params)
+        except Exception as exc:
+            details = f'{env=}'
+            if env == 'LOCAL':
+                executable_path = browser_new_context_options.get('executable_path')
+                details += f', {executable_path=}'
+            reason = str(exc).split('\n')[0]
+            raise BrowserLaunchError(f'Failed to start a Stagehand session ({details}): {reason}') from exc
+
         if self._uses_fixed_profile:
             # Keep the handle even if CDP attachment fails, so a retry can end this session first.
             self._session = session
 
         cdp_url = session.data.cdp_url
         if not cdp_url:
-            raise RuntimeError(
-                f'No cdp_url returned from Stagehand (env={self._stagehand_options.env!r}). Cannot connect Playwright '
-                'to the browser.'
+            raise BrowserLaunchError(
+                f'No cdp_url returned from Stagehand ({env=}). Cannot connect Playwright to the browser.'
             )
 
-        self._browser = await self._playwright.chromium.connect_over_cdp(cdp_url)
+        try:
+            self._browser = await self._playwright.chromium.connect_over_cdp(cdp_url)
+        except Exception as exc:
+            # The original error can quote the CDP URL with its credentials, so the message leaves its text out.
+            raise BrowserLaunchError(
+                f'Failed to connect Playwright to the browser of the Stagehand session ({env=}).'
+            ) from exc
 
         context = self._browser.contexts[0]
 

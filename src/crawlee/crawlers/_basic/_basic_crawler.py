@@ -956,6 +956,8 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 entered, or its statistics are already active.
             CriticalError: If the request handler, a navigation hook, the error handler or the failed request handler
                 raised it, once the requests in progress finish.
+            BrowserLaunchError: If the crawler uses a browser and it fails to launch, once the requests in progress
+                finish.
             PersistentRateLimitError: If a domain throttled by a `ThrottlingRequestManager` has rate-limited every
                 request for longer than the manager's `max_domain_stall` and no other requests are left.
         """

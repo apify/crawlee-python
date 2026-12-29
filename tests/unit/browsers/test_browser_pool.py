@@ -280,8 +280,8 @@ async def test_identify_inactive_browsers_retires_disconnected_browser() -> None
         assert connected_active in pool.active_browsers
 
 
-async def test_timed_out_plugin_is_not_exited() -> None:
-    """A pool whose plugin entry timed out exits only the plugins it entered, not that one or the ones after it."""
+async def test_timed_out_plugin_fails_pool_entry() -> None:
+    """A plugin entry that times out fails the pool entry, and the pool exits only the plugins it entered."""
     entered_plugin = AsyncMock()
     slow_plugin = AsyncMock()
     slow_plugin.__aenter__.side_effect = asyncio.Event().wait
@@ -290,8 +290,9 @@ async def test_timed_out_plugin_is_not_exited() -> None:
         plugins=[entered_plugin, slow_plugin, later_plugin], operation_timeout=timedelta(milliseconds=10)
     )
 
-    async with browser_pool:
-        pass
+    with pytest.raises(TimeoutError, match=r'Initializing the browser plugin .* timed out'):
+        async with browser_pool:
+            pass
 
     assert not browser_pool.active
     entered_plugin.__aexit__.assert_awaited_once()

@@ -11,6 +11,7 @@ from crawlee.browsers import (
     PlaywrightBrowserPlugin,
 )
 from crawlee.crawlers import PlaywrightCrawler, PlaywrightCrawlingContext
+from crawlee.errors import BrowserLaunchError
 
 
 class CloakBrowserPlugin(PlaywrightBrowserPlugin):
@@ -23,7 +24,6 @@ class CloakBrowserPlugin(PlaywrightBrowserPlugin):
         if not self._playwright:
             raise RuntimeError('Playwright browser plugin is not initialized.')
 
-        binary_path = ensure_binary()
         stealth_args = get_default_stealth_args()
 
         # Merge CloakBrowser stealth args with any user-provided launch options.
@@ -33,12 +33,19 @@ class CloakBrowserPlugin(PlaywrightBrowserPlugin):
         existing_args = list(launch_options.pop('args', []))
         launch_options['args'] = [*existing_args, *stealth_args]
 
-        return PlaywrightBrowserController(
-            browser=await self._playwright.chromium.launch(
+        try:
+            binary_path = ensure_binary()
+            browser = await self._playwright.chromium.launch(
                 executable_path=binary_path,
                 ignore_default_args=IGNORE_DEFAULT_ARGS,
                 **launch_options,
-            ),
+            )
+        except Exception as exc:
+            # End the crawl, since no other request would get a browser either.
+            raise BrowserLaunchError('Failed to launch CloakBrowser') from exc
+
+        return PlaywrightBrowserController(
+            browser=browser,
             max_open_pages_per_browser=1,
             # CloakBrowser handles fingerprints at the binary level.
             header_generator=None,

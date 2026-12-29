@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from crawlee.browsers import PlaywrightBrowserController, PlaywrightBrowserPlugin
+from crawlee.errors import BrowserLaunchError
 from crawlee.fingerprint_suite import DefaultFingerprintGenerator
 
 
@@ -225,3 +226,20 @@ async def test_chromium_user_agent_arg_not_used_with_fingerprint_generator() -> 
     )
 
     assert 'user_agent' not in plugin.browser_new_context_options
+
+
+async def test_failed_incognito_launch_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed launch in `new_browser()` raises a `BrowserLaunchError` that names the path and has the cause."""
+    launch_error = OSError('Launch failed')
+    playwright = Mock()
+    playwright.chromium.launch = AsyncMock(side_effect=launch_error)
+    playwright_context_manager = AsyncMock()
+    playwright_context_manager.__aenter__.return_value = playwright
+    plugin = PlaywrightBrowserPlugin(browser_launch_options={'executable_path': '/a/chrome'}, use_incognito_pages=True)
+    monkeypatch.setattr(plugin, '_playwright_context_manager', playwright_context_manager)
+
+    async with plugin:
+        with pytest.raises(BrowserLaunchError, match='executable path "/a/chrome"') as exc_info:
+            await plugin.new_browser()
+
+    assert exc_info.value.__cause__ is launch_error

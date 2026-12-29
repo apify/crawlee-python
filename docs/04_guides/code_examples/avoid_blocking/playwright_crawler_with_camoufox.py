@@ -10,6 +10,7 @@ from crawlee.browsers import (
     PlaywrightBrowserPlugin,
 )
 from crawlee.crawlers import PlaywrightCrawler, PlaywrightCrawlingContext
+from crawlee.errors import BrowserLaunchError
 
 
 class CamoufoxPlugin(PlaywrightBrowserPlugin):
@@ -22,10 +23,16 @@ class CamoufoxPlugin(PlaywrightBrowserPlugin):
         if not self._playwright:
             raise RuntimeError('Playwright browser plugin is not initialized.')
 
-        return PlaywrightBrowserController(
-            browser=await AsyncNewBrowser(
+        try:
+            browser = await AsyncNewBrowser(
                 self._playwright, **self._browser_launch_options
-            ),
+            )
+        except Exception as exc:
+            # End the crawl, since no other request would get a browser either.
+            raise BrowserLaunchError('Failed to launch Camoufox') from exc
+
+        return PlaywrightBrowserController(
+            browser=browser,
             # Increase, if camoufox can handle it in your use case.
             max_open_pages_per_browser=1,
             # This turns off the crawlee header_generation. Camoufox has its own.

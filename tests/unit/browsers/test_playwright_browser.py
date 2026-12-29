@@ -3,15 +3,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import tempfile
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
-from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
+import pytest
 
-if TYPE_CHECKING:
-    import pytest
+from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
+from crawlee.errors import BrowserLaunchError
 
 
 async def test_delete_temp_folder_when_files_are_locked(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -115,3 +116,21 @@ async def test_context_close_marks_persistent_browser_disconnected(tmp_path: Pat
     await close_listener(context)
 
     assert persist_browser.is_connected() is False
+
+
+async def test_failed_launch_deletes_temp_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A failed launch raises a `BrowserLaunchError` caused by the original error and removes its temp directory."""
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    launch_error = TypeError('Unknown launch option')
+    browser_type = Mock()
+    browser_type.launch_persistent_context = AsyncMock(side_effect=launch_error)
+    persist_browser = PlaywrightPersistentBrowser(
+        browser_type, user_data_dir=None, browser_launch_options={'executable_path': '/a/chrome'}
+    )
+
+    with pytest.raises(BrowserLaunchError, match='executable path "/a/chrome"') as exc_info:
+        await persist_browser.new_context()
+
+    assert exc_info.value.__cause__ is launch_error
+    temp_dir = Path(browser_type.launch_persistent_context.call_args.kwargs['user_data_dir'])
+    assert not await asyncio.to_thread(temp_dir.exists)

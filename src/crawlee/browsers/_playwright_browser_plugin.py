@@ -17,6 +17,8 @@ from crawlee.browsers._browser_plugin import BrowserPlugin
 from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
 from crawlee.browsers._playwright_browser_controller import PlaywrightBrowserController
 
+from ._utils import create_launch_error
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
@@ -247,7 +249,12 @@ class PlaywrightBrowserPlugin(BrowserPlugin):
             raise ValueError(f'Invalid browser type: {self._browser_type}')
 
         if self._use_incognito_pages:
-            browser: Browser | PlaywrightPersistentBrowser = await browser_type.launch(**self._browser_launch_options)
+            try:
+                browser: Browser | PlaywrightPersistentBrowser = await browser_type.launch(
+                    **self._browser_launch_options
+                )
+            except Exception as exc:
+                raise create_launch_error(self._browser_launch_options) from exc
         else:
             browser = PlaywrightPersistentBrowser(
                 browser_type, self._user_data_dir, browser_launch_options=self._browser_launch_options

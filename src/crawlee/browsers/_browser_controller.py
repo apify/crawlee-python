@@ -94,6 +94,7 @@ class BrowserController(ABC):
 
         Raises:
             ValueError: If the browser has reached the maximum number of open pages.
+            BrowserLaunchError: If the browser starts with its first page and fails to launch.
         """
 
     @abstractmethod

@@ -14,6 +14,7 @@ from playwright.async_api import Page
 from crawlee.browsers import BrowserPool, PlaywrightBrowserController, PlaywrightBrowserPlugin
 from crawlee.browsers._browser_controller import BrowserController
 from crawlee.browsers._types import CrawleePage
+from crawlee.errors import BrowserLaunchError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -698,7 +699,7 @@ async def test_fixed_profile_new_page_during_pool_exit_raises_its_own_error(tmp_
         await asyncio.wait_for(entered.wait(), 10)
 
     release.set()
-    with pytest.raises(PlaywrightError):
+    with pytest.raises(BrowserLaunchError):
         await asyncio.wait_for(new_page_task, 10)
 
 
