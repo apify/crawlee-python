@@ -324,7 +324,8 @@ class SitemapRequestLoader(RequestLoader):
     async def is_sitemap_fully_loaded(self) -> bool:
         """Return whether loading has finished, even if requests are still waiting to be handled.
 
-        Returns `False` while loading or after an interrupted load.
+        Returns `False` while loading or after an interrupted load. It can return `True` even if the loader skipped a
+        sitemap after exhausting its retries or read only part of it.
         """
         return (await self._get_state()).completed
 

@@ -150,7 +150,7 @@ By default, the loader reads one sitemap at a time. Pass `concurrency=4` to load
 
 All downloads share one buffer. If the crawler consumes URLs slowly, increasing `concurrency` can make each download wait longer for space. That wait counts towards `sitemap_timeout`. Increase `sitemap_timeout` or `max_buffer_size` to avoid skipping the rest of a sitemap after retries run out.
 
-Use `await loader.is_sitemap_fully_loaded()` to check whether the loader has finished reading the sitemaps. It returns `False` if loading was interrupted. Once it returns `True`, there may still be requests to handle.
+Use `await loader.is_sitemap_fully_loaded()` to check whether the loader has finished processing the sitemaps. It returns `False` while loading or after an interruption. It can return `True` even if the loader skipped a sitemap after exhausting its retries or read only part of it. There may still be requests to handle.
 
 ### Sitemap request loader with persistence
 
