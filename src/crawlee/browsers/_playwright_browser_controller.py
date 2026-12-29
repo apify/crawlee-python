@@ -385,8 +385,8 @@ class PlaywrightBrowserController(BrowserController):
         if self._header_generator:
             extra_http_headers = dict(
                 self._header_generator.get_specific_headers(
+                    # `Accept` depends on the requested resource, so it is left to the browser.
                     header_names={
-                        'Accept',
                         'Accept-Language',
                         'User-Agent',
                         'sec-ch-ua',

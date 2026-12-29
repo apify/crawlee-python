@@ -49,7 +49,7 @@ class StagehandCrawler(
     options are available - browser settings are limited to the subset accepted by Stagehand's `BrowserLaunchOptions`
     (such as `headless`, `args`, `viewport`, `proxy`, `locale`, and `executable_path`). Full browser fingerprinting
     (canvas, WebGL, screen properties) and incognito pages are not supported; fingerprint-consistent HTTP headers
-    (`User-Agent`, `Accept`, `sec-ch-ua`) are still injected automatically.
+    (`User-Agent`, `sec-ch-ua`) are still injected automatically.
 
     Each page in the crawling context is a `StagehandPage`, which extends the standard Playwright `Page` with the
     following AI methods:

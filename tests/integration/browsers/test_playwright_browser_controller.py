@@ -155,6 +155,19 @@ async def test_fingerprint_context_with_color_scheme_option(browser: Browser) ->
         await controller.close(force=True)
 
 
+async def test_page_fetch_keeps_accept_header(controller: PlaywrightBrowserController, server_url: URL) -> None:
+    """Test that the generated headers don't replace the `Accept` header of a request made by the page."""
+    page = await controller.new_page()
+    await page.goto(str(server_url))
+
+    headers = await page.evaluate(
+        "fetch('/headers', {headers: {Accept: 'application/json'}}).then((response) => response.json())"
+    )
+    await page.close()
+
+    assert headers['accept'] == 'application/json'
+
+
 async def test_browser_with_pre_existing_context(tmp_path: Path) -> None:
     """Test that using `Browser` with pre-existing active context reuses such context."""
     async with async_playwright() as pw:
