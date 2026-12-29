@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import gzip
 import re
 from collections import deque
@@ -59,6 +60,150 @@ async def drain(loader: SitemapRequestLoader) -> list[str]:
             urls.append(request.url)
             await loader.mark_request_as_handled(request)
     return urls
+
+
+async def test_nested_sitemaps_load_concurrently() -> None:
+    """Two children can load together, with the third waiting for a slot and repeated children fetched once."""
+    root = f'{DEFAULT_URL}index.xml'
+    children = [f'{DEFAULT_URL}{i}.xml' for i in range(3)]
+    entries = ''.join(f'<sitemap><loc>{url}</loc></sitemap>' for url in [*children, children[0]])
+    index = f'<sitemapindex>{entries}</sitemapindex>'.encode()
+    responses, _ = make_status_stream_client(
+        {
+            root: [(200, index)],
+            **{url: [(200, b'<urlset/>')] for url in children},
+        }
+    )
+    release = asyncio.Event()
+
+    async def send_request(url: str, **kwargs: Any) -> HttpResponse:
+        if url != root:
+            await release.wait()
+        return await responses.send_request(url, **kwargs)
+
+    client = AsyncMock(spec=IHttpClient)
+    client.send_request.side_effect = send_request
+    async with SitemapRequestLoader([root], http_client=client, concurrency=2) as loader:
+        assert await poll_until_condition(lambda: client.send_request.await_count, lambda n: n >= 3) == 3
+        assert not await loader.is_sitemap_fully_loaded()
+        release.set()
+        assert await loader.fetch_next_request() is None
+        assert await loader.is_sitemap_fully_loaded()
+
+    assert [call.args[0] for call in client.send_request.await_args_list] == [root, *children]
+
+
+async def test_shared_sitemap_uses_shortest_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A faster but longer route to a shared sitemap cannot put its child beyond the depth limit."""
+    monkeypatch.setattr('crawlee.request_loaders._sitemap_request_loader.DEFAULT_MAX_DEPTH', 2)
+    slow, fast, detour, shared, leaf = (
+        f'{DEFAULT_URL}{name}.xml' for name in ('slow', 'fast', 'via', 'shared', 'leaf')
+    )
+
+    def index(child: str) -> bytes:
+        return f'<sitemapindex><sitemap><loc>{child}</loc></sitemap></sitemapindex>'.encode()
+
+    responses, _ = make_status_stream_client(
+        {
+            slow: [(200, index(shared))],
+            fast: [(200, index(detour))],
+            detour: [(200, index(shared))],
+            shared: [(200, index(leaf))],
+            leaf: [(200, make_urlset([DEFAULT_URL]))],
+        }
+    )
+    fast_started = asyncio.Event()
+
+    async def send_request(url: str, **kwargs: Any) -> HttpResponse:
+        if url == slow:
+            await fast_started.wait()
+        elif url == fast:
+            fast_started.set()
+        return await responses.send_request(url, **kwargs)
+
+    client = AsyncMock(spec=IHttpClient)
+    client.send_request.side_effect = send_request
+    async with SitemapRequestLoader([slow, fast], http_client=client, concurrency=2) as loader:
+        assert await drain(loader) == [DEFAULT_URL]
+
+
+async def test_cancelled_sitemap_worker_leaves_load_incomplete() -> None:
+    """Cancelling one download leaves its sitemap available for a restart."""
+    source = f'{DEFAULT_URL}sitemap.xml'
+    client = AsyncMock(spec=IHttpClient)
+    client.send_request.side_effect = asyncio.CancelledError
+    async with SitemapRequestLoader([source], http_client=client) as loader:
+        assert await loader.fetch_next_request() is None
+        assert not await loader.is_sitemap_fully_loaded()
+
+        responses, _ = make_status_stream_client({source: [(200, make_urlset([DEFAULT_URL]))]})
+        client.send_request.side_effect = responses.send_request
+        await loader.start()
+        assert await drain(loader) == [DEFAULT_URL]
+        assert await loader.is_sitemap_fully_loaded()
+
+
+async def test_concurrent_sitemaps_resume_with_a_shared_buffer() -> None:
+    """A single free slot admits one URL, and a restart resumes every interrupted sitemap."""
+    sitemaps = [f'{DEFAULT_URL}{i}.xml' for i in range(3)]
+    client, attempts = make_status_stream_client(
+        {url: [(200, get_basic_sitemap(url=f'{DEFAULT_URL}{i}/').encode())] for i, url in enumerate(sitemaps)}
+    )
+    async with SitemapRequestLoader(sitemaps, http_client=client, concurrency=3, max_buffer_size=1) as loader:
+        assert await poll_until_condition(lambda: len(attempts), lambda n: n == 3) == 3
+        first = await loader.fetch_next_request()
+        assert first is not None
+        await loader.mark_request_as_handled(first)
+        assert await poll_until_condition(loader.get_pending_count) == 1
+        second = await loader.fetch_next_request()
+        assert second is not None
+        await loader.mark_request_as_handled(second)
+        await loader.abort_loading()
+        assert await loader.get_pending_count() == 0
+        assert not await loader.is_sitemap_fully_loaded()
+
+    seen = [first.url, second.url]
+    async with SitemapRequestLoader(sitemaps, http_client=client, concurrency=2) as restored:
+        while request := await restored.fetch_next_request():
+            seen.append(request.url)
+            await restored.mark_request_as_handled(request)
+
+        assert await restored.get_handled_count() == await restored.get_total_count() == 15
+        assert len(set(seen)) == 15
+        assert await restored.is_sitemap_fully_loaded()
+
+
+async def test_invalid_sitemap_concurrency() -> None:
+    """A `concurrency` below 1 raises a `ValueError`."""
+    with pytest.raises(ValueError, match='concurrency'):
+        SitemapRequestLoader([], http_client=AsyncMock(spec=IHttpClient), concurrency=0)
+
+
+async def test_invalid_max_buffer_size() -> None:
+    """A `max_buffer_size` below 1 raises a `ValueError`."""
+    with pytest.raises(ValueError, match='max_buffer_size'):
+        SitemapRequestLoader([], http_client=AsyncMock(spec=IHttpClient), max_buffer_size=0)
+
+
+async def test_resume_single_sitemap_record(key_value_store: KeyValueStore) -> None:
+    """A saved single-source progress record skips pages that the previous loader already emitted."""
+    source = f'{DEFAULT_URL}sitemap.xml'
+    await key_value_store.set_value(
+        'sitemap-state',
+        {
+            'urlQueue': [],
+            'pendingSitemapUrls': [],
+            'inProgressSitemapUrl': source,
+            'currentSitemapProcessedUrls': [DEFAULT_URL],
+            'totalCount': 1,
+            'handledCount': 1,
+        },
+    )
+    client, _ = make_status_stream_client({source: [(200, get_basic_sitemap().encode())]})
+    async with SitemapRequestLoader([source], http_client=client, persist_state_key='sitemap-state') as loader:
+        assert await poll_until_condition(loader.is_sitemap_fully_loaded)
+        assert await loader.get_pending_count() == 4
+        assert await loader.get_total_count() == 5
 
 
 async def test_nested_sitemap_chain_bounded_by_max_depth() -> None:
@@ -251,7 +396,7 @@ async def test_restored_sitemap_loader_skips_unparsable_in_progress_sitemap_url(
     persisted_state = SitemapRequestLoaderState(
         url_queue=deque(),
         pending_sitemap_urls=deque([sitemap_url]),
-        in_progress_sitemap_url=invalid_url,
+        sitemap_progress={invalid_url: set()},
         sitemap_depths={invalid_url: 0, sitemap_url: 0},
     )
     await key_value_store.set_value(persist_key, persisted_state.model_dump(mode='json', by_alias=True))
@@ -425,7 +570,7 @@ async def test_context_manager_aborts_loading_and_persists_state() -> None:
     assert state is not None
     assert state['totalCount'] == 2
     assert state['urlQueue'] == urls[:2]
-    assert state['inProgressSitemapUrl'] == sitemap_url
+    assert set(state['sitemapProgress'][sitemap_url]) == set(urls[:2])
     assert state['sitemapCompleted'] is False
     # Loading without the abort would continue as soon as the buffer has room and hand out all URLs.
     assert await drain(loader) == urls[:2]

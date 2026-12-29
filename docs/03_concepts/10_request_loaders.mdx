@@ -146,6 +146,12 @@ The loader supports filtering URLs using glob patterns and regular expressions, 
     {SitemapExample}
 </RunnableCodeBlock>
 
+By default, the loader reads one sitemap at a time. Pass `concurrency=4` to load up to four sitemaps at once within the same nesting level. Pages can arrive in any order. The next level waits for the slowest sitemap at the current level.
+
+All downloads share one buffer. If the crawler consumes URLs slowly, increasing `concurrency` can make each download wait longer for space. That wait counts towards `sitemap_timeout`. Increase `sitemap_timeout` or `max_buffer_size` to avoid skipping the rest of a sitemap after retries run out.
+
+Use `await loader.is_sitemap_fully_loaded()` to check whether the loader has finished reading the sitemaps. It returns `False` if loading was interrupted. Once it returns `True`, there may still be requests to handle.
+
 ### Sitemap request loader with persistence
 
 The <ApiLink to="class/SitemapRequestLoader">`SitemapRequestLoader`</ApiLink> persists its state by default to resume processing from where it left off. This is especially valuable when processing large sitemaps that may take considerable time to complete. Requests that were in progress when the state was saved are served again after a restart. Crawlee purges the default key-value store on start, so to resume after a restart, disable `purge_on_start` as the example does. All sitemap loaders store their state under the same default key, so give each loader its own `persist_state_key` when you use more than one. To turn persistence off, pass `persistence_enabled=False`.
