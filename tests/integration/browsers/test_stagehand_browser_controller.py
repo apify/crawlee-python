@@ -357,6 +357,18 @@ async def test_fingerprint_headers_set_on_new_page(controller: StagehandBrowserC
     assert 'Headless' not in response_json['user-agent']
 
 
+async def test_page_fetch_keeps_accept_header(controller: StagehandBrowserController, server_url: URL) -> None:
+    """Test that the generated headers don't replace the `Accept` header of a request made by the page."""
+    page = await controller.new_page()
+    await page.goto(str(server_url))
+
+    headers = await page.evaluate(
+        "fetch('/headers', {headers: {Accept: 'application/json'}}).then((response) => response.json())"
+    )
+
+    assert headers['accept'] == 'application/json'
+
+
 async def test_fixed_profile_session_end_failure_can_be_retried(
     controller: StagehandBrowserController, session_mock: MagicMock
 ) -> None:

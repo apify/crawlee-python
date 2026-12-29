@@ -1319,6 +1319,7 @@ If your error handlers check for Playwright's `Error` on such requests, check fo
 
 - `navigator.userAgent` matches the generated `User-Agent` header, and in Chromium, `navigator.userAgentData` matches the generated client hint headers. In v1, they described the launched browser, such as `HeadlessChrome`. To use your own user agent, pass `user_agent` in `browser_new_context_options`.
 - The generated headers describe desktop browsers only.
+- The browser sets the `Accept` header of each request itself. In v1, requests for scripts, images and APIs, and `context.send_request`, carried the `Accept` of a page navigation. The same applies to `StagehandCrawler`.
 
 `PlaywrightCrawler` uses a fingerprint generator by default, and the fingerprint already sets these values in the page.
 
