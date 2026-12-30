@@ -40,7 +40,7 @@ _MOVED_STATUS_CODES = frozenset({HTTPStatus.MOVED_PERMANENTLY, HTTPStatus.FOUND}
 _HTTP_SCHEMES = frozenset({'http', 'https'})
 
 # Headers scoped to a single origin, dropped as soon as a redirect leaves it.
-_CROSS_ORIGIN_HEADERS = frozenset({'authorization', 'cookie', 'proxy-authorization'})
+_CROSS_ORIGIN_HEADERS = frozenset({'authorization', 'cookie', 'host', 'proxy-authorization'})
 
 _REQUEST_BODY_HEADERS = frozenset(
     {'content-encoding', 'content-language', 'content-location', 'content-type', 'content-length'}
@@ -232,7 +232,8 @@ class BaseHttpClient(ABC):
 
         Every request of the redirect chain sends the cookies matching its URL and stores the cookies of its response. A
         cookie in the `Cookie` header passed by the caller wins over a stored cookie of the same name and is not stored.
-        The `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped when a redirect leaves the origin.
+        The `Authorization`, `Proxy-Authorization`, `Cookie` and `Host` headers are dropped when a redirect leaves the
+        origin.
 
         The body of the returned response is not read yet. Read it, or call `aclose` on the response to release its
         connection.

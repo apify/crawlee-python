@@ -1378,11 +1378,19 @@ In v1, `ImpitHttpClient` and `CurlImpersonateHttpClient` disabled the timeout wh
 
 ### Client headers follow the redirect rules
 
-The `headers` argument of a client still applies to every request. Its `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped when a redirect leaves the origin, the same as the headers passed with a request. With `HttpxHttpClient`, the headers of the client now win over the generated browser headers. In v1, the generated browser headers replaced them.
+The `headers` argument of a client still applies to every request. Its `Authorization`, `Proxy-Authorization`, `Cookie` and `Host` headers are dropped when a redirect leaves the origin, the same as the headers passed with a request. With `HttpxHttpClient`, the headers of the client now win over the generated browser headers. In v1, the generated browser headers replaced them.
 
 ### Headers keep their order
 
 `HttpHeaders` keeps the headers in the order they were passed. In v1, it sorted them by name. `HttpxHttpClient` sends the generated browser headers, then the headers of the client, then the headers passed with a request. `CurlImpersonateHttpClient` does the same with the headers of the impersonated browser in place of the generated ones. A header that overrides an earlier one keeps the earlier one's position. `ImpitHttpClient` sends the passed headers in an order of its own.
+
+### `context.send_request` defaults to the crawled request
+
+`context.send_request()` without arguments sends the crawled request again, the same as Crawlee JS. The URL, the method and, for methods other than `GET` and `HEAD`, the payload default to the ones of the crawled request, and the passed headers are merged with its headers. In v1, `url` was required, the method defaulted to `GET`, and nothing was taken from the crawled request. In a handler of a `POST` request, pass `method='GET'` to keep sending a `GET` request.
+
+The `Authorization`, `Proxy-Authorization`, `Cookie` and `Host` headers of the crawled request are sent only to its origin, and the headers that describe its payload, such as `Content-Type`, only together with the payload. Its `Cookie` header isn't sent when you pass `cookies`.
+
+`context.send_request` also takes `json`, `form`, `params`, `auth` and `proxy_info`.
 
 ### `send_request` goes through the proxy of the session
 

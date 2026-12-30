@@ -663,6 +663,20 @@ async def test_auth_dropped_cross_origin(
     assert headers['x-custom'] == 'kept'
 
 
+async def test_host_header_dropped_cross_origin(
+    http_client: BaseHttpClient,
+    server_url: URL,
+    redirect_server_url: URL,
+) -> None:
+    """Test that a `Host` header set by the caller is dropped once a redirect leaves the origin."""
+    redirect_url = (server_url / 'redirect').with_query(url=str(redirect_server_url / 'headers'), status=302)
+
+    async with await http_client.send_request(str(redirect_url), headers={'host': 'example.com'}) as response:
+        headers = await read_json(response)
+
+    assert headers['host'] == redirect_server_url.authority
+
+
 async def test_send_request_keeps_cookies_and_encoding(http_client: BaseHttpClient, server_url: URL) -> None:
     """Test that session cookies survive a redirect and that signed URLs are sent without re-encoding."""
     session = Session(cookies=[CookieParam(name='preset', value='value', domain=server_url.host or '')])
