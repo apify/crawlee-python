@@ -11,6 +11,7 @@ import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
 import PlaywrightDefaultFingerprintGenerator from '!!raw-loader!roa-loader!./code_examples/avoid_blocking/playwright_with_fingerprint_generator.py';
 import PlaywrightWithCamoufox from '!!raw-loader!roa-loader!./code_examples/avoid_blocking/playwright_crawler_with_camoufox.py';
 import PlaywrightWithCloakBrowser from '!!raw-loader!roa-loader!./code_examples/avoid_blocking/playwright_with_cloakbrowser.py';
+import PlaywrightWithClearcote from '!!raw-loader!roa-loader!./code_examples/avoid_blocking/playwright_with_clearcote.py';
 
 import PlaywrightDefaultFingerprintGeneratorWithArgs from '!!raw-loader!./code_examples/avoid_blocking/default_fingerprint_generator_with_args.py';
 
@@ -56,6 +57,14 @@ For sites with aggressive anti-bot protection, [CloakBrowser](https://github.com
 
 <RunnableCodeBlock className="language-python" language="python">
     {PlaywrightWithCloakBrowser}
+</RunnableCodeBlock>
+
+## Using Clearcote
+
+[Clearcote](https://github.com/clearcotelabs/clearcote-browser) is another Chromium build with fingerprints modified in the C++ source code. Its open build is licensed under BSD-3-Clause, can be reproduced from the public source and needs no license key. Install it separately with `pip install clearcote`, then download the browser binary (about 220 MB) with `clearcote install`. Otherwise Clearcote downloads it on first run, which can exceed the browser launch timeout and cause a retry.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {PlaywrightWithClearcote}
 </RunnableCodeBlock>
 
 ### Related links
