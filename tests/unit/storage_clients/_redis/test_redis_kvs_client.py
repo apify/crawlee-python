@@ -126,6 +126,22 @@ async def test_json_serialization_to_record(kvs_client: RedisKeyValueStoreClient
     assert json.loads(record) == test_value
 
 
+async def test_json_bytes_stored_unchanged(kvs_client: RedisKeyValueStoreClient) -> None:
+    """Test that bytes with a JSON content type are stored as they are."""
+    test_value = b'{"name": "John", "items": [1, 2, 3]}'
+    await kvs_client.set_value(key='test-json-bytes', value=test_value, content_type='application/json')
+
+    stored_value = await await_redis_response(
+        kvs_client.redis.hget('key_value_stores:test_kvs:items', 'test-json-bytes')
+    )
+    assert stored_value == test_value
+
+    record = await kvs_client.get_value(key='test-json-bytes')
+    assert record is not None
+    assert record.value == {'name': 'John', 'items': [1, 2, 3]}
+    assert record.size == len(test_value)
+
+
 async def test_records_deletion_on_value_delete(kvs_client: RedisKeyValueStoreClient) -> None:
     """Test that deleting a value removes its records from Redis."""
     test_key = 'test-delete'
