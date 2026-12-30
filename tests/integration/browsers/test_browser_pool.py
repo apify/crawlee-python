@@ -16,7 +16,7 @@ from crawlee.browsers._browser_controller import BrowserController
 from crawlee.browsers._types import CrawleePage
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
     from pathlib import Path
     from typing import Any
 
@@ -359,6 +359,88 @@ async def test_post_page_create_hook_is_called() -> None:
 
     assert test_page is crawlee_page
     assert isinstance(controller, BrowserController)
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(RuntimeError('hook failed'), id='failed'),
+        pytest.param(asyncio.CancelledError(), id='cancelled'),
+    ],
+)
+async def test_post_page_create_hook_error_closes_page(error: BaseException) -> None:
+    """A failed or cancelled post-create hook closes the page, runs the post-close hook, and its error is raised."""
+    post_close_hook = AsyncMock()
+
+    async with BrowserPool() as browser_pool:
+        browser_pool.post_page_create_hook(AsyncMock(side_effect=error))
+        browser_pool.post_page_close_hook(post_close_hook)
+
+        with pytest.raises(type(error)) as exc_info:
+            await browser_pool.new_page(page_id='page')
+
+        controller = browser_pool.active_browsers[0]
+        assert exc_info.value is error
+        assert controller.pages_count == 0
+        assert browser_pool.pages == {}
+        post_close_hook.assert_awaited_once_with('page', controller)
+
+
+async def test_failed_close_keeps_hook_error(caplog: pytest.LogCaptureFixture) -> None:
+    """A close hook that fails for a page with a failed post-create hook is logged, and the first error is raised."""
+    async with BrowserPool() as browser_pool:
+        browser_pool.post_page_create_hook(AsyncMock(side_effect=ValueError('create hook failed')))
+        browser_pool.pre_page_close_hook(AsyncMock(side_effect=ValueError('close hook failed')))
+
+        with pytest.raises(ValueError, match='create hook failed'):
+            await browser_pool.new_page(page_id='page')
+
+        assert browser_pool.active_browsers[0].pages_count == 0
+        assert 'close hook failed' in caplog.text
+
+
+@pytest.mark.parametrize(
+    'close_page',
+    [
+        pytest.param(lambda page: page.close(), id='page-close'),
+        pytest.param(lambda page: page.context.close(), id='context-close'),
+    ],
+)
+async def test_closed_page_leaves_pool(close_page: Callable[[Page], Awaitable[None]]) -> None:
+    """A closed page is no longer in `pages`, and its ID can be used again."""
+    async with BrowserPool.with_default_plugin(use_incognito_pages=True) as browser_pool:
+        closed_page = await browser_pool.new_page(page_id='page')
+        await close_page(closed_page.page)
+        assert browser_pool.pages == {}
+
+        test_page = await browser_pool.new_page(page_id='page')
+        assert browser_pool.pages == {'page': test_page}
+
+
+@pytest.mark.parametrize(
+    ('pre_hook_error', 'post_hook_error'),
+    [
+        pytest.param(None, None, id='hooks-succeed'),
+        pytest.param(ValueError('hook failed'), None, id='pre-close-hook-fails'),
+        pytest.param(None, ValueError('hook failed'), id='post-close-hook-fails'),
+    ],
+)
+async def test_page_close_hooks_run_once(pre_hook_error: Exception | None, post_hook_error: Exception | None) -> None:
+    """Closing a page again runs only the post-close hooks that a failed pre-close hook has skipped."""
+    pre_hook = AsyncMock(side_effect=pre_hook_error)
+    post_hook = AsyncMock(side_effect=post_hook_error)
+
+    async with BrowserPool() as browser_pool:
+        browser_pool.pre_page_close_hook(pre_hook)
+        browser_pool.post_page_close_hook(post_hook)
+        test_page = await browser_pool.new_page()
+
+        with contextlib.suppress(ValueError):
+            await test_page.page.close()
+        await test_page.page.close()
+
+    pre_hook.assert_awaited_once()
+    post_hook.assert_awaited_once()
 
 
 async def test_pre_page_close_hook() -> None:
