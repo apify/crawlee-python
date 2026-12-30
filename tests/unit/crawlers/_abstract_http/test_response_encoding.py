@@ -16,6 +16,8 @@ from crawlee.crawlers import (
     HttpCrawlingContext,
     ParselCrawler,
 )
+from crawlee.crawlers._beautifulsoup._beautifulsoup_parser import BeautifulSoupParser
+from crawlee.crawlers._parsel._parsel_parser import ParselParser
 from crawlee.http_clients import HttpResponse, IHttpClient
 
 if TYPE_CHECKING:
@@ -157,17 +159,40 @@ async def test_page_read_in_the_configured_encoding(
     assert await context.http_response.read() == body
 
 
-async def test_form_submitted_in_the_configured_encoding(crawler_class: Callable[..., AbstractHttpCrawler]) -> None:
-    """A form is submitted in the encoding its page was read in, with its values intact."""
-    body = '<form id="search"><input name="q" value="kůň"></form>'.encode('cp1250')
-    crawler = crawler_class(
-        http_client=mock_http_client(body, 'text/html; charset=utf-8'), force_response_encoding='cp1250'
-    )
+@pytest.mark.parametrize(
+    ('options', 'encoding', 'content_type', 'expected_value'),
+    [
+        pytest.param({'suggest_response_encoding': 'cp1250'}, 'cp1250', 'text/html', 'k%F9%F2', id='suggested'),
+        pytest.param(
+            {'suggest_response_encoding': 'cp1250'},
+            'utf-8',
+            'text/html; charset=utf-8',
+            'k%C5%AF%C5%88',
+            id='header-over-suggested',
+        ),
+        pytest.param(
+            {'force_response_encoding': 'cp1250'}, 'cp1250', 'text/html; charset=utf-8', 'k%F9%F2', id='forced'
+        ),
+        pytest.param(
+            {'force_response_encoding': 'utf-8-sig'}, 'utf-8-sig', 'text/html', 'k%C5%AF%C5%88', id='utf-8-with-bom'
+        ),
+        pytest.param({'force_response_encoding': 'utf-32'}, 'utf-32', 'text/html', 'k%C5%AF%C5%88', id='utf-32'),
+    ],
+)
+async def test_form_submitted_in_the_configured_encoding(
+    crawler_class: Callable[..., AbstractHttpCrawler],
+    options: dict[str, str],
+    encoding: str,
+    content_type: str,
+    expected_value: str,
+) -> None:
+    """A form is submitted in the encoding its page was read in, with its values intact and no BOM."""
+    body = '<form id="search"><input name="q" value="kůň"></form>'.encode(encoding)
 
-    context = await crawl(crawler)
+    context = await crawl(crawler_class(http_client=mock_http_client(body, content_type), **options))
     requests = await context.extract_form_requests(selector='#search')
 
-    assert [request.url for request in requests] == ['https://example.com/?q=k%F9%F2']
+    assert [request.url for request in requests] == [f'https://example.com/?q={expected_value}']
 
 
 @pytest.mark.parametrize(
@@ -175,9 +200,12 @@ async def test_form_submitted_in_the_configured_encoding(crawler_class: Callable
     [
         pytest.param({'suggest_response_encoding': 'cp1250'}, 'text/html', id='suggested'),
         pytest.param({'force_response_encoding': 'cp1250'}, 'text/html; charset=utf-8', id='forced'),
+        pytest.param({'suggest_response_encoding': 'cp1250'}, None, id='suggested-no-content-type'),
+        pytest.param({'force_response_encoding': 'cp1250'}, None, id='forced-no-content-type'),
+        pytest.param({'force_response_encoding': 'cp1250'}, 'text/plain', id='forced-plain-text'),
     ],
 )
-async def test_error_snapshot_uses_the_configured_encoding(options: dict[str, Any], content_type: str) -> None:
+async def test_error_snapshot_uses_the_configured_encoding(options: dict[str, Any], content_type: str | None) -> None:
     """The snapshot of a page whose request handler failed is decoded with the configured encoding."""
     http_client = mock_http_client(_TEXT.encode('cp1250'), content_type)
     crawler = HttpCrawler(http_client=http_client, max_request_retries=0, **options)
@@ -213,6 +241,47 @@ async def test_custom_parser_gets_the_decoded_text() -> None:
     context = await crawl(crawler)
 
     assert context.parsed_content == _TEXT
+
+
+@pytest.mark.parametrize(
+    ('crawler_class', 'parser_class'),
+    [
+        pytest.param(ParselCrawler, ParselParser, id='parsel'),
+        pytest.param(BeautifulSoupCrawler, BeautifulSoupParser, id='soup'),
+    ],
+    indirect=['crawler_class'],
+)
+@pytest.mark.parametrize(
+    'options',
+    [
+        pytest.param({'suggest_response_encoding': 'cp1250'}, id='suggested'),
+        pytest.param({'force_response_encoding': 'cp1250'}, id='forced'),
+    ],
+)
+async def test_overridden_parse_is_called(
+    crawler_class: Callable[..., AbstractHttpCrawler],
+    parser_class: type[AbstractHttpParser],
+    options: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A parser that overrides only `parse` still has it called, with a response it can read as UTF-8."""
+    responses = []
+    original_parse = parser_class.parse
+
+    async def parse(self: AbstractHttpParser, response: HttpResponse) -> Any:
+        responses.append(response)
+        return await original_parse(self, response)
+
+    monkeypatch.setattr(parser_class, 'parse', parse)
+    body = f'<title>{_TEXT}</title>'.encode('cp1250')
+
+    context = await crawl(crawler_class(http_client=mock_http_client(body), **options))
+
+    assert get_title(context) == _TEXT
+    assert len(responses) == 1
+    assert (await responses[0].read()).decode('utf-8') == f'<title>{_TEXT}</title>'
+    assert responses[0].headers['content-type'] == 'text/html; charset=utf-8'
+    assert responses[0].url == _URL
 
 
 def test_both_encodings_set_logs_warning(caplog: pytest.LogCaptureFixture) -> None:

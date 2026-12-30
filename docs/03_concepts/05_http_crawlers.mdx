@@ -166,7 +166,9 @@ HTTP crawlers decode a page with the encoding it declares in the byte order mark
     {ResponseEncodingExample}
 </CodeBlock>
 
-The options apply to the parsed content, the page snapshots and the forms submitted with `extract_form_requests`. The body returned by `context.http_response.read()` stays as the server sent it. With <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>, pass the options in `static_crawler_specific_kwargs`.
+The options apply to the content parsed by crawlers with an HTML parser, such as <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> and <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink>, and to the forms submitted with `extract_form_requests`. They also apply to the page snapshots of all HTTP crawlers. The body returned by `context.http_response.read()` stays as the server sent it, and so does `context.parsed_content` in <ApiLink to="class/HttpCrawler">`HttpCrawler`</ApiLink>, which holds the raw bytes. A custom parser gets the page converted to UTF-8 in its `parse` method.
+
+With <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>, pass the options in `static_crawler_specific_kwargs`. They apply to `context.parsed_content` in both the static and the browser attempt. The browser decodes the page it renders on its own, so the options don't change `context.page` or the methods that read it, such as `context.query_selector_one`.
 
 ## Custom HTTP crawler
 

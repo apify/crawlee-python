@@ -11,7 +11,7 @@ from typing_extensions import TypeVar, override
 
 from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestState
 from crawlee._utils.docs import docs_group
-from crawlee._utils.html import get_declared_html_encoding, resolve_encoding_option
+from crawlee._utils.html import resolve_encoding_option
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.time import SharedTimeout
 from crawlee._utils.urls import convert_to_absolute_url, is_url_absolute, to_absolute_url_iterator
@@ -20,6 +20,7 @@ from crawlee.errors import RequestThrottledError, SessionError
 from crawlee.sessions import SessionCookies
 from crawlee.statistics import StatisticsState
 
+from ._abstract_http_parser import parse_http_response
 from ._http_crawling_context import HttpCrawlingContext, ParsedHttpCrawlingContext, TParseResult, TSelectResult
 
 if TYPE_CHECKING:
@@ -28,7 +29,6 @@ if TYPE_CHECKING:
 
     from crawlee import RequestTransformAction
     from crawlee._types import BasicCrawlingContext, EnqueueLinksKwargs, ExtractLinksFunction, JsonSerializable
-    from crawlee.http_clients import HttpResponse
 
     from ._abstract_http_parser import AbstractHttpParser
 
@@ -207,12 +207,12 @@ class AbstractHttpCrawler(
         Yields:
             The original crawling context enhanced by the parsing result and enqueue links function.
         """
-        encoding = await self._get_configured_encoding(context.http_response)
-        if encoding is None:
-            parsed_content = await self._parser.parse(context.http_response)
-        else:
-            parsed_content = await self._parser.parse_with_encoding(context.http_response, encoding)
-
+        parsed_content = await parse_http_response(
+            self._parser,
+            context.http_response,
+            suggested_encoding=self._suggested_encoding,
+            forced_encoding=self._forced_encoding,
+        )
         extract_links = self._create_extract_links_function(context, parsed_content)
         yield ParsedHttpCrawlingContext.from_http_crawling_context(
             context=context,
@@ -220,14 +220,6 @@ class AbstractHttpCrawler(
             enqueue_links=self._create_enqueue_links_function(context, extract_links),
             extract_links=extract_links,
         )
-
-    async def _get_configured_encoding(self, response: HttpResponse) -> str | None:
-        """Get the encoding set by the crawler options, or `None` if they don't apply to the response."""
-        if self._forced_encoding or not self._suggested_encoding:
-            return self._forced_encoding
-
-        declared_encoding = get_declared_html_encoding(await response.read(), response.headers.get('content-type'))
-        return None if declared_encoding else self._suggested_encoding
 
     def _create_extract_links_function(
         self, context: HttpCrawlingContext, parsed_content: TParseResult

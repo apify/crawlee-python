@@ -247,7 +247,9 @@ def resolve_encoding_option(name: str | None) -> str | None:
         b'\n'.decode(name, 'replace')
     except (LookupError, ValueError) as exc:
         raise ValueError(f'Unknown encoding: {name!r}') from exc
-    return codecs.lookup(name).name
+    codec = codecs.lookup(name).name
+    # `decode_html_body` drops the BOM itself, and encoding with `utf-8-sig` would add one to each form field.
+    return 'utf-8' if codec == 'utf-8-sig' else codec
 
 
 def strip_html_comments(body: bytes) -> bytes:
@@ -626,8 +628,8 @@ def _form_encoding(form: HtmlElement, page_encoding: str) -> str:
     """Pick the encoding a browser submits the form in: the first known `accept-charset` label, else the page one."""
     labels = (form.get('accept-charset') or '').replace(',', ' ').split()
     encoding = next(filter(None, map(resolve_encoding, labels)), page_encoding)
-    # Browsers never submit in UTF-16, as it isn't ASCII-compatible.
-    return 'utf-8' if encoding.startswith('utf-16') else encoding
+    # Browsers never submit in UTF-16, as it isn't ASCII-compatible. UTF-32, which they don't know, isn't either.
+    return 'utf-8' if encoding.startswith(('utf-16', 'utf-32')) else encoding
 
 
 def _referrer_headers(page_url: str, url: str, method: str) -> dict[str, str]:

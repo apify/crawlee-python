@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64encode
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -1574,31 +1575,42 @@ async def test_static_crawler_specific_kwargs_applied(
     assert (await crawler.get_data()).items == [{'url': 'https://example.com'}]
 
 
-async def test_static_crawler_response_encoding() -> None:
-    """The static sub crawler reads pages in the encoding set in `static_crawler_specific_kwargs`."""
-    http_client = AsyncMock(spec=IHttpClient, active=True)
-    http_client.send_request.return_value = Mock(
-        spec=HttpResponse,
-        status_code=200,
-        headers={'content-type': 'text/html; charset=utf-8'},
-        url='https://example.com',
-        read=AsyncMock(return_value='<h1>kůň</h1>'.encode('cp1250')),
-    )
+@pytest.mark.parametrize(
+    ('options', 'content_type'),
+    [
+        pytest.param({'suggest_response_encoding': 'cp1250'}, 'text/html', id='suggested'),
+        pytest.param({'force_response_encoding': 'cp1250'}, 'text/html; charset=utf-8', id='forced'),
+    ],
+)
+async def test_response_encoding(options: _StaticCrawlerAdditionalOptions, content_type: str, server_url: URL) -> None:
+    """Both sub crawlers read the page in the configured encoding, so the page is detected as static."""
+    body = '<h1>kůň</h1>'.encode('cp1250')
+    url = server_url.with_path('echo_content').with_query(base64=b64encode(body).decode(), c_type=content_type)
+    predictor = _SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([1]))
     crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
-        rendering_type_predictor=_SimpleRenderingTypePredictor(
-            rendering_types=cycle(['static']), detection_probability_recommendation=cycle([0])
-        ),
-        static_crawler_specific_kwargs={'http_client': http_client, 'force_response_encoding': 'cp1250'},
+        rendering_type_predictor=predictor, static_crawler_specific_kwargs=options
     )
-    page_contents = Mock()
+    contents = []
+    hook_snapshots = []
+
+    @crawler.post_navigation_hook
+    async def hook(context: AdaptivePlaywrightPostNavCrawlingContext) -> None:
+        hook_snapshots.append((await context.get_snapshot()).html)
 
     @crawler.router.default_handler
     async def handler(context: AdaptivePlaywrightCrawlingContext) -> None:
-        page_contents(context.parsed_content.css('h1::text').get(), (await context.get_snapshot()).html)
+        text = context.parsed_content.css('h1::text').get()
+        contents.append((text, (await context.get_snapshot()).html))
+        await context.push_data({'text': text})
 
-    await crawler.run(['https://example.com'])
+    with patch.object(predictor, 'store_result', Mock()) as mocked_store_result:
+        await crawler.run([str(url)])
 
-    page_contents.assert_called_once_with('kůň', '<h1>kůň</h1>')
+    # The browser attempt runs first, then the static one.
+    assert contents == [('kůň', '<h1>kůň</h1>')] * 2
+    assert hook_snapshots == ['<h1>kůň</h1>'] * 2
+    mocked_store_result.assert_called_once()
+    assert mocked_store_result.call_args.args[1] == 'static'
 
 
 @pytest.mark.parametrize(

@@ -58,12 +58,16 @@ class HttpCrawlingContext(BasicCrawlingContext):
 
         An HTML or XML page is decoded with the charset it declares, or as UTF-8 with undecodable bytes replaced when
         it declares none. The `force_response_encoding` and `suggest_response_encoding` options of the crawler take
-        precedence over the declared charset and over UTF-8, respectively. Any other body is kept only if it is valid
+        precedence over the declared charset and over UTF-8, respectively. With one of them set, a body of another
+        `text/*` type or with no `Content-Type` is decoded in the same way. Any other body is kept only if it is valid
         UTF-8, so a binary body gives a snapshot with no HTML, even when its `Content-Type` declares a charset.
         """
         body = await self.http_response.read()
         content_type = self.http_response.headers.get('content-type')
-        if parse_content_type_media_type(content_type) in _MARKUP_MEDIA_TYPES:
+        media_type = parse_content_type_media_type(content_type)
+        has_encoding_option = bool(self._suggested_encoding or self._forced_encoding)
+        may_be_text = not media_type or media_type.startswith('text/')
+        if media_type in _MARKUP_MEDIA_TYPES or (has_encoding_option and may_be_text):
             encoding = get_html_encoding(
                 body, content_type, suggested=self._suggested_encoding, forced=self._forced_encoding
             )
