@@ -136,6 +136,22 @@ async def test_json_serialization_to_file(kvs_client: FileSystemKeyValueStoreCli
         assert file_content == test_value
 
 
+@pytest.mark.parametrize('bytes_type', [pytest.param(bytes, id='bytes'), pytest.param(bytearray, id='bytearray')])
+async def test_json_bytes_stored_unchanged(
+    kvs_client: FileSystemKeyValueStoreClient, bytes_type: type[bytes | bytearray]
+) -> None:
+    """Test that bytes with a JSON content type are stored as they are."""
+    test_value = bytes_type(b'{"name": "John", "items": [1, 2, 3]}')
+    await kvs_client.set_value(key='test-json-bytes', value=test_value, content_type='application/json')
+
+    assert (kvs_client.path_to_kvs / 'test-json-bytes').read_bytes() == test_value
+
+    record = await kvs_client.get_value(key='test-json-bytes')
+    assert record is not None
+    assert record.value == {'name': 'John', 'items': [1, 2, 3]}
+    assert record.size == len(test_value)
+
+
 async def test_file_deletion_on_value_delete(kvs_client: FileSystemKeyValueStoreClient) -> None:
     """Test that deleting a value removes its files from disk."""
     test_key = 'test-delete'

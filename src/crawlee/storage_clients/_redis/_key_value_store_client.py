@@ -144,12 +144,12 @@ class RedisKeyValueStoreClient(KeyValueStoreClient, RedisClientMixin):
             content_type = content_type or infer_mime_type(value)
 
             # Serialize the value to bytes.
-            if 'application/json' in content_type:
+            if isinstance(value, (bytes, bytearray)):
+                value_bytes = value
+            elif 'application/json' in content_type:
                 value_bytes = json.dumps(value, default=str, ensure_ascii=False).encode('utf-8')
             elif isinstance(value, str):
                 value_bytes = value.encode('utf-8')
-            elif isinstance(value, (bytes, bytearray)):
-                value_bytes = value
             else:
                 # Fallback: attempt to convert to string and encode.
                 value_bytes = str(value).encode('utf-8')

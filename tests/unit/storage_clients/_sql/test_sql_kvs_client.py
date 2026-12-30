@@ -165,6 +165,21 @@ async def test_json_serialization_to_record(kvs_client: SqlKeyValueStoreClient) 
         assert json.loads(record.value.decode('utf-8')) == test_value
 
 
+async def test_json_bytes_stored_unchanged(kvs_client: SqlKeyValueStoreClient) -> None:
+    """Test that bytes with a JSON content type are stored as they are."""
+    test_value = b'{"name": "John", "items": [1, 2, 3]}'
+    await kvs_client.set_value(key='test-json-bytes', value=test_value, content_type='application/json')
+
+    async with kvs_client.get_session() as session:
+        stmt = select(KeyValueStoreRecordDb.value).where(KeyValueStoreRecordDb.key == 'test-json-bytes')
+        assert (await session.execute(stmt)).scalar_one() == test_value
+
+    record = await kvs_client.get_value(key='test-json-bytes')
+    assert record is not None
+    assert record.value == {'name': 'John', 'items': [1, 2, 3]}
+    assert record.size == len(test_value)
+
+
 async def test_record_deletion_on_value_delete(kvs_client: SqlKeyValueStoreClient) -> None:
     """Test that deleting a value removes its record from the database."""
     test_key = 'test-delete'
