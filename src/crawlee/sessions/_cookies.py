@@ -155,19 +155,23 @@ class SessionCookies:
         Args:
             cookie: Cookie object to convert.
         """
+        # Attribute names and `SameSite` values are case-insensitive, but the jar keeps them as the server sent them.
+        attributes = {name.lower(): value for name, value in cookie._rest.items()}  # noqa: SLF001 # ty: ignore[missing-attribute]
+        same_site = (attributes.get('samesite') or '').capitalize()
+
         cookie_dict = CookieParam(
             name=cookie.name,
             value=cookie.value or '',
             domain=cookie.domain,
             path=cookie.path,
             secure=cookie.secure,
-            http_only=cookie.has_nonstandard_attr('HttpOnly'),
+            http_only='httponly' in attributes,
         )
 
         if cookie.expires is not None:
             cookie_dict['expires'] = cookie.expires
 
-        if (same_site := cookie.get_nonstandard_attr('SameSite')) and self._is_valid_same_site(same_site):
+        if self._is_valid_same_site(same_site):
             cookie_dict['same_site'] = same_site
 
         return cookie_dict
