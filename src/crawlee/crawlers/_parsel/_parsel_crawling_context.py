@@ -9,7 +9,7 @@ from lxml.html import FormElement
 from parsel import Selector
 
 from crawlee._utils.docs import docs_group
-from crawlee._utils.html import forms_to_requests, get_declared_html_encoding
+from crawlee._utils.html import forms_to_requests, get_html_encoding
 from crawlee.crawlers._abstract_http import ParsedHttpCrawlingContext
 
 from ._utils import html_to_text
@@ -78,13 +78,15 @@ class ParselCrawlingContext(ParsedHttpCrawlingContext[Selector]):
             # The selector can also match other elements, text or attributes.
             forms = [match.root for match in matches if isinstance(match.root, FormElement)]
 
-            # `ParselParser` reads a page declaring no encoding as UTF-8.
-            page_encoding = get_declared_html_encoding(body, content_type) or 'utf-8'
+            page_encoding = get_html_encoding(
+                body, content_type, suggested=self._suggested_encoding, forced=self._forced_encoding
+            )
 
             return forms_to_requests(
                 forms,
                 self.request.loaded_url or self.request.url,
-                page_encoding,
+                # `ParselParser` reads a page of an unknown encoding as UTF-8.
+                page_encoding or 'utf-8',
                 fields=fields,
                 click=click,
                 all_forms=all_forms,

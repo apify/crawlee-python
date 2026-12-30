@@ -94,6 +94,16 @@ class _StaticCrawlerAdditionalOptions(TypedDict):
     retry_on_blocked: NotRequired[bool]
     """If True, the static sub-crawler attempts to detect blocked requests and fall back to the browser."""
 
+    suggest_response_encoding: NotRequired[str | None]
+    """Encoding of the pages that declare none, neither in the `Content-Type` header nor in the page itself. Accepts
+    the encoding labels that browsers know and the names of Python text encodings.
+    """
+
+    force_response_encoding: NotRequired[str | None]
+    """Encoding of all pages, used even if a page declares a different one. Accepts the same names as
+    `suggest_response_encoding`, and takes precedence over it.
+    """
+
 
 TStaticParseResult = TypeVar('TStaticParseResult')
 TStaticSelectResult = TypeVar('TStaticSelectResult')
@@ -216,7 +226,9 @@ class AdaptivePlaywrightCrawler(
                 the request, and a `MissingRouteError`, which fails it. Neither calls `should_propagate_error` or the
                 browser sub-crawler.
             static_parser: Implementation of `AbstractHttpParser`. Parser that will be used for static crawling.
-            static_crawler_specific_kwargs: `AbstractHttpCrawler` kwargs passed only to the static sub crawler.
+            static_crawler_specific_kwargs: `AbstractHttpCrawler` kwargs passed only to the static sub crawler. The
+                `suggest_response_encoding` and `force_response_encoding` options also apply to the response body that
+                the browser sub crawler parses into `context.parsed_content`.
             playwright_crawler_specific_kwargs: `PlaywrightCrawler` only kwargs that are passed to the sub crawler.
             save_response_cookies: Whether to save the response cookies to the session, in both the static and the
                 browser sub crawler. The option applies to the robots.txt responses too.
@@ -363,8 +375,14 @@ class AdaptivePlaywrightCrawler(
             for hook in self._post_navigation_hooks:
                 await hook(adaptive_context)
 
+        # The browser sub crawler parses the response body like the static one, so their results can be compared.
+        self._suggested_encoding = static_crawler._suggested_encoding  # noqa: SLF001
+        self._forced_encoding = static_crawler._forced_encoding  # noqa: SLF001
+
         async def adaptive_post_navigation_hook_pw(context: PlaywrightPostNavCrawlingContext) -> None:
-            adaptive_context = await AdaptivePlaywrightPostNavCrawlingContext.from_post_navigation_context(context)
+            adaptive_context = await AdaptivePlaywrightPostNavCrawlingContext.from_post_navigation_context(
+                context, suggested_encoding=self._suggested_encoding, forced_encoding=self._forced_encoding
+            )
             for hook in self._post_navigation_hooks + self._post_navigation_hooks_pw_only:
                 await hook(adaptive_context)
 
@@ -545,7 +563,10 @@ class AdaptivePlaywrightCrawler(
 
             async def from_pw_pipeline_to_top_router(context: PlaywrightCrawlingContext) -> None:
                 adaptive_crawling_context = await AdaptivePlaywrightCrawlingContext.from_playwright_crawling_context(
-                    context=context, parser=self._static_parser
+                    context=context,
+                    parser=self._static_parser,
+                    suggested_encoding=self._suggested_encoding,
+                    forced_encoding=self._forced_encoding,
                 )
                 await self.router(adaptive_crawling_context)
 

@@ -23,6 +23,8 @@ import ScraplingParser from '!!raw-loader!roa-loader!./code_examples/http_crawle
 import FileDownloadExample from '!!raw-loader!roa-loader!./code_examples/http_crawlers/file_download.py';
 import FileDownloadStreamExample from '!!raw-loader!./code_examples/http_crawlers/file_download_stream.py';
 
+import ResponseEncodingExample from '!!raw-loader!./code_examples/http_crawlers/response_encoding.py';
+
 import SelectolaxParserSource from '!!raw-loader!./code_examples/http_crawlers/selectolax_parser.py';
 import SelectolaxContextSource from '!!raw-loader!./code_examples/http_crawlers/selectolax_context.py';
 import SelectolaxCrawlerSource from '!!raw-loader!./code_examples/http_crawlers/selectolax_crawler.py';
@@ -152,6 +154,21 @@ By default the whole file is buffered in memory, which doesn't scale to large do
 <CodeBlock className="language-python" language="python">
     {FileDownloadStreamExample}
 </CodeBlock>
+
+## Response encoding
+
+HTTP crawlers decode a page with the encoding it declares in the byte order mark, the `Content-Type` header, the XML declaration or a `<meta>` tag. Some websites declare no encoding or a wrong one, which garbles the text. Two constructor options help with such websites:
+
+- `suggest_response_encoding` sets the encoding of the pages that declare none.
+- `force_response_encoding` sets the encoding of all pages and ignores what they declare. If you set both options, this one is used.
+
+<CodeBlock className="language-python" language="python">
+    {ResponseEncodingExample}
+</CodeBlock>
+
+The options apply to the content parsed by crawlers with an HTML parser, such as <ApiLink to="class/ParselCrawler">`ParselCrawler`</ApiLink> and <ApiLink to="class/BeautifulSoupCrawler">`BeautifulSoupCrawler`</ApiLink>, and to the forms submitted with `extract_form_requests`. They also apply to the page snapshots of all HTTP crawlers. The body returned by `context.http_response.read()` stays as the server sent it, and so does `context.parsed_content` in <ApiLink to="class/HttpCrawler">`HttpCrawler`</ApiLink>, which holds the raw bytes. A custom parser gets the page converted to UTF-8 in its `parse` method.
+
+With <ApiLink to="class/AdaptivePlaywrightCrawler">`AdaptivePlaywrightCrawler`</ApiLink>, pass the options in `static_crawler_specific_kwargs`. They apply to `context.parsed_content` in both the static and the browser attempt. The browser decodes the page it renders on its own, so the options don't change `context.page` or the methods that read it, such as `context.query_selector_one`.
 
 ## Custom HTTP crawler
 

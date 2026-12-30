@@ -17,7 +17,7 @@ from crawlee._utils.docs import docs_group
 from crawlee._utils.html import (
     decode_html_body,
     forms_to_requests,
-    get_declared_html_encoding,
+    get_html_encoding,
     resolve_encoding,
     strip_html_comments,
 )
@@ -82,18 +82,20 @@ class BeautifulSoupCrawlingContext(ParsedHttpCrawlingContext[BeautifulSoup]):
         content_type = self.http_response.headers.get('content-type')
 
         def build_requests() -> list[Request]:
-            declared_encoding = get_declared_html_encoding(body, content_type)
-            page_encoding = declared_encoding or _guessed_encoding(body)
+            known_encoding = get_html_encoding(
+                body, content_type, suggested=self._suggested_encoding, forced=self._forced_encoding
+            )
+            page_encoding = known_encoding or _guessed_encoding(body)
             text = decode_html_body(body, page_encoding)
             # Searching the text is much cheaper than searching a tree.
             if not re.search('<form', text, re.IGNORECASE):
                 return []
 
             # Soup forms are matched to the lxml ones by position, which only holds for a soup built by lxml from the
-            # same text. `BeautifulSoupParser` decodes a page declaring no encoding in its own way.
+            # same text. `BeautifulSoupParser` decodes a page of an unknown encoding in its own way.
             selected = None
             if selector != 'form':
-                reuse_soup = declared_encoding and self.soup.builder.NAME == 'lxml'
+                reuse_soup = known_encoding and self.soup.builder.NAME == 'lxml'
                 soup = self.soup if reuse_soup else BeautifulSoup(text, 'lxml')
                 # Soupsieve raises `NotImplementedError` for pseudo-elements and `ValueError` for escapes past Unicode.
                 try:

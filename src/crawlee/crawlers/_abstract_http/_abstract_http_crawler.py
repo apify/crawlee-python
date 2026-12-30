@@ -11,6 +11,7 @@ from typing_extensions import TypeVar, override
 
 from crawlee._request import CrawlingRequest, Request, RequestOptions, RequestState
 from crawlee._utils.docs import docs_group
+from crawlee._utils.html import resolve_encoding_option
 from crawlee._utils.log import request_log_extra
 from crawlee._utils.time import SharedTimeout
 from crawlee._utils.urls import convert_to_absolute_url, is_url_absolute, to_absolute_url_iterator
@@ -19,6 +20,7 @@ from crawlee.errors import RequestThrottledError, SessionError
 from crawlee.sessions import SessionCookies
 from crawlee.statistics import StatisticsState
 
+from ._abstract_http_parser import parse_http_response
 from ._http_crawling_context import HttpCrawlingContext, ParsedHttpCrawlingContext, TParseResult, TSelectResult
 
 if TYPE_CHECKING:
@@ -51,6 +53,16 @@ class HttpCrawlerOptions(
     option doesn't apply to `context.send_request`.
     """
 
+    suggest_response_encoding: NotRequired[str | None]
+    """Encoding of the pages that declare none, neither in the `Content-Type` header nor in the page itself. Accepts
+    the encoding labels that browsers know and the names of Python text encodings.
+    """
+
+    force_response_encoding: NotRequired[str | None]
+    """Encoding of all pages, used even if a page declares a different one. Accepts the same names as
+    `suggest_response_encoding`, and takes precedence over it.
+    """
+
 
 @docs_group('Crawlers')
 class AbstractHttpCrawler(
@@ -78,11 +90,15 @@ class AbstractHttpCrawler(
         parser: AbstractHttpParser[TParseResult, TSelectResult],
         navigation_timeout: timedelta | None = None,
         save_response_cookies: bool = True,
+        suggest_response_encoding: str | None = None,
+        force_response_encoding: str | None = None,
         **kwargs: Unpack[BasicCrawlerOptions[TCrawlingContext, TStatisticsState]],
     ) -> None:
         self._parser = parser
         self._navigation_timeout = navigation_timeout or timedelta(minutes=1)
         self._save_response_cookies = save_response_cookies
+        self._suggested_encoding = resolve_encoding_option(suggest_response_encoding)
+        self._forced_encoding = resolve_encoding_option(force_response_encoding)
         self._pre_navigation_hooks: list[Callable[[BasicCrawlingContext], Awaitable[None]]] = []
         self._post_navigation_hooks: list[Callable[[HttpCrawlingContext], Awaitable[None]]] = []
         self._shared_navigation_timeouts: dict[int, SharedTimeout] = {}
@@ -94,6 +110,12 @@ class AbstractHttpCrawler(
             )
 
         super().__init__(**kwargs)
+
+        if self._suggested_encoding and self._forced_encoding:
+            self._logger.warning(
+                'Both `suggest_response_encoding` and `force_response_encoding` are set. Using the forced encoding %s.',
+                self._forced_encoding,
+            )
 
     @classmethod
     def create_parsed_http_crawler_class(
@@ -185,7 +207,12 @@ class AbstractHttpCrawler(
         Yields:
             The original crawling context enhanced by the parsing result and enqueue links function.
         """
-        parsed_content = await self._parser.parse(context.http_response)
+        parsed_content = await parse_http_response(
+            self._parser,
+            context.http_response,
+            suggested_encoding=self._suggested_encoding,
+            forced_encoding=self._forced_encoding,
+        )
         extract_links = self._create_extract_links_function(context, parsed_content)
         yield ParsedHttpCrawlingContext.from_http_crawling_context(
             context=context,
@@ -334,7 +361,12 @@ class AbstractHttpCrawler(
             self._statistics.register_status_code(response.status_code)
             context.request.loaded_url = response.url
             context.request.state = RequestState.AFTER_NAV
-            yield HttpCrawlingContext.from_basic_crawling_context(context=context, http_response=response)
+            yield HttpCrawlingContext.from_basic_crawling_context(
+                context=context,
+                http_response=response,
+                suggested_encoding=self._suggested_encoding,
+                forced_encoding=self._forced_encoding,
+            )
         finally:
             await response.aclose()
 

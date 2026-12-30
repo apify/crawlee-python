@@ -27,6 +27,10 @@ class NoParser(AbstractHttpParser[bytes, bytes]):
         return await response.read()
 
     @override
+    async def parse_with_encoding(self, response: HttpResponse, encoding: str) -> bytes:  # Intentional unused argument.
+        return await response.read()
+
+    @override
     async def parse_text(self, text: str) -> bytes:
         raise NotImplementedError
 

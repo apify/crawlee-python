@@ -126,6 +126,39 @@ _COLOR_PATTERN = re.compile(r'#[0-9a-fA-F]{6}')
 _FLOAT_PATTERN = re.compile(r'-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?', re.ASCII)
 
 
+# The encodings in which some sequences of bytes are invalid.
+_MULTI_BYTE_ENCODINGS = frozenset(
+    {'big5hkscs', 'cp932', 'cp949', 'euc-jp', 'gb18030', 'iso-2022-jp', 'utf-16be', 'utf-16le'}
+)
+
+# The name of the error handler for `str.encode` registered below.
+_CHROMIUM_ERRORS = 'crawlee.chromium'
+
+
+# The characters that Chromium decodes from bytes for which the Python codec differs.
+_CHROMIUM_CHARS = {
+    # In KOI8-U.
+    'ў': b'\xae',
+    'Ў': b'\xbe',
+    # In windows-1255.
+    '\u05ba': b'\xca',
+    # An undefined byte, which is lost.
+    '\ufffd': b'?',
+    # Bytes undefined in the Python codec, which Chromium decodes to the C1 control characters with the same values.
+    **{chr(value): bytes([value]) for value in range(0x80, 0xA0)},
+}
+
+
+def _encode_chromium_char(error: UnicodeError) -> tuple[bytes, int]:
+    """Encode a character that Chromium decodes from a byte for which the Python codec differs."""
+    if isinstance(error, UnicodeEncodeError) and (encoded := _CHROMIUM_CHARS.get(error.object[error.start])):
+        return encoded, error.start + 1
+    raise error
+
+
+codecs.register_error(_CHROMIUM_ERRORS, _encode_chromium_char)
+
+
 class FormRequestOptions(TypedDict):
     """Options for the `Request` created from a form.
 
@@ -191,8 +224,25 @@ def get_declared_html_encoding(body: bytes, content_type: str | None) -> str | N
     return resolve_encoding(header_charset) or _find_declared_encoding(body)
 
 
+def get_html_encoding(
+    body: bytes, content_type: str | None, *, suggested: str | None = None, forced: str | None = None
+) -> str | None:
+    """Get the Python codec to decode an HTML response body with.
+
+    Args:
+        body: The raw response body.
+        content_type: The `Content-Type` header of the response.
+        suggested: The codec to use if the body declares no encoding.
+        forced: The codec to use whatever the body declares.
+
+    Returns:
+        The codec, or `None` if the body declares no encoding and neither `suggested` nor `forced` is set.
+    """
+    return forced or get_declared_html_encoding(body, content_type) or suggested
+
+
 def decode_html_body(body: bytes, encoding: str) -> str:
-    """Decode an HTML response body with the codec from `get_declared_html_encoding`, dropping a leading U+FEFF.
+    """Decode an HTML response body with the codec from `get_html_encoding`, dropping a leading U+FEFF.
 
     Undecodable bytes are replaced with U+FFFD.
 
@@ -203,11 +253,106 @@ def decode_html_body(body: bytes, encoding: str) -> str:
     return body.decode(encoding, 'replace').removeprefix('\ufeff')
 
 
+def restore_html_body(
+    body: bytes,
+    content_type: str | None,
+    *,
+    document_type: str | None = None,
+    document_charset: str | None = None,
+    forced: str | None = None,
+) -> bytes:
+    """Get the bytes the server sent from a response body read in Chromium.
+
+    Chromium drops the BOM and returns the body converted to UTF-8 if it knows the encoding and the body decodes in it.
+    Otherwise, it returns the body unchanged. Which of the two happened isn't reported.
+
+    Args:
+        body: The response body as returned by Chromium.
+        content_type: The `Content-Type` header of the response.
+        document_type: The `document.contentType` of the page, which Chromium detects if the header is missing.
+        document_charset: The `document.characterSet` of the page.
+        forced: The codec the body is going to be decoded with, whatever it declares.
+
+    Returns:
+        The original body, or `body` itself if it wasn't converted or can't be converted back.
+    """
+    try:
+        text = body.decode('utf-8')
+    except UnicodeDecodeError:
+        return body
+
+    document_type = document_type or (content_type or '').partition(';')[0].strip().lower() or 'text/html'
+    encoding = _find_chromium_encoding(body, content_type, document_type)
+    document_encoding = resolve_encoding(document_charset)
+
+    # If the page was read in another Unicode encoding than the one found above, it had a BOM. JSON and XML documents
+    # without a known charset are read in UTF-8 anyway.
+    if document_encoding != encoding and (
+        document_encoding != 'utf-8' or not document_type.endswith(('json', '/xml', '+xml'))
+    ):
+        for bom, bom_encoding in _BOMS:
+            if document_encoding == bom_encoding.replace('utf-16-', 'utf-16'):
+                return bom + text.encode(bom_encoding)
+
+    if not encoding or encoding == 'utf-8':
+        return body
+
+    try:
+        restored = text.encode(encoding, _CHROMIUM_ERRORS)
+    except UnicodeEncodeError:
+        return body
+
+    # Any body decodes in a single-byte encoding, so it is always converted. One that doesn't decode in a multi-byte
+    # encoding comes unchanged, e.g. a UTF-8 page that declares Shift_JIS.
+    if (
+        encoding in _MULTI_BYTE_ENCODINGS
+        and forced
+        and not _is_decodable(body, encoding)
+        and not _is_decodable(restored, forced)
+        and _is_decodable(body, forced)
+    ):
+        return body
+    return restored
+
+
 def resolve_encoding(label: str | None) -> str | None:
     """Get the Python codec for a WHATWG encoding label, or `None` if browsers don't know the label."""
     if not label:
         return None
     return _ENCODING_BY_LABEL.get(label.lower())
+
+
+def resolve_encoding_option(name: str | None) -> str | None:
+    """Get the Python codec for an encoding name set by the user, or `None` if no name is set.
+
+    WHATWG encoding labels are resolved as browsers do. Any other name has to be a Python text encoding.
+
+    Args:
+        name: The encoding name.
+
+    Raises:
+        ValueError: If the encoding is not known.
+    """
+    if name is None:
+        return None
+    if codec := resolve_encoding(name):
+        return codec
+    try:
+        # Unlike `codecs.lookup`, decoding also rejects the codecs that don't produce text, like `base64`.
+        b'\n'.decode(name, 'replace')
+    except (LookupError, ValueError) as exc:
+        raise ValueError(f'Unknown encoding: {name!r}') from exc
+    codec = codecs.lookup(name).name
+    # `decode_html_body` drops the BOM itself, and encoding with `utf-8-sig` would add one to each form field.
+    return 'utf-8' if codec == 'utf-8-sig' else codec
+
+
+def _is_decodable(body: bytes, encoding: str) -> bool:
+    try:
+        body.decode(encoding)
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def strip_html_comments(body: bytes) -> bytes:
@@ -291,12 +436,29 @@ def forms_to_requests(
     return requests
 
 
+def _find_chromium_encoding(body: bytes, content_type: str | None, document_type: str) -> str | None:
+    """Find the encoding from which Chromium converts a response body without a BOM, or `None` if it keeps the body."""
+    if header_charset := parse_content_type_charset(content_type):
+        return resolve_encoding(header_charset) or 'windows-1252'
+    if document_type == 'text/html':
+        return _find_declared_encoding(body)
+    if document_type.endswith(('/xml', '+xml')):
+        return _find_xml_encoding(body[:_PRESCAN_BYTES])
+    if document_type.startswith('text/') and not document_type.endswith(('script', 'json')):
+        return 'windows-1252'
+    return None
+
+
+def _find_xml_encoding(prescan: bytes) -> str | None:
+    """Find the encoding of the XML declaration, if browsers know it."""
+    xml_match = _XML_ENCODING_PATTERN.match(prescan)
+    return resolve_encoding(xml_match.group(1).decode('ascii')) if xml_match else None
+
+
 def _find_declared_encoding(body: bytes) -> str | None:
     """Find the encoding declared by an XML declaration or a `<meta>` tag near the start of the body."""
     prescan = strip_html_comments(body[:_PRESCAN_BYTES])
-    xml_match = _XML_ENCODING_PATTERN.match(prescan)
-    xml_encoding = resolve_encoding(xml_match.group(1).decode('ascii')) if xml_match else None
-    encoding = xml_encoding or _find_meta_encoding(prescan)
+    encoding = _find_xml_encoding(prescan) or _find_meta_encoding(prescan)
     # A declaration readable as ASCII rules out UTF-16, so browsers read such pages as UTF-8.
     return 'utf-8' if encoding and encoding.startswith('utf-16') else encoding
 
@@ -586,8 +748,8 @@ def _form_encoding(form: HtmlElement, page_encoding: str) -> str:
     """Pick the encoding a browser submits the form in: the first known `accept-charset` label, else the page one."""
     labels = (form.get('accept-charset') or '').replace(',', ' ').split()
     encoding = next(filter(None, map(resolve_encoding, labels)), page_encoding)
-    # Browsers never submit in UTF-16, as it isn't ASCII-compatible.
-    return 'utf-8' if encoding.startswith('utf-16') else encoding
+    # Browsers never submit in UTF-16, as it isn't ASCII-compatible. UTF-32, which they don't know, isn't either.
+    return 'utf-8' if encoding.startswith(('utf-16', 'utf-32')) else encoding
 
 
 def _referrer_headers(page_url: str, url: str, method: str) -> dict[str, str]:

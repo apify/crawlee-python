@@ -5,9 +5,11 @@ from typing import TYPE_CHECKING, Generic
 
 from crawlee._utils.blocked import RETRY_CSS_SELECTORS
 from crawlee._utils.docs import docs_group
+from crawlee._utils.html import get_declared_html_encoding
 from crawlee.crawlers._types import BlockedInfo
 
 from ._http_crawling_context import TParseResult, TSelectResult
+from ._utf8_http_response import Utf8HttpResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -29,6 +31,21 @@ class AbstractHttpParser(ABC, Generic[TParseResult, TSelectResult]):
         Returns:
             Parsed HTTP response.
         """
+
+    async def parse_with_encoding(self, response: HttpResponse, encoding: str) -> TParseResult:
+        """Parse HTTP response whose body has the given encoding, regardless of the encoding it declares.
+
+        The default implementation calls `parse` with the body converted to UTF-8, and with a `Content-Type` header that
+        declares it. Override this method if your parser doesn't decode the body.
+
+        Args:
+            response: HTTP response to be parsed.
+            encoding: Python codec to decode the response body with.
+
+        Returns:
+            Parsed HTTP response.
+        """
+        return await self.parse(await Utf8HttpResponse.from_response(response, encoding))
 
     @abstractmethod
     async def parse_text(self, text: str) -> TParseResult:
@@ -104,3 +121,31 @@ class AbstractHttpParser(ABC, Generic[TParseResult, TSelectResult]):
         Returns:
             Iterable of strings that contain found links.
         """
+
+
+async def parse_http_response(
+    parser: AbstractHttpParser[TParseResult, TSelectResult],
+    response: HttpResponse,
+    *,
+    suggested_encoding: str | None = None,
+    forced_encoding: str | None = None,
+) -> TParseResult:
+    """Parse HTTP response with the encoding options of the crawler applied.
+
+    Args:
+        parser: The parser to use.
+        response: HTTP response to be parsed.
+        suggested_encoding: The Python codec for a page that declares no encoding.
+        forced_encoding: The Python codec for the page, whatever encoding it declares.
+
+    Returns:
+        Parsed HTTP response.
+    """
+    encoding = forced_encoding
+    if encoding is None and suggested_encoding is not None:
+        declared_encoding = get_declared_html_encoding(await response.read(), response.headers.get('content-type'))
+        encoding = None if declared_encoding else suggested_encoding
+
+    if encoding is None:
+        return await parser.parse(response)
+    return await parser.parse_with_encoding(response, encoding)

@@ -9,6 +9,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from crawlee._types import BasicCrawlingContext
 from crawlee._utils.docs import docs_group
 from crawlee.crawlers import AbstractHttpParser, ParsedHttpCrawlingContext, PlaywrightCrawlingContext
+from crawlee.crawlers._abstract_http._abstract_http_parser import parse_http_response
 from crawlee.crawlers._abstract_http._http_crawling_context import HttpCrawlingContext
 from crawlee.crawlers._playwright._playwright_post_nav_crawling_context import PlaywrightPostNavCrawlingContext
 from crawlee.crawlers._playwright._types import PlaywrightHttpResponse
@@ -206,8 +207,18 @@ class AdaptivePlaywrightCrawlingContext(
         cls,
         context: PlaywrightCrawlingContext,
         parser: AbstractHttpParser[TStaticParseResult, TStaticSelectResult],
+        *,
+        suggested_encoding: str | None = None,
+        forced_encoding: str | None = None,
     ) -> AdaptivePlaywrightCrawlingContext[TStaticParseResult, TStaticSelectResult]:
-        """Initialize a new instance from an existing `PlaywrightCrawlingContext`."""
+        """Initialize a new instance from an existing `PlaywrightCrawlingContext`.
+
+        Args:
+            context: The context to extend.
+            parser: The static parser, which parses the response body.
+            suggested_encoding: The Python codec for a page that declares no encoding.
+            forced_encoding: The Python codec for the page, whatever encoding it declares.
+        """
         context_kwargs = {field.name: getattr(context, field.name) for field in fields(context)}
         # Remove playwright specific attributes and pass them as private instead to be available as property.
         context_kwargs['_response'] = context_kwargs.pop('response')
@@ -218,14 +229,19 @@ class AdaptivePlaywrightCrawlingContext(
         # This might not be always available.
         protocol_guess = await context_kwargs['_page'].evaluate('() => performance.getEntries()[0]?.nextHopProtocol')
         http_response = await PlaywrightHttpResponse.from_playwright_response(
-            response=context.response, protocol=protocol_guess or ''
+            response=context.response, protocol=protocol_guess or '', forced_encoding=forced_encoding
         )
         # block_requests and goto_options are useful only on pre-navigation contexts. It is useless here.
         context_kwargs.pop('block_requests')
         context_kwargs.pop('goto_options')
+        parsed_content = await parse_http_response(
+            parser, http_response, suggested_encoding=suggested_encoding, forced_encoding=forced_encoding
+        )
         return cls(
-            parsed_content=await parser.parse(http_response),
+            parsed_content=parsed_content,
             http_response=http_response,
+            _suggested_encoding=suggested_encoding,
+            _forced_encoding=forced_encoding,
             _static_parser=parser,
             **context_kwargs,
         )
@@ -321,9 +337,21 @@ class AdaptivePlaywrightPostNavCrawlingContext(HttpCrawlingContext):
 
     @classmethod
     async def from_post_navigation_context(
-        cls, context: HttpCrawlingContext | PlaywrightPostNavCrawlingContext
+        cls,
+        context: HttpCrawlingContext | PlaywrightPostNavCrawlingContext,
+        *,
+        suggested_encoding: str | None = None,
+        forced_encoding: str | None = None,
     ) -> Self:
-        """Initialize a new instance from an existing post-navigation context."""
+        """Initialize a new instance from an existing post-navigation context.
+
+        Args:
+            context: The context to extend.
+            suggested_encoding: The Python codec for a page that declares no encoding. An `HttpCrawlingContext` has
+                its own.
+            forced_encoding: The Python codec for the page, whatever encoding it declares. An `HttpCrawlingContext`
+                has its own.
+        """
         context_kwargs = {field.name: getattr(context, field.name) for field in fields(context)}
 
         context_kwargs['_page'] = context_kwargs.pop('page', None)
@@ -339,6 +367,8 @@ class AdaptivePlaywrightPostNavCrawlingContext(HttpCrawlingContext):
                 '() => performance.getEntries()[0]?.nextHopProtocol'
             )
             context_kwargs['http_response'] = await PlaywrightHttpResponse.from_playwright_response(
-                response=context.response, protocol=protocol_guess or ''
+                response=context.response, protocol=protocol_guess or '', forced_encoding=forced_encoding
             )
+            context_kwargs['_suggested_encoding'] = suggested_encoding
+            context_kwargs['_forced_encoding'] = forced_encoding
         return cls(**context_kwargs)
