@@ -122,6 +122,31 @@ def test_create_non_interactive(mock_cookiecutter: Mock) -> None:
     )
 
 
+@pytest.mark.usefixtures('mock_cookiecutter')
+def test_create_prints_lowercase_module_name() -> None:
+    """Verify the printed run command uses the lowercase name that the template gives to the package."""
+    result = runner.invoke(
+        crawlee._cli.cli,
+        [
+            'create',
+            'My-Crawler',
+            '--crawler-type',
+            'parsel',
+            '--http-client',
+            'impit',
+            '--package-manager',
+            'uv',
+            '--start-url',
+            'https://crawlee.dev',
+            '--no-apify',
+            '--no-install',
+        ],
+    )
+
+    assert '"cd My-Crawler"' in result.output
+    assert '"uv run python -m my_crawler"' in result.output
+
+
 def test_create_existing_folder(
     mock_cookiecutter: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:

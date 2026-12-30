@@ -231,7 +231,8 @@ def create(
                 install_project is not None,
             ]
         ):
-            package_name = project_name.replace('-', '_')
+            # Must match `__package_name` in the `cookiecutter.json` of the project template.
+            package_name = project_name.lower().replace('-', '_')
 
             # Start the bootstrap process.
             with Progress(
