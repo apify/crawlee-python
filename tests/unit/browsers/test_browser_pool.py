@@ -14,8 +14,14 @@ from crawlee.browsers._browser_plugin import BrowserPlugin
 from crawlee.proxy_configuration import ProxyInfo
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
+
+
+def _make_page() -> Mock:
+    page = Mock(close=AsyncMock())
+    page.is_closed.return_value = False
+    return page
 
 
 def _make_controller(
@@ -38,9 +44,7 @@ def _make_controller(
     if new_page_side_effect is not None:
         controller.new_page = AsyncMock(side_effect=new_page_side_effect)
     else:
-        page = Mock()
-        page.close = AsyncMock()
-        controller.new_page = AsyncMock(return_value=page)
+        controller.new_page = AsyncMock(return_value=_make_page())
     return controller
 
 
@@ -194,6 +198,186 @@ async def test_keeps_browser_active_when_pre_page_create_hook_times_out() -> Non
 
         plugin.new_browser.assert_awaited_once()
         browser.new_page.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    'register_hook',
+    [
+        pytest.param(BrowserPool.pre_launch_hook, id='pre-launch'),
+        pytest.param(BrowserPool.post_launch_hook, id='post-launch'),
+        pytest.param(BrowserPool.pre_page_create_hook, id='pre-page-create'),
+    ],
+)
+async def test_new_page_raises_hook_runtime_error(register_hook: Callable[[BrowserPool, AsyncMock], object]) -> None:
+    """A `RuntimeError` of a hook that runs before the page opens reaches the caller of `new_page` unchanged."""
+    hook_error = RuntimeError('hook failed')
+
+    async with BrowserPool([_make_plugin([_make_controller()])]) as pool:
+        register_hook(pool, AsyncMock(side_effect=hook_error))
+
+        with pytest.raises(RuntimeError) as exc_info:
+            await pool.new_page()
+
+    assert exc_info.value is hook_error
+
+
+async def test_failed_plugin_closes_other_pages() -> None:
+    """`new_page_with_each_plugin` raises the error that came first and closes a page that opens after it."""
+    launch_failed = asyncio.Event()
+    page = _make_page()
+    page_close = page.close
+
+    async def open_after_failure(**_kwargs: object) -> Mock:
+        await launch_failed.wait()
+        await asyncio.sleep(0.05)
+        return page
+
+    async def fail_launch() -> None:
+        launch_failed.set()
+        raise OSError('launch failed')
+
+    async def fail_later() -> None:
+        await launch_failed.wait()
+        await asyncio.sleep(0.05)
+        raise OSError('later failure')
+
+    later_failing_plugin = _make_plugin([])
+    later_failing_plugin.new_browser = AsyncMock(side_effect=fail_later)
+    working_plugin = _make_plugin([_make_controller(new_page_side_effect=open_after_failure)])
+    failing_plugin = _make_plugin([])
+    failing_plugin.AUTOMATION_LIBRARY = 'other'
+    failing_plugin.new_browser = AsyncMock(side_effect=fail_launch)
+
+    async with BrowserPool([later_failing_plugin, working_plugin, failing_plugin]) as pool:
+        with pytest.raises(OSError, match='launch failed'):
+            await pool.new_page_with_each_plugin()
+
+        page_close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    'one_plugin_fails',
+    [
+        pytest.param(False, id='no-failure'),
+        pytest.param(True, id='after-a-failure'),
+    ],
+)
+async def test_cancelled_call_closes_opened_pages(*, one_plugin_fails: bool) -> None:
+    """Cancelling `new_page_with_each_plugin` closes the open pages, also when another plugin has already failed."""
+    page_opened = asyncio.Event()
+    working_browser = _make_controller()
+    page_close = working_browser.new_page.return_value.close
+    working_plugin = _make_plugin([working_browser])
+    hanging_plugin = _make_plugin([])
+    hanging_plugin.AUTOMATION_LIBRARY = 'other'
+    hanging_plugin.new_browser = AsyncMock(side_effect=asyncio.Event().wait)
+    plugins = [working_plugin, hanging_plugin]
+    if one_plugin_fails:
+        failing_plugin = _make_plugin([])
+        failing_plugin.AUTOMATION_LIBRARY = 'other'
+        failing_plugin.new_browser = AsyncMock(side_effect=OSError('launch failed'))
+        plugins.append(failing_plugin)
+
+    async with BrowserPool(plugins) as pool:
+        pool.post_page_create_hook(AsyncMock(side_effect=lambda *_: page_opened.set()))
+        new_pages_task = asyncio.create_task(pool.new_page_with_each_plugin())
+        await asyncio.wait_for(page_opened.wait(), timeout=5)
+        # Let the call handle the failure before the cancellation.
+        await asyncio.sleep(0.05)
+
+        new_pages_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await new_pages_task
+
+        page_close.assert_awaited_once()
+
+
+async def test_page_closed_while_opening_is_not_tracked() -> None:
+    """A page that closes before the controller returns it isn't in `pages`, and its post-close hook runs once."""
+    page = _make_page()
+    page.is_closed.return_value = True
+    post_close_hook = AsyncMock()
+
+    async with BrowserPool([_make_plugin([_make_controller(new_page_side_effect=[page])])]) as pool:
+        pool.post_page_close_hook(post_close_hook)
+        await pool.new_page()
+        assert pool.pages == {}
+
+        await page.close()
+        await page.close()
+        post_close_hook.assert_awaited_once()
+
+
+async def test_cancelled_close_runs_hooks_once() -> None:
+    """Closing a page again after a cancelled close that has closed it runs only the post-close hooks."""
+    page = _make_page()
+    page.close.side_effect = [asyncio.CancelledError(), None]
+    pre_close_hook = AsyncMock()
+    post_close_hook = AsyncMock()
+
+    async with BrowserPool([_make_plugin([_make_controller(new_page_side_effect=[page])])]) as pool:
+        pool.pre_page_close_hook(pre_close_hook)
+        pool.post_page_close_hook(post_close_hook)
+        await pool.new_page()
+        _, on_close = page.on.call_args.args
+
+        with pytest.raises(asyncio.CancelledError):
+            await page.close()
+        on_close(page)
+        await page.close()
+
+    pre_close_hook.assert_awaited_once()
+    post_close_hook.assert_awaited_once()
+
+
+async def test_page_left_open_stays_in_pool() -> None:
+    """A page that `close(run_before_unload=True)` leaves open is tracked, and its close hooks run until it closes."""
+    page = _make_page()
+    original_close = page.close
+    pre_close_hook = AsyncMock()
+    post_close_hook = AsyncMock()
+
+    async with BrowserPool([_make_plugin([_make_controller(new_page_side_effect=[page])])]) as pool:
+        pool.pre_page_close_hook(pre_close_hook)
+        pool.post_page_close_hook(post_close_hook)
+        crawlee_page = await pool.new_page(page_id='page')
+        _, on_close = page.on.call_args.args
+
+        await page.close(run_before_unload=True)
+        assert pool.pages == {'page': crawlee_page}
+
+        await page.close(run_before_unload=True)
+        assert pre_close_hook.await_count == 2
+        assert post_close_hook.await_count == 2
+
+        on_close(page)
+        assert pool.pages == {}
+
+        # The original close still runs, since a controller can replace it with one that releases more than the page.
+        await page.close()
+        assert pre_close_hook.await_count == 2
+        assert post_close_hook.await_count == 2
+        assert original_close.await_count == 3
+
+
+async def test_late_close_event_keeps_newer_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page whose close timed out frees its ID, and its late `close` event doesn't remove the next page with it."""
+    monkeypatch.setattr(BrowserPool, '_PAGE_CLOSE_TIMEOUT', timedelta(milliseconds=10))
+    stuck_page = _make_page()
+    stuck_page.close.side_effect = asyncio.Event().wait
+    plugin = _make_plugin([_make_controller(new_page_side_effect=[stuck_page]), _make_controller()])
+
+    async with BrowserPool([plugin]) as pool:
+        stuck = await pool.new_page(page_id='page')
+        await stuck.page.close()
+        assert pool.pages == {}
+
+        newer = await pool.new_page(page_id='page')
+        event, on_close = stuck_page.on.call_args.args
+        assert event == 'close'
+        on_close(stuck_page)
+
+        assert pool.pages == {'page': newer}
 
 
 async def test_skips_and_retires_disconnected_browser() -> None:

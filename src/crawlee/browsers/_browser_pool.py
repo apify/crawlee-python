@@ -201,7 +201,7 @@ class BrowserPool:
 
     @property
     def pages(self) -> Mapping[str, CrawleePage]:
-        """Return the pages in the pool."""
+        """Return the open pages in the pool."""
         return self._pages
 
     @property
@@ -335,11 +335,24 @@ class BrowserPool:
         or website analysis. Each page is created using a different browser plugin, allowing you to interact
         with various browser types concurrently.
 
+        If a page fails to open, the pages of the other plugins are closed. The error is raised only after every plugin
+        finishes.
+
         Returns:
             A list of newly created pages, one for each plugin in the pool.
         """
-        pages_coroutines = [self.new_page(browser_plugin=plugin) for plugin in self._plugins]
-        return await asyncio.gather(*pages_coroutines)
+        tasks = [asyncio.create_task(self.new_page(browser_plugin=plugin)) for plugin in self._plugins]
+        try:
+            return await asyncio.gather(*tasks)
+        except BaseException:
+            # Wait for every plugin, so that no page opens after the error is raised.
+            try:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                # A cancelled `gather` still waits for its tasks, so each one is done here.
+                opened_pages = [task.result() for task in tasks if not task.cancelled() and task.exception() is None]
+                await asyncio.gather(*(self._discard_page(page) for page in opened_pages))
+            raise
 
     async def _get_new_page(
         self,
@@ -389,8 +402,6 @@ class BrowserPool:
                 raise
         except TimeoutError as exc:
             raise TimeoutError(f'Creating a new page with plugin {plugin} timed out.') from exc
-        except RuntimeError as exc:
-            raise RuntimeError('Browser pool is not initialized.') from exc
         finally:
             # The pool clears the counts on exit, while this call may still be running.
             if reserved_browser in self._profile_pending:
@@ -400,14 +411,33 @@ class BrowserPool:
             self._retire_browser(browser_controller)
 
         crawlee_page = CrawleePage(id=page_id, page=page, browser_type=plugin.browser_type)
-        self._pages[page_id] = crawlee_page
+        # A page that closed in the meantime has already emitted its close event, so it must not be tracked.
+        if not page.is_closed():
+            page.on('close', lambda _: self._release_page(crawlee_page))
+            self._pages[page_id] = crawlee_page
         self._total_pages_count += 1
-
-        await self._execute_hooks(self._post_page_create_hooks, crawlee_page, browser_controller)
 
         self._override_page_close(crawlee_page, browser_controller)
 
+        try:
+            await self._execute_hooks(self._post_page_create_hooks, crawlee_page, browser_controller)
+        except BaseException:
+            await self._discard_page(crawlee_page)
+            raise
+
         return crawlee_page
+
+    def _release_page(self, crawlee_page: CrawleePage) -> None:
+        """Remove a closed page from the pool, unless a newer page has taken its ID."""
+        if self._pages.get(crawlee_page.id) is crawlee_page:
+            del self._pages[crawlee_page.id]
+
+    async def _discard_page(self, crawlee_page: CrawleePage) -> None:
+        """Close a page that the caller never gets. A failure is only logged, so the original error can be raised."""
+        try:
+            await crawlee_page.page.close()
+        except Exception:
+            logger.warning('Closing the unused page %s failed.', crawlee_page.id, exc_info=True)
 
     def _pick_browser_with_free_capacity(
         self,
@@ -573,8 +603,15 @@ class BrowserPool:
         `close` event ever finishes. When the close does not finish within `_PAGE_CLOSE_TIMEOUT`, the page is released
         from its browser anyway, and the browser is retired, so it gets no new pages and is closed once its remaining
         pages are closed. The hooks themselves run without a time limit.
+
+        The first `close` call runs the hooks even when the page has already closed on its own. Once the page is closed
+        or released, a later call skips the pre close hooks, and runs the post close hooks only if they are still
+        pending, for example because a pre close hook failed. It still calls the original close, since a controller can
+        replace it with one that releases more than the page.
         """
         original_close = crawlee_page.page.close
+        close_started = False
+        post_hooks_pending = False
 
         async def close_page(*args: Any, **kwargs: Any) -> None:
             timeout = self._PAGE_CLOSE_TIMEOUT.total_seconds()
@@ -587,14 +624,27 @@ class BrowserPool:
                     timeout,
                 )
                 browser_controller.register_page_closed(crawlee_page.page)
+                self._release_page(crawlee_page)
                 self._retire_browser(browser_controller)
 
         async def close_with_hooks(*args: Any, **kwargs: Any) -> None:
+            nonlocal close_started, post_hooks_pending
+            # A page can stay open after a `close` call, for example one with `run_before_unload`. The pool tracks it
+            # until it closes.
+            run_pre_hooks = not close_started or self._pages.get(crawlee_page.id) is crawlee_page
+            if run_pre_hooks:
+                close_started = True
+                post_hooks_pending = True
+
             try:
-                await self._execute_hooks(self._pre_page_close_hooks, crawlee_page, browser_controller)
+                if run_pre_hooks:
+                    await self._execute_hooks(self._pre_page_close_hooks, crawlee_page, browser_controller)
             finally:
                 await close_page(*args, **kwargs)
-            await self._execute_hooks(self._post_page_close_hooks, crawlee_page.id, browser_controller)
+
+            if post_hooks_pending:
+                post_hooks_pending = False
+                await self._execute_hooks(self._post_page_close_hooks, crawlee_page.id, browser_controller)
 
         # `Page.close` is a regular method, so type checkers reject reassigning it directly.
         # Install the wrapped version through an untyped reference to the page.
@@ -643,7 +693,8 @@ class BrowserPool:
         """Register a hook to be called right after a new page is created.
 
         The hook receives the newly created `CrawleePage` and the `BrowserController`. Use it to apply
-        changes to all pages, such as injecting scripts or configuring request interception.
+        changes to all pages, such as injecting scripts or configuring request interception. If the hook raises, the
+        page is closed, which runs the page close hooks, and `new_page` raises the error.
         """
         self._post_page_create_hooks.append(hook)
 
