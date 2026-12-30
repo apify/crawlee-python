@@ -73,7 +73,9 @@ class Session:
         self._max_usage_count = max_usage_count
         self._error_score = error_score
         self._cookies = SessionCookies(cookies) or SessionCookies()
-        self._blocked_status_codes = set(blocked_status_codes or self._DEFAULT_BLOCKED_STATUS_CODES)
+        self._blocked_status_codes = set(
+            self._DEFAULT_BLOCKED_STATUS_CODES if blocked_status_codes is None else blocked_status_codes
+        )
 
     @classmethod
     def from_model(cls, model: SessionModel) -> Session:
