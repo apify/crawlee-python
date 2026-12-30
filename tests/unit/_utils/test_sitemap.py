@@ -1,6 +1,7 @@
+import asyncio
 import gzip
 import logging
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
@@ -253,6 +254,128 @@ async def test_sitemap_fetch_raises_after_retries_exhausted(monkeypatch: pytest.
         _ = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.xml'}], client)]
 
     assert len(attempts) == 3
+
+
+async def test_sitemap_fetch_is_retried_after_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """URLs read before a body fails are kept, and the sitemap is fetched again for the rest of them."""
+    monkeypatch.setattr('crawlee._utils.sitemap.SITEMAP_RETRY_DELAY', 0)
+    body = get_basic_sitemap().encode()
+    first_url_end = body.index(b'</url>') + len(b'</url>')
+    attempts = 0
+
+    @asynccontextmanager
+    async def stream(_url: str, **_kwargs: Any) -> 'AsyncGenerator[HttpResponse]':
+        nonlocal attempts
+        attempts += 1
+
+        async def read_stream() -> 'AsyncIterator[bytes]':
+            yield body[:first_url_end]
+            if attempts == 1:
+                raise ConnectionError('Connection lost')
+            yield body[first_url_end:]
+
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 200
+        response.headers = {'content-type': 'application/xml; charset=utf-8'}
+        response.read_stream = read_stream
+        yield cast('HttpResponse', response)
+
+    client = AsyncMock(spec=HttpClient)
+    client.stream = stream
+
+    items = [item async for item in parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.xml'}], client)]
+
+    assert attempts == 2
+    # The first URL comes from both attempts.
+    assert items[0].loc == items[1].loc
+    assert {item.loc for item in items} == get_basic_results()
+
+
+async def test_closing_parse_sitemap_stops_reading() -> None:
+    """Closing the generator stops the read of a body that is still being downloaded."""
+    body = get_basic_sitemap().encode()
+    first_url_end = body.index(b'</url>') + len(b'</url>')
+    reading_stopped = asyncio.Event()
+
+    @asynccontextmanager
+    async def stream(_url: str, **_kwargs: Any) -> 'AsyncGenerator[HttpResponse]':
+        async def read_stream() -> 'AsyncIterator[bytes]':
+            try:
+                yield body[:first_url_end]
+                # The rest of the body never arrives.
+                await asyncio.Event().wait()
+            finally:
+                reading_stopped.set()
+
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 200
+        response.headers = {'content-type': 'application/xml; charset=utf-8'}
+        response.read_stream = read_stream
+        yield cast('HttpResponse', response)
+
+    client = AsyncMock(spec=HttpClient)
+    client.stream = stream
+
+    async with aclosing(parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.xml'}], client)) as items:
+        assert (await anext(items)).loc in get_basic_results()
+        assert not reading_stopped.is_set()
+
+    await asyncio.wait_for(reading_stopped.wait(), timeout=5)
+
+
+@pytest.mark.parametrize(
+    'chunk_size',
+    [
+        pytest.param(1024, id='many-chunks'),
+        pytest.param(None, id='one-large-chunk'),
+    ],
+)
+async def test_other_tasks_run_while_sitemap_is_parsed(monkeypatch: pytest.MonkeyPatch, chunk_size: int | None) -> None:
+    """Parsing a body that's already downloaded doesn't block the event loop until the end of the sitemap."""
+    monkeypatch.setattr('crawlee._utils.sitemap.CONTENT_CHUNK_SIZE', 1024)
+    urls = [f'{DEFAULT_URL}page-{i}' for i in range(200)]
+    body = ''.join(f'<url><loc>{url}</loc></url>' for url in urls)
+    client, _ = _make_stream_client(lambda _url: f'<urlset>{body}</urlset>'.encode(), chunk_size=chunk_size)
+
+    async with aclosing(parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.xml'}], client)) as items:
+        assert (await anext(items)).loc == urls[0]
+        # The whole body is read during this pause.
+        await asyncio.sleep(0.1)
+
+        other_task = asyncio.create_task(asyncio.sleep(0))
+        async for item in items:
+            if item.loc == urls[-1]:
+                break
+        assert other_task.done()
+
+
+async def test_read_ahead_stops_at_size_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No more than the maximum sitemap size is read ahead while the parsing is paused."""
+    monkeypatch.setattr('crawlee._utils.sitemap.MAX_SITEMAP_SIZE', 8 * 1024)
+    bytes_read = 0
+
+    @asynccontextmanager
+    async def stream(_url: str, **_kwargs: Any) -> 'AsyncGenerator[HttpResponse]':
+        async def read_stream() -> 'AsyncIterator[bytes]':
+            nonlocal bytes_read
+            for chunk in [get_basic_sitemap().encode(), *[b' ' * 1024] * 100]:
+                bytes_read += len(chunk)
+                yield chunk
+
+        response = MagicMock(spec=HttpResponse)
+        response.status_code = 200
+        response.headers = {'content-type': 'application/xml; charset=utf-8'}
+        response.read_stream = read_stream
+        yield cast('HttpResponse', response)
+
+    client = AsyncMock(spec=HttpClient)
+    client.stream = stream
+
+    async with aclosing(parse_sitemap([{'type': 'url', 'url': f'{DEFAULT_URL}sitemap.xml'}], client)) as items:
+        assert (await anext(items)).loc in get_basic_results()
+        await asyncio.sleep(0.1)
+        # The chunk that exceeds the cap is the last one read.
+        assert 8 * 1024 < bytes_read <= 9 * 1024
 
 
 async def test_sitemap_fetch_retries_retryable_http_status(monkeypatch: pytest.MonkeyPatch) -> None:
