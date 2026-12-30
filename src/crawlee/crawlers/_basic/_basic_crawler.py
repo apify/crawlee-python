@@ -1786,6 +1786,7 @@ class BasicCrawler(_ServiceScopedCrawler, Generic[TCrawlingContext, TStatisticsS
                 params=params,
                 headers=headers,
                 auth=auth,
+                cookies=cookies,
             )
             response = await self._http_client.send_request(
                 **arguments,

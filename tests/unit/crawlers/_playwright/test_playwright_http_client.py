@@ -143,21 +143,18 @@ async def test_ignore_tls_errors_reaches_browser_request(
     assert page.request.fetch.call_args.kwargs['ignore_https_errors'] is expected_ignore_https_errors
 
 
-async def test_tls_setting_of_ignored_proxy_does_not_apply() -> None:
+async def test_tls_setting_of_ignored_proxy_does_not_apply(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test that `ignore_tls_errors` of a passed proxy has no effect, since the client ignores that proxy."""
     page = mock_page()
     proxy_info = ProxyInfo(
         url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000, ignore_tls_errors=True
     )
     client = PlaywrightHttpClient()
+    response = mock_response(200, 'https://example.com/')
+    monkeypatch.setattr(PlaywrightHttpResponse, 'from_playwright_response', AsyncMock(return_value=response))
 
-    with patch.object(
-        PlaywrightHttpResponse,
-        'from_playwright_response',
-        new=AsyncMock(return_value=mock_response(200, 'https://example.com/')),
-    ):
-        async with browser_page_context(page):
-            await client.send_request('https://example.com/', proxy_info=proxy_info)
+    async with browser_page_context(page):
+        await client.send_request('https://example.com/', proxy_info=proxy_info)
 
     assert page.request.fetch.call_args.kwargs['ignore_https_errors'] is None
 

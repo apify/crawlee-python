@@ -464,9 +464,9 @@ class SendRequestFunction(Protocol):
                 are left out when its payload isn't sent, and its `Authorization`, `Proxy-Authorization`, `Cookie` and
                 `Host` headers are left out when `url` has another origin.
             auth: The username and password for HTTP basic authentication.
-            cookies: The cookies to send and store instead of the cookies of the session. With `PlaywrightCrawler`,
-                the response cookies are stored in the browser context as well, and so in the session after the
-                request handler unless `save_response_cookies` is disabled.
+            cookies: The cookies to send and store instead of the cookies of the session and the `Cookie` header of the
+                crawled request. With `PlaywrightCrawler`, the response cookies are stored in the browser context as
+                well, and so in the session after the request handler unless `save_response_cookies` is disabled.
             proxy_info: The proxy to send the request through instead of the proxy of the session. The default HTTP
                 client of `PlaywrightCrawler` ignores it and uses the proxy of the browser.
             timeout: Maximum time allowed to receive the response, including all redirects, and to read its body.

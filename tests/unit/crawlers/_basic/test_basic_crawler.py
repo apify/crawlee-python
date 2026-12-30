@@ -1909,6 +1909,30 @@ async def test_send_request_keeps_host_header_within_origin(url: str, expected_h
     assert dict(arguments['headers']) == expected_headers
 
 
+@pytest.mark.parametrize(
+    ('kwargs', 'expected_headers'),
+    [
+        pytest.param({}, {'cookie': 'auth=crawled'}, id='no-cookies'),
+        pytest.param({'cookies': SessionCookies({'auth': 'passed'})}, {}, id='cookies'),
+        pytest.param({'cookies': SessionCookies()}, {}, id='empty-cookies'),
+        pytest.param(
+            {'cookies': SessionCookies(), 'headers': {'Cookie': 'auth=header'}},
+            {'cookie': 'auth=header'},
+            id='cookies-and-cookie-header',
+        ),
+    ],
+)
+async def test_send_request_cookies_replace_crawled_cookie_header(
+    kwargs: dict[str, Any], expected_headers: dict[str, str]
+) -> None:
+    """Test that passed `cookies` replace the `Cookie` header of the crawled request, but not a passed one."""
+    request = Request.from_url('https://a.placeholder.com', headers={'Cookie': 'auth=crawled'})
+
+    arguments = await _get_send_request_arguments(request, **kwargs)
+
+    assert dict(arguments['headers']) == expected_headers
+
+
 async def test_send_request_with_proxy_info() -> None:
     """Test that a passed `proxy_info` replaces the proxy of the session."""
     proxy_info = ProxyInfo(url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000)

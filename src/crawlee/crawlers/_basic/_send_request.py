@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     from crawlee._request import CrawlingRequest
     from crawlee._types import HttpMethod, HttpPayload, JsonSerializable
+    from crawlee.sessions import SessionCookies
 
 
 class _HttpClientArguments(TypedDict):
@@ -35,6 +36,7 @@ def prepare_send_request_arguments(
     params: Mapping[str, str | int | float] | None,
     headers: HttpHeaders | dict[str, str] | None,
     auth: tuple[str, str] | None,
+    cookies: SessionCookies | None,
 ) -> _HttpClientArguments:
     """Combine the arguments of `context.send_request` with the crawled request they default to."""
     if sum(body is not None for body in (payload, json, form)) > 1:
@@ -61,7 +63,10 @@ def prepare_send_request_arguments(
     if payload != request.payload:
         dropped_headers |= _REQUEST_BODY_HEADERS
     if _is_cross_origin(URL(request.url), URL(url)):
-        dropped_headers |= _CROSS_ORIGIN_HEADERS | {'host'}
+        dropped_headers |= _CROSS_ORIGIN_HEADERS
+    if cookies is not None:
+        # A `Cookie` header wins over `cookies` in the HTTP client.
+        dropped_headers.add('cookie')
 
     combined_headers = {key: value for key, value in request.headers.items() if key not in dropped_headers}
     if content_type is not None:
