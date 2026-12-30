@@ -56,12 +56,12 @@ def prepare_send_request_arguments(
     elif payload is None and method not in {'GET', 'HEAD'}:
         payload = request.payload
 
-    # The headers of the crawled request don't fit another body, and its credentials belong to its origin only.
+    # The body headers of the crawled request don't fit another body, and its credentials and `Host` another origin.
     dropped_headers: set[str] = set()
     if payload != request.payload:
         dropped_headers |= _REQUEST_BODY_HEADERS
     if _is_cross_origin(URL(request.url), URL(url)):
-        dropped_headers |= _CROSS_ORIGIN_HEADERS
+        dropped_headers |= _CROSS_ORIGIN_HEADERS | {'host'}
 
     combined_headers = {key: value for key, value in request.headers.items() if key not in dropped_headers}
     if content_type is not None:

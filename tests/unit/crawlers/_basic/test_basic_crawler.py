@@ -1781,7 +1781,7 @@ def _create_post_request() -> Request:
 @pytest.mark.parametrize(
     ('kwargs', 'expected'),
     [
-        pytest.param({}, {}, id='no arguments'),
+        pytest.param({}, {}, id='no-arguments'),
         pytest.param({'method': 'PUT'}, {'method': 'PUT'}, id='method'),
         pytest.param(
             {'headers': {'x-custom': 'passed', 'X-Other': 'passed'}},
@@ -1793,27 +1793,32 @@ def _create_post_request() -> Request:
                     'x-other': 'passed',
                 }
             },
-            id='headers are merged',
+            id='headers-are-merged',
         ),
         pytest.param(
             {'method': 'GET'},
             {'method': 'GET', 'payload': None, 'headers': {'authorization': 'Bearer token', 'x-custom': 'crawled'}},
-            id='GET has no payload',
+            id='get-has-no-payload',
+        ),
+        pytest.param(
+            {'method': 'HEAD'},
+            {'method': 'HEAD', 'payload': None, 'headers': {'authorization': 'Bearer token', 'x-custom': 'crawled'}},
+            id='head-has-no-payload',
         ),
         pytest.param(
             {'payload': b''},
             {'payload': b'', 'headers': {'authorization': 'Bearer token', 'x-custom': 'crawled'}},
-            id='empty payload',
+            id='empty-payload',
         ),
         pytest.param(
             {'url': 'https://a.placeholder.com/other'},
             {'url': 'https://a.placeholder.com/other'},
-            id='same origin keeps credentials',
+            id='same-origin-keeps-credentials',
         ),
         pytest.param(
             {'url': 'https://b.placeholder.com/'},
             {'url': 'https://b.placeholder.com/', 'headers': {'content-type': 'text/plain', 'x-custom': 'crawled'}},
-            id='other origin drops credentials',
+            id='other-origin-drops-credentials',
         ),
         pytest.param(
             {'json': {'a': [1, None]}},
@@ -1828,17 +1833,29 @@ def _create_post_request() -> Request:
             id='json',
         ),
         pytest.param(
+            {'form': {'q': 'a b', 'c': '&'}},
+            {
+                'payload': b'q=a+b&c=%26',
+                'headers': {
+                    'authorization': 'Bearer token',
+                    'content-type': 'application/x-www-form-urlencoded',
+                    'x-custom': 'crawled',
+                },
+            },
+            id='form',
+        ),
+        pytest.param(
             {'form': {'q': 'a b', 'c': '&'}, 'headers': {'Content-Type': 'custom/form'}},
             {
                 'payload': b'q=a+b&c=%26',
                 'headers': {'authorization': 'Bearer token', 'content-type': 'custom/form', 'x-custom': 'crawled'},
             },
-            id='form with an explicit content type',
+            id='form-with-explicit-content-type',
         ),
         pytest.param(
             {'params': {'q': 'a&b', 'page': 2}},
             {'url': 'https://a.placeholder.com/path?q=a%26b&page=2'},
-            id='params replace the query',
+            id='params-replace-the-query',
         ),
         pytest.param(
             {'auth': ('user', 'pass')},
@@ -1874,6 +1891,22 @@ async def test_send_request_keeps_content_type_of_crawled_get_request() -> None:
     arguments = await _get_send_request_arguments(request)
 
     assert dict(arguments['headers']) == {'content-type': 'application/json'}
+
+
+@pytest.mark.parametrize(
+    ('url', 'expected_headers'),
+    [
+        pytest.param('https://a.placeholder.com/other', {'host': 'c.placeholder.com'}, id='same-origin'),
+        pytest.param('https://b.placeholder.com', {}, id='other-origin'),
+    ],
+)
+async def test_send_request_keeps_host_header_within_origin(url: str, expected_headers: dict[str, str]) -> None:
+    """Test that the `Host` header of the crawled request is sent only to its origin."""
+    request = Request.from_url('https://a.placeholder.com', headers={'Host': 'c.placeholder.com'})
+
+    arguments = await _get_send_request_arguments(request, url=url)
+
+    assert dict(arguments['headers']) == expected_headers
 
 
 async def test_send_request_with_proxy_info() -> None:

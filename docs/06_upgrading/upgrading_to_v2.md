@@ -1388,7 +1388,7 @@ The `headers` argument of a client still applies to every request. Its `Authoriz
 
 `context.send_request()` without arguments sends the crawled request again, the same as Crawlee JS. The URL, the method and, for methods other than `GET` and `HEAD`, the payload default to the ones of the crawled request, and the passed headers are merged with its headers. In v1, `url` was required, the method defaulted to `GET`, and nothing was taken from the crawled request. In a handler of a `POST` request, pass `method='GET'` to keep sending a `GET` request.
 
-The `Authorization`, `Proxy-Authorization` and `Cookie` headers of the crawled request are sent only to its origin, and the headers that describe its payload, such as `Content-Type`, only together with the payload.
+The `Authorization`, `Proxy-Authorization`, `Cookie` and `Host` headers of the crawled request are sent only to its origin, and the headers that describe its payload, such as `Content-Type`, only together with the payload.
 
 `context.send_request` also takes `json`, `form`, `params`, `auth` and `proxy_info`.
 

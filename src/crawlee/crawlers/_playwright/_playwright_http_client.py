@@ -87,7 +87,8 @@ class PlaywrightHttpClient(BaseHttpClient):
                 payload=payload,
                 session=session,
                 cookies=cookies,
-                proxy_info=proxy_info,
+                # The proxy of the browser context is used, so the TLS setting of the passed one must not apply.
+                proxy_info=None,
                 timeout=timeout,
                 ignore_tls_errors=ignore_tls_errors,
             )

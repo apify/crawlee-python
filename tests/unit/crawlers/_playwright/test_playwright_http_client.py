@@ -10,6 +10,7 @@ from playwright.async_api import APIResponse
 from crawlee.crawlers._playwright._playwright_http_client import PlaywrightHttpClient, browser_page_context
 from crawlee.crawlers._playwright._types import PlaywrightHttpResponse
 from crawlee.http_clients import HttpResponse
+from crawlee.proxy_configuration import ProxyInfo
 from crawlee.sessions import CookieParam, SessionCookies
 
 
@@ -140,6 +141,25 @@ async def test_ignore_tls_errors_reaches_browser_request(
             await client.send_request('https://example.com/', ignore_tls_errors=ignore_tls_errors)
 
     assert page.request.fetch.call_args.kwargs['ignore_https_errors'] is expected_ignore_https_errors
+
+
+async def test_tls_setting_of_ignored_proxy_does_not_apply() -> None:
+    """Test that `ignore_tls_errors` of a passed proxy has no effect, since the client ignores that proxy."""
+    page = mock_page()
+    proxy_info = ProxyInfo(
+        url='http://proxy.com:8000', scheme='http', hostname='proxy.com', port=8000, ignore_tls_errors=True
+    )
+    client = PlaywrightHttpClient()
+
+    with patch.object(
+        PlaywrightHttpResponse,
+        'from_playwright_response',
+        new=AsyncMock(return_value=mock_response(200, 'https://example.com/')),
+    ):
+        async with browser_page_context(page):
+            await client.send_request('https://example.com/', proxy_info=proxy_info)
+
+    assert page.request.fetch.call_args.kwargs['ignore_https_errors'] is None
 
 
 async def test_cookies_argument_keeps_context_cookies_out() -> None:
