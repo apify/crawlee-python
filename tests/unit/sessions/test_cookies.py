@@ -181,6 +181,26 @@ def test_extract_cookies_from_headers_uses_url_for_defaults() -> None:
     assert domains == {'a': 'first.example.com', 'b': 'second.example.com'}
 
 
+@pytest.mark.parametrize(
+    'attributes',
+    [
+        pytest.param('Secure; HttpOnly; SameSite=None', id='canonical-case'),
+        pytest.param('secure; httponly; samesite=none', id='lowercase'),
+        pytest.param('SECURE; HTTPONLY; SAMESITE=NONE', id='uppercase'),
+    ],
+)
+def test_extract_cookies_from_headers_ignores_attribute_case(attributes: str) -> None:
+    """Verify `HttpOnly` and `SameSite` reach the browser format whatever case the server writes them in."""
+    session_cookies = SessionCookies()
+    session_cookies.extract_cookies_from_headers('https://test.io/', [f'a=1; Path=/; {attributes}'])
+
+    assert session_cookies.get_cookies_as_playwright_format() == [
+        PlaywrightCookieParam(
+            name='a', value='1', domain='test.io', path='/', secure=True, httpOnly=True, sameSite='None'
+        )
+    ]
+
+
 def test_extract_cookies_from_headers_with_empty_headers() -> None:
     """Test that a response without `Set-Cookie` headers leaves the jar untouched."""
     session_cookies = SessionCookies()
