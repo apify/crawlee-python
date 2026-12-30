@@ -1576,15 +1576,43 @@ async def test_static_crawler_specific_kwargs_applied(
 
 
 @pytest.mark.parametrize(
-    ('options', 'content_type'),
+    ('options', 'encoding', 'content_type'),
     [
-        pytest.param({'suggest_response_encoding': 'cp1250'}, 'text/html', id='suggested'),
-        pytest.param({'force_response_encoding': 'cp1250'}, 'text/html; charset=utf-8', id='forced'),
+        pytest.param({}, 'cp1250', 'text/html; charset=windows-1250', id='declared'),
+        pytest.param({'suggest_response_encoding': 'cp1250'}, 'cp1250', 'text/html', id='suggested'),
+        pytest.param(
+            {'suggest_response_encoding': 'cp1250'},
+            'cp1250',
+            'text/html; charset=nonsense',
+            id='suggested-unknown-charset',
+        ),
+        pytest.param({'force_response_encoding': 'cp1250'}, 'cp1250', 'text/html; charset=utf-8', id='forced'),
+        pytest.param(
+            {'force_response_encoding': 'cp1250'},
+            'cp1250',
+            'text/html; charset=iso-8859-1',
+            id='forced-over-single-byte',
+        ),
+        pytest.param(
+            {'force_response_encoding': 'utf-8'},
+            'utf-8',
+            'text/html; charset=iso-8859-1',
+            id='forced-utf-8-over-single-byte',
+        ),
+        pytest.param(
+            {'force_response_encoding': 'utf-8'},
+            'utf-8',
+            'text/html; charset=shift_jis',
+            id='forced-utf-8-over-multi-byte',
+        ),
     ],
 )
-async def test_response_encoding(options: _StaticCrawlerAdditionalOptions, content_type: str, server_url: URL) -> None:
-    """Both sub crawlers read the page in the configured encoding, so the page is detected as static."""
-    body = '<h1>kůň</h1>'.encode('cp1250')
+async def test_response_encoding(
+    options: _StaticCrawlerAdditionalOptions, encoding: str, content_type: str, server_url: URL
+) -> None:
+    """Both sub crawlers read the page in the same encoding, so the page is detected as static."""
+    # In `cp1250`, 'ť' is a byte that `windows-1252`, which browsers use for `iso-8859-1`, leaves undefined.
+    body = '<h1>kůň ťuká</h1>'.encode(encoding)
     url = server_url.with_path('echo_content').with_query(base64=b64encode(body).decode(), c_type=content_type)
     predictor = _SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([1]))
     crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
@@ -1607,8 +1635,8 @@ async def test_response_encoding(options: _StaticCrawlerAdditionalOptions, conte
         await crawler.run([str(url)])
 
     # The browser attempt runs first, then the static one.
-    assert contents == [('kůň', '<h1>kůň</h1>')] * 2
-    assert hook_snapshots == ['<h1>kůň</h1>'] * 2
+    assert contents == [('kůň ťuká', '<h1>kůň ťuká</h1>')] * 2
+    assert hook_snapshots == ['<h1>kůň ťuká</h1>'] * 2
     mocked_store_result.assert_called_once()
     assert mocked_store_result.call_args.args[1] == 'static'
 

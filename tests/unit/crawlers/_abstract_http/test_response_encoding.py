@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from crawlee._types import BasicCrawlingContext, PageSnapshot
 
 _TEXT = 'Příliš žluťoučký kůň'
+# In `cp866`, BeautifulSoup doesn't guess the encoding of this text on its own.
+_CYRILLIC_TEXT = 'Привет, мир'
 _URL = 'https://example.com/'
 
 
@@ -94,53 +96,53 @@ def get_title(context: Any) -> str:
 @pytest.mark.parametrize(
     ('options', 'encoding', 'content_type', 'head'),
     [
-        pytest.param({'suggest_response_encoding': 'cp1250'}, 'cp1250', 'text/html', '', id='suggested'),
-        pytest.param({'suggest_response_encoding': 'cp1250'}, 'cp1250', None, '', id='suggested-no-content-type'),
+        pytest.param({'suggest_response_encoding': 'cp866'}, 'cp866', 'text/html', '', id='suggested'),
+        pytest.param({'suggest_response_encoding': 'cp866'}, 'cp866', None, '', id='suggested-no-content-type'),
         pytest.param(
-            {'suggest_response_encoding': 'cp1250'},
-            'cp1250',
+            {'suggest_response_encoding': 'cp866'},
+            'cp866',
             'text/html; charset=nonsense',
             '',
             id='suggested-unknown-charset',
         ),
         pytest.param(
-            {'suggest_response_encoding': 'cp1250'},
+            {'suggest_response_encoding': 'cp866'},
             'utf-8',
             'text/html; charset=utf-8',
             '',
             id='header-over-suggested',
         ),
         pytest.param(
-            {'suggest_response_encoding': 'cp1250'},
+            {'suggest_response_encoding': 'cp866'},
             'utf-8',
             'text/html',
             '<meta charset="utf-8">',
             id='meta-over-suggested',
         ),
-        pytest.param({'suggest_response_encoding': 'cp1250'}, 'utf-8-sig', 'text/html', '', id='bom-over-suggested'),
-        pytest.param({'force_response_encoding': 'cp1250'}, 'cp1250', 'text/html', '', id='forced'),
+        pytest.param({'suggest_response_encoding': 'cp866'}, 'utf-8-sig', 'text/html', '', id='bom-over-suggested'),
+        pytest.param({'force_response_encoding': 'cp866'}, 'cp866', 'text/html', '', id='forced'),
         pytest.param(
-            {'force_response_encoding': 'cp1250'},
-            'cp1250',
+            {'force_response_encoding': 'cp866'},
+            'cp866',
             'text/html; charset=iso-8859-1',
             '',
             id='forced-over-header',
         ),
         pytest.param(
-            {'force_response_encoding': 'cp1250'},
-            'cp1250',
+            {'force_response_encoding': 'cp866'},
+            'cp866',
             'text/html',
             '<meta charset="utf-8">',
             id='forced-over-meta',
         ),
         pytest.param(
-            {'force_response_encoding': 'cp1250', 'suggest_response_encoding': 'utf-8'},
-            'cp1250',
+            {'force_response_encoding': 'cp866', 'suggest_response_encoding': 'utf-8'},
+            'cp866',
             'text/html',
             '',
             id='forced-over-suggested',
         ),
-        pytest.param({'force_response_encoding': 'mac_latin2'}, 'mac_latin2', 'text/html', '', id='python-codec'),
+        pytest.param({'force_response_encoding': 'mac_cyrillic'}, 'mac_cyrillic', 'text/html', '', id='python-codec'),
     ],
 )
 async def test_page_read_in_the_configured_encoding(
@@ -151,32 +153,36 @@ async def test_page_read_in_the_configured_encoding(
     head: str,
 ) -> None:
     """The parsed content is decoded with the forced, the declared or the suggested encoding, in this order."""
-    body = f'<html><head>{head}<title>{_TEXT}</title></head></html>'.encode(encoding)
+    body = f'<html><head>{head}<title>{_CYRILLIC_TEXT}</title></head></html>'.encode(encoding)
 
     context = await crawl(crawler_class(http_client=mock_http_client(body, content_type), **options))
 
-    assert get_title(context) == _TEXT
+    assert get_title(context) == _CYRILLIC_TEXT
     assert await context.http_response.read() == body
 
 
 @pytest.mark.parametrize(
     ('options', 'encoding', 'content_type', 'expected_value'),
     [
-        pytest.param({'suggest_response_encoding': 'cp1250'}, 'cp1250', 'text/html', 'k%F9%F2', id='suggested'),
+        pytest.param({'suggest_response_encoding': 'cp866'}, 'cp866', 'text/html', '%AC%A8%E0', id='suggested'),
         pytest.param(
-            {'suggest_response_encoding': 'cp1250'},
+            {'suggest_response_encoding': 'cp866'},
             'utf-8',
             'text/html; charset=utf-8',
-            'k%C5%AF%C5%88',
+            '%D0%BC%D0%B8%D1%80',
             id='header-over-suggested',
         ),
         pytest.param(
-            {'force_response_encoding': 'cp1250'}, 'cp1250', 'text/html; charset=utf-8', 'k%F9%F2', id='forced'
+            {'force_response_encoding': 'cp866'}, 'cp866', 'text/html; charset=utf-8', '%AC%A8%E0', id='forced'
         ),
         pytest.param(
-            {'force_response_encoding': 'utf-8-sig'}, 'utf-8-sig', 'text/html', 'k%C5%AF%C5%88', id='utf-8-with-bom'
+            {'force_response_encoding': 'utf-8-sig'},
+            'utf-8-sig',
+            'text/html',
+            '%D0%BC%D0%B8%D1%80',
+            id='utf-8-with-bom',
         ),
-        pytest.param({'force_response_encoding': 'utf-32'}, 'utf-32', 'text/html', 'k%C5%AF%C5%88', id='utf-32'),
+        pytest.param({'force_response_encoding': 'utf-32'}, 'utf-32', 'text/html', '%D0%BC%D0%B8%D1%80', id='utf-32'),
     ],
 )
 async def test_form_submitted_in_the_configured_encoding(
@@ -187,12 +193,14 @@ async def test_form_submitted_in_the_configured_encoding(
     expected_value: str,
 ) -> None:
     """A form is submitted in the encoding its page was read in, with its values intact and no BOM."""
-    body = '<form id="search"><input name="q" value="kůň"></form>'.encode(encoding)
+    body = '<form id="search"><input name="q" value="мир"></form>'.encode(encoding)
 
     context = await crawl(crawler_class(http_client=mock_http_client(body, content_type), **options))
-    requests = await context.extract_form_requests(selector='#search')
+    # BeautifulSoup guesses an encoding on its own. Even with a wrong guess, the value from the page is submitted as the
+    # same bytes, but the added value isn't.
+    requests = await context.extract_form_requests(selector='#search', fields={'added': 'мир'})
 
-    assert [request.url for request in requests] == [f'https://example.com/?q={expected_value}']
+    assert [request.url for request in requests] == [f'https://example.com/?q={expected_value}&added={expected_value}']
 
 
 @pytest.mark.parametrize(
@@ -254,8 +262,8 @@ async def test_custom_parser_gets_the_decoded_text() -> None:
 @pytest.mark.parametrize(
     'options',
     [
-        pytest.param({'suggest_response_encoding': 'cp1250'}, id='suggested'),
-        pytest.param({'force_response_encoding': 'cp1250'}, id='forced'),
+        pytest.param({'suggest_response_encoding': 'cp866'}, id='suggested'),
+        pytest.param({'force_response_encoding': 'cp866'}, id='forced'),
     ],
 )
 async def test_overridden_parse_is_called(
@@ -273,13 +281,13 @@ async def test_overridden_parse_is_called(
         return await original_parse(self, response)
 
     monkeypatch.setattr(parser_class, 'parse', parse)
-    body = f'<title>{_TEXT}</title>'.encode('cp1250')
+    body = f'<title>{_CYRILLIC_TEXT}</title>'.encode('cp866')
 
     context = await crawl(crawler_class(http_client=mock_http_client(body), **options))
 
-    assert get_title(context) == _TEXT
+    assert get_title(context) == _CYRILLIC_TEXT
     assert len(responses) == 1
-    assert (await responses[0].read()).decode('utf-8') == f'<title>{_TEXT}</title>'
+    assert (await responses[0].read()).decode('utf-8') == f'<title>{_CYRILLIC_TEXT}</title>'
     assert responses[0].headers['content-type'] == 'text/html; charset=utf-8'
     assert responses[0].url == _URL
 

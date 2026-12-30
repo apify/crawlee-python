@@ -126,6 +126,25 @@ _COLOR_PATTERN = re.compile(r'#[0-9a-fA-F]{6}')
 _FLOAT_PATTERN = re.compile(r'-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?', re.ASCII)
 
 
+# The name of the error handler for `str.encode` registered below.
+_C1_CONTROLS_AS_BYTES = 'crawlee.c1_controls_as_bytes'
+
+
+def _encode_c1_controls(error: UnicodeError) -> tuple[bytes, int]:
+    """Encode C1 control characters as the bytes with the same values.
+
+    Browsers decode the bytes that the legacy Windows encodings leave undefined to them, but the Python codecs don't.
+    """
+    if isinstance(error, UnicodeEncodeError):
+        chars = error.object[error.start : error.end]
+        if all('\x80' <= char <= '\x9f' for char in chars):
+            return chars.encode('latin-1'), error.end
+    raise error
+
+
+codecs.register_error(_C1_CONTROLS_AS_BYTES, _encode_c1_controls)
+
+
 class FormRequestOptions(TypedDict):
     """Options for the `Request` created from a form.
 
@@ -220,6 +239,42 @@ def decode_html_body(body: bytes, encoding: str) -> str:
     return body.decode(encoding, 'replace').removeprefix('\ufeff')
 
 
+def restore_html_body(body: bytes, content_type: str | None, *, forced: str | None = None) -> bytes:
+    """Get the bytes the server sent from an HTML response body read in Chromium.
+
+    Chromium returns the body converted to UTF-8 if it decodes in the encoding the page declares, and unchanged
+    otherwise. Which of the two happened isn't reported, so it is guessed from the body.
+
+    Args:
+        body: The response body as returned by Chromium.
+        content_type: The `Content-Type` header of the response.
+        forced: The codec the body is going to be decoded with, whatever it declares.
+
+    Returns:
+        The original body, or `body` itself if it wasn't converted or can't be converted back.
+    """
+    try:
+        text = body.decode('utf-8')
+    except UnicodeDecodeError:
+        return body
+
+    if header_charset := parse_content_type_charset(content_type):
+        # Chromium converts the body from windows-1252 if it doesn't know the charset of the header.
+        encoding = resolve_encoding(header_charset) or 'windows-1252'
+    else:
+        encoding = _find_declared_encoding(body) or 'utf-8'
+
+    try:
+        restored = text.encode(encoding, _C1_CONTROLS_AS_BYTES)
+    except UnicodeEncodeError:
+        return body
+
+    # A UTF-8 page that declares e.g. Shift_JIS doesn't decode in it, so it comes unchanged.
+    if forced and not _is_decodable(restored, forced) and _is_decodable(body, forced):
+        return body
+    return restored
+
+
 def resolve_encoding(label: str | None) -> str | None:
     """Get the Python codec for a WHATWG encoding label, or `None` if browsers don't know the label."""
     if not label:
@@ -250,6 +305,14 @@ def resolve_encoding_option(name: str | None) -> str | None:
     codec = codecs.lookup(name).name
     # `decode_html_body` drops the BOM itself, and encoding with `utf-8-sig` would add one to each form field.
     return 'utf-8' if codec == 'utf-8-sig' else codec
+
+
+def _is_decodable(body: bytes, encoding: str) -> bool:
+    try:
+        body.decode(encoding)
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def strip_html_comments(body: bytes) -> bytes:

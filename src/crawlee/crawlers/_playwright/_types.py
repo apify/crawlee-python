@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
 
 from playwright.async_api import APIResponse
 
 from crawlee import HttpHeaders
 from crawlee._utils.docs import docs_group
+from crawlee._utils.html import restore_html_body
 from crawlee.http_clients import HttpResponse
 
 if TYPE_CHECKING:
@@ -163,7 +165,16 @@ class PlaywrightHttpResponse(HttpResponse):
         return
 
     @classmethod
-    async def from_playwright_response(cls, response: Response | APIResponse, protocol: str) -> Self:
+    async def from_playwright_response(
+        cls, response: Response | APIResponse, protocol: str, *, forced_encoding: str | None = None
+    ) -> Self:
+        """Initialize a new instance from a Playwright response.
+
+        Args:
+            response: The response of a page navigation or of an API request.
+            protocol: The HTTP protocol version, which isn't available in the Playwright response.
+            forced_encoding: The Python codec the body is going to be decoded with, whatever encoding it declares.
+        """
         headers = HttpHeaders(response.headers)
         # Unlike `headers`, the headers array lists every `Set-Cookie` header separately.
         headers_array = response.headers_array if isinstance(response, APIResponse) else await response.headers_array()
@@ -175,6 +186,11 @@ class PlaywrightHttpResponse(HttpResponse):
         # If not called then the body will stay in memory until the context closes.
         if isinstance(response, APIResponse):
             await response.dispose()
+        # The browser of a persistent context is not known in older Playwright versions.
+        elif (browser := response.frame.page.context.browser) is None or browser.browser_type.name == 'chromium':
+            _content = await asyncio.to_thread(
+                restore_html_body, _content, headers.get('content-type'), forced=forced_encoding
+            )
 
         return cls(
             url=response.url,

@@ -229,7 +229,7 @@ class AdaptivePlaywrightCrawlingContext(
         # This might not be always available.
         protocol_guess = await context_kwargs['_page'].evaluate('() => performance.getEntries()[0]?.nextHopProtocol')
         http_response = await PlaywrightHttpResponse.from_playwright_response(
-            response=context.response, protocol=protocol_guess or ''
+            response=context.response, protocol=protocol_guess or '', forced_encoding=forced_encoding
         )
         # block_requests and goto_options are useful only on pre-navigation contexts. It is useless here.
         context_kwargs.pop('block_requests')
@@ -367,7 +367,7 @@ class AdaptivePlaywrightPostNavCrawlingContext(HttpCrawlingContext):
                 '() => performance.getEntries()[0]?.nextHopProtocol'
             )
             context_kwargs['http_response'] = await PlaywrightHttpResponse.from_playwright_response(
-                response=context.response, protocol=protocol_guess or ''
+                response=context.response, protocol=protocol_guess or '', forced_encoding=forced_encoding
             )
             context_kwargs['_suggested_encoding'] = suggested_encoding
             context_kwargs['_forced_encoding'] = forced_encoding

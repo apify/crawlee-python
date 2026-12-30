@@ -15,6 +15,7 @@ from crawlee._utils.html import (
     FormRequestOptions,
     decode_html_body,
     get_declared_html_encoding,
+    restore_html_body,
 )
 from crawlee.crawlers import BeautifulSoupCrawlingContext, ParselCrawlingContext
 from crawlee.crawlers._beautifulsoup._beautifulsoup_parser import BeautifulSoupParser
@@ -211,6 +212,36 @@ def test_detect_and_decode(body: bytes, content_type: str | None, expected: str 
 def test_get_declared_html_encoding(body: bytes, content_type: str, expected: str) -> None:
     """The Python codec of the encoding the page declares is detected."""
     assert get_declared_html_encoding(body, content_type) == expected
+
+
+@pytest.mark.parametrize(
+    ('original', 'returned', 'content_type', 'forced'),
+    [
+        pytest.param('é'.encode('cp1252'), 'é'.encode(), 'text/html; charset=windows-1252', None, id='header'),
+        pytest.param(
+            '<meta charset="windows-1251">мир'.encode('cp1251'),
+            '<meta charset="windows-1251">мир'.encode(),
+            'text/html',
+            None,
+            id='meta',
+        ),
+        pytest.param(_JAPANESE.encode('cp932'), _JAPANESE.encode(), 'text/html; charset=shift_jis', None, id='sjis'),
+        pytest.param(b'\x9d\xf9', b'\xc2\x9d\xc3\xb9', 'text/html; charset=iso-8859-1', 'cp1250', id='undefined-byte'),
+        pytest.param(b'\xf9', b'\xc3\xb9', 'text/html; charset=nonsense', None, id='unknown-charset'),
+        pytest.param('é'.encode(), 'Ã©'.encode(), 'text/html; charset=iso-8859-1', None, id='mislabeled-utf-8'),
+        pytest.param(b'\xf9', b'\xf9', 'text/html', None, id='undeclared'),
+        pytest.param('é'.encode(), 'é'.encode(), 'text/html; charset=utf-8', None, id='utf-8'),
+        pytest.param(b'\xf9', b'\xf9', 'text/html; charset=utf-8', 'cp1250', id='not-utf-8'),
+        pytest.param(
+            _JAPANESE.encode(), _JAPANESE.encode(), 'text/html; charset=shift_jis', 'utf-8', id='unconverted-utf-8'
+        ),
+        # Chromium replaces the bytes undefined in windows-1253, so the original ones are lost.
+        pytest.param('\ufffd'.encode(), '\ufffd'.encode(), 'text/html; charset=windows-1253', None, id='lossy'),
+    ],
+)
+def test_restore_html_body(original: bytes, returned: bytes, content_type: str, forced: str | None) -> None:
+    """The body converted to UTF-8 by Chromium is converted back, and any other one is kept."""
+    assert restore_html_body(returned, content_type, forced=forced) == original
 
 
 def test_encoding_labels_resolve_to_python_codecs() -> None:
