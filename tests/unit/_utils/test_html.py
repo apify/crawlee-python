@@ -236,12 +236,58 @@ def test_get_declared_html_encoding(body: bytes, content_type: str, expected: st
             _JAPANESE.encode(), _JAPANESE.encode(), 'text/html; charset=shift_jis', 'utf-8', id='unconverted-utf-8'
         ),
         # Chromium replaces the bytes undefined in windows-1253, so the original ones are lost.
-        pytest.param('\ufffd'.encode(), '\ufffd'.encode(), 'text/html; charset=windows-1253', None, id='lossy'),
+        pytest.param(b'\xe4?', 'δ\ufffd'.encode(), 'text/html; charset=windows-1253', None, id='lossy'),
+        pytest.param(b'\xae', 'ў'.encode(), 'text/html; charset=koi8-u', None, id='different-codec'),
+        pytest.param('é'.encode() + b'\xc5', 'Ã©Å'.encode(), 'text/html; charset=latin1', 'utf-8', id='invalid-byte'),
+        pytest.param(b'\xf9', b'\xc3\xb9', 'text/plain', None, id='plain-text'),
+        pytest.param('é'.encode(), 'é'.encode(), 'application/json', None, id='json'),
+        pytest.param('é'.encode(), 'é'.encode(), 'text/javascript', None, id='javascript'),
     ],
 )
 def test_restore_html_body(original: bytes, returned: bytes, content_type: str, forced: str | None) -> None:
     """The body converted to UTF-8 by Chromium is converted back, and any other one is kept."""
     assert restore_html_body(returned, content_type, forced=forced) == original
+
+
+@pytest.mark.parametrize(
+    ('original', 'returned', 'content_type', 'document_type', 'document_charset'),
+    [
+        pytest.param(b'\xf9', b'\xc3\xb9', None, 'text/plain', 'windows-1250', id='detected-plain-text'),
+        pytest.param('é'.encode(), 'é'.encode(), None, 'text/html', 'windows-1252', id='detected-html'),
+        pytest.param('é'.encode('utf-8-sig'), 'é'.encode(), 'text/plain', 'text/plain', 'UTF-8', id='bom'),
+        pytest.param(
+            codecs.BOM_UTF16_LE + 'é'.encode('utf-16-le'),
+            'é'.encode(),
+            'text/html; charset=iso-8859-1',
+            'text/html',
+            'UTF-16LE',
+            id='utf-16-bom',
+        ),
+        pytest.param('<a>é</a>'.encode(), '<a>é</a>'.encode(), 'application/xml', 'application/xml', 'UTF-8', id='xml'),
+        pytest.param(
+            b'<?xml version="1.0" encoding="windows-1250"?><a>\xf9</a>',
+            '<?xml version="1.0" encoding="windows-1250"?><a>ů</a>'.encode(),
+            'text/xml',
+            'text/xml',
+            'windows-1250',
+            id='xml-declaration',
+        ),
+        pytest.param(
+            '<meta charset="windows-1250"/>é'.encode(),
+            '<meta charset="windows-1250"/>é'.encode(),
+            'application/xhtml+xml',
+            'application/xhtml+xml',
+            'UTF-8',
+            id='xhtml-ignores-meta',
+        ),
+    ],
+)
+def test_restore_html_body_of_document(
+    original: bytes, returned: bytes, content_type: str | None, document_type: str, document_charset: str
+) -> None:
+    """The type and the encoding of the document tell how Chromium read a body that its header doesn't describe."""
+    restored = restore_html_body(returned, content_type, document_type=document_type, document_charset=document_charset)
+    assert restored == original
 
 
 def test_encoding_labels_resolve_to_python_codecs() -> None:

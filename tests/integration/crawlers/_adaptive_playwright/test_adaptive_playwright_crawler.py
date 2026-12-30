@@ -1605,6 +1605,11 @@ async def test_static_crawler_specific_kwargs_applied(
             'text/html; charset=shift_jis',
             id='forced-utf-8-over-multi-byte',
         ),
+        pytest.param({}, 'utf-8', 'text/plain', id='plain-text'),
+        pytest.param({'suggest_response_encoding': 'cp1250'}, 'cp1250', 'text/plain', id='suggested-plain-text'),
+        pytest.param({'force_response_encoding': 'cp1250'}, 'cp1250', 'text/plain', id='forced-plain-text'),
+        pytest.param({}, 'utf-8-sig', 'text/html; charset=iso-8859-1', id='bom-over-header'),
+        pytest.param({'suggest_response_encoding': 'cp1250'}, 'utf-8-sig', 'text/plain', id='bom-over-suggested'),
     ],
 )
 async def test_response_encoding(
@@ -1639,6 +1644,28 @@ async def test_response_encoding(
     assert hook_snapshots == ['<h1>kůň ťuká</h1>'] * 2
     mocked_store_result.assert_called_once()
     assert mocked_store_result.call_args.args[1] == 'static'
+
+
+async def test_forced_encoding_with_invalid_byte(server_url: URL) -> None:
+    """An invalid byte garbles only one character of a page read in the forced encoding, in both sub crawlers."""
+    body = '<h1>kůň</h1>'.encode() + b'\xc5'
+    url = server_url.with_path('echo_content').with_query(
+        base64=b64encode(body).decode(), c_type='text/html; charset=iso-8859-1'
+    )
+    crawler = AdaptivePlaywrightCrawler.with_parsel_static_parser(
+        rendering_type_predictor=_SimpleRenderingTypePredictor(detection_probability_recommendation=cycle([1])),
+        static_crawler_specific_kwargs={'force_response_encoding': 'utf-8'},
+    )
+    snapshots = []
+
+    @crawler.router.default_handler
+    async def handler(context: AdaptivePlaywrightCrawlingContext) -> None:
+        snapshots.append((await context.get_snapshot()).html)
+
+    await crawler.run([str(url)])
+
+    # The browser attempt runs first, then the static one.
+    assert snapshots == ['<h1>kůň</h1>\ufffd'] * 2
 
 
 @pytest.mark.parametrize(

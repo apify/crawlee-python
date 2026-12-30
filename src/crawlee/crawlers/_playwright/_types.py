@@ -188,8 +188,18 @@ class PlaywrightHttpResponse(HttpResponse):
             await response.dispose()
         # The browser of a persistent context is not known in older Playwright versions.
         elif (browser := response.frame.page.context.browser) is None or browser.browser_type.name == 'chromium':
+            document_url, document_type, document_charset = await response.frame.evaluate(
+                '() => [document.URL, document.contentType, document.characterSet]'
+            )
+            # The page may have already navigated elsewhere.
+            is_same_document = document_url.partition('#')[0] == response.url.partition('#')[0]
             _content = await asyncio.to_thread(
-                restore_html_body, _content, headers.get('content-type'), forced=forced_encoding
+                restore_html_body,
+                _content,
+                headers.get('content-type'),
+                document_type=document_type if is_same_document else None,
+                document_charset=document_charset if is_same_document else None,
+                forced=forced_encoding,
             )
 
         return cls(
