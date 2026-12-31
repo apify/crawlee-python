@@ -57,6 +57,7 @@ async def test_crawler_instrumentor_capability(server_url: URL) -> None:
 
     # Run crawler and generate more telemetry data.
     await crawler.run([str(server_url)])
+    instrumentor.uninstrument()
 
     # Telemetry jsons are packed together in one string. Unpack them and load as json objects.
     telemetry_strings = in_memory_sink_for_telemetry.getvalue()
@@ -86,21 +87,21 @@ async def test_crawler_instrumentor_capability(server_url: URL) -> None:
     # Dropping KeyValueStore creates a new trace.
     assert telemetry_data[2]['context']['trace_id'] != telemetry_data[1]['context']['trace_id']
 
-    # Crawler telemetry - all crawler spans will be in one trace as there is only one request in this test.
-    assert telemetry_data[3]['name'] == '_manage_shared_navigation_timeout, action'
-    assert (
-        telemetry_data[3]['attributes']['code.function.name'] == 'AbstractHttpCrawler._manage_shared_navigation_timeout'
-    )
+    # Crawler telemetry - all crawler spans are in the trace of the crawler run.
+    assert telemetry_data[3]['name'] == 'crawlee.http.makeHttpRequest'
     assert telemetry_data[3]['attributes']['url.full'] == str(server_url)
     assert telemetry_data[3]['resource']['attributes'] == dict(resource.attributes)
 
-    assert telemetry_data[4]['name'] == '_execute_pre_navigation_hooks, action'
-    assert telemetry_data[4]['attributes']['code.function.name'] == 'AbstractHttpCrawler._execute_pre_navigation_hooks'
+    assert telemetry_data[4]['name'] == 'crawlee.crawler.runRequestHandler'
     assert telemetry_data[4]['attributes']['url.full'] == str(server_url)
     assert telemetry_data[4]['resource']['attributes'] == dict(resource.attributes)
 
-    assert telemetry_data[-1]['name'] == '__run_task_function'
-    assert telemetry_data[-1]['attributes']['code.function.name'] == 'BasicCrawler.__run_task_function'
+    assert telemetry_data[-2]['name'] == 'crawlee.crawler.handleRequest'
+    assert telemetry_data[-2]['attributes']['url.full'] == str(server_url)
+    assert telemetry_data[-2]['resource']['attributes'] == dict(resource.attributes)
+
+    assert telemetry_data[-1]['name'] == 'crawlee.crawler.run'
+    assert telemetry_data[-1]['attributes']['crawlee.crawler.type'] == 'ParselCrawler'
     assert telemetry_data[-1]['resource']['attributes'] == dict(resource.attributes)
 
     # Processing of the request is in the same trace.

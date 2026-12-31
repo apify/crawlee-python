@@ -7,11 +7,12 @@ description: Learn how to instrument your crawlers with OpenTelemetry to trace r
 import ApiLink from '@site/src/components/ApiLink';
 import CodeBlock from '@theme/CodeBlock';
 
+import ExportLogs from '!!raw-loader!./code_examples/trace_and_monitor_crawlers/export_logs.py';
 import InstrumentCrawler from '!!raw-loader!./code_examples/trace_and_monitor_crawlers/instrument_crawler.py';
 
 [OpenTelemtery](https://opentelemetry.io/) is a collection of APIs, SDKs, and tools to instrument, generate, collect, and export telemetry data (metrics, logs, and traces) to help you analyze your software’s performance and behavior. In the context of crawler development, it can be used to better understand how the crawler internally works, identify bottlenecks, debug, log metrics, and more. The topic described in this guide requires at least a basic understanding of OpenTelemetry. A good place to start is [What is open telemetry](https://opentelemetry.io/docs/what-is-opentelemetry/).
 
-In this guide, it will be shown how to set up OpenTelemetry and instrument a specific crawler to see traces of individual requests that are being processed by the crawler. OpenTelemetry on its own does not provide out of the box tool for convenient visualisation of the exported data (apart from printing to the console), but there are several good available tools to do that. In this guide, we will use [Jaeger](https://www.jaegertracing.io/) to visualise the telemetry data. To better understand concepts such as exporter, collector, and visualisation backend, please refer to the [OpenTelemetry documentation](https://opentelemetry.io/docs/collector/).
+In this guide, it will be shown how to set up OpenTelemetry and instrument a specific crawler to see a trace of its run, with the individual requests that are being processed by the crawler. OpenTelemetry on its own does not provide out of the box tool for convenient visualisation of the exported data (apart from printing to the console), but there are several good available tools to do that. In this guide, we will use [Jaeger](https://www.jaegertracing.io/) to visualise the telemetry data. To better understand concepts such as exporter, collector, and visualisation backend, please refer to the [OpenTelemetry documentation](https://opentelemetry.io/docs/collector/).
 
 ## Set up the Jaeger
 
@@ -43,18 +44,54 @@ python -m pip install 'opentelemetry-instrumentation-httpx>=0.65b0'
 
 Then call `HTTPX2ClientInstrumentor().instrument()` from `opentelemetry.instrumentation.httpx` next to the crawler instrumentation. `HttpxHttpClient` runs on the `httpx2` package, so `HTTPXClientInstrumentor` from the same module records no spans for it.
 
+### Recorded spans
+
+All spans of a crawl belong to one trace. The spans have the same names as in Crawlee for JavaScript:
+
+| Span | What it covers |
+| --- | --- |
+| `crawlee.crawler.run` | The whole crawl. Its `crawlee.crawler.type` attribute is the name of the crawler class. |
+| `crawlee.crawler.handleRequest` | One attempt to process a request, including the spans below. |
+| `crawlee.http.makeHttpRequest` | The request to the website in the HTTP crawlers. |
+| `crawlee.browser.navigate` | The navigation to the website in <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>. |
+| `crawlee.crawler.runRequestHandler` | Your request handler. |
+| `crawlee.crawler.requestFunctionErrorHandler` | The handling of a failed attempt, including your error handler. |
+| `crawlee.crawler.handleFailedRequestHandler` | The handling of a request that won't be retried, including your failed request handler. |
+
+All of them except `crawlee.crawler.run` have the `url.full`, `http.request.method`, `crawlee.request.id` and `crawlee.request.retry_count` attributes. `crawlee.request.id` is the unique key of the request. `crawlee.http.makeHttpRequest` and `crawlee.browser.navigate` are spans of the `CLIENT` kind.
+
+### Export the logs
+
+The instrumentor also forwards the records of the `crawlee` logger and its children to OpenTelemetry. The instrumentation scope of each record is the name of its logger, such as `crawlee.crawlers.ParselCrawler`. If you also set a tracer provider, each record is linked to the span it was logged in. This includes `context.log`, unless you pass the crawler a `logger` from outside the `crawlee` hierarchy. To export them, set a logger provider. Without one, they are dropped. Jaeger stores only traces, so the following example prints the logs to the console:
+
+<CodeBlock className="language-python">
+    {ExportLogs}
+</CodeBlock>
+
 ## Analyze the results
 
 In the Jaeger UI, you can search for different traces, apply filtering, compare traces, view their detailed attributes, view timing details, and more. For the detailed description of the tool's capabilities, please refer to the [Jaeger documentation](https://www.jaegertracing.io/docs/1.47/deployment/frontend-ui/#trace-page).
 
 ![Jaeger search view](/img/guides/jaeger_otel_search_view_example.png 'Example visualisation of search view in Jaeger')
-![Jaeger trace view](/img/guides/jaeger_otel_trace_example.png 'Example visualisation of crawler request trace in Jaeger')
+![Jaeger trace view](/img/guides/jaeger_otel_trace_example.png 'Example visualisation of crawler run trace in Jaeger')
 
 You can use different tools to consume the OpenTelemetry data that might better suit your needs. Please see the list of known Vendors in [OpenTelemetry documentation](https://opentelemetry.io/ecosystem/vendors/).
 
 ## Customize the instrumentation
 
-You can customize the <ApiLink to="class/CrawlerInstrumentor">`CrawlerInstrumentor`</ApiLink>. Depending on the arguments used during its initialization, the instrumentation will be applied to different parts of the Crawlee code. By default, it instruments some functions that can give quite a good picture of each individual request handling. To turn this default instrumentation off, you can pass `request_handling_instrumentation=False` during initialization. You can also extend instrumentation by passing `instrument_classes=[...]` initialization argument that contains classes you want to be auto-instrumented. All their public methods will be automatically instrumented. Bear in mind that instrumentation has some runtime costs as well. The more instrumentation is used, the more overhead it will add to the crawler execution.
+You can customize the <ApiLink to="class/CrawlerInstrumentor">`CrawlerInstrumentor`</ApiLink>. Depending on the arguments used during its initialization, the instrumentation will be applied to different parts of the Crawlee code. By default, it instruments some functions that can give quite a good picture of each individual request handling. To turn this default instrumentation off, you can pass `request_handling_instrumentation=False` during initialization. To stop forwarding the logs, pass `log_instrumentation=False`. You can also extend instrumentation by passing `instrument_classes=[...]` initialization argument that contains classes you want to be auto-instrumented. All their public methods will be automatically instrumented. Bear in mind that instrumentation has some runtime costs as well. The more instrumentation is used, the more overhead it will add to the crawler execution.
+
+To add a span for your own function, decorate it with `start_as_current_span` of an OpenTelemetry tracer. It works for both regular and async functions, and it records the exceptions they raise:
+
+```python
+from opentelemetry import trace
+
+tracer = trace.get_tracer(__name__)
+
+
+@tracer.start_as_current_span('parse_product')
+async def parse_product(context: ParselCrawlingContext) -> None: ...
+```
 
 You can also create your instrumentation by selecting only the methods you want to instrument. For more details, see the <ApiLink to="class/CrawlerInstrumentor">`CrawlerInstrumentor`</ApiLink> source code and the [Python documentation for OpenTelemetry](https://opentelemetry.io/docs/languages/python/).
 
