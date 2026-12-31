@@ -109,12 +109,12 @@ def infer_mime_type(value: Any) -> str:
     if isinstance(value, (bytes, bytearray)):
         return 'application/octet-stream'
 
-    # If the value is a dict or list, assume JSON.
-    if isinstance(value, (dict, list)):
+    # If the value is a dict, list, number or boolean, assume JSON.
+    if isinstance(value, (dict, list, int, float, bool)):
         return 'application/json; charset=utf-8'
 
-    # If the value is a string, number or boolean, assume plain text.
-    if isinstance(value, (str, int, float, bool)):
+    # If the value is a string, assume plain text.
+    if isinstance(value, str):
         return 'text/plain; charset=utf-8'
 
     # Default fallback.

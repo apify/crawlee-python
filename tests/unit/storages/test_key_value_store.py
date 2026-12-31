@@ -136,6 +136,23 @@ async def test_set_get_none(kvs: KeyValueStore) -> None:
     assert result is None
 
 
+@pytest.mark.parametrize(
+    'value',
+    [
+        pytest.param(42, id='integer'),
+        pytest.param(1.5, id='float'),
+        pytest.param(True, id='true'),
+        pytest.param(False, id='false'),
+    ],
+)
+async def test_set_get_number_or_boolean(kvs: KeyValueStore, *, value: float | bool) -> None:
+    """Test that numbers and booleans keep their type."""
+    await kvs.set_value('test-key', value)
+    result = await kvs.get_value('test-key')
+    assert result == value
+    assert type(result) is type(value)
+
+
 async def test_get_value_nonexistent(kvs: KeyValueStore) -> None:
     """Test getting a nonexistent value returns None."""
     result = await kvs.get_value('nonexistent-key')
