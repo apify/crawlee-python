@@ -2022,6 +2022,17 @@ The value has to be a whole number of at least 1, or infinity, which is the defa
 
 `CrawlerInstrumentor` records a `crawlee.crawler.run` span for each `run()` call, and the spans of all its requests are in the trace of that span. In v1, each request had its own trace. If you sample by trace, the sampler now keeps or drops the whole run.
 
+The spans now have the same names as in Crawlee for JavaScript. If you filter or alert on span names, update them:
+
+| v1 | v2 |
+| --- | --- |
+| `__run_task_function` | `crawlee.crawler.handleRequest` |
+| `_make_http_request, action` | `crawlee.http.makeHttpRequest` |
+| `_navigate, action` | `crawlee.browser.navigate` |
+| `request_handler` | `crawlee.crawler.runRequestHandler` |
+
+The `ContextPipeline` and `Commit results` spans and the spans of the other pipeline steps, such as `_parse_http_response, action`, are gone. The handling of failed requests has two new spans, `crawlee.crawler.requestFunctionErrorHandler` and `crawlee.crawler.handleFailedRequestHandler`.
+
 The records of the `crawlee` logger are forwarded to the OpenTelemetry logger provider, if you set one. If you already export these logs in another way, pass `log_instrumentation=False` to not export them twice.
 
 The `otel` extra now requires `opentelemetry-sdk` 1.37 or newer.

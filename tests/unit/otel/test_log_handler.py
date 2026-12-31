@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 import pytest
 from opentelemetry.sdk.logs import LoggerProvider
 from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 
+from crawlee.errors import SessionError
 from crawlee.otel import CrawlerInstrumentor
 
 if TYPE_CHECKING:
@@ -38,12 +39,14 @@ def instrumented_crawlee(*, log_instrumentation: bool = True) -> Generator[None]
 
 
 def test_log_record_is_forwarded(exporter: InMemoryLogRecordExporter) -> None:
-    """A log record keeps its message, severity and extra fields, and belongs to the current span."""
+    """A log record keeps its logger name, message, severity and extra fields, and belongs to the current span."""
     tracer = TracerProvider().get_tracer(__name__)
     with instrumented_crawlee(), tracer.start_as_current_span('span') as span:
         logger.warning('Retrying %s', 'request', extra={'retry_count': 1})
 
     (log,) = exporter.get_finished_logs()
+    assert log.instrumentation_scope is not None
+    assert log.instrumentation_scope.name == 'crawlee.test'
     assert log.log_record.body == 'Retrying request'
     assert log.log_record.severity_text == 'WARNING'
     assert log.log_record.severity_number is not None
@@ -52,18 +55,29 @@ def test_log_record_is_forwarded(exporter: InMemoryLogRecordExporter) -> None:
     assert log.log_record.trace_id == span.get_span_context().trace_id
 
 
-def test_exception_is_forwarded(exporter: InMemoryLogRecordExporter) -> None:
-    """The exception of a log record is stored in its attributes."""
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(ValueError('Wrong value'), id='builtin-exception'),
+        pytest.param(SessionError('Blocked'), id='crawlee-exception'),
+    ],
+)
+def test_exception_is_forwarded(error: Exception, exporter: InMemoryLogRecordExporter) -> None:
+    """The exception of a log record has the same attributes as the exception event of a span."""
+    tracer = TracerProvider().get_tracer(__name__)
+    span = tracer.start_span('span')
     with instrumented_crawlee():
         try:
-            raise ValueError('Wrong value')
-        except ValueError:
+            raise error
+        except type(error) as caught_error:
+            span.record_exception(caught_error)
             logger.exception('Request failed')
 
     (log,) = exporter.get_finished_logs()
-    attributes = dict(log.log_record.attributes or {})
-    assert 'test_exception_is_forwarded' in str(attributes.pop('exception.stacktrace'))
-    assert attributes == {'exception.type': 'ValueError', 'exception.message': 'Wrong value'}
+    assert isinstance(span, ReadableSpan)
+    event_attributes = dict(span.events[0].attributes or {})
+    del event_attributes['exception.escaped']
+    assert log.log_record.attributes == event_attributes
 
 
 @pytest.mark.parametrize(

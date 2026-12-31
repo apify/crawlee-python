@@ -46,13 +46,23 @@ Then call `HTTPX2ClientInstrumentor().instrument()` from `opentelemetry.instrume
 
 ### Recorded spans
 
-All spans of a crawl belong to one trace, under the `crawlee.crawler.run` span. Its `crawlee.crawler.type` attribute is the name of the crawler class. The spans of a request have the `url.full`, `http.request.method`, `crawlee.request.id` and `crawlee.request.retry_count` attributes. `crawlee.request.id` is the unique key of the request.
+All spans of a crawl belong to one trace. The spans have the same names as in Crawlee for JavaScript:
 
-Your handlers are covered by the `request_handler`, `error_handler` and `failed_request_handler` spans. The request to the website, `_make_http_request, action` in the HTTP crawlers and `_navigate, action` in <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>, is a span of the `CLIENT` kind.
+| Span | What it covers |
+| --- | --- |
+| `crawlee.crawler.run` | The whole crawl. Its `crawlee.crawler.type` attribute is the name of the crawler class. |
+| `crawlee.crawler.handleRequest` | One attempt to process a request, including the spans below. |
+| `crawlee.http.makeHttpRequest` | The request to the website in the HTTP crawlers. |
+| `crawlee.browser.navigate` | The navigation to the website in <ApiLink to="class/PlaywrightCrawler">`PlaywrightCrawler`</ApiLink>. |
+| `crawlee.crawler.runRequestHandler` | Your request handler. |
+| `crawlee.crawler.requestFunctionErrorHandler` | The handling of a failed attempt, including your error handler. |
+| `crawlee.crawler.handleFailedRequestHandler` | The handling of a request that won't be retried, including your failed request handler. |
+
+All of them except `crawlee.crawler.run` have the `url.full`, `http.request.method`, `crawlee.request.id` and `crawlee.request.retry_count` attributes. `crawlee.request.id` is the unique key of the request. `crawlee.http.makeHttpRequest` and `crawlee.browser.navigate` are spans of the `CLIENT` kind.
 
 ### Export the logs
 
-The instrumentor also forwards the records of the `crawlee` logger and its children to OpenTelemetry. If you also set a tracer provider, each record is linked to the span it was logged in. This includes `context.log`, unless you pass the crawler a `logger` from outside the `crawlee` hierarchy. To export them, set a logger provider. Without one, they are dropped. Jaeger stores only traces, so the following example prints the logs to the console:
+The instrumentor also forwards the records of the `crawlee` logger and its children to OpenTelemetry. The instrumentation scope of each record is the name of its logger, such as `crawlee.crawlers.ParselCrawler`. If you also set a tracer provider, each record is linked to the span it was logged in. This includes `context.log`, unless you pass the crawler a `logger` from outside the `crawlee` hierarchy. To export them, set a logger provider. Without one, they are dropped. Jaeger stores only traces, so the following example prints the logs to the console:
 
 <CodeBlock className="language-python">
     {ExportLogs}

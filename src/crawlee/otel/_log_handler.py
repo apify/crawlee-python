@@ -37,14 +37,10 @@ _NON_EXTRA_FIELDS = {*vars(CrawleeLogFormatter.empty_record), 'message', 'asctim
 class OtelLogHandler(logging.Handler):
     """Logging handler that forwards the log records to the global OpenTelemetry logger provider."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self._otel_logger = get_logger(__name__)
-
     @override
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self._otel_logger.emit(
+            get_logger(record.name).emit(
                 LogRecord(
                     timestamp=int(record.created * 1e9),
                     severity_text=record.levelname,
@@ -63,12 +59,19 @@ class OtelLogHandler(logging.Handler):
         return _SEVERITY_NUMBERS[standard_level]
 
     @staticmethod
-    def _get_attributes(record: logging.LogRecord) -> Mapping[str, Any]:
+    def _get_exception_type_name(exception_type: type[BaseException]) -> str:
+        """Return the same name that the OpenTelemetry SDK uses in the exception events of spans."""
+        if exception_type.__module__ == 'builtins':
+            return exception_type.__qualname__
+        return f'{exception_type.__module__}.{exception_type.__qualname__}'
+
+    @classmethod
+    def _get_attributes(cls, record: logging.LogRecord) -> Mapping[str, Any]:
         """Return the `extra` fields of the record and the details of its exception."""
         attributes = {key: value for key, value in vars(record).items() if key not in _NON_EXTRA_FIELDS}
 
         if record.exc_info and record.exc_info[0] is not None:
-            attributes[EXCEPTION_TYPE] = record.exc_info[0].__qualname__
+            attributes[EXCEPTION_TYPE] = cls._get_exception_type_name(record.exc_info[0])
             attributes[EXCEPTION_MESSAGE] = str(record.exc_info[1])
             attributes[EXCEPTION_STACKTRACE] = ''.join(traceback.format_exception(*record.exc_info))
 

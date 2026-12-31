@@ -25,8 +25,11 @@ if TYPE_CHECKING:
     from crawlee import Request
     from crawlee.crawlers import BasicCrawlingContext
 
-# The middlewares that send the crawled request to the target website.
-_NAVIGATION_MIDDLEWARES = frozenset({'_make_http_request', '_navigate'})
+# The middlewares that send the crawled request to the target website, with the names of their spans.
+_NAVIGATION_SPAN_NAMES = {
+    '_make_http_request': 'crawlee.http.makeHttpRequest',
+    '_navigate': 'crawlee.browser.navigate',
+}
 
 
 def _get_request_attributes(request: Request) -> dict[str, AttributeValue]:
@@ -100,16 +103,21 @@ class CrawlerInstrumentor(BaseInstrumentor):
                 ):
                     return await wrapped(*args, **kwargs)
 
-            async def middleware_wrapper(wrapped: Any, instance: _Middleware, args: Any, kwargs: Any) -> Any:
-                middleware_name = instance.generator.__name__  # ty:ignore[missing-attribute]  # valid in our context
-                is_navigation = wrapped.__name__ == 'action' and middleware_name in _NAVIGATION_MIDDLEWARES
+            async def process_request_wrapper(wrapped: Any, _: BasicCrawler, args: Any, kwargs: Any) -> Any:
                 with self._tracer.start_as_current_span(
-                    name=f'{middleware_name}, {wrapped.__name__}',
-                    kind=SpanKind.CLIENT if is_navigation else SpanKind.INTERNAL,
-                    attributes={
-                        **_get_request_attributes(instance.input_context.request),
-                        CODE_FUNCTION_NAME: instance.generator.__qualname__,  # ty:ignore[missing-attribute]  # valid in our context
-                    },
+                    name='crawlee.crawler.handleRequest', attributes=_get_request_attributes(args[0])
+                ):
+                    return await wrapped(*args, **kwargs)
+
+            async def middleware_action_wrapper(wrapped: Any, instance: _Middleware, args: Any, kwargs: Any) -> Any:
+                span_name = _NAVIGATION_SPAN_NAMES.get(instance.generator.__name__)  # ty:ignore[missing-attribute]  # valid in our context
+                if span_name is None:
+                    return await wrapped(*args, **kwargs)
+
+                with self._tracer.start_as_current_span(
+                    name=span_name,
+                    kind=SpanKind.CLIENT,
+                    attributes=_get_request_attributes(instance.input_context.request),
                 ):
                     return await wrapped(*args, **kwargs)
 
@@ -121,44 +129,24 @@ class CrawlerInstrumentor(BaseInstrumentor):
 
                 async def wrapped_final_consumer(*args: Any, **kwargs: Any) -> Any:
                     with self._tracer.start_as_current_span(
-                        name='request_handler',
+                        name='crawlee.crawler.runRequestHandler',
                         attributes=_get_request_attributes(context.request),
                     ):
                         return await final_context_consumer(*args, **kwargs)
 
-                with self._tracer.start_as_current_span(
-                    name='ContextPipeline',
-                    attributes=_get_request_attributes(context.request),
-                ):
-                    return await wrapped(context, wrapped_final_consumer, **kwargs)
+                return await wrapped(context, wrapped_final_consumer, **kwargs)
 
-            async def _commit_request_handler_result_wrapper(
-                wrapped: Callable[[Any], Any], _: BasicCrawler, args: Any, kwargs: Any
-            ) -> Any:
-                context = args[0]
+            async def request_error_wrapper(wrapped: Any, _: BasicCrawler, args: Any, kwargs: Any) -> Any:
                 with self._tracer.start_as_current_span(
-                    name='Commit results',
-                    attributes=_get_request_attributes(context.request),
+                    name='crawlee.crawler.requestFunctionErrorHandler',
+                    attributes=_get_request_attributes(args[0].request),
                 ):
                     return await wrapped(*args, **kwargs)
 
-            async def error_handler_wrapper(wrapped: Any, instance: BasicCrawler, args: Any, kwargs: Any) -> Any:
-                if instance._error_handler is None:  # noqa: SLF001
-                    return await wrapped(*args, **kwargs)
-
+            async def failed_request_wrapper(wrapped: Any, _: BasicCrawler, args: Any, kwargs: Any) -> Any:
                 with self._tracer.start_as_current_span(
-                    name='error_handler', attributes=_get_request_attributes(args[0].request)
-                ):
-                    return await wrapped(*args, **kwargs)
-
-            async def failed_request_handler_wrapper(
-                wrapped: Any, instance: BasicCrawler, args: Any, kwargs: Any
-            ) -> Any:
-                if instance._failed_request_handler is None:  # noqa: SLF001
-                    return await wrapped(*args, **kwargs)
-
-                with self._tracer.start_as_current_span(
-                    name='failed_request_handler', attributes=_get_request_attributes(args[0].request)
+                    name='crawlee.crawler.handleFailedRequestHandler',
+                    attributes=_get_request_attributes(args[0].request),
                 ):
                     return await wrapped(*args, **kwargs)
 
@@ -166,13 +154,11 @@ class CrawlerInstrumentor(BaseInstrumentor):
             self._instrumented.extend(
                 [
                     (BasicCrawler, 'run', run_wrapper),
-                    (_Middleware, 'action', middleware_wrapper),
-                    (_Middleware, 'cleanup', middleware_wrapper),
+                    (BasicCrawler, '_BasicCrawler__process_request', process_request_wrapper),
+                    (_Middleware, 'action', middleware_action_wrapper),
                     (ContextPipeline, '__call__', context_pipeline_wrapper),
-                    (BasicCrawler, '_BasicCrawler__run_task_function', self._simple_async_wrapper),
-                    (BasicCrawler, '_commit_request_handler_result', _commit_request_handler_result_wrapper),
-                    (BasicCrawler, '_call_error_handler', error_handler_wrapper),
-                    (BasicCrawler, '_handle_failed_request', failed_request_handler_wrapper),
+                    (BasicCrawler, '_handle_request_error', request_error_wrapper),
+                    (BasicCrawler, '_handle_failed_request', failed_request_wrapper),
                 ]
             )
 
