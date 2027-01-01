@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import inspect
+import re
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 from more_itertools import flatten
-from pydantic import AnyHttpUrl, TypeAdapter
+from pydantic import AnyUrl, TypeAdapter, UrlConstraints
 from typing_extensions import Protocol
 from yarl import URL
 
@@ -19,6 +20,12 @@ if TYPE_CHECKING:
     from crawlee import Request
 
 __all__ = ['ProxyConfiguration', 'ProxyInfo']
+
+_PROXY_SCHEMES = ['http', 'https', 'socks4', 'socks4a', 'socks5', 'socks5h']
+"""URL schemes accepted for a proxy. Which of them work depends on the HTTP client or browser that uses the proxy."""
+
+_PROXY_HOST_PATTERN = re.compile(r'[A-Za-z0-9_.:-]+')
+"""Characters of a domain name or an IP address. Yarl has already converted an international domain name to ASCII."""
 
 
 @dataclass
@@ -63,6 +70,9 @@ class ProxyConfiguration:
 
     If you want to use your own proxies, use the {@apilink ProxyConfigurationOptions.proxyUrls} option. Your list of
     proxy URLs will be rotated by the configuration if this option is provided.
+
+    Both HTTP(S) and SOCKS proxy URLs are accepted. Support for the individual SOCKS versions and for their
+    authentication depends on the HTTP client or browser that the crawler uses.
     """
 
     def __init__(
@@ -86,7 +96,9 @@ class ProxyConfiguration:
         """
         self._next_custom_url_index = 0
         self._used_proxy_urls = dict[str, URL | None]()
-        self._url_validator = TypeAdapter(AnyHttpUrl)
+        self._url_validator = TypeAdapter(
+            Annotated[AnyUrl, UrlConstraints(allowed_schemes=_PROXY_SCHEMES, host_required=True)]
+        )
 
         # Validation
         if sum(map(bool, (proxy_urls, new_url_function, list(flatten(tiered_proxy_urls or []))))) != 1:
@@ -109,7 +121,14 @@ class ProxyConfiguration:
             return None
 
         self._url_validator.validate_python(url)
-        return URL(url)
+        result = URL(url)
+
+        # `ImpitHttpClient` ignores a proxy URL that it can't parse, for example one with an unfilled `{placeholder}`,
+        # and sends the request without a proxy.
+        if not _PROXY_HOST_PATTERN.fullmatch(result.raw_host or ''):
+            raise ValueError(f'The host of the proxy URL is not valid: {result.raw_host}')
+
+        return result
 
     async def new_proxy_info(
         self, session_id: str | None, request: Request | None, proxy_tier: int | None
@@ -182,9 +201,15 @@ class ProxyConfiguration:
                 if inspect.isawaitable(result):
                     result = await result
 
-                return URL(str(result)) if result is not None else None, None
+                url = str(result) if result is not None else None
             except Exception as e:
                 raise ValueError('The provided "new_url_function" did not return a valid URL') from e
+
+            try:
+                return self._create_url(url), None
+            except ValueError:
+                # Not chained, because the cause would print the whole URL with the proxy password.
+                raise ValueError('The provided "new_url_function" did not return a valid URL') from None
 
         if self._proxy_tier_tracker:
             if request is not None and proxy_tier is None:
