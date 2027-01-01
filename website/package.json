@@ -32,7 +32,7 @@
         "@docusaurus/preset-classic": "^3.10.2",
         "@docusaurus/theme-mermaid": "^3.10.2",
         "@giscus/react": "^3.1.0",
-        "@mdx-js/react": "^3.1.1",
+        "@mdx-js/react": "^3.2.0",
         "@signalwire/docusaurus-plugin-llms-txt": "^1.2.2",
         "clsx": "^2.1.1",
         "docusaurus-gtm-plugin": "^0.0.2",
@@ -46,16 +46,16 @@
     "devDependencies": {
         "@apify/oxlint-config": "^0.4.1",
         "@apify/tsconfig": "^0.2.0",
-        "@apify/ui-icons": "^1.62.2",
+        "@apify/ui-icons": "^1.62.3",
         "@docusaurus/module-type-aliases": "^3.10.2",
         "@docusaurus/types": "^3.10.2",
         "@types/react": "^19.3.4",
         "markdownlint": "^0.42.2",
         "markdownlint-cli": "^0.50.1",
         "oxfmt": "^0.80.0",
-        "oxlint": "^1.99.0",
+        "oxlint": "^1.100.0",
         "oxlint-tsgolint": "^7.1.2000",
-        "rimraf": "^6.1.6",
+        "rimraf": "^6.1.7",
         "typescript": "^6.0.3"
     },
     "packageManager": "pnpm@12.21.0"
