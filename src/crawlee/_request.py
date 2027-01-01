@@ -345,20 +345,23 @@ class Request(BaseModel):
 
         return request
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        """Set an attribute, converting a plain mapping assigned to `user_data` to `UserData`.
+    # Hidden from type checkers, which would otherwise accept an assignment to any attribute name.
+    if not TYPE_CHECKING:
 
-        The label and the Crawlee-specific configuration stay set, unless the mapping contains them.
-        """
-        if name == 'user_data' and not isinstance(value, UserData):
-            current = cast('UserData', self.user_data)
-            value = user_data_adapter.validate_python(
-                {'label': current.label, '__crawlee': current.crawlee_data, **value}
-            )
-            if value.label is not None:
-                value['label'] = value.label
+        def __setattr__(self, name: str, value: Any) -> None:
+            """Set an attribute, converting a plain mapping assigned to `user_data` to `UserData`.
 
-        super().__setattr__(name, value)
+            The label and the Crawlee-specific configuration stay set, unless the mapping contains them.
+            """
+            if name == 'user_data' and not isinstance(value, UserData):
+                current = cast('UserData', self.user_data)
+                value = user_data_adapter.validate_python(
+                    {'label': current.label, '__crawlee': current.crawlee_data, **value}
+                )
+                if value.label is not None:
+                    value['label'] = value.label
+
+            super().__setattr__(name, value)
 
     def get_query_param_from_url(self, param: str, *, default: str | None = None) -> str | None:
         """Get the value of a specific query parameter from the URL."""
