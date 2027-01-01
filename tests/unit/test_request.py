@@ -40,3 +40,26 @@ def test_from_url_keeps_crawlee_data_when_supplied() -> None:
     }
     assert request.max_retries == 3
     assert request.enqueue_strategy == 'same-hostname'
+
+
+def test_assigned_user_data_keeps_label_and_crawlee_data() -> None:
+    """Verify a plain dict assigned to `user_data` replaces the user's values, but not the label and Crawlee's data."""
+    request = Request.from_url('https://example.com', label='DETAIL', user_data={'old': 1}, max_retries=3)
+
+    request.user_data = {'new': 2}
+
+    assert dict(request.user_data) == {'new': 2, 'label': 'DETAIL'}
+    assert request.label == 'DETAIL'
+    assert request.max_retries == 3
+    assert Request.model_validate_json(request.model_dump_json(by_alias=True)).model_dump() == request.model_dump()
+
+
+def test_assigned_user_data_can_change_label() -> None:
+    """Verify a label in the dict assigned to `user_data` replaces the label of the request."""
+    request = Request.from_url('https://example.com', label='LIST')
+
+    request.user_data = {'label': 'DETAIL'}
+    assert request.label == request.user_data['label'] == 'DETAIL'
+
+    request.user_data = {'label': None}
+    assert request.label is None
