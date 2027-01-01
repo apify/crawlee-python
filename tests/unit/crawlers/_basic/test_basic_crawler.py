@@ -2613,6 +2613,29 @@ async def test_request_and_session_mutations_persist() -> None:
         await request_queue.drop()
 
 
+async def test_user_data_assigned_in_handlers_survives_retry() -> None:
+    """Verify a plain dict assigned to `request.user_data` reaches the retry, which goes to the same route."""
+    crawler = BasicCrawler(max_request_retries=1)
+    attempts = list[tuple]()
+
+    @crawler.router.handler('DETAIL')
+    async def handler(context: BasicCrawlingContext) -> None:
+        user_data = context.request.user_data
+        attempts.append((user_data.get('handler'), user_data.get('error_handler')))
+        context.request.user_data = {'handler': 'yes'}
+        if context.request.retry_count == 0:
+            raise RuntimeError('Arbitrary crash for testing purposes')
+
+    @crawler.error_handler
+    async def error_handler(context: BasicCrawlingContext, _: Exception) -> None:
+        context.request.user_data = {**context.request.user_data, 'error_handler': 'yes'}
+
+    stats = await crawler.run([Request.from_url('https://a.placeholder.com', label='DETAIL')])
+
+    assert stats.requests_finished == 1
+    assert attempts == [(None, None), ('yes', 'yes')]
+
+
 async def test_new_request_error_handler() -> None:
     """Test that error in new_request_handler is handled properly."""
     queue = await RequestQueue.open()
