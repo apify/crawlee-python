@@ -233,10 +233,9 @@ async def set_cookies(scope: dict[str, Any], _receive: Receive, send: Send) -> N
         [b'location', b'/cookies'],  # Redirect header
     ]
 
-    for key, values in query_params.items():
-        if values:  # Only add if there's at least one value
-            cookie_value = f'{key}={values[0]}; Path=/'
-            headers.append([b'set-cookie', cookie_value.encode()])
+    for key, value in query_params.items():
+        if value:
+            headers.append([b'set-cookie', f'{key}={value}; Path=/'.encode()])
 
     await send(
         {
