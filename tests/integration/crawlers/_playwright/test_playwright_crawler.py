@@ -1083,7 +1083,9 @@ async def test_cookie_header_shared_by_concurrent_requests(server_url: URL) -> N
     assert sent_cookies == [{'auth': 'secret'}]
 
 
-async def test_cookie_header_stays_set_while_concurrent_request_starts(server_url: URL) -> None:
+async def test_cookie_header_stays_set_while_concurrent_request_starts(
+    server_url: URL, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A request with the same header doesn't replace or remove the header cookie of a request in progress."""
     crawler = PlaywrightCrawler(
         concurrency_settings=ConcurrencySettings(desired_concurrency=2, max_concurrency=2), max_request_retries=0
@@ -1114,7 +1116,8 @@ async def test_cookie_header_stays_set_while_concurrent_request_starts(server_ur
             auth_cookies.append([c['value'] for c in await browser_context.cookies() if c['name'] == 'auth'])
 
         # The first request could send its cookies at any time, so they are checked after each change by the second one.
-        with mock.patch.object(browser_context, 'add_cookies', add_and_record_cookies):
+        with monkeypatch.context() as patch:
+            patch.setattr(browser_context, 'add_cookies', add_and_record_cookies)
             first_page_open.set()
             await asyncio.wait_for(second_page_open.wait(), timeout=30)
 
@@ -1151,19 +1154,29 @@ async def test_cookie_header_wins_over_session_cookie_of_other_scope(
     session_cookies: list[dict[str, str]] = []
 
     async with SessionPool(max_pool_size=1, create_session_settings={'cookies': [session_cookie]}) as session_pool:
-        crawler = PlaywrightCrawler(session_pool=session_pool, max_request_retries=0)
+        crawler = PlaywrightCrawler(
+            session_pool=session_pool,
+            concurrency_settings=ConcurrencySettings(desired_concurrency=1, max_concurrency=1),
+            max_request_retries=0,
+        )
 
         @crawler.router.default_handler
         async def request_handler(context: PlaywrightCrawlingContext) -> None:
             raw_headers.append((await context.response.request.all_headers()).get('cookie', ''))
             session_cookies.append({cookie['name']: cookie['value'] for cookie in context.session.cookies})
 
-        await crawler.run([Request.from_url(url, headers={'Cookie': 'auth=header'}, unique_key='1')])
-        await crawler.run([Request.from_url(url, unique_key='2')])
+        # The first request leaves the session cookie in the browser context that all the requests share.
+        await crawler.run(
+            [
+                Request.from_url(url, unique_key='1'),
+                Request.from_url(url, headers={'Cookie': 'auth=header'}, unique_key='2'),
+                Request.from_url(url, unique_key='3'),
+            ]
+        )
 
     # The session keeps its own cookie, so the next request without the header sends it again.
-    assert raw_headers == ['auth=header', 'auth=session']
-    assert session_cookies == [{'auth': 'session'}, {'auth': 'session'}]
+    assert raw_headers == ['auth=session', 'auth=header', 'auth=session']
+    assert session_cookies == [{'auth': 'session'}] * 3
 
 
 async def test_cookie_header_survives_failure_of_concurrent_request(server_url: URL) -> None:
