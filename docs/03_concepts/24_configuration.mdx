@@ -76,7 +76,7 @@ Pass a `Configuration` to the crawler's `configuration` argument to use it for t
     {CrawlerConfigurationExample}
 </RunnableCodeBlock>
 
-While the crawler's methods run, request handlers included, its configuration is the active one. `service_locator.get_configuration()` and `Configuration.get_global_configuration()` return it there, and so the components the crawler creates read it, such as the log level applied when the crawler configures logging and the browser launch defaults `headless`, `default_browser_path`, and `disable_browser_sandbox`. For details, see [Service locator](./service-locator#services-in-crawler-methods).
+While the crawler's methods run, request handlers included, its configuration is the active one. `service_locator.get_configuration()` and `Configuration.get_global_configuration()` return it there, and so the components the crawler creates read it, such as the log level applied when the crawler configures logging and the browser launch defaults `headless`, `default_browser_path`, and `disable_browser_sandbox`. These browser defaults also apply to the browsers that the crawler launches from a <ApiLink to="class/BrowserPool">`BrowserPool`</ApiLink> you pass to it. For details, see [Service locator](./service-locator#services-in-crawler-methods).
 
 For the services you don't pass, the crawler uses the ones active where you create it, which are the global ones outside the methods of another crawler. If no global configuration is registered yet, creating a crawler without a `configuration` registers a default one, so a later `service_locator.set_configuration()` call raises a `ServiceConflictError`. Register any global configuration before you create the crawler.
 

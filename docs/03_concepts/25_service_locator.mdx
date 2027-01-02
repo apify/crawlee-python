@@ -135,6 +135,8 @@ The crawler's services aren't active in:
 
 Components you create yourself store their data with the services that were active when you created them. A `ThrottlingRequestManager`, `RequestList`, `SitemapRequestLoader`, `Statistics` or `SessionPool` created at the top level of your script stores its data with the global services, even when you pass it to a crawler with services of its own.
 
+Browser plugins are different. A <ApiLink to="class/PlaywrightBrowserPlugin">`PlaywrightBrowserPlugin`</ApiLink> or <ApiLink to="class/StagehandBrowserPlugin">`StagehandBrowserPlugin`</ApiLink> reads the configuration each time it launches a browser, so a <ApiLink to="class/BrowserPool">`BrowserPool`</ApiLink> you pass to a crawler launches browsers with that crawler's `headless`, `default_browser_path` and `disable_browser_sandbox`. If several crawlers share the pool, a page can open in a browser that another crawler launched with its own configuration.
+
 ## Conflict prevention
 
 Once a service has been retrieved from the service locator, attempting to set a different instance will raise a <ApiLink to="class/ServiceConflictError">`ServiceConflictError`</ApiLink> to prevent accidental configuration conflicts. Within a crawler method, `set_configuration()` and `set_storage_backend()` act on the crawler's services. Once the crawler has a service, because you passed it or the crawler used it, as in a request handler, setting another instance raises the error too. To drop the services, for example between tests, call <ApiLink to="class/ServiceLocator#reset">`service_locator.reset()`</ApiLink> outside the crawler's methods. Within them, it raises a `RuntimeError`.

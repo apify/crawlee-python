@@ -11,7 +11,7 @@ from crawlee import (
     service_locator,
 )
 from crawlee.autoscaling import ConcurrencySystem
-from crawlee.browsers import BrowserPool
+from crawlee.browsers import BrowserPool, PlaywrightBrowserPlugin
 from crawlee.configuration import Configuration
 from crawlee.crawlers import (
     BasicCrawler,
@@ -23,6 +23,7 @@ from crawlee.sessions import SessionPool
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from crawlee.crawlers import PlaywrightCrawlingContext
 
@@ -31,6 +32,22 @@ class _ConfigToSuperCrawler(PlaywrightCrawler):
     def __init__(self, **kwargs: Any) -> None:
         configuration = service_locator.get_configuration().model_copy(update={'headless': False})
         super().__init__(configuration=configuration, **kwargs)
+
+
+@pytest.fixture
+def browser_launch(monkeypatch: pytest.MonkeyPatch) -> mock.AsyncMock:
+    """Replace the launch of Chromium with one that fails, so that every page needs a launch of its own."""
+    launch = mock.AsyncMock(side_effect=ConnectionError('launch failed'))
+    playwright = mock.Mock()
+    playwright.chromium.name = 'chromium'
+    playwright.chromium.launch = launch
+    playwright.chromium.launch_persistent_context = launch
+    context_manager = mock.AsyncMock()
+    context_manager.__aenter__.return_value = playwright
+    monkeypatch.setattr(
+        'crawlee.browsers._playwright_browser_plugin.async_playwright', mock.Mock(return_value=context_manager)
+    )
+    return launch
 
 
 async def test_passing_configuration() -> None:
@@ -47,18 +64,52 @@ async def test_passing_configuration() -> None:
 @pytest.mark.parametrize(
     'create_crawler',
     [
-        pytest.param(lambda: PlaywrightCrawler(configuration=Configuration(headless=False)), id='passed-to-crawler'),
+        pytest.param(
+            lambda **kwargs: PlaywrightCrawler(configuration=Configuration(headless=False), **kwargs),
+            id='passed-to-crawler',
+        ),
         pytest.param(_ConfigToSuperCrawler, id='passed-to-super-init'),
     ],
 )
-def test_default_pool_uses_crawler_config(create_crawler: Callable[[], PlaywrightCrawler]) -> None:
+async def test_default_pool_uses_crawler_config(
+    create_crawler: Callable[..., PlaywrightCrawler], browser_launch: mock.AsyncMock
+) -> None:
     """The browser pool a crawler creates takes the browser options from the crawler's configuration."""
     service_locator.set_configuration(Configuration(headless=True))
+    crawler = create_crawler(max_request_retries=0)
 
-    crawler = create_crawler()
+    await crawler.run(['https://a.placeholder.com'])
 
-    [plugin] = crawler._browser_pool.plugins
-    assert plugin.browser_launch_options['headless'] is False
+    browser_launch.assert_awaited_once()
+    assert browser_launch.call_args.kwargs['headless'] is False
+
+
+@pytest.mark.parametrize(
+    'use_incognito_pages',
+    [
+        pytest.param(True, id='incognito-pages'),
+        pytest.param(False, id='persistent-context'),
+    ],
+)
+async def test_passed_pool_uses_crawler_config(
+    browser_launch: mock.AsyncMock, tmp_path: Path, *, use_incognito_pages: bool
+) -> None:
+    """Crawlers sharing a browser pool created outside them launch its browsers with their own configurations."""
+    service_locator.set_configuration(Configuration(default_browser_path='/global/chrome'))
+
+    plugin = PlaywrightBrowserPlugin(user_data_dir=tmp_path, use_incognito_pages=use_incognito_pages)
+
+    async with BrowserPool([plugin]) as browser_pool:
+        for name in ('a', 'b'):
+            crawler = PlaywrightCrawler(
+                browser_pool=browser_pool,
+                configuration=Configuration(default_browser_path=f'/{name}/chrome'),
+                max_request_retries=0,
+            )
+            await crawler.run([f'https://{name}.placeholder.com'])
+
+    executable_paths = [call.kwargs['executable_path'] for call in browser_launch.await_args_list]
+    assert executable_paths == ['/a/chrome', '/b/chrome']
 
 
 async def test_accepts_concurrency_system() -> None:

@@ -3,12 +3,19 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from crawlee import service_locator
 from crawlee.browsers import PlaywrightBrowserController, PlaywrightBrowserPlugin
+from crawlee.configuration import Configuration
 from crawlee.fingerprint_suite import DefaultFingerprintGenerator
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
 
 
 async def test_initial_state() -> None:
@@ -37,6 +44,55 @@ async def test_executable_path_with_chrome_browser_type() -> None:
     assert plugin.browser_type == 'chromium'
     assert plugin.browser_launch_options['executable_path'] == '/path/to/chrome'
     assert plugin.browser_launch_options['channel'] == 'chrome'
+
+
+def test_configuration_can_be_set_after_creation() -> None:
+    """Creating a plugin doesn't read the configuration, so the launch options follow one set afterwards."""
+    plugin = PlaywrightBrowserPlugin()
+
+    service_locator.set_configuration(
+        Configuration(headless=False, default_browser_path='/path/to/chrome', disable_browser_sandbox=False)
+    )
+
+    assert plugin.browser_launch_options['headless'] is False
+    assert plugin.browser_launch_options['executable_path'] == '/path/to/chrome'
+    assert plugin.browser_launch_options['chromium_sandbox'] is True
+
+
+@pytest.mark.parametrize(
+    'use_incognito_pages',
+    [
+        pytest.param(True, id='incognito-pages'),
+        pytest.param(False, id='persistent-context'),
+    ],
+)
+async def test_overridden_launch_options_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, use_incognito_pages: bool
+) -> None:
+    """A subclass that overrides `browser_launch_options` launches its browsers with those options only."""
+
+    class ArgsOnlyPlugin(PlaywrightBrowserPlugin):
+        @property
+        def browser_launch_options(self) -> Mapping[str, Any]:
+            return {'args': ['--mute-audio']}
+
+    launch = AsyncMock(side_effect=ConnectionError('launch failed'))
+    playwright = Mock()
+    playwright.chromium.name = 'chromium'
+    playwright.chromium.launch = launch
+    playwright.chromium.launch_persistent_context = launch
+    context_manager = AsyncMock()
+    context_manager.__aenter__.return_value = playwright
+    monkeypatch.setattr(
+        'crawlee.browsers._playwright_browser_plugin.async_playwright', Mock(return_value=context_manager)
+    )
+
+    async with ArgsOnlyPlugin(user_data_dir=tmp_path, use_incognito_pages=use_incognito_pages) as plugin:
+        with pytest.raises(ConnectionError, match='launch failed'):
+            await (await plugin.new_browser()).new_page()
+
+    assert launch.call_args.kwargs['args'] == ['--mute-audio']
+    assert 'headless' not in launch.call_args.kwargs
 
 
 def test_custom_launcher_without_base_init_has_no_persistent_profile() -> None:

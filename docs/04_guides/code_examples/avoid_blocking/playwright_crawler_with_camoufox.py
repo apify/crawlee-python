@@ -24,7 +24,7 @@ class CamoufoxPlugin(PlaywrightBrowserPlugin):
 
         return PlaywrightBrowserController(
             browser=await AsyncNewBrowser(
-                self._playwright, **self._browser_launch_options
+                self._playwright, **self.browser_launch_options
             ),
             # Increase, if camoufox can handle it in your use case.
             max_open_pages_per_browser=1,

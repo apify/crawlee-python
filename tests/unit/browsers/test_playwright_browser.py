@@ -5,13 +5,12 @@ import logging
 import shutil
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
-from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
+import pytest
 
-if TYPE_CHECKING:
-    import pytest
+from crawlee.browsers._playwright_browser import PlaywrightPersistentBrowser
 
 
 async def test_delete_temp_folder_when_files_are_locked(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -115,3 +114,20 @@ async def test_context_close_marks_persistent_browser_disconnected(tmp_path: Pat
     await close_listener(context)
 
     assert persist_browser.is_connected() is False
+
+
+async def test_launch_options_read_at_each_launch(tmp_path: Path) -> None:
+    """Launch options that come from a callable are read again when a failed launch is repeated."""
+    browser_type = Mock()
+    browser_type.launch_persistent_context = AsyncMock(side_effect=[ConnectionError('launch failed'), Mock()])
+    launch_options = Mock(side_effect=[{'executable_path': '/a/chrome'}, {'executable_path': '/b/chrome'}])
+    persist_browser = PlaywrightPersistentBrowser(
+        browser_type, user_data_dir=tmp_path, browser_launch_options=launch_options
+    )
+
+    with pytest.raises(ConnectionError, match='launch failed'):
+        await persist_browser.new_context()
+    await persist_browser.new_context()
+
+    launches = browser_type.launch_persistent_context.await_args_list
+    assert [launch.kwargs['executable_path'] for launch in launches] == ['/a/chrome', '/b/chrome']

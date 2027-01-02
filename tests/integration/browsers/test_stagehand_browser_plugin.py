@@ -37,8 +37,9 @@ async def test_stagehand_called_with_local_params(stagehand_client_mock: MagicMo
     with patch(f'{_PATCH_MODULE}.AsyncStagehand', return_value=stagehand_client_mock) as stagehand_mock:
         async with StagehandBrowserPlugin(
             stagehand_options=StagehandOptions(env='LOCAL', local_ready_timeout_s=20.0, model_api_key='test_model_key')
-        ):
-            pass
+        ) as plugin:
+            assert plugin._playwright
+            chromium_path = plugin._playwright.chromium.executable_path
 
     call_kwargs = stagehand_mock.call_args.kwargs
     assert call_kwargs['server'] == 'local'
@@ -48,7 +49,7 @@ async def test_stagehand_called_with_local_params(stagehand_client_mock: MagicMo
     assert 'browserbase_project_id' not in call_kwargs
 
     # In local environment, the plugin should set `local_chrome_path` to the path of the Playwright Chromium executable.
-    assert 'local_chrome_path' in call_kwargs
+    assert call_kwargs['local_chrome_path'] == chromium_path
 
 
 async def test_stagehand_called_with_browserbase_params(stagehand_client_mock: MagicMock) -> None:

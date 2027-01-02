@@ -66,6 +66,7 @@ class StagehandBrowserController(BrowserController):
         self._header_generator = header_generator
 
         self._uses_fixed_profile = False
+        self._headless: bool | None = None
         self._session: AsyncSession | None = None
         self._browser: Browser | None = None
         self._browser_context: BrowserContext | None = None
@@ -255,6 +256,8 @@ class StagehandBrowserController(BrowserController):
             session_start_params['system_prompt'] = self._stagehand_options.system_prompt
 
         if self._stagehand_options.env == 'LOCAL':
+            if self._headless is not None:
+                launch_options.setdefault('headless', self._headless)
             if proxy_info:
                 launch_options['proxy'] = {
                     'server': f'{proxy_info.scheme}://{proxy_info.hostname}:{proxy_info.port}',
